@@ -11,6 +11,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/redis/rueidis"
@@ -310,4 +312,202 @@ func (s *ProxySuite) endedAnswer(c keptRequest) (string, string) {
 		return "application/vnd.git-lfs+json", lfsErrorBody(grantEnded)
 	}
 	return "text/plain; charset=utf-8", grantEnded + "\n"
+}
+
+// streamedRequest is an upload-pack request whose body the proxy does not keep, so it streams to the host as it comes:
+// a body past maxResentBody, a chunked one past it, or one the budget has no room for.
+type streamedRequest struct {
+	name string
+	// size is the body's length, and first how much of it the sandbox sends before the host has the request.
+	size, first int
+	chunked     bool
+	// placeholder sends the grant's placeholder; without it the password is no placeholder.
+	placeholder bool
+	// noRoom gives each sandbox's bodies one byte of the budget, so no body is kept.
+	noRoom bool
+}
+
+var streamedRequests = []streamedRequest{
+	{name: "Content-Length past 1 MiB", size: 1<<20 + 127, first: 64 << 10, placeholder: true},
+	{name: "chunked past 1 MiB", size: 1<<20 + 8192, first: 1<<20 + 4096, chunked: true, placeholder: true},
+	{name: "no room in the budget", size: 4096, first: 1024, placeholder: true, noRoom: true},
+	{name: "Content-Length past 1 MiB, no placeholder", size: 1<<20 + 127, first: 64 << 10},
+}
+
+// wholeRequests is a host that keeps the requests whose body reached it whole, and says when a request arrives. A
+// request whose body ends early gets no answer, as the default host's.
+type wholeRequests struct {
+	mu      sync.Mutex
+	whole   []seen
+	arrived chan struct{}
+}
+
+func (h *wholeRequests) serve(w http.ResponseWriter, r *http.Request) {
+	select {
+	case h.arrived <- struct{}{}:
+	default:
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		panic(http.ErrAbortHandler)
+	}
+	h.mu.Lock()
+	h.whole = append(h.whole, seen{Host: r.Host, Authorization: r.Header.Get("Authorization"), Body: string(body)})
+	h.mu.Unlock()
+	_, _ = io.WriteString(w, "ok")
+}
+
+func (h *wholeRequests) requests() []seen {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]seen(nil), h.whole...)
+}
+
+// stream sends c in a tunnel of its own: its headers and the first part of its body, then, once the request has reached
+// the host, between and the rest of the body. It returns the proxy's answer.
+func (s *ProxySuite) stream(c streamedRequest, host *wholeRequests, authorization string, between func()) (*http.Response, string) {
+	if c.noRoom {
+		s.proxy = httptest.NewServer(s.newProxy(s.store, func(options *egress.Options) { options.SandboxKeptBodies = 1 }))
+		s.T().Cleanup(s.proxy.Close)
+	}
+	conn := s.tunnelFor(s.credential, "github.test", &tls.Config{})
+	s.Require().NoError(conn.SetDeadline(time.Now().Add(10*time.Second)), c.name)
+	body := strings.Repeat("0", c.size)
+	length, first, rest := fmt.Sprintf("Content-Length: %d", c.size), body[:c.first], body[c.first:]
+	if c.chunked {
+		length = "Transfer-Encoding: chunked"
+		first = fmt.Sprintf("%x\r\n%s\r\n", len(first), first)
+		rest = fmt.Sprintf("%x\r\n%s\r\n0\r\n\r\n", len(rest), rest)
+	}
+	_, err := fmt.Fprintf(conn, "POST /o/r.git/git-upload-pack HTTP/1.1\r\nHost: github.test\r\nAuthorization: %s\r\n"+
+		"Content-Type: application/x-git-upload-pack-request\r\n%s\r\n\r\n%s", authorization, length, first)
+	s.Require().NoError(err, c.name)
+	select {
+	case <-host.arrived:
+	case <-time.After(5 * time.Second):
+		s.FailNow("the request never reached the host", c.name)
+	}
+	between()
+	_, err = io.WriteString(conn, rest)
+	s.Require().NoError(err, c.name)
+	response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	s.Require().NoError(err, c.name)
+	answer, err := io.ReadAll(response.Body)
+	s.Require().NoError(err, c.name)
+	s.read = append(s.read, string(answer))
+	return response, string(answer)
+}
+
+// streamedReads gives the grant an upload-pack read on github.test and answers it with host. It returns the record and
+// the Authorization of c.
+func (s *ProxySuite) streamedReads(c streamedRequest, host *wholeRequests) (egress.Record, string) {
+	grant := s.grant(s.placeholder, "github.test")
+	grant.Reads = []core.SandboxRead{{Host: "github.test", Method: http.MethodPost, Path: "/*/*/git-upload-pack"}}
+	record := egress.Record{Session: s.session, Sandbox: s.sandboxID, Grants: []egress.Grant{grant}}
+	s.put(s.credential, record)
+	s.answering(host.serve)
+	if c.placeholder {
+		return record, basic("x-access-token", s.placeholder)
+	}
+	return record, basic("x-access-token", notAPlaceholder)
+}
+
+// TestAStreamedBodyWhoseRunEndsFirstIsNotSentWhole: the proxy reads the grants again before it sends the last byte of
+// a body it streams. When the run ended meanwhile, the host never gets the request whole, and the sandbox gets the
+// refusal of a grant that has ended.
+func (s *ProxySuite) TestAStreamedBodyWhoseRunEndsFirstIsNotSentWhole() {
+	for _, c := range streamedRequests {
+		host := &wholeRequests{arrived: make(chan struct{}, 1)}
+		_, authorization := s.streamedReads(c, host)
+
+		response, answer := s.stream(c, host, authorization, func() { s.Require().NoError(s.store.Delete(s.ctx, s.credential)) })
+
+		s.Equal(http.StatusForbidden, response.StatusCode, c.name)
+		s.Equal(grantEnded+"\n", answer, c.name)
+		s.Zero(len(host.requests()), "%s: requests the host got whole", c.name)
+	}
+}
+
+// TestAStreamedBodyThatEndsDuringItsRunGoesOn: a body the proxy streams whose run is still on when it ends reaches the
+// host whole, with the token when it carries the placeholder.
+func (s *ProxySuite) TestAStreamedBodyThatEndsDuringItsRunGoesOn() {
+	for _, c := range streamedRequests {
+		host := &wholeRequests{arrived: make(chan struct{}, 1)}
+		_, authorization := s.streamedReads(c, host)
+		sent := basic("x-access-token", notAPlaceholder)
+		if c.placeholder {
+			sent = basic("x-access-token", "gho_first-token-of-the-connection")
+		}
+
+		response, answer := s.stream(c, host, authorization, func() {})
+
+		s.Equal(http.StatusOK, response.StatusCode, c.name)
+		s.Equal("ok", answer, c.name)
+		got := host.requests()
+		s.Require().Len(got, 1, c.name)
+		s.Equal(sent, got[0].Authorization, c.name)
+		s.Len(got[0].Body, c.size, c.name)
+	}
+}
+
+// TestARequestWhoseRunEndsWhileItsTokenIsResolvedReachesNoHost: the proxy reads the grants again once it has the
+// token, so a run that ended while the connection gave it sends nothing on.
+func (s *ProxySuite) TestARequestWhoseRunEndsWhileItsTokenIsResolvedReachesNoHost() {
+	grant := s.grant(s.placeholder, "api.github.test", "github.test")
+	grant.Reads = []core.SandboxRead{{Host: "github.test", Method: http.MethodPost, Path: "/*/*/git-upload-pack"}}
+	record := egress.Record{Session: s.session, Sandbox: s.sandboxID, Grants: []egress.Grant{grant}}
+	s.mu.Lock()
+	s.resolving = func() { s.NoError(s.store.Delete(s.ctx, s.credential)) }
+	s.mu.Unlock()
+	for _, request := range []*http.Request{
+		s.request(http.MethodGet, "https://api.github.test/echo", "Bearer "+s.placeholder, ""),
+		s.request(http.MethodPost, "https://github.test/o/r.git/git-upload-pack", basic("x-access-token", s.placeholder), uploadPackWant),
+	} {
+		s.put(s.credential, record)
+		s.granted.forget()
+
+		response, answer, err := s.send(s.sandbox(s.credential), request)
+
+		s.Require().NoError(err, request.Method)
+		s.Equal(http.StatusForbidden, response.StatusCode, request.Method)
+		s.Equal(grantEnded+"\n", answer, request.Method)
+		s.Empty(s.granted.requests(), request.Method)
+	}
+}
+
+// TestARequestWhoseRunGoesOnWhileItsTokenIsResolvedGetsTheToken: the read after the token lets a request of a run
+// still on through, with the token.
+func (s *ProxySuite) TestARequestWhoseRunGoesOnWhileItsTokenIsResolvedGetsTheToken() {
+	var resolved atomic.Int32
+	s.mu.Lock()
+	s.resolving = func() { resolved.Add(1) }
+	s.mu.Unlock()
+
+	response, _ := s.get("Bearer " + s.placeholder)
+
+	s.Equal(http.StatusOK, response.StatusCode)
+	s.Equal(int32(1), resolved.Load())
+	s.Equal([]string{"Bearer gho_first-token-of-the-connection"}, s.granted.authorizations())
+}
+
+// TestAStreamedBodyWhoseGrantsCannotBeReadAtItsEndIsNotSentWhole: when the grants cannot be read before the last byte
+// of a streamed body, the host never gets the request whole, and the sandbox gets the 503 it gets when they cannot be
+// read at the request's headers. The request is counted under its own decision.
+func (s *ProxySuite) TestAStreamedBodyWhoseGrantsCannotBeReadAtItsEndIsNotSentWhole() {
+	c := streamedRequests[0]
+	host := &wholeRequests{arrived: make(chan struct{}, 1)}
+	_, authorization := s.streamedReads(c, host)
+	lost, err := redisready.NewClient(rueidis.ClientOption{InitAddress: []string{os.Getenv("ROUTER_REDIS_ADDR")}, DisableCache: true})
+	s.Require().NoError(err)
+	s.proxy = httptest.NewServer(s.newProxy(egress.NewStore(lost)))
+	s.T().Cleanup(s.proxy.Close)
+	tokens := s.requestCount("github.test", http.MethodPost, "token", "5xx")
+
+	response, answer := s.stream(c, host, authorization, lost.Close)
+
+	s.Equal(http.StatusServiceUnavailable, response.StatusCode)
+	s.Equal(grantsUnreadable+"\n", answer)
+	s.Zero(len(host.requests()), "requests the host got whole")
+	s.Contains(s.logs.String(), logGrantsUnread)
+	s.Equal(tokens+1, s.requestCount("github.test", http.MethodPost, "token", "5xx"))
 }

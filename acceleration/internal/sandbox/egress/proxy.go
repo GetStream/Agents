@@ -442,8 +442,9 @@ func (p *Proxy) tunnel(conn net.Conn, t tunnel) {
 
 // inner forwards one request in t's tunnel: a GET or a HEAD, or one a grant's reads list (to a
 // GraphQL read, with queries alone; to a SQL read, one SELECT, as the host's dry run of it
-// says; to an LFS read, a download). It reads the grants for each request, again after its body and after a dry run,
-// so a request sent after Delete reaches no host.
+// says; to an LFS read, a download). It reads the grants for each request, again after its body, after its token and
+// after a dry run, and before the last bytes of a body it streams, so a request sent after Delete reaches no host
+// whole.
 func (p *Proxy) inner(t tunnel) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		// Every read of the body, by a check, resendable or the forward, waits bodyTimeout at most for a byte, and less
@@ -539,6 +540,12 @@ func (p *Proxy) inner(t tunnel) http.HandlerFunc {
 				return
 			}
 		}
+		// A body that is not kept goes to the host as it comes, so its run can end before it does. Its last bytes wait
+		// for one more read of the grants (gateEnd).
+		var gate *endGate
+		if r.GetBody == nil && r.ContentLength != 0 {
+			gate = p.gateEnd(r, t, host)
+		}
 		forward := &httputil.ReverseProxy{
 			Rewrite:   func(pr *httputil.ProxyRequest) { p.toHost(pr, t) },
 			Transport: givesKeptBack{next: timed{next: p.transport, host: t.label}},
@@ -548,6 +555,9 @@ func (p *Proxy) inner(t tunnel) http.HandlerFunc {
 			ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
 				// A body that stopped arriving as it streamed to the host is the sandbox's: a 408, not the host's 502.
 				if p.cutOff(w, r, t, logger, body, true) {
+					return
+				}
+				if gate.refused(w, r, logger) {
 					return
 				}
 				failed(logger, err)
@@ -584,6 +594,14 @@ func (p *Proxy) inner(t tunnel) http.HandlerFunc {
 			}
 			refuseRequest(w, r, t.label, decisionError, status, "egress: the connection gives no token: "+grant.Binding)
 			return
+		}
+		// The connection can take a while to give the token, such as when it refreshes it, so the grants are read again
+		// once it has. A SQL request reads them again after its dry run, which comes later still. A cancelled request
+		// skips the read, as after the body.
+		if query == nil && r.Context().Err() == nil {
+			if _, ok := p.stillGranted(w, r, t, host); !ok {
+				return
+			}
 		}
 		pairs := echoes(token, grant.Placeholder)
 		if form.basic {
@@ -644,16 +662,23 @@ func (p *Proxy) stillGranted(w http.ResponseWriter, r *http.Request, t tunnel, h
 	record, _, err := p.lookup(r.Context(), t.credential)
 	if err != nil {
 		p.logger.Warn("the sandbox egress proxy could not read a sandbox's grants", "error", err)
-		refuseRequest(w, r, t.label, decisionError, http.StatusServiceUnavailable, "egress: the sandbox's grants cannot be read just now")
+		refuseRequest(w, r, t.label, decisionError, http.StatusServiceUnavailable, grantsUnreadable)
 		return Record{}, false
 	}
 	// No record, after Delete or expiry, grants nothing.
 	if !record.granted(host) {
-		refuseRequest(w, r, t.label, decisionDeniedHost, http.StatusForbidden, "egress: the sandbox's grant for this host has ended")
+		refuseRequest(w, r, t.label, decisionDeniedHost, http.StatusForbidden, grantEnded)
 		return Record{}, false
 	}
 	return record, true
 }
+
+const (
+	// grantEnded and grantsUnreadable are the answers to a request in a tunnel whose run's grants, read again, are gone
+	// or cannot be read.
+	grantEnded       = "egress: the sandbox's grant for this host has ended"
+	grantsUnreadable = "egress: the sandbox's grants cannot be read just now"
+)
 
 // refuseBody answers a request whose body a check would read, or a SQL check's dry-run copy or answer, when the budget of
 // kept bodies has no room for it:
