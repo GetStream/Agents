@@ -40,6 +40,15 @@ func (s *TimedOutSuite) TestATimeoutUnderASecondIsSaidInMilliseconds() {
 	s.Equal("10 milliseconds", Words(10*time.Millisecond))
 }
 
+func (s *TimedOutSuite) TestOneOfAThingIsSingular() {
+	s.Equal("1 sandbox", Count(1, "sandbox"))
+}
+
+func (s *TimedOutSuite) TestMoreThanOneOfAThingIsPlural() {
+	s.Equal("5 sandboxes", Count(5, "sandbox"))
+	s.Equal("2 seconds", Count(2, "second"))
+}
+
 func (s *TimedOutSuite) TestATimeoutNamesTheTimeItRanPast() {
 	s.Equal("sandbox: the code ran longer than 30 seconds and was stopped", (&TimedOut{After: 30 * time.Second}).Error())
 }

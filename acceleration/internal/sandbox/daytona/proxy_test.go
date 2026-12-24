@@ -454,16 +454,17 @@ func (s *ProxySuite) TestACallerGivingUpDuringTheCodeEndsTheRun() {
 }
 
 // TestCodeOverItsBudgetIsCutAsOnBase is the control: with a quick check, code still has the
-// run's 5.01 s and no more, and is cut there as a run past its timeout.
+// run's 5.01 s and no more. Its expected error is the one base (54fb4b288) gives: Daytona never
+// answered, so it is not taken for the code's timeout.
 func (s *ProxySuite) TestCodeOverItsBudgetIsCutAsOnBase() {
 	box := s.slowed(sandbox.Config{TimeoutMs: 10}, 0, 6*time.Second)
 	started := time.Now()
 
 	_, err := box.Run(s.ctx, "print(2)", nil)
 
-	timedOut, ok := errors.AsType[*sandbox.TimedOut](err)
-	s.Require().True(ok, "%v", err)
-	s.Equal(10*time.Millisecond, timedOut.After)
+	s.ErrorContains(err, `/process/code-run": context deadline exceeded`)
+	_, timedOut := errors.AsType[*sandbox.TimedOut](err)
+	s.False(timedOut)
 	s.Less(time.Since(started), 6*time.Second, "cut at the run's budget, before the code's end")
 }
 

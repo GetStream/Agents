@@ -462,6 +462,30 @@ func (s *AgentSuite) TestARunRefusedForTheSandboxLimitTellsTheModelTheLimit() {
 	s.ErrorIs(ran.Err, policy.ErrSandboxLimit)
 }
 
+// TestARunRefusedForALimitOfOneSandboxSaysOneSandbox: the limit reads as a person says it.
+func (s *AgentSuite) TestARunRefusedForALimitOfOneSandboxSaysOneSandbox() {
+	s.box = &codeBox{err: stack.Wrap(&policy.SandboxesBusy{Running: 1, Most: 1, Whose: "the sandbox limits of the organization"})}
+	s.joinText()
+
+	ran := s.runsTool(runCodeCall("run-1", "print(1)"), 1)
+
+	s.Require().Error(ran.Err)
+	s.Equal("no sandbox is free to run the code: the organization already runs 1 sandbox at the same time, "+
+		"which is its limit. Try again when one of them stops", ran.Err.Error())
+}
+
+// TestARunRefusedForALimitOfNoSandboxesSaysNotToTryAgain: an organization whose limit is 0 may
+// never run one, so trying again cannot help.
+func (s *AgentSuite) TestARunRefusedForALimitOfNoSandboxesSaysNotToTryAgain() {
+	s.box = &codeBox{err: stack.Wrap(&policy.SandboxesBusy{Running: 0, Most: 0, Whose: "the sandbox limits of the organization"})}
+	s.joinText()
+
+	ran := s.runsTool(runCodeCall("run-1", "print(1)"), 1)
+
+	s.Require().Error(ran.Err)
+	s.Equal("this organization may not run sandboxes, so the code cannot run. Do not try again", ran.Err.Error())
+}
+
 // TestARunRefusedForTheSandboxLimitIsLoggedWithWhoSetIt: the operator's line keeps the refusal's
 // own words, which the model is not told.
 func (s *AgentSuite) TestARunRefusedForTheSandboxLimitIsLoggedWithWhoSetIt() {

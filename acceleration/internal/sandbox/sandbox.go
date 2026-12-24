@@ -67,12 +67,7 @@ func Words(d time.Duration) string {
 		return fmt.Sprintf("%d milliseconds", d.Milliseconds())
 	}
 	d = d.Truncate(time.Second)
-	unit := func(n int, name string) string {
-		if n == 1 {
-			return "1 " + name
-		}
-		return fmt.Sprintf("%d %ss", n, name)
-	}
+	unit := Count
 	var parts []string
 	if hours := int(d / time.Hour); hours > 0 {
 		parts = append(parts, unit(hours, "hour"))
@@ -84,6 +79,17 @@ func Words(d time.Duration) string {
 		parts = append(parts, unit(seconds, "second"))
 	}
 	return strings.Join(parts, " ")
+}
+
+// Count is n of the thing name names, as a person says it: "1 sandbox", "2 sandboxes".
+func Count(n int, name string) string {
+	if n == 1 {
+		return "1 " + name
+	}
+	if strings.HasSuffix(name, "x") || strings.HasSuffix(name, "s") {
+		return fmt.Sprintf("%d %ses", n, name)
+	}
+	return fmt.Sprintf("%d %ss", n, name)
 }
 
 // Result is what running a piece of code produced.
@@ -109,15 +115,18 @@ type Result struct {
 	// the session opened on a connection whose revision gives it no access. No run of this
 	// session gets their token, even after the user reconnects it; the next session does.
 	Reconnect []Grant
-	// Refused is set when the code's output suggests its sandbox's proxy answered a CONNECT
-	// with 403. It is for the developer's agent log, never for the model: it names hosts.
+	// Refused is set when the code's output suggests its sandbox refused a connection: its proxy
+	// answered a CONNECT with 403, or, in a sandbox with no network, a host did not resolve or
+	// the network could not be reached. It is for the developer's agent log, never for the
+	// model: it names hosts.
 	Refused *Refusal
 }
 
-// Refusal is what is known of a connection the sandbox's proxy refused. Neither proxy's 403
-// names the host or the port, so neither does this.
+// Refusal is what is known of a connection the sandbox refused, through its proxy or by having
+// no network. Neither proxy's 403 nor a failed lookup is sure to name the host or the port, so
+// this names neither.
 type Refusal struct {
-	// Reachable are the hosts the proxy lets code reach.
+	// Reachable are the hosts the proxy lets code reach; none in a sandbox with no network.
 	Reachable []string
 	// Router is the router's egress proxy refusing, which also refuses a port other than 443 and
 	// an IP address; otherwise it is Daytona's own, which refuses a host outside its allow list.

@@ -356,7 +356,7 @@ func (s *Sandbox) Run(ctx context.Context, code string, outputs []string) (sandb
 		var err error
 		ran, err = s.box.Process.CodeRun(run, code, options.WithCodeRunTimeout(s.runTimeout),
 			options.WithCodeRunParams(types.CodeRunParams{Env: env}))
-		if err != nil && timedOut(ctx, run, err) {
+		if err != nil && timedOut(ctx, err) {
 			return stack.Wrap(&sandbox.TimedOut{After: s.runTimeout})
 		}
 		return err
@@ -1208,27 +1208,43 @@ func refusedConnect(output string) bool {
 	return slices.ContainsFunc(refusedConnects, func(said string) bool { return strings.Contains(output, said) })
 }
 
-// timedOut reports whether err ends a run that went past its timeout: Daytona's toolbox answers
-// 408 once it has killed the code, and run, the run's own bound, expires a little after that if
-// the answer never comes. A run its caller cut (ctx) did not time out.
-func timedOut(ctx, run context.Context, err error) bool {
+// timedOut reports whether err is Daytona's toolbox answering that it killed the code at its
+// timeout: a 408 from the daemon, or one with no source, as the daemon's code-run handler sends
+// it. A 408 another of Daytona's services sends is not about the code. A run whose answer never
+// came, cut at its own bound, is not taken for a timeout either: the daemon or the network hung,
+// and a model told to make the code do less would only run it into the same hang. A run its
+// caller cut (ctx) did not time out.
+func timedOut(ctx context.Context, err error) bool {
 	if ctx.Err() != nil {
 		return false
 	}
-	return errors.Is(err, sdkerrors.ErrTimeout) || errors.Is(err, sdkerrors.ErrProcessExecutionTimeout) ||
-		errors.Is(run.Err(), context.DeadlineExceeded)
+	if errors.Is(err, sdkerrors.ErrProcessExecutionTimeout) {
+		return true
+	}
+	answered, ok := errors.AsType[*sdkerrors.DaytonaError](err)
+	return ok && answered.StatusCode == http.StatusRequestTimeout &&
+		(answered.Source == sdkerrors.SourceDaemon || answered.Source == "")
 }
 
 // unreachables are what a client prints when it cannot resolve a host or reach the network,
 // which is how code in a sandbox Daytona blocks from every network fails: there is no proxy to
-// answer it with a 403. glibc's getaddrinfo messages, as Python's socket.gaierror prints them;
-// ENETUNREACH as Python's OSError prints it; curl's CURLE_COULDNT_RESOLVE_HOST; Node's
-// getaddrinfo codes.
+// answer it with a 403. They are taken from each source, not from a run in such a sandbox:
+// glibc's getaddrinfo messages (EAI_AGAIN, EAI_NONAME, EAI_NODATA) as Python's socket.gaierror
+// prints them, and ENETUNREACH as Python's OSError does; musl's EAI_NONAME; curl's
+// CURLE_COULDNT_RESOLVE_HOST; wget's failed lookup; Go's net.DNSError; Node's getaddrinfo codes.
+//
+// Not recognised: a connection refused or timed out (ECONNREFUSED, ETIMEDOUT), which a host
+// that is down gives too; aiohttp's and other clients' own wording; and a client that catches
+// the failure and prints something else.
 var unreachables = []string{
 	"Temporary failure in name resolution",
 	"Name or service not known",
+	"No address associated with hostname",
 	"Network is unreachable",
+	"Name does not resolve",
 	"Could not resolve host",
+	"unable to resolve host address",
+	"no such host",
 	"getaddrinfo EAI_AGAIN",
 	"getaddrinfo ENOTFOUND",
 }

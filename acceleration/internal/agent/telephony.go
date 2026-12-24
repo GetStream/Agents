@@ -1471,8 +1471,12 @@ func toldOfRun(err error) error {
 	if busy, refused := errors.AsType[*policy.SandboxesBusy](err); refused {
 		// The model is told the limit and nothing else of the organization, since the person it
 		// talks to may be the customer's end user. The developer's log keeps err's own words.
-		return harness.Correctable(toldAs{fmt.Sprintf("no sandbox is free to run the code: the organization "+
-			"already runs %d sandboxes at the same time, which is its limit. Try again when one of them stops", busy.Most), err})
+		if busy.Most == 0 {
+			return harness.Correctable(toldAs{"this organization may not run sandboxes, so the code cannot run. " +
+				"Do not try again", err})
+		}
+		return harness.Correctable(toldAs{"no sandbox is free to run the code: the organization already runs " +
+			sandbox.Count(busy.Most, "sandbox") + " at the same time, which is its limit. Try again when one of them stops", err})
 	}
 	if timeout, stopped := errors.AsType[*sandbox.TimedOut](err); stopped {
 		return harness.Correctable(toldAs{"the code ran longer than " + sandbox.Words(timeout.After) +

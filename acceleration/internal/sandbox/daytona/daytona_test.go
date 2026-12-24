@@ -661,9 +661,36 @@ func (s *DaytonaSuite) TestACodeRunPastItsTimeoutIsATimeoutNamingIt() {
 	s.Equal(2*time.Minute, timedOut.After)
 }
 
-// TestACodeRunDaytonaNeverAnswersIsATimeoutAtItsOwnBound: a run whose answer never comes is cut a
-// little after its timeout, and is a timeout too.
-func (s *DaytonaSuite) TestACodeRunDaytonaNeverAnswersIsATimeoutAtItsOwnBound() {
+func (s *DaytonaSuite) TestACodeRunTheDaemonSaysTimedOutIsATimeout() {
+	s.platform.mu.Lock()
+	s.platform.runStatus = http.StatusRequestTimeout
+	s.platform.runBody = `{"message":"command execution timeout","statusCode":408,"source":"DAYTONA_DAEMON"}`
+	s.platform.mu.Unlock()
+
+	_, err := s.box.Run(s.ctx, "import time; time.sleep(40)", nil)
+
+	_, timedOut := errors.AsType[*sandbox.TimedOut](err)
+	s.True(timedOut, "%v", err)
+}
+
+// TestA408FromAnotherOfDaytonasServicesIsNoTimeout: only the daemon that runs the code knows it
+// ran past its timeout.
+func (s *DaytonaSuite) TestA408FromAnotherOfDaytonasServicesIsNoTimeout() {
+	s.platform.mu.Lock()
+	s.platform.runStatus = http.StatusRequestTimeout
+	s.platform.runBody = `{"message":"upstream timed out","statusCode":408,"source":"DAYTONA_PROXY"}`
+	s.platform.mu.Unlock()
+
+	_, err := s.box.Run(s.ctx, "print(1)", nil)
+
+	s.Require().Error(err)
+	_, timedOut := errors.AsType[*sandbox.TimedOut](err)
+	s.False(timedOut)
+}
+
+// TestACodeRunDaytonaNeverAnswersIsNoTimeout: a run whose answer never comes is cut a little after
+// its timeout, but the daemon or the network hung, so the model is not told the code ran too long.
+func (s *DaytonaSuite) TestACodeRunDaytonaNeverAnswersIsNoTimeout() {
 	box := s.configured(Options{RunTimeout: 100 * time.Millisecond})
 	s.platform.mu.Lock()
 	s.platform.slowRun = time.Minute
@@ -671,9 +698,29 @@ func (s *DaytonaSuite) TestACodeRunDaytonaNeverAnswersIsATimeoutAtItsOwnBound() 
 
 	_, err := box.Run(s.ctx, "import time; time.sleep(60)", nil)
 
-	timedOut, ok := errors.AsType[*sandbox.TimedOut](err)
-	s.Require().True(ok, "%v", err)
-	s.Equal(100*time.Millisecond, timedOut.After)
+	s.Require().ErrorContains(err, "context deadline exceeded")
+	_, timedOut := errors.AsType[*sandbox.TimedOut](err)
+	s.False(timedOut)
+}
+
+// TestEachUnreachableTextIsRecognised: every text a client prints for a host it could not resolve
+// or a network it could not reach, as the line it comes in.
+func (s *DaytonaSuite) TestEachUnreachableTextIsRecognised() {
+	for _, printed := range []string{
+		"urllib.error.URLError: <urlopen error [Errno -3] Temporary failure in name resolution>",
+		"socket.gaierror: [Errno -2] Name or service not known",
+		"socket.gaierror: [Errno -5] No address associated with hostname",
+		"OSError: [Errno 101] Network is unreachable",
+		"socket.gaierror: [Errno -2] Name does not resolve",
+		"curl: (6) Could not resolve host: www.wikipedia.org",
+		"wget: unable to resolve host address 'www.wikipedia.org'",
+		"dial tcp: lookup www.wikipedia.org on 127.0.0.11:53: no such host",
+		"Error: getaddrinfo EAI_AGAIN www.wikipedia.org",
+		"Error: getaddrinfo ENOTFOUND www.wikipedia.org",
+	} {
+		s.True(unreachable(printed), printed)
+	}
+	s.Len(unreachables, 10, "each text has its line above")
 }
 
 func (s *DaytonaSuite) TestARunDaytonaFailsIsNoTimeout() {
