@@ -102,7 +102,7 @@ func (a *Agent) compose(ctx context.Context, purpose, aside string) (string, err
 	return line, nil
 }
 
-// updateRequest is a request for an update line that the model has not answered yet.
+// updateRequest is a request for an update line that is not said or dropped yet.
 type updateRequest struct {
 	asked  time.Time
 	cancel context.CancelFunc
@@ -123,14 +123,20 @@ func (a *Agent) dropUpdateLocked() {
 	}
 }
 
-// hurryUpdateLocked drops an update line that is not written composeTimeout after it was asked for. It is called when
+// hurryUpdateLocked drops an update line that is not said composeTimeout after it was asked for. It is called when
 // the work changes, since the caller must not hear old news about it. Agent.mu must be held.
 func (a *Agent) hurryUpdateLocked() {
 	update := a.update
 	if update == nil {
 		return
 	}
-	time.AfterFunc(composeTimeout-time.Since(update.asked), func() {
+	left := composeTimeout - time.Since(update.asked)
+	if left <= 0 {
+		// A timer would first have to take the lock, and a line that is already written could take it before that.
+		a.dropUpdateLocked()
+		return
+	}
+	time.AfterFunc(left, func() {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		if a.update == update {

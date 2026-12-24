@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
@@ -210,6 +211,43 @@ func (s *AgentSuite) TestAnUpdateWrittenBeforeOneOfTwoToolsEndedIsNotSaidAfterIt
 
 		s.Equal([]string{willLook, "Looking further."}, s.heard())
 		s.Equal([]int{10, 15}, s.askedAfter(start))
+	})
+}
+
+func (s *AgentSuite) TestAnUpdateThatIsAlreadyWrittenWhenAToolEndsIsNotSaidAfterIt() {
+	s.onFakeClock(func() {
+		s.waitsForTheParcel([]string{willLook}, time.Minute)
+		written := make(chan struct{})
+		s.model.mu.Lock()
+		s.model.holdCompose = written
+		s.model.mu.Unlock()
+		s.waitsForAnUpdateRequest()
+		time.Sleep(4 * time.Second)
+
+		// The agent takes the written line, and then waits for this lock before it says the line.
+		s.agent.converse.mu.Lock()
+		close(written)
+		taken := false
+		for range 10_000_000 {
+			s.agent.mu.Lock()
+			taken = s.agent.composing
+			s.agent.mu.Unlock()
+			if taken {
+				break
+			}
+			runtime.Gosched()
+		}
+		// This is what the end of a tool does. A drop that waits for the lock again would come after the line.
+		s.agent.mu.Lock()
+		s.agent.hurryUpdateLocked()
+		pending := s.agent.update != nil
+		s.agent.mu.Unlock()
+		s.agent.converse.mu.Unlock()
+
+		s.Require().True(taken, "the agent never took the line")
+		s.False(pending, "the update is still pending after the tool ended")
+		time.Sleep(6 * time.Second)
+		s.Equal([]string{willLook, "Looking further."}, s.heard())
 	})
 }
 

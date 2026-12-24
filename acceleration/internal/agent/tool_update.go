@@ -92,7 +92,7 @@ func (a *Agent) sayToolUpdate() {
 	asked := time.Now()
 	if update.verbatim {
 		a.mu.Unlock()
-		a.sayComposed(participant, update.text, toolSaidPurpose, asked)
+		a.sayComposed(ctx, participant, update.text, toolSaidPurpose, asked)
 		return
 	}
 	a.composing = true
@@ -111,7 +111,7 @@ func (a *Agent) sayToolUpdate() {
 		if !running {
 			return
 		}
-		a.sayComposed(participant, line, statusPurpose, asked)
+		a.sayComposed(ctx, participant, line, statusPurpose, asked)
 	})
 }
 
