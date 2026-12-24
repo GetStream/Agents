@@ -1,8 +1,10 @@
 package agent_test
 
 import (
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
@@ -51,10 +53,14 @@ func (e *cuttingLoopback) PublishAudioGated(pcm audio.PcmData, marks agent.Playo
 }
 
 // The socket's gate drops the late chunk, so the dead air before the cut is not counted as speech
-// and history keeps the third of the reply that was heard.
+// and history keeps the third of the reply that was heard. Nothing of the late chunk is sent.
 func (s *GatedEdgeSuite) TestALateChunkTheAudioSocketGetsAfterACutIsNotCountedAsHeard() {
 	synctest.Test(s.T(), func(t *testing.T) {
-		socket, err := socketedge.New(socketedge.Options{Send: func([]byte) error { return nil }})
+		var sent atomic.Int64
+		socket, err := socketedge.New(socketedge.Options{SampleRate: 16_000, Send: func(pcm []byte) error {
+			sent.Add(int64(len(pcm)))
+			return nil
+		}})
 		require.NoError(t, err)
 		require.NoError(t, socket.Join(t.Context()))
 		defer func() { _ = socket.Leave() }()
@@ -66,7 +72,9 @@ func (s *GatedEdgeSuite) TestALateChunkTheAudioSocketGetsAfterACutIsNotCountedAs
 		agent.PublishTheLateChunkAndCut(a)
 
 		require.Equal(t, []llm.Message{{Role: llm.Assistant, Content: agent.ThirdOfTheLateReply}}, a.History())
-		require.False(t, socket.SpeechPending(), "the late chunk went into the socket's queue after the cut")
+		// Two seconds on the fake clock is as long as the late chunk would take to go out.
+		time.Sleep(2 * time.Second)
+		require.Equal(t, int64(16_000*2), sent.Load(), "the socket sent more than the first second of the reply, at two bytes a sample")
 	})
 }
 
