@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,11 +27,17 @@ func TestChatBridgeIsServedOnceAHeldAddressIsFreed(t *testing.T) {
 		Peers: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}, Logger: slog.New(slog.DiscardHandler)})
 	t.Cleanup(func() { server.Stop(context.WithoutCancel(t.Context())) })
 	served := make(chan error, 1)
+	refused := &warned{seen: make(chan struct{})}
 	go func() {
-		served <- serveChatBridge(t.Context(), server, addr, nil, 20*time.Millisecond, slog.New(slog.DiscardHandler))
+		served <- serveChatBridge(t.Context(), server, addr, nil, 20*time.Millisecond, slog.New(refused))
 	}()
 
-	time.Sleep(100 * time.Millisecond)
+	// The first bind must have failed on the held address, or the test proves no retry.
+	select {
+	case <-refused.seen:
+	case <-time.After(5 * time.Second):
+		t.Fatal("serveChatBridge never found the address held")
+	}
 	require.NoError(t, held.Close())
 
 	conn, err := grpc.NewClient("passthrough:///"+addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
@@ -44,6 +51,29 @@ func TestChatBridgeIsServedOnceAHeldAddressIsFreed(t *testing.T) {
 	}, 10*time.Second, 50*time.Millisecond, "ChatBridge was not served once the address was free")
 	server.Stop(t.Context())
 	require.NoError(t, <-served, "a stop is no failure")
+}
+
+// warned closes seen on the first warning logged.
+type warned struct {
+	seen chan struct{}
+	once sync.Once
+}
+
+func (w *warned) Enabled(_ context.Context, level slog.Level) bool { return level >= slog.LevelWarn }
+func (w *warned) Handle(context.Context, slog.Record) error {
+	w.once.Do(func() { close(w.seen) })
+	return nil
+}
+func (w *warned) WithAttrs([]slog.Attr) slog.Handler { return w }
+func (w *warned) WithGroup(string) slog.Handler      { return w }
+
+// Catches a bind error that never clears, such as a malformed address, retried for good with
+// ChatBridge off: only a held address is tried again.
+func TestChatBridgeFailsOnABindErrorOtherThanAHeldAddress(t *testing.T) {
+	err := serveChatBridge(t.Context(), chatbridge.New(chatbridge.Options{}), "not-an-address", nil, time.Hour,
+		slog.New(slog.DiscardHandler))
+
+	require.Error(t, err)
 }
 
 // Catches a router that shuts down while it waits for the address and keeps trying for good.

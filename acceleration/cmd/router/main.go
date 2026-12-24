@@ -2192,7 +2192,7 @@ const bindRetry = 5 * time.Second
 
 // serveChatBridge serves server on listener, or on addr when listener is nil, until it stops. A
 // router taking over in an overlap deploy finds the address held until the one before it drains,
-// so it tries the bind again every retry until it gets it or ctx ends.
+// so it tries the bind again every retry while the address is in use, until it gets it or ctx ends.
 func serveChatBridge(ctx context.Context, server *chatbridge.Server, addr string, listener net.Listener, retry time.Duration,
 	logger *slog.Logger,
 ) error {
@@ -2204,6 +2204,10 @@ func serveChatBridge(ctx context.Context, server *chatbridge.Server, addr string
 		if err == nil {
 			logger.Info("serving ChatBridge", "address", listener.Addr().String(), "setting", "chat.bridge_addr")
 			return server.Serve(listener)
+		}
+		// Only a held address is the overlap hand-over; a bad address or a refused bind never frees.
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			return fmt.Errorf("chat.bridge_addr %s cannot be bound: %w", addr, err)
 		}
 		logger.Warn("ChatBridge is not serving yet: the router it takes over from still holds the address, trying again",
 			"address", addr, "setting", "chat.bridge_addr", "error", err)
