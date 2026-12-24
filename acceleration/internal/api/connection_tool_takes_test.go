@@ -176,24 +176,39 @@ func (s *ConnectionToolsSuite) TestAToolEditThatLosesToAnApproveTakesWhatIsStill
 	s.Equal([]string{"echo"}, auditToolNames(events[0]))
 }
 
-// TestAToolEditThatLosesToASessionOfANewGrantLeavesThatPin: a session of a new grant pins echo while
-// the take waits on it. That pin is not this grant's, so the take moves only fail.
-func (s *ConnectionToolsSuite) TestAToolEditThatLosesToASessionOfANewGrantLeavesThatPin() {
+// TestAToolEditDuringAReconnectMovesNoPin: a consent moves the connection to a new grant while the
+// take waits, and a session of that grant pins echo. The take reads the pins of the grant it
+// started on, so it loses twice, moves no pin and writes no audit row. This validate answers
+// needs_reapproval for fail, and the next one answers connected.
+func (s *ConnectionToolsSuite) TestAToolEditDuringAReconnectMovesNoPin() {
 	id := s.connected(bearer.Name)
 	s.pin(id, map[string]string{"echo": pinnedBefore, "fail": pinnedBefore})
 	s.validate(id)
 	listed := s.listedDigests(id)
 	s.takeToolEdits(id)
+	commit := s.holdPin(id, "echo")
+	done := s.startValidate(id)
+	s.awaitLockWait(takeStatement)
+	moved := make(chan error, 1)
+	go func() {
+		_, err := s.store.GlobalDB().ExecContext(context.Background(),
+			"UPDATE connector_connections SET connected_at = connected_at + interval '1 hour' WHERE id = ?", id)
+		moved <- err
+	}()
+	s.awaitLockWait("SET connected_at = connected_at + interval")
+	commit("UPDATE connector_tool_pins SET schema_digest = ?, connected_at = connected_at + interval '1 hour' "+
+		"WHERE connection_id = ? AND tool_name = 'echo'", listed["echo"], id)
+	s.Require().NoError(<-moved)
 
-	status, body := s.racedTake(id, "echo", "UPDATE connector_tool_pins SET schema_digest = 'pinned-by-a-new-grant', "+
-		"connected_at = connected_at + interval '1 hour' WHERE connection_id = ? AND tool_name = 'echo'", id)
+	got := <-done
 
-	s.Require().Equal(http.StatusOK, status, string(body))
-	s.Equal(nothingChanged, s.answerOf(id, body))
-	s.Equal(map[string]string{"fail": listed["fail"]}, s.pins(id))
-	events := s.takenEdits(id)
-	s.Require().Len(events, 1)
-	s.Equal([]string{"fail"}, auditToolNames(events[0]))
+	s.Require().Equal(http.StatusOK, got.status, string(got.body))
+	answer := s.answerOf(id, got.body)
+	s.Equal("needs_reapproval", answer["status"])
+	s.Equal([]any{"fail"}, answer["changed_tools"])
+	s.Equal(map[string]string{"echo": listed["echo"]}, s.pins(id))
+	s.Empty(s.takenEdits(id))
+	s.Equal(nothingChanged, s.validateAnswer(id))
 }
 
 // TestAFailedReadAfterALostToolEditIsAnInternalError: the take loses to an approve of fail, and the
@@ -340,6 +355,62 @@ func (s *ConnectionToolsSuite) mcpListingFirstToolTwice() string {
 	server := httptest.NewTLSServer(proxy)
 	s.T().Cleanup(server.Close)
 	return server.URL + fakeprovider.PathMCP
+}
+
+// TestATakeThatLosesTwiceAnswersAgainstThePinsAsTheyAreNow: the take loses to a move of echo's pin,
+// reads the pins again, and loses to a second move. It stops there, writes no audit row, and the
+// validate answers needs_reapproval for echo against the pin as it is now.
+func (s *ConnectionToolsSuite) TestATakeThatLosesTwiceAnswersAgainstThePinsAsTheyAreNow() {
+	id := s.connected(bearer.Name)
+	s.pin(id, map[string]string{"echo": pinnedBefore, "fail": pinnedBefore})
+	s.validate(id)
+	listed := s.listedDigests(id)
+	_, err := s.store.GlobalDB().ExecContext(context.Background(), approveFail, listed["fail"], id)
+	s.Require().NoError(err)
+	s.takeToolEdits(id)
+	commit := s.holdPin(id, "echo")
+	done := s.startValidate(id)
+	s.awaitLockWait(takeStatement)
+	ctx := context.Background()
+	held, err := s.store.GlobalDB().BeginTx(ctx, nil)
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = held.Rollback() })
+	locked := make(chan error, 1)
+	go func() {
+		_, err := held.ExecContext(ctx, "SELECT 1 FROM connector_connections WHERE id = ? FOR UPDATE", id)
+		locked <- err
+	}()
+	s.awaitLockWait("FROM connector_connections WHERE id =")
+	commit("UPDATE connector_tool_pins SET schema_digest = 'moved-once' WHERE connection_id = ? AND tool_name = 'echo'", id)
+	s.Require().NoError(<-locked)
+	s.awaitLockWait("FOR SHARE")
+	_, err = held.ExecContext(ctx, "UPDATE connector_tool_pins SET schema_digest = 'moved-twice' WHERE connection_id = ? AND tool_name = 'echo'", id)
+	s.Require().NoError(err)
+	s.Require().NoError(held.Commit())
+
+	got := <-done
+
+	s.Require().Equal(http.StatusOK, got.status, string(got.body))
+	answer := s.answerOf(id, got.body)
+	s.Equal("needs_reapproval", answer["status"])
+	s.Equal([]any{"echo"}, answer["changed_tools"])
+	s.Equal(map[string]string{"echo": "moved-twice", "fail": listed["fail"]}, s.pins(id))
+	s.Empty(s.takenEdits(id))
+}
+
+// TestATakenToolEditKeepsTheRequestIDOfItsValidate: the audit row names the request that took the edit.
+func (s *ConnectionToolsSuite) TestATakenToolEditKeepsTheRequestIDOfItsValidate() {
+	id := s.connected(bearer.Name)
+	s.pin(id, map[string]string{"echo": pinnedBefore})
+	s.takeToolEdits(id)
+	request := s.utils.uuid()
+
+	status, body := s.serverClient.withRequestID(request).call(http.MethodPost, "/v1/agents/connections/"+id+"/validate", nil)
+
+	s.Require().Equal(http.StatusOK, status, string(body))
+	events := s.takenEdits(id)
+	s.Require().Len(events, 1)
+	s.Equal(request, events[0]["request_id"])
 }
 
 // takeToolEdits turns the setting on in the connection's row.
