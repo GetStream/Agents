@@ -3216,6 +3216,10 @@ components:
           type: integer
         status:
           $ref: '#/components/schemas/ConnectionStatus'
+        take_tool_edits:
+          description: If true, agents use a tool or the instructions of the custom MCP server as soon as the server changes them, with no approval. Each change is in the connector audit as tool_edit_taken. Set it with setConnectionTakeToolEdits.
+          readOnly: true
+          type: boolean
         updated_at:
           format: date-time
           readOnly: true
@@ -3242,6 +3246,7 @@ components:
         - created_at
         - updated_at
         - used_by
+        - take_tool_edits
       type: object
     ConnectionClient:
       description: The OAuth client that the grant of a connection was issued to. The response does not contain the client secret.
@@ -3683,7 +3688,7 @@ components:
           type: array
       type: object
     ConnectionValidationStatus:
-      description: 'The result of a validate. With connected, the credential works and the router listed the tools. With pending, the connection has no credentials. With needs_reauthorization, the provider does not accept the credential: connect the connection again. If the code is connector_credential_rejected, save the credentials again. With needs_scopes, the grant does not have all the scopes that the tools need: missing_scopes has them. With needs_reapproval, the provider changed the schema of a pinned tool, and sessions do not use the tool until you approve it again: changed_tools has the tools. A tool of a built-in connector that Stream approved at its new schema is not one of them. With failed, the router could not list the tools, or the provider refused a consent (code connector_consent_refused): error has the reason.'
+      description: 'The result of a validate. With connected, the credential works and the router listed the tools. With pending, the connection has no credentials. With needs_reauthorization, the provider does not accept the credential: connect the connection again. If the code is connector_credential_rejected, save the credentials again. With needs_scopes, the grant does not have all the scopes that the tools need: missing_scopes has them. With needs_reapproval, the provider changed the schema of a pinned tool, and sessions do not use the tool until you approve it again: changed_tools has the tools. A tool of a built-in connector that Stream approved at its new schema is not one of them. A tool of a connection whose take_tool_edits is true is not one of them either. With failed, the router could not list the tools, or the provider refused a consent (code connector_consent_refused): error has the reason.'
       enum:
         - connected
         - pending

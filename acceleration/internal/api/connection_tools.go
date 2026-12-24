@@ -21,6 +21,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	connectionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/connections/payload"
 	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/credentialstores/pgsealed"
@@ -89,16 +90,13 @@ type putConnectionCredentialsRequest struct {
 	Body ConnectionCredentials
 }
 
-// ConnectionValidationStatus is what a validate found.
-type ConnectionValidationStatus string
-
 const (
-	validationConnected            = "connected"
-	validationPending              = "pending"
-	validationNeedsReauthorization = "needs_reauthorization"
-	validationNeedsScopes          = "needs_scopes"
-	validationNeedsReapproval      = "needs_reapproval"
-	validationFailed               = "failed"
+	validationConnected            = connectionpayload.ValidationConnected
+	validationPending              = connectionpayload.ValidationPending
+	validationNeedsReauthorization = connectionpayload.ValidationNeedsReauthorization
+	validationNeedsScopes          = connectionpayload.ValidationNeedsScopes
+	validationNeedsReapproval      = connectionpayload.ValidationNeedsReapproval
+	validationFailed               = connectionpayload.ValidationFailed
 )
 
 // codeScopeRequired is the code of a validate whose grant lacks a scope a tool needs: the
@@ -123,22 +121,6 @@ const codeCredentialRejected = "connector_credential_rejected"
 // the provider refused a consent for a connection that was not connected, with an RFC 6749
 // section 4.1.2.1 error other than access_denied (Server.recordRefusal). New (AI-1379).
 const codeConsentRefused = "connector_consent_refused"
-
-func (ConnectionValidationStatus) Schema(registry huma.Registry) *huma.Schema {
-	return namedEnum(registry, "ConnectionValidationStatus",
-		"The result of a validate. With connected, the credential works and the router listed the tools. "+
-			"With pending, the connection has no credentials. "+
-			"With needs_reauthorization, the provider does not accept the credential: connect the connection again. "+
-			"If the code is connector_credential_rejected, save the credentials again. "+
-			"With needs_scopes, the grant does not have all the scopes that the tools need: missing_scopes has them. "+
-			"With needs_reapproval, the provider changed the schema of a pinned tool, and sessions do not use the tool "+
-			"until you approve it again: changed_tools has the tools. "+
-			"A tool of a built-in connector that Stream approved at its new schema is not one of them. "+
-			"With failed, the router could not list the tools, or the provider refused a consent "+
-			"(code connector_consent_refused): error has the reason.",
-		validationConnected, validationPending, validationNeedsReauthorization, validationNeedsScopes,
-		validationNeedsReapproval, validationFailed)
-}
 
 // ConnectionValidationRequest is what a validate may be asked to check beyond the credential.
 type ConnectionValidationRequest struct {

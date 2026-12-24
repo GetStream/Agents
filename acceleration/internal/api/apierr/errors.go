@@ -19,6 +19,15 @@ var ErrNoConfigs = NotConfigured("agent_configs", "this deployment cannot store 
 // no connector definitions exist.
 var ErrNoConnectors = NotConfigured("connectors", "this deployment cannot store connectors")
 
+// ErrNoConnections is what the connection routes say on a deployment without a database.
+var ErrNoConnections = NotConfigured("connections", "this deployment cannot store connections")
+
+// ConnectionNotFound refuses an ID that refers to no connection the caller may have.
+// The caller cuts id with quote.Value, which this package does not import.
+func ConnectionNotFound(id string) APIError {
+	return NotFound(fmt.Sprintf("the connection with ID %q does not exist", id))
+}
+
 // ErrUnknownConfig is what a caller is told about a config that is not theirs, which is the
 // same thing they are told about one that never existed.
 var ErrUnknownConfig = NotFound("the agent config does not exist")
