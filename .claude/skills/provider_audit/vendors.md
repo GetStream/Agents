@@ -35,7 +35,7 @@ Amounts are not kept here: run `audit.py` for them.
 | Inworld | TTS, STT | `INWORLD_API_KEY` (`internal/tts/inworld/inworld.go:187`) | plan | dashboard only; none found (web search 2026-10-28) |
 | Fish Audio | TTS, voice cloning | `FISH_API_KEY` (`internal/tts/voices/fish.go:35`) | API credit | *script*: `GET /wallet/self/api-credit` ([doc](https://docs.fish.audio/api-reference/endpoint/wallet/get-api-credit)) |
 | Speechify | TTS | `SPEECHIFY_API_KEY` (`internal/tts/speechify/speechify.go:110`) | characters, USD balance | dashboard only: Console Usage page ([api limits](https://docs.speechify.ai/docs/api-limits)) |
-| AssemblyAI | STT | `ASSEMBLYAI_API_KEY` (`internal/stt/assemblyai/assemblyai.go:55`) | prepaid balance | dashboard only ([billing doc](https://www.assemblyai.com/docs/billing-and-pricing)) |
+| AssemblyAI | STT, TTS | `ASSEMBLYAI_API_KEY` (`internal/stt/assemblyai/assemblyai.go:55`, `internal/tts/assemblyai/assemblyai.go:69`) | prepaid balance | dashboard only ([billing doc](https://www.assemblyai.com/docs/billing-and-pricing)) |
 | Together | `together` LLMs, Parakeet and Nemotron STT | `TOGETHER_API_KEY` (`internal/llm/together/together.go:19`) | prepaid credit; at 0 the API stops ([doc](https://docs.together.ai/docs/billing-credits)) | dashboard only; `GET /v1/billing/balance` answers 404 |
 | Meta | Muse STT, Muse Spark LLM (`api.meta.ai`) | `META_API_KEY` (`internal/llm/meta/meta.go:19`) | unverified | dashboard only ([dev.meta.ai](https://dev.meta.ai/)); no billing API found |
 | Microsoft (Azure MAI) | STT | `AZURE_MAI_API_KEY` (`internal/stt/microsoft/microsoft.go:49`) | Azure subscription, postpaid | postpaid — check budget/billing alerts at https://portal.azure.com/ |

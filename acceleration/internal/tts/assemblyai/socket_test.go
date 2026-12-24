@@ -1,0 +1,545 @@
+package assemblyai
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/stretchr/testify/suite"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool/keypooltest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
+)
+
+// AssemblyAISocketSuite runs the provider against a fake socket, which is where the query
+// string, the credentials, the handshake, the frames of an utterance, barge-in, a server
+// that fails mid-call and the wait for the tail of a call live.
+type AssemblyAISocketSuite struct {
+	suite.Suite
+}
+
+func TestAssemblyAISocketSuite(t *testing.T) {
+	suite.Run(t, new(AssemblyAISocketSuite))
+}
+
+// fakeTTS is a streaming socket that opens each session the way the real one does, since
+// the provider says nothing until it has been opened.
+type fakeTTS struct {
+	server   *httptest.Server
+	conns    chan *websocket.Conn
+	requests chan *http.Request
+	// greeting is what the server says first on each connection. Nil means a Begin for the
+	// default model that expires in an hour.
+	greeting func() []byte
+}
+
+func newFakeTTS(s *AssemblyAISocketSuite) *fakeTTS {
+	fake := &fakeTTS{
+		conns:    make(chan *websocket.Conn, 4),
+		requests: make(chan *http.Request, 4),
+	}
+	upgrader := websocket.Upgrader{}
+	fake.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fake.requests <- r
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		greeting := beginFrame(DefaultModel, time.Now().Add(time.Hour))
+		if fake.greeting != nil {
+			greeting = fake.greeting()
+		}
+		if greeting != nil {
+			_ = conn.WriteMessage(websocket.TextMessage, greeting)
+		}
+		fake.conns <- conn
+	}))
+	s.T().Cleanup(fake.server.Close)
+	return fake
+}
+
+func (f *fakeTTS) endpoint() string {
+	return "ws" + strings.TrimPrefix(f.server.URL, "http") + Path
+}
+
+// beginFrame is the Begin the live socket sent on 2026-12-24, cut to the fields read here.
+func beginFrame(model string, expires time.Time) []byte {
+	return fmt.Appendf(nil, `{"type":"Begin","id":"session","expires_at":%d,"configuration":{`+
+		`"language":"english","sample_rate":24000,"encoding":"pcm_s16le","voice_id":"aai-montgomery",`+
+		`"model":%q,"unknown_params":[]}}`, expires.Unix(), model)
+}
+
+func pcmBase64(samples int) string {
+	return base64.StdEncoding.EncodeToString(make([]byte, samples*2))
+}
+
+// started opens a provider against the fake and returns the server's half of the socket.
+func (s *AssemblyAISocketSuite) started(fake *fakeTTS, options Options) (*TTS, *peer) {
+	options.APIKey = "test-key"
+	options.URL = fake.endpoint()
+	provider, err := New(options)
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = provider.Close() })
+	s.Require().NoError(provider.Start(s.T().Context()))
+	s.IsType(tts.Connected{}, s.next(provider))
+	return provider, s.accepted(fake)
+}
+
+func (s *AssemblyAISocketSuite) accepted(fake *fakeTTS) *peer {
+	select {
+	case conn := <-fake.conns:
+		s.T().Cleanup(func() { _ = conn.Close() })
+		return newPeer(conn)
+	case <-time.After(2 * time.Second):
+		s.FailNow("no connection")
+		return nil
+	}
+}
+
+// peer is the server's half of a socket. Its frames are read by one goroutine, since a
+// websocket read that timed out cannot be resumed.
+type peer struct {
+	conn   *websocket.Conn
+	frames chan clientMessage
+	ended  chan struct{}
+}
+
+func newPeer(conn *websocket.Conn) *peer {
+	p := &peer{conn: conn, frames: make(chan clientMessage, 16), ended: make(chan struct{})}
+	go func() {
+		defer close(p.ended)
+		for {
+			_, raw, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var message clientMessage
+			if json.Unmarshal(raw, &message) == nil {
+				p.frames <- message
+			}
+		}
+	}()
+	return p
+}
+
+// read is the next frame the provider sent.
+func (s *AssemblyAISocketSuite) read(p *peer) clientMessage {
+	select {
+	case message := <-p.frames:
+		return message
+	case <-time.After(2 * time.Second):
+		s.FailNow("no frame")
+		return clientMessage{}
+	}
+}
+
+// silent asserts the provider sends nothing for a moment.
+func (s *AssemblyAISocketSuite) silent(p *peer) {
+	select {
+	case message := <-p.frames:
+		s.FailNowf("unexpected frame", "%#v", message)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func (s *AssemblyAISocketSuite) say(p *peer, frame string) {
+	s.Require().NoError(p.conn.WriteMessage(websocket.TextMessage, []byte(frame)))
+}
+
+func (s *AssemblyAISocketSuite) audio(conn *peer) {
+	s.say(conn, `{"type":"Audio","audio":"`+pcmBase64(1_920)+`","flush_id":0}`)
+}
+
+func (s *AssemblyAISocketSuite) next(provider *TTS) tts.Event {
+	select {
+	case event := <-provider.Events():
+		return event
+	case <-time.After(3 * time.Second):
+		s.FailNow("no event")
+		return nil
+	}
+}
+
+// until reads events up to and including the first that satisfies done.
+func (s *AssemblyAISocketSuite) until(provider *TTS, done func(tts.Event) bool) []tts.Event {
+	var events []tts.Event
+	for {
+		event := s.next(provider)
+		events = append(events, event)
+		if done(event) {
+			return events
+		}
+	}
+}
+
+func completed(event tts.Event) bool {
+	_, ok := event.(tts.SynthesisComplete)
+	return ok
+}
+
+func (s *AssemblyAISocketSuite) TestTheQueryCarriesTheSessionAndTheKeyGoesBareInTheHeader() {
+	fake := newFakeTTS(s)
+	s.started(fake, Options{VoiceID: "aai-selena", Language: "en", SampleRate: 24_000})
+
+	request := <-fake.requests
+	s.Equal(Path, request.URL.Path)
+	query := request.URL.Query()
+	s.Equal(DefaultModel, query.Get("model_id"))
+	s.Equal("aai-selena", query.Get("voice_id"))
+	s.Equal("english", query.Get("language"))
+	s.Equal("24000", query.Get("sample_rate"))
+	s.Equal("pcm_s16le", query.Get("encoding"))
+	s.Equal("false", query.Get("word_boundaries"))
+	s.Empty(query.Get("token"), "the key never goes in the URL")
+	s.Equal("test-key", request.Header.Get("Authorization"))
+}
+
+func (s *AssemblyAISocketSuite) TestTheVoiceIsTheOneTheServerOpenedWhenNoneWasAsked() {
+	fake := newFakeTTS(s)
+	provider, _ := s.started(fake, Options{})
+	s.Equal("aai-montgomery", provider.Voice())
+}
+
+func (s *AssemblyAISocketSuite) TestStartFailsWithWhatTheServerSaidWhenItRefusesTheSession() {
+	fake := newFakeTTS(s)
+	fake.greeting = func() []byte {
+		return []byte(`{"type":"Error","error_code":3006,"error":"Bad connection parameters: model_id","error_type":"invalid_parameter","retryable":false}`)
+	}
+	provider, err := New(Options{APIKey: "test-key", URL: fake.endpoint()})
+	s.Require().NoError(err)
+
+	err = provider.Start(s.T().Context())
+	s.Require().Error(err)
+	s.Contains(err.Error(), "Bad connection parameters")
+	s.Contains(err.Error(), "3006")
+}
+
+func (s *AssemblyAISocketSuite) TestStartRefusesASessionOpenedOnAnotherModel() {
+	fake := newFakeTTS(s)
+	fake.greeting = func() []byte { return beginFrame("assemblyai-tts-1", time.Now().Add(time.Hour)) }
+	provider, err := New(Options{APIKey: "test-key", URL: fake.endpoint()})
+	s.Require().NoError(err)
+
+	err = provider.Start(s.T().Context())
+	s.Require().Error(err)
+	s.Contains(err.Error(), "assemblyai-tts-1")
+}
+
+func (s *AssemblyAISocketSuite) TestAnInvalidKeyFrameIsCountedAsAnInvalidKey() {
+	fake := newFakeTTS(s)
+	fake.greeting = func() []byte {
+		return []byte(`{"type":"Error","error_code":1008,"error":"Unauthorized: Invalid API key","error_type":"unauthorized","retryable":false}`)
+	}
+	provider, err := New(Options{APIKey: "test-key", URL: fake.endpoint()})
+	s.Require().NoError(err)
+	counted := func() float64 {
+		return keypooltest.Series(s.T(), "router_keypool_refused_attempts_total", apiKeyEnvVar)["/customer/tts/invalid_key"]
+	}
+	before := counted()
+
+	ctx := keypool.WithCaller(s.T().Context(), "tts", DefaultModel)
+	s.Require().Error(provider.Start(ctx))
+	s.Equal(before+1, counted())
+}
+
+func (s *AssemblyAISocketSuite) TestStartGivesUpWhenItsContextEndsDuringTheHandshake() {
+	fake := newFakeTTS(s)
+	fake.greeting = func() []byte { return nil }
+	provider, err := New(Options{APIKey: "test-key", URL: fake.endpoint()})
+	s.Require().NoError(err)
+
+	ctx, cancel := context.WithTimeout(s.T().Context(), 200*time.Millisecond)
+	defer cancel()
+	began := time.Now()
+	err = provider.Start(ctx)
+	s.Require().ErrorIs(err, context.DeadlineExceeded)
+	s.Less(time.Since(began), 2*time.Second)
+}
+
+func (s *AssemblyAISocketSuite) TestAnUtteranceIsSentWholeOnItsFinalAndFlushed() {
+	fake := newFakeTTS(s)
+	provider, conn := s.started(fake, Options{})
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "Hello there, "}))
+	started := s.next(provider).(tts.SynthesisStarted)
+	s.Equal("u1", started.SynthesisID)
+	s.Equal("aai-montgomery", started.Voice)
+	s.silent(conn)
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "how are you?", Final: true}))
+	s.Equal(clientMessage{Type: clientGenerate, Text: "Hello there, how are you?"}, s.read(conn))
+	s.Equal(clientMessage{Type: clientFlush}, s.read(conn))
+
+	s.audio(conn)
+	s.say(conn, `{"type":"FlushDone","flush_id":0,"audio_duration_ms":80}`)
+	events := s.until(provider, completed)
+	s.IsType(tts.AudioChunk{}, events[0])
+	complete := events[len(events)-1].(tts.SynthesisComplete)
+	s.Equal("u1", complete.SynthesisID)
+	s.EqualValues(len("Hello there, how are you?"), complete.Characters)
+	s.False(complete.Interrupted)
+}
+
+func (s *AssemblyAISocketSuite) TestTextOverTheLimitGoesInSeveralGenerateFrames() {
+	fake := newFakeTTS(s)
+	provider, conn := s.started(fake, Options{})
+
+	text := strings.Repeat("a", maxGenerateUnits+10)
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: text, Final: true}))
+	first, second := s.read(conn), s.read(conn)
+	s.Equal(clientGenerate, first.Type)
+	s.Len(first.Text, maxGenerateUnits)
+	s.Equal(clientGenerate, second.Type)
+	s.Len(second.Text, 10)
+	s.Equal(clientMessage{Type: clientFlush}, s.read(conn))
+}
+
+func (s *AssemblyAISocketSuite) TestEmptyTextIsRefusedAndNothingIsSent() {
+	fake := newFakeTTS(s)
+	provider, conn := s.started(fake, Options{})
+
+	s.ErrorIs(provider.Synthesize(tts.Request{ID: "u1", Text: "  ", Final: true}), ErrNothingToSay)
+	s.silent(conn)
+}
+
+func (s *AssemblyAISocketSuite) TestAnUtteranceThatEndsWithNothingSaidIsSettledWithoutAFrame() {
+	fake := newFakeTTS(s)
+	provider, conn := s.started(fake, Options{})
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: " "}))
+	s.IsType(tts.SynthesisStarted{}, s.next(provider))
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Final: true}))
+	complete := s.next(provider).(tts.SynthesisComplete)
+	s.Zero(complete.Characters)
+	s.silent(conn)
+}
+
+func (s *AssemblyAISocketSuite) TestBargeInCancelsAndDropsTheTailUntilTheServerAnswers() {
+	fake := newFakeTTS(s)
+	provider, conn := s.started(fake, Options{})
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "A long sentence.", Final: true}))
+	s.read(conn)
+	s.read(conn)
+	s.IsType(tts.SynthesisStarted{}, s.next(provider))
+	s.audio(conn)
+	s.IsType(tts.AudioChunk{}, s.next(provider))
+
+	s.Require().NoError(provider.Interrupt())
+	s.Equal(clientMessage{Type: clientCancel}, s.read(conn))
+	interrupted := s.next(provider).(tts.SynthesisComplete)
+	s.Equal("u1", interrupted.SynthesisID)
+	s.True(interrupted.Interrupted)
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u2", Text: "Right after.", Final: true}))
+	s.read(conn)
+	s.read(conn)
+	s.IsType(tts.SynthesisStarted{}, s.next(provider))
+
+	// The live server went on with the cancelled request until it said Cancelled.
+	s.audio(conn)
+	s.say(conn, `{"type":"FlushDone","flush_id":0,"audio_duration_ms":5760}`)
+	s.say(conn, `{"type":"Cancelled","audio_duration_seconds":0.0,"total_input_char_length":16}`)
+	s.audio(conn)
+	s.say(conn, `{"type":"FlushDone","flush_id":2,"audio_duration_ms":80}`)
+
+	events := s.until(provider, completed)
+	s.Len(events, 2, "only the audio after Cancelled belongs to u2")
+	s.Equal("u2", events[0].(tts.AudioChunk).SynthesisID)
+	complete := events[1].(tts.SynthesisComplete)
+	s.Equal("u2", complete.SynthesisID)
+	s.False(complete.Interrupted)
+	s.InDelta(80.0, complete.AudioDurationMs, 0.01)
+}
+
+func (s *AssemblyAISocketSuite) TestBargeInWithNothingFlushedSendsNoCancel() {
+	fake := newFakeTTS(s)
+	provider, conn := s.started(fake, Options{})
+
+	s.Require().NoError(provider.Interrupt())
+	s.silent(conn)
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "Half a "}))
+	s.IsType(tts.SynthesisStarted{}, s.next(provider))
+	s.Require().NoError(provider.Interrupt())
+	s.True(s.next(provider).(tts.SynthesisComplete).Interrupted)
+	s.silent(conn)
+}
+
+func (s *AssemblyAISocketSuite) TestAServerErrorMidUtteranceEndsTheSessionAndSettlesIt() {
+	fake := newFakeTTS(s)
+	provider, conn := s.started(fake, Options{})
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "Hello.", Final: true}))
+	s.read(conn)
+	s.read(conn)
+	s.IsType(tts.SynthesisStarted{}, s.next(provider))
+	s.audio(conn)
+	s.say(conn, `{"type":"Error","error_code":3011,"error":"Audio backlog","error_type":"audio_backlog","retryable":true}`)
+	s.Require().NoError(conn.conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(3011, "See Error message for details")))
+
+	events := s.until(provider, completed)
+	var failures []tts.Error
+	for _, event := range events {
+		if failure, ok := event.(tts.Error); ok {
+			failures = append(failures, failure)
+		}
+	}
+	s.Require().Len(failures, 1, "the close after the Error frame is not reported again")
+	s.True(failures[0].Fatal)
+	s.Equal("u1", failures[0].SynthesisID)
+	s.True(events[len(events)-1].(tts.SynthesisComplete).Interrupted)
+
+	s.Error(provider.Synthesize(tts.Request{ID: "u2", Text: "Again.", Final: true}))
+}
+
+func (s *AssemblyAISocketSuite) TestADroppedSocketSettlesWhatWasInFlightAndIsReported() {
+	fake := newFakeTTS(s)
+	provider, conn := s.started(fake, Options{})
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "Hello.", Final: true}))
+	s.read(conn)
+	s.read(conn)
+	s.IsType(tts.SynthesisStarted{}, s.next(provider))
+	s.Require().NoError(conn.conn.UnderlyingConn().Close())
+
+	failure := s.next(provider).(tts.Error)
+	s.True(failure.Fatal)
+	complete := s.next(provider).(tts.SynthesisComplete)
+	s.Equal("u1", complete.SynthesisID)
+	s.True(complete.Interrupted)
+}
+
+func (s *AssemblyAISocketSuite) TestCloseTerminatesAndWaitsForTheTail() {
+	fake := newFakeTTS(s)
+	provider, conn := s.started(fake, Options{})
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "Hello.", Final: true}))
+	s.read(conn)
+	s.read(conn)
+	s.IsType(tts.SynthesisStarted{}, s.next(provider))
+
+	closed := make(chan error, 1)
+	go func() { closed <- provider.Close() }()
+	s.Equal(clientMessage{Type: clientTerminate}, s.read(conn))
+	s.audio(conn)
+	s.say(conn, `{"type":"FlushDone","flush_id":0,"audio_duration_ms":80}`)
+	s.say(conn, `{"type":"Termination","session_duration_seconds":1,"total_input_char_length":6,"audio_duration_seconds":0.08}`)
+	_ = conn.conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, "Session ended"))
+
+	var events []tts.Event
+	for event := range provider.Events() {
+		events = append(events, event)
+	}
+	s.Require().NoError(<-closed)
+	s.Require().Len(events, 3)
+	s.IsType(tts.AudioChunk{}, events[0])
+	s.False(events[1].(tts.SynthesisComplete).Interrupted, "the tail was spoken, not cut off")
+	s.True(events[2].(tts.Disconnected).Clean)
+}
+
+func (s *AssemblyAISocketSuite) TestCloseSettlesWhatTheServerNeverFinished() {
+	fake := newFakeTTS(s)
+	provider, conn := s.started(fake, Options{CloseTimeout: 200 * time.Millisecond})
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "Hello.", Final: true}))
+	s.read(conn)
+	s.read(conn)
+	s.IsType(tts.SynthesisStarted{}, s.next(provider))
+
+	s.Require().NoError(provider.Close())
+	var events []tts.Event
+	for event := range provider.Events() {
+		events = append(events, event)
+	}
+	s.Require().Len(events, 2)
+	s.True(events[0].(tts.SynthesisComplete).Interrupted)
+	s.IsType(tts.Disconnected{}, events[1])
+}
+
+func (s *AssemblyAISocketSuite) TestAnIdleSessionAboutToExpireIsReplacedBeforeTheNextUtterance() {
+	fake := newFakeTTS(s)
+	var greetings atomic.Int32
+	fake.greeting = func() []byte {
+		if greetings.Add(1) == 1 {
+			return beginFrame(DefaultModel, time.Now().Add(time.Minute))
+		}
+		return beginFrame(DefaultModel, time.Now().Add(time.Hour))
+	}
+	provider, first := s.started(fake, Options{})
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "Hello.", Final: true}))
+	second := s.accepted(fake)
+	s.Equal(clientMessage{Type: clientGenerate, Text: "Hello."}, s.read(second))
+	s.Equal(clientMessage{Type: clientFlush}, s.read(second))
+
+	// The old socket is closed rather than left open beside the new one.
+	select {
+	case <-first.ended:
+	case <-time.After(2 * time.Second):
+		s.Fail("the expiring socket was left open")
+	}
+
+	s.IsType(tts.SynthesisStarted{}, s.next(provider))
+	s.audio(second)
+	s.say(second, `{"type":"FlushDone","flush_id":0,"audio_duration_ms":80}`)
+	events := s.until(provider, completed)
+	s.False(events[len(events)-1].(tts.SynthesisComplete).Interrupted)
+}
+
+func (s *AssemblyAISocketSuite) TestAQuietSessionAboutToExpireIsReplacedWithoutAFailure() {
+	fake := newFakeTTS(s)
+	var greetings atomic.Int32
+	fake.greeting = func() []byte {
+		if greetings.Add(1) == 1 {
+			return beginFrame(DefaultModel, time.Now().Add(time.Minute))
+		}
+		return beginFrame(DefaultModel, time.Now().Add(time.Hour))
+	}
+	provider, err := New(Options{APIKey: "test-key", URL: fake.endpoint()})
+	s.Require().NoError(err)
+	provider.keepAliveEvery = 20 * time.Millisecond
+	s.T().Cleanup(func() { _ = provider.Close() })
+	s.Require().NoError(provider.Start(s.T().Context()))
+	s.IsType(tts.Connected{}, s.next(provider))
+	first := s.accepted(fake)
+
+	second := s.accepted(fake)
+	select {
+	case <-first.ended:
+	case <-time.After(2 * time.Second):
+		s.Fail("the expiring socket was left open")
+	}
+	s.Equal(clientMessage{Type: clientKeepAlive}, s.read(second), "the new session is kept alive")
+	select {
+	case event := <-provider.Events():
+		s.Failf("unexpected event", "%#v", event)
+	default:
+	}
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "Still here.", Final: true}))
+	s.Equal(clientMessage{Type: clientGenerate, Text: "Still here."}, s.read(second))
+}
+
+func (s *AssemblyAISocketSuite) TestAVoiceOtherThanTheSessionsIsRefused() {
+	fake := newFakeTTS(s)
+	provider, conn := s.started(fake, Options{VoiceID: "aai-selena"})
+
+	s.Error(provider.Synthesize(tts.Request{ID: "u1", Text: "Hi.", Voice: "aai-arno", Final: true}))
+	s.silent(conn)
+}
+
+func (s *AssemblyAISocketSuite) TestSynthesizeBeforeStartFails() {
+	provider, err := New(Options{APIKey: "test-key"})
+	s.Require().NoError(err)
+	s.Error(provider.Synthesize(tts.Request{ID: "u1", Text: "Hi.", Final: true}))
+}

@@ -1,0 +1,1181 @@
+// Package assemblyai implements the tts.TTS contract against AssemblyAI's streaming
+// text-to-speech socket (assemblyai.com/docs/tts/api-reference/websocket-api).
+//
+// The session is configured by the query string and opened by a Begin frame, which Start
+// waits for. Begin echoes the configuration the server applied, and that echo is checked
+// rather than trusted, as the speech-to-text package does: a misspelt model would otherwise
+// speak on whatever the default happens to be.
+//
+// There are no server-side contexts: one socket speaks one request at a time, in the order
+// they were flushed. A Generate frame adds text and a Flush frame asks for everything given
+// so far to be spoken, so an utterance is sent whole, as Generate frames then a Flush, and
+// the oldest utterance still waiting for its FlushDone owns every Audio frame. The server
+// numbers requests with a flush_id, but a Cancel takes a number too, so the order is
+// trusted and the number is not.
+//
+// Without a Flush the server waits until it holds enough complete sentences, so the text of
+// an utterance is gathered here and the voice reports itself as not streaming: the router
+// then hands it a sentence at a time, which is what AssemblyAI recommend for a voice agent.
+//
+// Barge-in is a Cancel frame. Audio and a FlushDone for what was cancelled can still arrive
+// after it, up to the Cancelled frame that answers it, so everything between the two is
+// dropped.
+package assemblyai
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf16"
+
+	"github.com/gorilla/websocket"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
+)
+
+// ProviderName is the stable name used in routing config and stats.
+const ProviderName = "assemblyai"
+
+// DefaultModel is AssemblyAI-TTS-1.1, the model that speaks all 25 languages.
+const DefaultModel = "assemblyai-tts-1-1"
+
+// DefaultURL is the US socket. There is no global host: the EU one is
+// wss://tts.eu.assemblyai.com/v1/ws.
+const DefaultURL = "wss://tts.us.assemblyai.com/v1/ws"
+
+// Path is where the socket is served on either regional host.
+const Path = "/v1/ws"
+
+// DefaultSampleRate is the rate the model generates at. Any other rate is resampled on
+// their side.
+const DefaultSampleRate = 24_000
+
+// apiKeyEnvVar holds the credentials when Options does not. It is the one the
+// speech-to-text package reads, since it is the same account.
+const apiKeyEnvVar = "ASSEMBLYAI_API_KEY"
+
+// apiKeyHeader carries the key as it is, with no Bearer in front, as the speech-to-text
+// socket takes it.
+const apiKeyHeader = "Authorization"
+
+// encoding is the only one a call can play: raw 16-bit little-endian PCM.
+const encoding = "pcm_s16le"
+
+// maxGenerateUnits is the most text one Generate frame may carry. A frame over it closes
+// the session with 3006. The server counts characters, and UTF-16 code units are counted
+// here because nothing says how it counts a character outside the Basic Multilingual Plane.
+const maxGenerateUnits = 2_000
+
+// keepAliveEvery reminds the server the session is still wanted. It hangs up after two
+// minutes in which neither side sent a frame, and a caller who listens that long to a
+// reply is ordinary.
+const keepAliveEvery = 45 * time.Second
+
+// reopenBefore is how long before Begin's expires_at an idle session is replaced. The server
+// ends every session an hour after it opened, and AssemblyAI ask for a new one to be opened
+// in a pause before then rather than have a reply cut off. It is longer than two keepalive
+// ticks, so a call that stays quiet through the whole window is still renewed.
+const reopenBefore = 2 * time.Minute
+
+// closeSendWait bounds the write of the Terminate frame when Close runs.
+const closeSendWait = 2 * time.Second
+
+// Client frame types.
+const (
+	clientGenerate  = "Generate"
+	clientFlush     = "Flush"
+	clientCancel    = "Cancel"
+	clientKeepAlive = "KeepAlive"
+	clientTerminate = "Terminate"
+)
+
+// Server frame types.
+const (
+	eventBegin       = "Begin"
+	eventAudio       = "Audio"
+	eventFlushDone   = "FlushDone"
+	eventCancelled   = "Cancelled"
+	eventTermination = "Termination"
+	eventError       = "Error"
+)
+
+// The error_type values an Error frame says something about the key with. The text of
+// the frame may change, so it is never matched.
+const (
+	errorUnauthorized      = "unauthorized"
+	errorInsufficientFunds = "insufficient_funds"
+	errorRateLimited       = "rate_limited"
+)
+
+// ErrRefused marks a setting this model cannot take, such as a language it does not speak.
+// It is the caller's to change and says nothing about the model's health.
+var ErrRefused = errors.New("assemblyai: refused")
+
+// ErrNothingToSay refuses an utterance whose text is empty or only spaces.
+var ErrNothingToSay = errors.New("assemblyai: nothing to say")
+
+// languages maps the ISO codes the router speaks to the names the socket takes. A name it
+// does not know closes the session with 3006, so nothing outside this map is ever sent
+// (assemblyai.com/docs/tts/api-reference/websocket-api, read 2026-12-24).
+var languages = map[string]string{
+	"af":  "afrikaans",
+	"ar":  "arabic",
+	"ca":  "catalan",
+	"da":  "danish",
+	"de":  "german",
+	"en":  "english",
+	"es":  "spanish",
+	"fi":  "finnish",
+	"fr":  "french",
+	"he":  "hebrew",
+	"hi":  "hindi",
+	"it":  "italian",
+	"ja":  "japanese",
+	"ko":  "korean",
+	"nl":  "dutch",
+	"no":  "norwegian",
+	"nb":  "norwegian",
+	"pt":  "portuguese",
+	"ro":  "romanian",
+	"ru":  "russian",
+	"sv":  "swedish",
+	"tr":  "turkish",
+	"ur":  "urdu",
+	"vi":  "vietnamese",
+	"yue": "cantonese",
+	"zh":  "chinese",
+}
+
+// sampleRates are the rates the socket offers.
+var sampleRates = map[int]bool{8_000: true, 16_000: true, 22_050: true, 24_000: true, 44_100: true, 48_000: true}
+
+// Options configures the provider. APIKey falls back to ASSEMBLYAI_API_KEY.
+type Options struct {
+	APIKey string
+	Model  string
+	// URL is the socket, DefaultURL unless an instance in another region names its own.
+	URL string
+	// VoiceID is a library slug such as aai-montgomery, or a voice of the account. Empty
+	// speaks in the language's default voice.
+	VoiceID string
+	// Language is an ISO code such as "en" or "pt-BR". Empty speaks the voice's language,
+	// or English without a voice, since the model does not detect it.
+	Language string
+	// SampleRate is one the socket offers. Zero means DefaultSampleRate.
+	SampleRate int
+	// HandshakeTimeout bounds the connect and the wait for the session to open.
+	HandshakeTimeout time.Duration
+	// CloseTimeout bounds how long Close waits for audio already asked for.
+	CloseTimeout time.Duration
+	Logger       *slog.Logger
+}
+
+// clientMessage is a frame sent upstream.
+type clientMessage struct {
+	Type string `json:"type"`
+	Text string `json:"text,omitempty"`
+}
+
+// serverMessage is a frame sent back. Every kind has a type and few share any other field,
+// so one struct reads all of them.
+type serverMessage struct {
+	Type string `json:"type"`
+	// ExpiresAt and Configuration are what Begin says about the session.
+	ExpiresAt     int64                `json:"expires_at"`
+	Configuration sessionConfiguration `json:"configuration"`
+	// Audio is base64 PCM in the encoding the session was opened with.
+	Audio string `json:"audio"`
+	// ErrorCode is also the code the socket closes with, Error the reason and ErrorType
+	// what kind of failure it is.
+	ErrorCode         int     `json:"error_code"`
+	Error             string  `json:"error"`
+	ErrorType         string  `json:"error_type"`
+	RetryAfterSeconds float64 `json:"retry_after_seconds"`
+}
+
+// sessionConfiguration is the part of Begin's echo this package reads.
+type sessionConfiguration struct {
+	Model         string   `json:"model"`
+	SampleRate    int      `json:"sample_rate"`
+	Encoding      string   `json:"encoding"`
+	VoiceID       string   `json:"voice_id"`
+	UnknownParams []string `json:"unknown_params"`
+}
+
+// utterance is one synthesis, from its first text to its FlushDone.
+type utterance struct {
+	tracker *tts.Synthesis
+	// text is what the caller has sent of it before the request with Final.
+	text strings.Builder
+	// announced closes once SynthesisStarted has been emitted, so neither its audio nor its
+	// completion can overtake it.
+	announced chan struct{}
+	once      sync.Once
+}
+
+func newUtterance(id string) *utterance {
+	return &utterance{tracker: tts.NewSynthesis(id), announced: make(chan struct{})}
+}
+
+func (u *utterance) announce() { u.once.Do(func() { close(u.announced) }) }
+
+func (u *utterance) waitAnnounced(done <-chan struct{}) {
+	select {
+	case <-u.announced:
+	case <-done:
+	}
+}
+
+func (u *utterance) waitAnnouncedWithin(wait time.Duration) bool {
+	select {
+	case <-u.announced:
+		return true
+	default:
+	}
+	if wait <= 0 {
+		return false
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-u.announced:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
+// connection is one socket and what the server told it.
+type connection struct {
+	conn *websocket.Conn
+	key  string
+	// expiresAt is when the server ends the session whatever is being said.
+	expiresAt time.Time
+	// voice is the voice the server speaks in, its language's default included.
+	voice string
+	// readDone closes when the reader of this socket has stopped.
+	readDone chan struct{}
+	// terminated closes when the server has answered Terminate.
+	terminated chan struct{}
+	endOnce    sync.Once
+	// cancelling counts Cancel frames the server has not answered yet. Guarded by TTS.mu.
+	cancelling int
+	// failed says the server sent an Error frame, so the close after it is not reported
+	// again. Guarded by TTS.mu.
+	failed bool
+}
+
+func (c *connection) ended() { c.endOnce.Do(func() { close(c.terminated) }) }
+
+// TTS is one AssemblyAI streaming session.
+type TTS struct {
+	options Options
+	keys    *keypool.Pool
+	logger  *slog.Logger
+	emitter *tts.Emitter
+	// keepAliveEvery is how often the keepalive runs, keepAliveEvery unless a test shortens it.
+	keepAliveEvery time.Duration
+
+	// call is the context Start got: the goroutines of the session run under it, also
+	// after the session is replaced.
+	call context.Context
+	// ctx is Start's without its cancellation, so a replacement socket is dialed under the
+	// session that opened the voice, and cancel aborts that dial when Close runs.
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	// done stops the keepalive and every wait when the session ends.
+	done     chan struct{}
+	doneOnce sync.Once
+
+	// requestMu serialises Start, Synthesize, Interrupt and Close, so a Cancel cannot land
+	// between the frames of an utterance and the queue always matches what was flushed.
+	// Always acquired before writeMu and mu.
+	requestMu sync.Mutex
+	// writeMu serialises writes: a websocket connection allows only one writer.
+	writeMu sync.Mutex
+
+	mu      sync.Mutex
+	current *connection
+	// gathering holds the utterances whose Final has not come yet.
+	gathering map[string]*utterance
+	// queue holds the flushed utterances in the order they were flushed. The head owns
+	// every Audio frame until its FlushDone.
+	queue    []*utterance
+	started  bool
+	shutdown bool
+}
+
+// New validates the options and returns an unstarted provider.
+func New(options Options) (*TTS, error) {
+	keys := keypool.FromEnv(options.APIKey, apiKeyEnvVar).Pin()
+	if keys.Len() == 0 {
+		return nil, stack.Wrap(fmt.Errorf("assemblyai: api key is required (set %s)", apiKeyEnvVar))
+	}
+	options.APIKey = keys.Peek()
+	if options.Model == "" {
+		options.Model = DefaultModel
+	}
+	if options.URL == "" {
+		options.URL = DefaultURL
+	}
+	if !strings.HasPrefix(options.URL, "ws://") && !strings.HasPrefix(options.URL, "wss://") {
+		return nil, stack.Wrap(fmt.Errorf("assemblyai: url must be ws:// or wss://, got %s", options.URL))
+	}
+	if options.SampleRate == 0 {
+		options.SampleRate = DefaultSampleRate
+	}
+	if !sampleRates[options.SampleRate] {
+		return nil, stack.Wrap(fmt.Errorf("%w: sample rate %d is not offered", ErrRefused, options.SampleRate))
+	}
+	if !voiceShaped(options.VoiceID) {
+		return nil, stack.Wrap(fmt.Errorf("%w: voice %q is not an AssemblyAI voice id", ErrRefused, options.VoiceID))
+	}
+	if options.Language != "" {
+		if _, ok := languageName(options.Language); !ok {
+			return nil, stack.Wrap(fmt.Errorf("%w: language %q is not spoken by %s",
+				ErrRefused, options.Language, options.Model))
+		}
+	}
+	if options.HandshakeTimeout == 0 {
+		options.HandshakeTimeout = 10 * time.Second
+	}
+	if options.CloseTimeout == 0 {
+		options.CloseTimeout = 5 * time.Second
+	}
+	logger := options.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+
+	return &TTS{
+		options:        options,
+		keys:           keys,
+		logger:         logger.With("provider", ProviderName, "model", options.Model),
+		emitter:        tts.NewEmitter(64),
+		keepAliveEvery: keepAliveEvery,
+		done:           make(chan struct{}),
+		gathering:      map[string]*utterance{},
+	}, nil
+}
+
+// voiceUUID is a voice id in UUID form, which the socket takes in any case.
+var voiceUUID = regexp.MustCompile(`^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$`)
+
+// voiceShaped reports whether a voice could be one of AssemblyAI's. A slug is lowercase: the
+// live socket refused a mixed-case id, such as another vendor's, with 3006 "voice slugs use
+// lowercase letters only" on 2026-12-24. Refusing it here keeps a voice meant for another
+// vendor from counting as this model failing to start.
+func voiceShaped(voice string) bool {
+	return voice == strings.ToLower(voice) || voiceUUID.MatchString(voice)
+}
+
+// languageName is the socket's name for an ISO code, its region ignored.
+func languageName(code string) (string, bool) {
+	base, _, _ := strings.Cut(strings.ToLower(code), "-")
+	base, _, _ = strings.Cut(base, "_")
+	name, ok := languages[base]
+	return name, ok
+}
+
+// Start dials the socket and waits for the server to open the session.
+func (t *TTS) Start(ctx context.Context) error {
+	t.requestMu.Lock()
+
+	t.mu.Lock()
+	if t.shutdown {
+		t.mu.Unlock()
+		t.requestMu.Unlock()
+		return stack.Wrap(errors.New("assemblyai: session closed"))
+	}
+	if t.started {
+		t.mu.Unlock()
+		t.requestMu.Unlock()
+		return stack.Wrap(errors.New("assemblyai: already started"))
+	}
+	t.started = true
+	session, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	t.call = ctx
+	t.ctx = session
+	t.cancel = cancel
+	t.mu.Unlock()
+
+	// Close cancels session, which has to abort a dial still in progress as well.
+	dialCtx, cancelDial := context.WithCancel(ctx)
+	stopSession := context.AfterFunc(session, cancelDial)
+	opened, err := t.dial(dialCtx)
+	stopSession()
+	cancelDial()
+	if err != nil {
+		t.mu.Lock()
+		if !t.shutdown {
+			t.started = false
+		}
+		t.mu.Unlock()
+		cancel()
+		t.requestMu.Unlock()
+		return err
+	}
+
+	published := t.publish(opened)
+	// Released before the event goes out, so Close cannot wait on requestMu behind a
+	// consumer that stopped draining.
+	t.requestMu.Unlock()
+	if !published {
+		return stack.Wrap(errors.New("assemblyai: session closed"))
+	}
+	t.emitter.Send(tts.Connected{Provider: ProviderName, Model: t.options.Model, At: time.Now()})
+	goroutine.Go(ctx, t.keepAlive)
+	return nil
+}
+
+// publish makes a socket the session's own and starts reading it, unless Close ran first.
+func (t *TTS) publish(opened *connection) bool {
+	t.mu.Lock()
+	if t.shutdown {
+		t.mu.Unlock()
+		// Best effort: Close ran while the socket was being opened.
+		_ = opened.conn.Close()
+		return false
+	}
+	previous := t.current
+	t.current = opened
+	t.mu.Unlock()
+
+	if previous != nil {
+		// Best effort: the socket is being replaced while nothing is in flight on it.
+		_ = previous.conn.Close()
+	}
+	goroutine.Go(t.call, func() {
+		defer close(opened.readDone)
+		t.readLoop(opened)
+	})
+	return true
+}
+
+// Synthesize gathers an utterance's text and, on the request with Final, sends it and asks
+// for it to be spoken.
+func (t *TTS) Synthesize(request tts.Request) error {
+	if request.Voice != "" && request.Voice != t.options.VoiceID {
+		return stack.Wrap(fmt.Errorf(
+			"assemblyai: the connection is bound to voice %q, open a new session for %q",
+			t.options.VoiceID, request.Voice))
+	}
+
+	t.requestMu.Lock()
+
+	current, opened, err := t.gather(request)
+	if err != nil {
+		t.requestMu.Unlock()
+		return err
+	}
+	if !request.Final {
+		t.requestMu.Unlock()
+		if opened {
+			t.announce(current)
+		}
+		return nil
+	}
+
+	text := strings.TrimSpace(current.text.String())
+	if text == "" {
+		t.requestMu.Unlock()
+		if opened {
+			return stack.Wrap(ErrNothingToSay)
+		}
+		// The deltas before announced the utterance, so it is owed its completion.
+		current.waitAnnounced(t.done)
+		t.emitter.Send(current.tracker.Complete(ProviderName, t.options.Model, false))
+		return nil
+	}
+
+	err = t.speak(current, text)
+	t.requestMu.Unlock()
+	if err != nil {
+		if opened {
+			// Nothing was announced and nothing is owed, but a reader that took the
+			// utterance must not wait for an announcement that never comes.
+			current.announce()
+			return err
+		}
+		// The deltas before announced the utterance, so it is owed its completion.
+		current.waitAnnounced(t.done)
+		t.emitter.Send(current.tracker.Complete(ProviderName, t.options.Model, true))
+		return err
+	}
+	if opened {
+		t.announce(current)
+	}
+	return nil
+}
+
+// gather finds or opens the utterance a request belongs to and adds its text.
+func (t *TTS) gather(request tts.Request) (*utterance, bool, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if t.shutdown {
+		return nil, false, stack.Wrap(errors.New("assemblyai: session closed"))
+	}
+	if !t.started {
+		return nil, false, stack.Wrap(errors.New("assemblyai: not started"))
+	}
+	if t.current == nil {
+		return nil, false, stack.Wrap(errors.New("assemblyai: not connected"))
+	}
+	// A partial with no id could not be matched to its continuation, so it is a caller
+	// error rather than something to drop in silence.
+	if !request.Final && request.ID == "" {
+		return nil, false, stack.Wrap(errors.New("assemblyai: a partial request needs an id"))
+	}
+
+	current, ok := t.gathering[request.ID]
+	opened := !ok || request.ID == ""
+	if opened {
+		current = newUtterance(request.ID)
+	}
+	current.text.WriteString(request.Text)
+	if request.Final {
+		delete(t.gathering, request.ID)
+	} else {
+		t.gathering[current.tracker.ID] = current
+	}
+	return current, opened, nil
+}
+
+// speak queues an utterance and sends its text and the Flush that has it spoken. The caller
+// holds requestMu.
+func (t *TTS) speak(current *utterance, text string) error {
+	if err := t.renewIfExpiring(); err != nil {
+		return err
+	}
+
+	t.mu.Lock()
+	target := t.current
+	if target == nil {
+		t.mu.Unlock()
+		return stack.Wrap(errors.New("assemblyai: not connected"))
+	}
+	// Queued before the frames go, since its first audio can come back before the write
+	// returns.
+	t.queue = append(t.queue, current)
+	t.mu.Unlock()
+	current.tracker.AddText(text)
+
+	frames := make([]clientMessage, 0, 2)
+	for _, piece := range split(text, maxGenerateUnits) {
+		frames = append(frames, clientMessage{Type: clientGenerate, Text: piece})
+	}
+	frames = append(frames, clientMessage{Type: clientFlush})
+	if err := t.sendOn(target, frames...); err != nil {
+		// A reader that saw the socket die has settled the utterance already; otherwise it
+		// is taken back here, since the server will never speak it.
+		if t.unqueue(current) {
+			return stack.Wrap(fmt.Errorf("assemblyai: send text: %w", err))
+		}
+		return nil
+	}
+	return nil
+}
+
+// renewIfExpiring replaces the socket before the server ends it, but only while nothing is
+// being said on it, since a session cannot be handed what another one was asked. The
+// caller holds requestMu.
+func (t *TTS) renewIfExpiring() error {
+	t.mu.Lock()
+	current := t.current
+	idle := len(t.queue) == 0 && current != nil && current.cancelling == 0
+	session := t.ctx
+	t.mu.Unlock()
+	if !idle || time.Until(current.expiresAt) > reopenBefore {
+		return nil
+	}
+
+	opened, err := t.dial(session)
+	if err != nil {
+		return err
+	}
+	if !t.publish(opened) {
+		return stack.Wrap(errors.New("assemblyai: session closed"))
+	}
+	t.logger.Info("reopened the voice before the session expired")
+	return nil
+}
+
+// unqueue takes an utterance back out of the queue, reporting whether it was still there.
+func (t *TTS) unqueue(target *utterance) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for i, queued := range t.queue {
+		if queued == target {
+			t.queue = append(t.queue[:i], t.queue[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
+// announce emits SynthesisStarted once, outside every lock, so Close cannot deadlock on a
+// consumer that stopped draining.
+func (t *TTS) announce(current *utterance) {
+	t.emitter.Send(tts.SynthesisStarted{
+		SynthesisID: current.tracker.ID,
+		Provider:    ProviderName,
+		Model:       t.options.Model,
+		Voice:       t.Voice(),
+		At:          time.Now(),
+	})
+	current.announce()
+}
+
+// Interrupt drops what is being said. The server is asked to Cancel only when it was given
+// something to say, since every Cancel is answered and the answer is waited for.
+func (t *TTS) Interrupt() error {
+	t.requestMu.Lock()
+
+	t.mu.Lock()
+	if t.shutdown || !t.started {
+		t.mu.Unlock()
+		t.requestMu.Unlock()
+		return nil
+	}
+	target := t.current
+	cancel := target != nil && len(t.queue) > 0
+	if cancel {
+		target.cancelling++
+	}
+	abandoned := t.takeRemaining()
+	t.mu.Unlock()
+
+	var err error
+	if cancel {
+		err = t.sendOn(target, clientMessage{Type: clientCancel})
+	}
+	t.requestMu.Unlock()
+
+	for _, current := range abandoned {
+		current.waitAnnounced(t.done)
+		t.emitter.Send(current.tracker.Complete(ProviderName, t.options.Model, true))
+	}
+	if err != nil {
+		return stack.Wrap(fmt.Errorf("assemblyai: cancel: %w", err))
+	}
+	return nil
+}
+
+// Events returns audio and synthesis boundaries.
+func (t *TTS) Events() <-chan tts.Event { return t.emitter.Events() }
+
+// Close asks the server to finish what it was given, then tears down the connection.
+func (t *TTS) Close() error {
+	t.mu.Lock()
+	if t.shutdown {
+		t.mu.Unlock()
+		return nil
+	}
+	t.shutdown = true
+	cancel := t.cancel
+	active := t.current
+	t.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	t.doneOnce.Do(func() { close(t.done) })
+	// A write stuck under requestMu is unblocked before requestMu is waited for.
+	if active != nil {
+		if raw := active.conn.UnderlyingConn(); raw != nil {
+			_ = raw.SetWriteDeadline(time.Now())
+		}
+	}
+
+	t.requestMu.Lock()
+	defer t.requestMu.Unlock()
+
+	t.mu.Lock()
+	target := t.current
+	pending := len(t.queue)
+	t.mu.Unlock()
+
+	sendWait := min(t.options.CloseTimeout, closeSendWait)
+	if target != nil {
+		if raw := target.conn.UnderlyingConn(); raw != nil {
+			_ = raw.SetWriteDeadline(time.Now().Add(sendWait))
+		}
+		// A dead connection must not stop teardown, so this is best effort.
+		if err := t.sendOn(target, clientMessage{Type: clientTerminate}); err != nil {
+			t.logger.Debug("terminate frame not delivered", "error", err)
+		} else if pending > 0 {
+			select {
+			case <-target.terminated:
+			case <-target.readDone:
+			case <-time.After(t.options.CloseTimeout):
+				t.logger.Debug("timed out waiting for audio in flight")
+			}
+		}
+		t.mu.Lock()
+		if t.current == target {
+			t.current = nil
+		}
+		t.mu.Unlock()
+		// Best effort during session teardown.
+		_ = target.conn.Close()
+
+		select {
+		case <-target.readDone:
+		case <-time.After(t.options.CloseTimeout):
+			t.logger.Debug("timed out waiting for reader to exit")
+		}
+	}
+
+	// Whatever the server never finished is still work the caller asked for, so it is
+	// settled as interrupted rather than left unaccounted for.
+	deadline := time.Now().Add(sendWait)
+	for _, current := range t.remaining() {
+		if !current.waitAnnouncedWithin(time.Until(deadline)) {
+			t.logger.Debug("skipped unannounced utterance on close", "synthesis_id", current.tracker.ID)
+			continue
+		}
+		_ = t.emitter.SendWithin(current.tracker.Complete(ProviderName, t.options.Model, true), time.Until(deadline))
+	}
+
+	_ = t.emitter.SendWithin(tts.Disconnected{
+		Provider: ProviderName,
+		Model:    t.options.Model,
+		Clean:    true,
+		At:       time.Now(),
+	}, sendWait)
+	t.emitter.Close()
+	return nil
+}
+
+// Provider implements tts.TTS.
+func (t *TTS) Provider() string { return ProviderName }
+
+// Model implements tts.TTS.
+func (t *TTS) Model() string { return t.options.Model }
+
+// Voice is the voice the server speaks in, which Begin names even when none was asked
+// for. Before the session opens it is the voice asked for.
+func (t *TTS) Voice() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.current != nil && t.current.voice != "" {
+		return t.current.voice
+	}
+	return t.options.VoiceID
+}
+
+// Streaming reports false: the server waits for a Flush before it speaks a short sentence,
+// so the router hands it one sentence at a time rather than a whole reply.
+func (t *TTS) Streaming() bool { return false }
+
+// Performs reports false: a bracketed direction would be read out.
+func (t *TTS) Performs() bool { return false }
+
+// Prompt is empty: the voice needs nothing said about it.
+func (t *TTS) Prompt() string { return "" }
+
+// SampleRate is the rate the audio comes back at.
+func (t *TTS) SampleRate() int { return t.options.SampleRate }
+
+// Client exposes the underlying WebSocket so callers can use the socket directly.
+func (t *TTS) Client() *websocket.Conn {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.current == nil {
+		return nil
+	}
+	return t.current.conn
+}
+
+// endpoint is the socket with the session's configuration in its query string.
+func (t *TTS) endpoint() string {
+	query := url.Values{}
+	query.Set("model_id", t.options.Model)
+	query.Set("sample_rate", strconv.Itoa(t.options.SampleRate))
+	query.Set("encoding", encoding)
+	// Word timings arrive after the utterance has settled and nothing here reads them.
+	query.Set("word_boundaries", "false")
+	if t.options.VoiceID != "" {
+		query.Set("voice_id", t.options.VoiceID)
+	}
+	if name, ok := languageName(t.options.Language); ok {
+		query.Set("language", name)
+	}
+	separator := "?"
+	if strings.Contains(t.options.URL, "?") {
+		separator = "&"
+	}
+	return t.options.URL + separator + query.Encode()
+}
+
+// dial opens a socket and waits for the server to open the session on it.
+func (t *TTS) dial(ctx context.Context) (*connection, error) {
+	dialer := &websocket.Dialer{HandshakeTimeout: t.options.HandshakeTimeout}
+	conn, response, key, err := t.keys.Dial(ctx, dialer, func(key string) (string, http.Header) {
+		return t.endpoint(), http.Header{apiKeyHeader: []string{key}}
+	})
+	if err != nil {
+		if response != nil {
+			return nil, stack.Wrap(fmt.Errorf("assemblyai: dial: %w (http %d)", err, response.StatusCode))
+		}
+		return nil, stack.Wrap(fmt.Errorf("assemblyai: dial: %w", err))
+	}
+
+	opened, err := t.handshake(ctx, conn, key)
+	if err != nil {
+		// Best effort: the session never opened.
+		_ = conn.Close()
+		return nil, err
+	}
+	return opened, nil
+}
+
+// handshake waits for Begin and checks the session is the one asked for. A refused key or
+// an invalid parameter arrives here as an Error frame rather than as a refused upgrade.
+func (t *TTS) handshake(ctx context.Context, conn *websocket.Conn, key string) (*connection, error) {
+	// Close unblocks ReadMessage at once if ctx is cancelled mid-handshake.
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+
+	if err := conn.SetReadDeadline(time.Now().Add(t.options.HandshakeTimeout)); err != nil {
+		return nil, stack.Wrap(fmt.Errorf("assemblyai: read handshake: %w", err))
+	}
+	_, raw, err := conn.ReadMessage()
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, stack.Wrap(fmt.Errorf("assemblyai: read handshake: %w", ctx.Err()))
+		}
+		return nil, stack.Wrap(fmt.Errorf("assemblyai: read handshake: %w", err))
+	}
+	if err := conn.SetReadDeadline(time.Time{}); err != nil {
+		return nil, stack.Wrap(fmt.Errorf("assemblyai: read handshake: %w", err))
+	}
+
+	var message serverMessage
+	if err := json.Unmarshal(raw, &message); err != nil {
+		return nil, stack.Wrap(fmt.Errorf("assemblyai: decode handshake: %w", err))
+	}
+	switch message.Type {
+	case eventBegin:
+	case eventError:
+		t.judgeKey(ctx, key, message)
+		return nil, stack.Wrap(fmt.Errorf("assemblyai: session refused: %s", message.failure()))
+	default:
+		return nil, stack.Wrap(fmt.Errorf("assemblyai: expected %q, got %q", eventBegin, message.Type))
+	}
+
+	applied := message.Configuration
+	if applied.Model != t.options.Model {
+		return nil, stack.Wrap(fmt.Errorf("assemblyai: asked for model %s and the server opened %s",
+			t.options.Model, applied.Model))
+	}
+	if applied.SampleRate != t.options.SampleRate || applied.Encoding != encoding {
+		return nil, stack.Wrap(fmt.Errorf("assemblyai: asked for %s at %d Hz and the server opened %s at %d Hz",
+			encoding, t.options.SampleRate, applied.Encoding, applied.SampleRate))
+	}
+	if len(applied.UnknownParams) > 0 {
+		return nil, stack.Wrap(fmt.Errorf("assemblyai: the server ignored %s", strings.Join(applied.UnknownParams, ", ")))
+	}
+	if !stop() || ctx.Err() != nil {
+		err := ctx.Err()
+		if err == nil {
+			err = context.Canceled
+		}
+		return nil, stack.Wrap(fmt.Errorf("assemblyai: read handshake: %w", err))
+	}
+
+	return &connection{
+		conn:       conn,
+		key:        key,
+		expiresAt:  time.Unix(message.ExpiresAt, 0),
+		voice:      applied.VoiceID,
+		readDone:   make(chan struct{}),
+		terminated: make(chan struct{}),
+	}, nil
+}
+
+// judgeKey tells the key pool what an Error frame said about the key.
+func (t *TTS) judgeKey(ctx context.Context, key string, message serverMessage) {
+	switch message.ErrorType {
+	case errorUnauthorized:
+		t.keys.InvalidKey(ctx)
+	case errorInsufficientFunds:
+		t.keys.OutOfFunds(ctx)
+	case errorRateLimited:
+		if message.RetryAfterSeconds > 0 {
+			t.keys.Cooldown(key, time.Duration(message.RetryAfterSeconds*float64(time.Second)))
+		}
+	}
+}
+
+// keepAlive stops the server hanging up on a caller who has not been spoken to for a while,
+// and replaces a session about to expire while nobody is speaking on it, since a call can
+// stay quiet past the hour and the server would then end it as a failure.
+func (t *TTS) keepAlive() {
+	ticker := time.NewTicker(t.keepAliveEvery)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-t.done:
+			return
+		case <-ticker.C:
+			t.mu.Lock()
+			target := t.current
+			t.mu.Unlock()
+			if target == nil {
+				continue
+			}
+			if time.Until(target.expiresAt) <= reopenBefore {
+				t.requestMu.Lock()
+				err := t.renewIfExpiring()
+				t.requestMu.Unlock()
+				if err != nil {
+					// The next utterance tries again, and the server ends the session only at
+					// expires_at.
+					t.logger.Debug("could not reopen the expiring voice", "error", err)
+				}
+				continue
+			}
+			if err := t.sendOn(target, clientMessage{Type: clientKeepAlive}); err != nil {
+				t.logger.Debug("keepalive not delivered", "error", err)
+			}
+		}
+	}
+}
+
+// sendOn writes frames to one socket, back to back.
+func (t *TTS) sendOn(target *connection, messages ...clientMessage) error {
+	payloads := make([][]byte, 0, len(messages))
+	for _, message := range messages {
+		payload, err := json.Marshal(message)
+		if err != nil {
+			return stack.Wrap(err)
+		}
+		payloads = append(payloads, payload)
+	}
+
+	t.writeMu.Lock()
+	defer t.writeMu.Unlock()
+	for _, payload := range payloads {
+		if err := target.conn.WriteMessage(websocket.TextMessage, payload); err != nil {
+			return stack.Wrap(err)
+		}
+	}
+	return nil
+}
+
+// remaining takes every utterance not yet settled, under the lock.
+func (t *TTS) remaining() []*utterance {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.takeRemaining()
+}
+
+// takeRemaining is remaining for a caller that already holds the lock.
+func (t *TTS) takeRemaining() []*utterance {
+	abandoned := make([]*utterance, 0, len(t.queue)+len(t.gathering))
+	abandoned = append(abandoned, t.queue...)
+	for _, current := range t.gathering {
+		abandoned = append(abandoned, current)
+	}
+	t.queue = nil
+	clear(t.gathering)
+	return abandoned
+}
+
+// readLoop turns server frames into events until this socket ends. It takes the socket
+// rather than reading the field, so the reader of a replaced socket cannot report on the
+// new one.
+func (t *TTS) readLoop(source *connection) {
+	for {
+		_, raw, err := source.conn.ReadMessage()
+		if err != nil {
+			t.lost(source, err)
+			return
+		}
+
+		var message serverMessage
+		if err := json.Unmarshal(raw, &message); err != nil {
+			t.logger.Debug("undecodable frame", "error", err)
+			continue
+		}
+		t.handleMessage(source, message)
+	}
+}
+
+// lost settles everything in flight on a socket that ended.
+func (t *TTS) lost(source *connection, err error) {
+	source.ended()
+
+	t.mu.Lock()
+	if t.current != source {
+		t.mu.Unlock()
+		return
+	}
+	t.current = nil
+	shutdown := t.shutdown
+	failed := source.failed
+	abandoned := make([]*utterance, len(t.queue))
+	copy(abandoned, t.queue)
+	t.queue = nil
+	t.mu.Unlock()
+
+	if !shutdown && !failed {
+		t.reportLost(err)
+	}
+	// The socket is gone, so nothing it was asked to say will finish on its own.
+	for _, current := range abandoned {
+		current.waitAnnounced(t.done)
+		t.emitter.Send(current.tracker.Complete(ProviderName, t.options.Model, true))
+	}
+}
+
+func (t *TTS) reportLost(err error) {
+	if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
+		t.emitter.Send(tts.Disconnected{
+			Provider: ProviderName,
+			Model:    t.options.Model,
+			Clean:    true,
+			At:       time.Now(),
+		})
+		return
+	}
+	t.emitter.Send(tts.Error{
+		Provider: ProviderName,
+		Model:    t.options.Model,
+		Err:      providerfailure.Wrap(err),
+		Context:  "read",
+		Fatal:    true,
+	})
+}
+
+func (t *TTS) handleMessage(source *connection, message serverMessage) {
+	switch message.Type {
+	case eventAudio:
+		t.handleAudio(source, message.Audio)
+	case eventFlushDone:
+		t.completeOldest(source)
+	case eventCancelled:
+		t.mu.Lock()
+		if source.cancelling > 0 {
+			source.cancelling--
+		}
+		t.mu.Unlock()
+	case eventTermination:
+		source.ended()
+	case eventError:
+		t.judgeKey(t.call, source.key, message)
+		t.mu.Lock()
+		owned := t.current == source
+		if owned {
+			source.failed = true
+		}
+		head := ""
+		if owned && len(t.queue) > 0 {
+			head = t.queue[0].tracker.ID
+		}
+		shutdown := t.shutdown
+		t.mu.Unlock()
+		if !owned || shutdown {
+			return
+		}
+		// The server sends an Error frame only right before it closes the socket, so it is
+		// the end of the session rather than of one utterance.
+		t.emitter.Send(tts.Error{
+			Provider:    ProviderName,
+			Model:       t.options.Model,
+			SynthesisID: head,
+			Err:         providerfailure.Wrap(errors.New(message.failure())),
+			Context:     "server",
+			Fatal:       true,
+		})
+	}
+}
+
+// handleAudio hands a frame to the oldest utterance in flight, unless it belongs to one a
+// Cancel is still dropping.
+func (t *TTS) handleAudio(source *connection, encoded string) {
+	t.mu.Lock()
+	var current *utterance
+	if t.current == source && source.cancelling == 0 && len(t.queue) > 0 {
+		current = t.queue[0]
+	}
+	t.mu.Unlock()
+	if current == nil {
+		return
+	}
+
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		t.emitter.Send(tts.Error{
+			Provider:    ProviderName,
+			Model:       t.options.Model,
+			SynthesisID: current.tracker.ID,
+			Err:         providerfailure.Wrap(fmt.Errorf("decode audio: %w", err)),
+			Context:     "audio",
+		})
+		return
+	}
+	current.waitAnnounced(t.done)
+	t.emitter.Send(current.tracker.Chunk(audio.FromBytes(raw, t.options.SampleRate, 1)))
+}
+
+// completeOldest settles the utterance the server has finished.
+func (t *TTS) completeOldest(source *connection) {
+	t.mu.Lock()
+	if t.current != source || source.cancelling > 0 || len(t.queue) == 0 {
+		t.mu.Unlock()
+		return
+	}
+	current := t.queue[0]
+	t.queue = t.queue[1:]
+	t.mu.Unlock()
+
+	current.waitAnnounced(t.done)
+	t.emitter.Send(current.tracker.Complete(ProviderName, t.options.Model, false))
+}
+
+// failure is what the server said went wrong, with the code it closes the socket with.
+func (m serverMessage) failure() string {
+	if m.Error == "" {
+		return fmt.Sprintf("%s (code %d)", m.ErrorType, m.ErrorCode)
+	}
+	return fmt.Sprintf("%s (code %d)", m.Error, m.ErrorCode)
+}
+
+// split cuts text into pieces of at most limit UTF-16 code units, never inside a
+// character. The server joins the pieces of one request with no separator.
+func split(text string, limit int) []string {
+	var pieces []string
+	start, units := 0, 0
+	for i, r := range text {
+		width := utf16.RuneLen(r)
+		if width < 0 {
+			width = 1
+		}
+		if units+width > limit {
+			pieces = append(pieces, text[start:i])
+			start, units = i, 0
+		}
+		units += width
+	}
+	return append(pieces, text[start:])
+}
