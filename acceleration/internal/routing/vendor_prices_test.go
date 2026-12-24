@@ -152,11 +152,11 @@ func (s *RoutingSuite) TestTheTierOpenAIServedATurnAtPricesIt() {
 	s.EqualValues(2_040, at(astra, "ultrafast"), "six times 90 + 250 µ$")
 }
 
-func (s *RoutingSuite) TestGPT56SolIsPricedAtItsPromotion() {
+func (s *RoutingSuite) TestGPT56SolIsPricedAtItsListRate() {
 	sol, list := s.builtIn(LLM, "openai/gpt-5.6-sol")
 	plain := Stat{Usage: Usage{InputTokens: 23, OutputTokens: 6}}
 
-	s.EqualValues(212, vendorCost(list, LLM, sol, plain))
+	s.EqualValues(295, vendorCost(list, LLM, sol, plain))
 }
 
 func (s *RoutingSuite) TestGrokAndHaikuLongPromptsArePricedAtTheirTiers() {
@@ -182,7 +182,7 @@ type decisionAnswer struct {
 func (s *RoutingSuite) TestTheDecisionModelsCostWhatOpenRouterCharged() {
 	for _, answer := range []decisionAnswer{
 		{"cloudflare/clef-flash", 337, 12.806, 7.077},
-		{"cloudflare/clef", 337, 14.154, 80.88},
+		{"cloudflare/clef", 337, 80.88, 14.154},
 		{"liquid/d1", 138, 2.76, 5.52},
 	} {
 		provider, list := s.builtIn(DecisionModel, "openrouter/"+answer.model)

@@ -55,9 +55,10 @@ stt:
         trains_on_data: "no"
         retention: none
 
-    # Flux 1.5 versioned English model, launched 2026-12-17 at the same $0.462/hr regular
-    # PAYG rate as flux-general-en (deepgram.com/pricing also lists an open-ended $0.39/hr
-    # promo; we keep the regular rate so we never under-bill when the promo ends).
+    # Flux 1.5 versioned English model, launched 2026-12-17 at the same PAYG rate as
+    # flux-general-en: $0.0065/min ($0.39/hr), which Deepgram marks as promo pricing, down
+    # from $0.0077/min ($0.462/hr) (deepgram.com/pricing, read 2026-12-23). The rate has to
+    # be raised when the promo ends.
     # Unversioned aliases still serve v1.0; kept explicit_only so pinning -v1.5 opts into
     # Flux 1.5 on the US endpoint without altering unpinned shortcuts or stacking duplicate
     # Deepgram candidates in failover chains.
@@ -584,11 +585,11 @@ stt:
     # their own here, and reaching a model through somebody else's gateway would route
     # around the health and the price that make a fallback list mean anything.
     #
-    # $0.15 an audio hour on demand, which is the rate below; a paid plan brings it to
-    # $0.10 and a deployment on one edits this.
+    # $0.10 an audio hour, on demand and on every self-serve plan (inworld.ai/pricing, read
+    # 2026-12-23).
     - provider: inworld
       model: inworld-stt-1
-      description: "Inworld's own streaming transcriber, at -e.15 an audio hour."
+      description: "Inworld's own streaming transcriber, at $0.10 an audio hour."
       benchmark: { word_error_rate: 0.042, latency_ms: 71 }
       languages:
         [
@@ -1766,7 +1767,8 @@ tts:
     # Realtime TTS-2, the full model: natural-language steering, cross-lingual voices and
     # multi-turn context, generally available since 2026-09-02. Around 100ms TTFB server-side,
     # five times Flash's, which is why it is the quality tier. Priced at the On-Demand
-    # self-serve rate; paid plans bring it down to 12.50 and Enterprise to around 5.
+    # self-serve rate, $20 per 1M characters; paid plans bring it down to $12
+    # (inworld.ai/pricing, read 2026-12-23).
     - provider: inworld
       model: inworld-tts-2
       description: "Inworld's steerable flagship voice, around 100 ms to first audio on their side."
