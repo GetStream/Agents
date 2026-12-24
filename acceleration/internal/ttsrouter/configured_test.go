@@ -2,6 +2,7 @@ package ttsrouter
 
 import (
 	"encoding/json"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 	"os"
 	"strings"
 
@@ -100,6 +101,8 @@ func (s *TTSRouterSuite) TestAMistralOverwriteRefusesAFieldItHasNoUseFor() {
 	spec.Overwrites = json.RawMessage(`{"voice_id":"a-voice"}`)
 	voice, err := registry.Build("mistral", spec)
 	s.Require().NoError(err)
-	s.Equal("a-voice", voice.Voice(), "the overwrite names the voice")
+	voiced, ok := voice.(tts.Voiced)
+	s.Require().True(ok)
+	s.Equal("a-voice", voiced.Voice(), "the overwrite names the voice")
 	s.Require().NoError(voice.Close())
 }
