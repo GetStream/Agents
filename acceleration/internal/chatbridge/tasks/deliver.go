@@ -56,7 +56,11 @@ type DeliverHandler struct {
 	Handler Handler
 }
 
-// Handle retries a failure at least deliverRetryDelay later (deliverRetries).
+// Handle retries a failure at least deliverRetryDelay later (deliverRetries), also one that asks
+// for less, as the worker's busy channel does. Why: asynq counts every retry, and
+// store.ChatBridgeGiveUpAfter relies on every event's task still retrying 50 minutes on; a
+// 5-second retry would spend the 12 in a minute. The cost: an event a drain missed by moments
+// waits up to 5 minutes, unless the drain holding its channel sends it first.
 func (h *DeliverHandler) Handle(ctx context.Context, task Deliver) error {
 	err := h.Handler.HandleChatBridgeDelivery(ctx, task)
 	if err == nil || tasks.IsSkipRetry(err) {
