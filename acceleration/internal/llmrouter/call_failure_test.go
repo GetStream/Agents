@@ -50,7 +50,8 @@ func TestARequestOnTheCustomersOwnAccountIsNamedTheirs(t *testing.T) {
 	err := ownKey.callFailure(sdkOpenAIRefusal(t, http.StatusTooManyRequests, outOfQuota))
 
 	require.Equal(t, llm.ReasonQuota, llm.FailureReason(err))
-	require.True(t, llm.OnCustomerAccount(err))
+	_, own := llm.OnCustomerAccount(err)
+	require.True(t, own)
 	require.Equal(t, llm.ReasonKeyRefused, llm.FailureReason(ownModel.callFailure(sdkOpenAIRefusal(t, http.StatusUnauthorized, `{"message":"no"}`))))
 }
 
@@ -59,7 +60,8 @@ func TestARequestOnTheDeploymentsAccountIsNotNamedTheirs(t *testing.T) {
 	err := deployment.callFailure(sdkOpenAIRefusal(t, http.StatusTooManyRequests, outOfQuota))
 
 	require.Empty(t, llm.FailureReason(err))
-	require.False(t, llm.OnCustomerAccount(err))
+	_, own := llm.OnCustomerAccount(err)
+	require.False(t, own)
 	require.Equal(t, err.Error(), errors.Unwrap(err).Error(), "what the error says is unchanged")
 }
 

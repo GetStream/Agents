@@ -14,8 +14,8 @@ import (
 // a host or quote what the request sent.
 const (
 	// ReasonQuota is the customer's own account at the provider out of quota or credit: a 402,
-	// or an error code that says so (OpenAI's insufficient_quota, Anthropic's billing_error or
-	// its credit balance too low).
+	// or an error code that says so at any status (OpenAI's insufficient_quota or
+	// billing_not_active, Anthropic's billing_error or its credit balance too low).
 	ReasonQuota = "provider_quota"
 	// ReasonKeyRefused is the customer's own key refused: a 401, or a 403 whose error code says
 	// the key is not valid.
@@ -50,7 +50,7 @@ const CreditTooLow = "credit_balance_too_low"
 
 // quotaCodes are the error codes that say an account is out of quota or credit. A message is
 // never read for it: Gemini's per-minute 429 says "You exceeded your current quota" too.
-var quotaCodes = []string{"insufficient_quota", "billing_error", CreditTooLow}
+var quotaCodes = []string{"insufficient_quota", "billing_not_active", "billing_error", CreditTooLow}
 
 // keyCodes are the error codes that say a key is not valid.
 var keyCodes = []string{"invalid_api_key", "authentication_error"}
@@ -158,21 +158,49 @@ func reasonOf(status int, code string, transient bool, err error, customer bool)
 	return reason
 }
 
-// OnCustomerAccount reports whether err is a model request that failed on the customer's own
-// account at the provider: every request in it that failed before its stream began
-// (CallFailure) ran on their own key or their own model, and at least one did.
-func OnCustomerAccount(err error) bool {
-	var calls []*CallFailure
-	gather(err, &calls)
-	if len(calls) == 0 {
-		return false
+// OnCustomerAccount reports whether err is only model requests that failed on the customer's
+// own account at the provider: every error at the end of its tree is a request that failed
+// before its stream began (CallFailure) on their own key or their own model. Text is the
+// failures' own words, without what wraps them, such as the router naming a setting of its own.
+func OnCustomerAccount(err error) (text string, ok bool) {
+	var said []string
+	if err == nil || !customerLeaves(err, &said) || len(said) == 0 {
+		return "", false
 	}
-	for _, call := range calls {
-		if !call.CustomerAccount {
-			return false
+	return strings.Join(said, "; "), true
+}
+
+// ErrNoOtherModel is a fallback that found no other model to ask. It is no request a provider
+// failed, and says nothing of the router's settings.
+var ErrNoOtherModel = errors.New("no other model is available")
+
+// customerLeaves adds the text of every CallFailure in err's tree to said, and reports whether
+// each error at the end of the tree is one on the customer's account. Any other error there,
+// such as a fallback the router could not start or a failure inside a stream, is not. A
+// fallback that had no other model to ask (ErrNoOtherModel) is passed over.
+func customerLeaves(err error, said *[]string) bool {
+	if err == ErrNoOtherModel { //nolint:errorlint // only the sentinel itself, not what wraps it
+		return true
+	}
+	if call, ok := err.(*CallFailure); ok {
+		*said = append(*said, call.Error())
+		return call.CustomerAccount
+	}
+	switch wrapped := err.(type) {
+	case interface{ Unwrap() error }:
+		if inner := wrapped.Unwrap(); inner != nil {
+			return customerLeaves(inner, said)
 		}
+	case interface{ Unwrap() []error }:
+		every := true
+		for _, inner := range wrapped.Unwrap() {
+			if inner != nil && !customerLeaves(inner, said) {
+				every = false
+			}
+		}
+		return every
 	}
-	return true
+	return false
 }
 
 // Refused reports whether a provider answered any request in err with an HTTP status before its

@@ -315,11 +315,14 @@ func failureText(err error) string {
 		return err.Error()
 	case errors.Is(err, policy.ErrPromptInjection):
 		return policy.ErrPromptInjection.Error()
-	case ProviderFailed(err) && llm.OnCustomerAccount(err):
-		// The provider's own words about the customer's own account, redacted as every row's are
-		// (SafeLogText): the customer reads here why its model failed. What a provider said of
-		// the deployment's own account is not theirs to read.
-		return err.Error()
+	case ProviderFailed(err):
+		// The failed requests' own words when every one ran on the customer's own account,
+		// redacted as every row's are (SafeLogText): the customer reads here why its model
+		// failed. What a provider said of the deployment's own account, or what the router says
+		// of its own settings around them, is not theirs to read.
+		if said, own := llm.OnCustomerAccount(err); own {
+			return said
+		}
 	}
 	return "something went wrong"
 }

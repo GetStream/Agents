@@ -99,7 +99,9 @@ var Entries = []Entry{
 	{InvalidConfig, 400, "The router cannot start a session with the agent config of the run. Correct the agent config."},
 	{ConcurrencyLimited, 429, "The maximum number of runs in progress is reached for the app. " +
 		"Start the run again after the number of seconds in the `Retry-After` header."},
-	{ModelFailed, 503, "The model failed or returned no answer. Start the run again."},
+	{ModelFailed, 503, "The model failed, refused the request or returned no answer. If the message says that the " +
+		"model provider rate limits the requests, is unavailable or did not answer in time, start the run again. " +
+		"Otherwise, check the agent config, its model and the request before you start the run again."},
 	{PromptInjection, 400, "The input was refused as a prompt injection."},
 	{PromptInjectionUnchecked, 503, "The prompt injection screen could not check the input within its time limit. " +
 		"The policy does not allow unchecked input. Send the request again later."},

@@ -22,6 +22,10 @@ func onDeployment(status int, code, said string) error {
 	return stack.Wrap(&CallFailure{Err: errors.New(said), Status: status, Code: code})
 }
 
+func TestAnInactiveBillingAccountIsOutOfQuota(t *testing.T) {
+	require.Equal(t, ReasonQuota, FailureReason(onCustomer(http.StatusTooManyRequests, "billing_not_active", "Your account is not active")))
+}
+
 func TestAnAccountOutOfQuotaIsNamedOnTheCustomersOwnKey(t *testing.T) {
 	require.Equal(t, ReasonQuota, FailureReason(onCustomer(http.StatusTooManyRequests, "insufficient_quota", "You exceeded your current quota")),
 		"OpenAI's code, not a rate limit")
@@ -128,10 +132,48 @@ func TestARefusalLaterInAPriorityListIsARefusal(t *testing.T) {
 }
 
 func TestOnCustomerAccountNeedsEveryRequestOnTheirAccount(t *testing.T) {
-	require.True(t, OnCustomerAccount(onCustomer(http.StatusPaymentRequired, "", "a")))
-	require.False(t, OnCustomerAccount(onDeployment(http.StatusPaymentRequired, "", "a")))
-	require.False(t, OnCustomerAccount(errors.Join(onCustomer(402, "", "a"), onDeployment(503, "", "b"))))
-	require.False(t, OnCustomerAccount(&ProviderFailure{Err: errors.New("in the stream")}))
+	said, own := OnCustomerAccount(onCustomer(http.StatusPaymentRequired, "", "a"))
+	require.True(t, own)
+	require.Equal(t, "a", said)
+	for name, err := range map[string]error{
+		"deployment":    onDeployment(http.StatusPaymentRequired, "", "a"),
+		"and its twin":  errors.Join(onCustomer(402, "", "a"), onDeployment(503, "", "b")),
+		"in the stream": &ProviderFailure{Err: errors.New("in the stream")},
+		"nothing":       nil,
+	} {
+		_, own := OnCustomerAccount(err)
+		require.False(t, own, name)
+	}
+}
+
+// A fallback the router could not start, or one that failed in its stream, is no request on the
+// customer's account: the router's words about its own settings are not the customer's to read.
+func TestAFailureBesideTheCustomersIsNotTheirs(t *testing.T) {
+	notStarted := errors.New("routing: every candidate names its key in OPENAI_API_KEY, which is not set")
+	for name, err := range map[string]error{
+		"plain error":      errors.Join(onCustomer(http.StatusUnauthorized, "invalid_api_key", "401"), notStarted),
+		"provider failure": errors.Join(onCustomer(http.StatusUnauthorized, "invalid_api_key", "401"), &ProviderFailure{Err: errors.New("server_error")}),
+	} {
+		said, own := OnCustomerAccount(err)
+		require.False(t, own, name)
+		require.Empty(t, said, name)
+	}
+}
+
+// A fallback with no other model to ask adds nothing beside the customer's request.
+func TestAFallbackWithNoOtherModelLeavesTheCustomersWords(t *testing.T) {
+	said, own := OnCustomerAccount(errors.Join(fmt.Errorf("for the model %q, %w", "custom/own", onCustomer(429, "insufficient_quota", "quota")),
+		stack.Wrap(ErrNoOtherModel)))
+	require.True(t, own)
+	require.Equal(t, "quota", said)
+}
+
+// The words are the failed requests' own, not what the router wrapped them in.
+func TestTheCustomersWordsLeaveOutWhatWrapsThem(t *testing.T) {
+	said, own := OnCustomerAccount(fmt.Errorf("routing: OPENAI_API_KEY: %w",
+		errors.Join(onCustomer(429, "insufficient_quota", "quota"), onCustomer(401, "", "key"))))
+	require.True(t, own)
+	require.Equal(t, "quota; key", said)
 }
 
 func TestEveryReasonHasWordsAndNoneSaysNothing(t *testing.T) {
