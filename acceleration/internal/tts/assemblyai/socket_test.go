@@ -543,3 +543,51 @@ func (s *AssemblyAISocketSuite) TestSynthesizeBeforeStartFails() {
 	s.Require().NoError(err)
 	s.Error(provider.Synthesize(tts.Request{ID: "u1", Text: "Hi.", Final: true}))
 }
+
+func (s *AssemblyAISocketSuite) TestAFailedRenewalKeepsTheSentenceOnTheCurrentSocket() {
+	fake := newFakeTTS(s)
+	var greetings atomic.Int32
+	fake.greeting = func() []byte {
+		if greetings.Add(1) == 1 {
+			return beginFrame(DefaultModel, time.Now().Add(time.Minute))
+		}
+		return []byte(`{"type":"Error","error_code":3005,"error":"At capacity","error_type":"at_capacity","retryable":true}`)
+	}
+	provider, first := s.started(fake, Options{})
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "Hello.", Final: true}))
+	s.accepted(fake)
+	s.Equal(clientMessage{Type: clientGenerate, Text: "Hello."}, s.read(first),
+		"the socket that could not be replaced still takes input until it expires")
+	s.Equal(clientMessage{Type: clientFlush}, s.read(first))
+
+	s.IsType(tts.SynthesisStarted{}, s.next(provider))
+	s.audio(first)
+	s.say(first, `{"type":"FlushDone","flush_id":0,"audio_duration_ms":80}`)
+	events := s.until(provider, completed)
+	s.False(events[len(events)-1].(tts.SynthesisComplete).Interrupted)
+}
+
+func (s *AssemblyAISocketSuite) TestASessionWithoutAnExpiryIsNotRedialedPerUtterance() {
+	fake := newFakeTTS(s)
+	fake.greeting = func() []byte {
+		return []byte(`{"type":"Begin","id":"session","configuration":{"language":"english","sample_rate":24000,` +
+			`"encoding":"pcm_s16le","voice_id":"aai-montgomery","model":"` + DefaultModel + `","unknown_params":[]}}`)
+	}
+	provider, conn := s.started(fake, Options{})
+
+	for _, id := range []string{"u1", "u2"} {
+		s.Require().NoError(provider.Synthesize(tts.Request{ID: id, Text: "Hello.", Final: true}))
+		s.Equal(clientMessage{Type: clientGenerate, Text: "Hello."}, s.read(conn))
+		s.Equal(clientMessage{Type: clientFlush}, s.read(conn))
+		s.IsType(tts.SynthesisStarted{}, s.next(provider))
+		s.audio(conn)
+		s.say(conn, `{"type":"FlushDone","flush_id":0,"audio_duration_ms":80}`)
+		s.until(provider, completed)
+	}
+	select {
+	case <-fake.conns:
+		s.Fail("a session without an expiry was dialed again")
+	case <-time.After(100 * time.Millisecond):
+	}
+}

@@ -270,7 +270,8 @@ func (u *utterance) waitAnnouncedWithin(wait time.Duration) bool {
 type connection struct {
 	conn *websocket.Conn
 	key  string
-	// expiresAt is when the server ends the session whatever is being said.
+	// expiresAt is when the server ends the session whatever is being said. It is zero when
+	// Begin named no time, and such a session is never renewed ahead of time.
 	expiresAt time.Time
 	// voice is the voice the server speaks in, its language's default included.
 	voice string
@@ -601,27 +602,40 @@ func (t *TTS) speak(current *utterance, text string) error {
 }
 
 // renewIfExpiring replaces the socket before the server ends it, but only while nothing is
-// being said on it, since a session cannot be handed what another one was asked. The
-// caller holds requestMu.
+// being said on it, since a session cannot be handed what another one was asked. A socket
+// that cannot be replaced is kept: the server takes input on it until expires_at. Only a
+// session closed meanwhile is an error. The caller holds requestMu, across the dial too:
+// released, an Interrupt could run while the utterance being spoken is in neither gathering
+// nor the queue, and it would then be spoken after the barge-in.
 func (t *TTS) renewIfExpiring() error {
 	t.mu.Lock()
 	current := t.current
 	idle := len(t.queue) == 0 && current != nil && current.cancelling == 0
 	session := t.ctx
 	t.mu.Unlock()
-	if !idle || time.Until(current.expiresAt) > reopenBefore {
+	if !idle || !expiring(current) {
 		return nil
 	}
 
 	opened, err := t.dial(session)
 	if err != nil {
-		return err
+		if session.Err() != nil {
+			return stack.Wrap(errors.New("assemblyai: session closed"))
+		}
+		t.logger.Warn("could not reopen the expiring voice, speaking on the current session", "error", err)
+		return nil
 	}
 	if !t.publish(opened) {
 		return stack.Wrap(errors.New("assemblyai: session closed"))
 	}
 	t.logger.Info("reopened the voice before the session expired")
 	return nil
+}
+
+// expiring reports whether a socket is due to be replaced. One whose Begin named no
+// expires_at is never due.
+func expiring(target *connection) bool {
+	return !target.expiresAt.IsZero() && time.Until(target.expiresAt) <= reopenBefore
 }
 
 // unqueue takes an utterance back out of the queue, reporting whether it was still there.
@@ -909,10 +923,16 @@ func (t *TTS) handshake(ctx context.Context, conn *websocket.Conn, key string) (
 		return nil, stack.Wrap(fmt.Errorf("assemblyai: read handshake: %w", err))
 	}
 
+	var expiresAt time.Time
+	if message.ExpiresAt > 0 {
+		expiresAt = time.Unix(message.ExpiresAt, 0)
+	} else {
+		t.logger.Warn("the session opened without an expiry, so it is not renewed ahead of time")
+	}
 	return &connection{
 		conn:       conn,
 		key:        key,
-		expiresAt:  time.Unix(message.ExpiresAt, 0),
+		expiresAt:  expiresAt,
 		voice:      applied.VoiceID,
 		readDone:   make(chan struct{}),
 		terminated: make(chan struct{}),
@@ -951,16 +971,22 @@ func (t *TTS) keepAlive() {
 			if target == nil {
 				continue
 			}
-			if time.Until(target.expiresAt) <= reopenBefore {
+			if expiring(target) {
 				t.requestMu.Lock()
 				err := t.renewIfExpiring()
 				t.requestMu.Unlock()
 				if err != nil {
-					// The next utterance tries again, and the server ends the session only at
-					// expires_at.
 					t.logger.Debug("could not reopen the expiring voice", "error", err)
+					continue
 				}
-				continue
+				t.mu.Lock()
+				replaced := t.current != target
+				t.mu.Unlock()
+				if replaced {
+					continue
+				}
+				// Not replaced, so the old socket still has to be kept from idling out
+				// before expires_at.
 			}
 			if err := t.sendOn(target, clientMessage{Type: clientKeepAlive}); err != nil {
 				t.logger.Debug("keepalive not delivered", "error", err)
