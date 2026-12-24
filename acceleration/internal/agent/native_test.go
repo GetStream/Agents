@@ -2275,13 +2275,9 @@ func publishTheLateChunkAndCut(a *Agent) {
 func (s *AgentSuite) TestAnInterruptedNativeReplyUnheardIsOmittedFromHistory() {
 	synctest.Test(s.T(), func(t *testing.T) {
 		edge := &unmarkedPlayout{loopbackEdge: newLoopbackEdge()}
-		a, err := New(Options{CustomerID: "acme", Edge: edge, STS: &stsrouter.Router{}, STSTarget: "openai/gpt-realtime-2"})
-		require.NoError(t, err)
-		a.ctx, a.cancel = context.WithCancel(t.Context())
+		a := startNativeReply(t, edge, "First sentence heard. Second sentence never heard.")
 		defer a.Close()
 
-		a.replyStarted(sts.ResponseStarted{ResponseID: "r1", Generation: 1})
-		a.saidNative(sts.OutputTranscript{ResponseID: "r1", Mode: stt.ModeDelta, Text: "First sentence heard. Second sentence never heard."})
 		a.replyAudio(replySilence(2 * time.Second))
 		time.Sleep(2 * time.Second)
 		a.replyComplete(sts.ResponseComplete{ResponseID: "r1", Generation: 1, Interrupted: true, AudioDurationMs: 2000})
