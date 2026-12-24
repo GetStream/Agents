@@ -16,6 +16,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/sipuri"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -427,6 +428,15 @@ type toolTold struct{ err error }
 
 func (t toolTold) Error() string { return harness.ToolFailure(t.err) }
 func (t toolTold) Unwrap() error { return t.err }
+
+// toldAs is err in the words the model is to read, which errors.Is still matches as err.
+type toldAs struct {
+	said string
+	err  error
+}
+
+func (t toldAs) Error() string { return t.said }
+func (t toldAs) Unwrap() error { return t.err }
 
 // answeredSinceCaller returns the result of an identical call, the same tool with the same
 // arguments, already answered since the caller last spoke, while no call since may have
@@ -1435,6 +1445,16 @@ func (a *Agent) runCode(ctx context.Context, call llm.ToolCall) (string, []sandb
 		return "", nil, nil, fmt.Errorf("agent: could not put the skills' files in the sandbox: %w", err)
 	}
 	result, err := a.options.Sandbox.Run(ctx, arguments.Code, arguments.Files)
+	if busy, refused := errors.AsType[*policy.SandboxesBusy](err); refused {
+		// The model is told the limit and nothing else of the organization: the person it talks
+		// to may be the customer's end user. The developer reads the same words in the agent log.
+		return "", nil, nil, harness.Correctable(toldAs{fmt.Sprintf("no sandbox is free to run the code: the organization "+
+			"already runs %d sandboxes at the same time, which is its limit. Try again when one of them stops", busy.Most), err})
+	}
+	if timeout, stopped := errors.AsType[*sandbox.TimedOut](err); stopped {
+		return "", nil, nil, harness.Correctable(toldAs{"the code ran longer than " + sandbox.Words(timeout.After) +
+			" and was stopped, so nothing it printed came back. Make it do less in one run", err})
+	}
 	if err != nil {
 		return "", nil, nil, fmt.Errorf("agent: could not run the code: %w", err)
 	}

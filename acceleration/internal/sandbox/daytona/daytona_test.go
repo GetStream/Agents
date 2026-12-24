@@ -645,6 +645,66 @@ func (s *DaytonaSuite) TestARefusedRunIsReportedWithWhatDaytonaSaid() {
 	s.ErrorContains(err, "the sandbox is gone")
 }
 
+// TestACodeRunPastItsTimeoutIsATimeoutNamingIt: Daytona's toolbox answers a run it killed at
+// its timeout with a 408 and no output, which is told apart from a run that could not start.
+func (s *DaytonaSuite) TestACodeRunPastItsTimeoutIsATimeoutNamingIt() {
+	box := s.configured(Options{RunTimeout: 2 * time.Minute})
+	s.platform.mu.Lock()
+	s.platform.runStatus = http.StatusRequestTimeout
+	s.platform.runBody = `{"message":"command execution timeout","statusCode":408}`
+	s.platform.mu.Unlock()
+
+	_, err := box.Run(s.ctx, "import time; time.sleep(130)", nil)
+
+	timedOut, ok := errors.AsType[*sandbox.TimedOut](err)
+	s.Require().True(ok, "%v", err)
+	s.Equal(2*time.Minute, timedOut.After)
+}
+
+// TestACodeRunDaytonaNeverAnswersIsATimeoutAtItsOwnBound: a run whose answer never comes is cut a
+// little after its timeout, and is a timeout too.
+func (s *DaytonaSuite) TestACodeRunDaytonaNeverAnswersIsATimeoutAtItsOwnBound() {
+	box := s.configured(Options{RunTimeout: 100 * time.Millisecond})
+	s.platform.mu.Lock()
+	s.platform.slowRun = time.Minute
+	s.platform.mu.Unlock()
+
+	_, err := box.Run(s.ctx, "import time; time.sleep(60)", nil)
+
+	timedOut, ok := errors.AsType[*sandbox.TimedOut](err)
+	s.Require().True(ok, "%v", err)
+	s.Equal(100*time.Millisecond, timedOut.After)
+}
+
+func (s *DaytonaSuite) TestARunDaytonaFailsIsNoTimeout() {
+	s.platform.mu.Lock()
+	s.platform.runStatus = http.StatusBadGateway
+	s.platform.runBody = `{"message":"the sandbox is gone"}`
+	s.platform.mu.Unlock()
+
+	_, err := s.box.Run(s.ctx, "print(1)", nil)
+
+	s.Require().Error(err)
+	_, timedOut := errors.AsType[*sandbox.TimedOut](err)
+	s.False(timedOut)
+}
+
+// TestARunItsCallerCutIsNoTimeout: a caller that gives up is not told the code ran too long.
+func (s *DaytonaSuite) TestARunItsCallerCutIsNoTimeout() {
+	box := s.configured(Options{RunTimeout: time.Minute})
+	s.platform.mu.Lock()
+	s.platform.slowRun = time.Minute
+	s.platform.mu.Unlock()
+	ctx, cancel := context.WithTimeout(s.ctx, 200*time.Millisecond)
+	defer cancel()
+
+	_, err := box.Run(ctx, "import time; time.sleep(60)", nil)
+
+	s.Require().Error(err)
+	_, timedOut := errors.AsType[*sandbox.TimedOut](err)
+	s.False(timedOut)
+}
+
 func (s *DaytonaSuite) TestClosingReleasesTheSandbox() {
 	_, err := s.box.Run(s.ctx, "print(1)", nil)
 	s.Require().NoError(err)
@@ -850,6 +910,54 @@ func (s *DaytonaSuite) TestASandboxOpenToTheInternetIsNotSaidToBeRefused() {
 
 	s.Require().NoError(err)
 	s.Nil(result.Refused, "a sandbox open to the internet has no proxy of Daytona's, so the 403 came from elsewhere")
+}
+
+// TestANoNetworkSandboxsUnresolvedHostIsARefusal: Daytona blocks a sandbox with no network from
+// every network, so code that reaches for a host fails to resolve it, with no proxy to answer.
+// The text is what Python's socket.gaierror prints for glibc's EAI_AGAIN.
+func (s *DaytonaSuite) TestANoNetworkSandboxsUnresolvedHostIsARefusal() {
+	box := s.configured(Options{Config: sandbox.Config{AllowedDomains: []string{}}})
+	s.ranPrinting("urllib.error.URLError: <urlopen error [Errno -3] Temporary failure in name resolution>")
+
+	result, err := box.Run(s.ctx, "urllib.request.urlopen('https://www.wikipedia.org')", nil)
+
+	s.Require().NoError(err)
+	s.Require().NotNil(result.Refused)
+	s.Empty(result.Refused.Reachable, "a sandbox with no network reaches no host")
+	s.False(result.Refused.Router)
+}
+
+func (s *DaytonaSuite) TestANoNetworkSandboxsRefusedConnectIsARefusal() {
+	box := s.configured(Options{})
+	s.ranPrinting("URLError: <urlopen error Tunnel connection failed: 403 Forbidden>")
+
+	result, err := box.Run(s.ctx, "urllib.request.urlopen('https://www.wikipedia.org')", nil)
+
+	s.Require().NoError(err)
+	s.NotNil(result.Refused)
+}
+
+// TestAnUnresolvedHostWhereDomainsAreAllowedIsNoRefusal: a sandbox with an allow list goes through
+// Daytona's proxy, which answers a host it refuses with a 403, so a host that does not resolve
+// there is the code's own mistake.
+func (s *DaytonaSuite) TestAnUnresolvedHostWhereDomainsAreAllowedIsNoRefusal() {
+	box := s.configured(Options{Config: sandbox.Config{AllowedDomains: []string{"example.com"}}})
+	s.ranPrinting("urllib.error.URLError: <urlopen error [Errno -2] Name or service not known>")
+
+	result, err := box.Run(s.ctx, "urllib.request.urlopen('https://exmaple.com')", nil)
+
+	s.Require().NoError(err)
+	s.Nil(result.Refused)
+}
+
+func (s *DaytonaSuite) TestASandboxOpenToTheInternetIsNotSaidToBeRefusedForAnUnresolvedHost() {
+	box := s.configured(Options{Config: sandbox.Config{Network: true}})
+	s.ranPrinting("urllib.error.URLError: <urlopen error [Errno -3] Temporary failure in name resolution>")
+
+	result, err := box.Run(s.ctx, "urllib.request.urlopen('https://www.wikipedia.org')", nil)
+
+	s.Require().NoError(err)
+	s.Nil(result.Refused)
 }
 
 func (s *DaytonaSuite) TestASandboxReachesOnlyTheRangesItsAllowListNames() {

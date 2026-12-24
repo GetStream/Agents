@@ -1,0 +1,40 @@
+package sandbox
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/suite"
+)
+
+type TimedOutSuite struct {
+	suite.Suite
+}
+
+func TestTimedOutSuite(t *testing.T) {
+	suite.Run(t, new(TimedOutSuite))
+}
+
+func (s *TimedOutSuite) TestTheDefaultTimeoutIsSaidInSeconds() {
+	s.Equal("30 seconds", Words(DefaultRunTimeout))
+}
+
+func (s *TimedOutSuite) TestATimeoutOfWholeMinutesIsSaidInMinutes() {
+	s.Equal("2 minutes", Words(2*time.Minute))
+}
+
+func (s *TimedOutSuite) TestATimeoutOfMinutesAndSecondsSaysBoth() {
+	s.Equal("1 minute 30 seconds", Words(90*time.Second))
+}
+
+func (s *TimedOutSuite) TestATimeoutOfHoursSaysEachUnit() {
+	s.Equal("1 hour 1 second", Words(time.Hour+time.Second))
+}
+
+func (s *TimedOutSuite) TestATimeoutUnderASecondIsSaidInMilliseconds() {
+	s.Equal("10 milliseconds", Words(10*time.Millisecond))
+}
+
+func (s *TimedOutSuite) TestATimeoutNamesTheTimeItRanPast() {
+	s.Equal("sandbox: the code ran longer than 30 seconds and was stopped", (&TimedOut{After: 30 * time.Second}).Error())
+}

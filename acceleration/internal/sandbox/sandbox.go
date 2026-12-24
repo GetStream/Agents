@@ -47,6 +47,44 @@ const MaxCheckTimeout = time.Minute
 // DefaultRunTimeout is how long one run of code may take when its config names no timeout.
 const DefaultRunTimeout = 30 * time.Second
 
+// TimedOut is a run of code that its provider stopped because it ran longer than its timeout.
+// Nothing the code printed comes back with it, because Daytona's toolbox answers a run past its
+// timeout with a 408 that carries no output, and its SDK returns no result with an error.
+type TimedOut struct {
+	// After is the timeout the run went past.
+	After time.Duration
+}
+
+func (e *TimedOut) Error() string {
+	return "sandbox: the code ran longer than " + Words(e.After) + " and was stopped"
+}
+
+// Words is d as a person says it: "30 seconds", "2 minutes", "1 minute 30 seconds", and
+// "500 milliseconds" under a second.
+func Words(d time.Duration) string {
+	if d < time.Second {
+		return fmt.Sprintf("%d milliseconds", d.Milliseconds())
+	}
+	d = d.Round(time.Second)
+	unit := func(n int, name string) string {
+		if n == 1 {
+			return "1 " + name
+		}
+		return fmt.Sprintf("%d %ss", n, name)
+	}
+	var parts []string
+	if hours := int(d / time.Hour); hours > 0 {
+		parts = append(parts, unit(hours, "hour"))
+	}
+	if minutes := int(d % time.Hour / time.Minute); minutes > 0 {
+		parts = append(parts, unit(minutes, "minute"))
+	}
+	if seconds := int(d % time.Minute / time.Second); seconds > 0 || len(parts) == 0 {
+		parts = append(parts, unit(seconds, "second"))
+	}
+	return strings.Join(parts, " ")
+}
+
 // Result is what running a piece of code produced.
 type Result struct {
 	// Output is everything the code printed. A sandbox runs it the way a shell would, so

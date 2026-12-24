@@ -57,6 +57,47 @@ func (s *SessionSuite) TestARunWhoseConnectionDaytonaRefusedWarnsWithTheHostsItR
 		"sandbox_options.allowed_domains and run `getstream agents sync`.", row.Details["hint"])
 }
 
+func (s *SessionSuite) TestARunWhoseNoNetworkSandboxRefusedItSaysTheSandboxReachesNoNetwork() {
+	row := s.toolRow(sandbox.ToolName, "URLError: <urlopen error [Errno -3] Temporary failure in name resolution>",
+		&sandbox.Refusal{})
+
+	s.Equal("warn", row.Severity)
+	s.Equal(true, row.Details["egress_refused"])
+	s.Equal("", row.Details["reachable_hosts"])
+	s.Equal("Code in this sandbox reaches no network. To allow a host, add it to sandbox_options.allowed_domains "+
+		"and run `getstream agents sync`.", row.Details["hint"])
+}
+
+// finishedRow is the tool_call_finished row of a call to tool that succeeded, its sandbox having
+// refused a connection or not.
+func (s *SessionSuite) finishedRow(tool string, refused bool) store.AgentLog {
+	queue := make(chan store.AgentLog, 1)
+	sess := &Session{spec: Spec{Origin: OriginBackend, CustomerID: "customer-1"}}
+	queuedLog(queue)(sess).Publish(ToolCallChanged{Phase: ToolCallFinished, State: ToolCallState{
+		ID: "call-1", TurnID: "turn-1", Tool: tool, Status: ToolCallSuccess, EgressRefused: refused}})
+	return <-queue
+}
+
+// TestARefusedRunsFinishedRowSaysItCarriesTheRefusal: the call succeeded, but its row does not
+// read as a plain success beside the warning of its tool_finished row.
+func (s *SessionSuite) TestARefusedRunsFinishedRowSaysItCarriesTheRefusal() {
+	row := s.finishedRow(sandbox.ToolName, true)
+
+	s.Equal("tool_call_finished", row.EventType)
+	s.Equal("warn", row.Severity)
+	s.Equal(sandbox.ToolName+" success, but its output suggests the sandbox refused a connection", row.Message)
+	s.Equal(true, row.Details["egress_refused"])
+	s.Equal("success", row.Details["status"])
+}
+
+func (s *SessionSuite) TestARunsFinishedRowWithNoRefusalIsAPlainSuccess() {
+	row := s.finishedRow(sandbox.ToolName, false)
+
+	s.Equal("info", row.Severity)
+	s.Equal(sandbox.ToolName+" success", row.Message)
+	s.NotContains(row.Details, "egress_refused")
+}
+
 func (s *SessionSuite) TestARunTheRoutersProxyRefusedNamesThePortAndAddressRules() {
 	row := s.toolRow(sandbox.ToolName, "curl: (56) CONNECT tunnel failed, response 403",
 		&sandbox.Refusal{Reachable: []string{"pypi.org", "api.github.com"}, Router: true})

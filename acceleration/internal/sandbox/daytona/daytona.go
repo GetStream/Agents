@@ -356,6 +356,9 @@ func (s *Sandbox) Run(ctx context.Context, code string, outputs []string) (sandb
 		var err error
 		ran, err = s.box.Process.CodeRun(run, code, options.WithCodeRunTimeout(s.runTimeout),
 			options.WithCodeRunParams(types.CodeRunParams{Env: env}))
+		if err != nil && timedOut(ctx, run, err) {
+			return stack.Wrap(&sandbox.TimedOut{After: s.runTimeout})
+		}
 		return err
 	})
 	if err != nil {
@@ -367,7 +370,7 @@ func (s *Sandbox) Run(ctx context.Context, code string, outputs []string) (sandb
 	fetch, cancel := context.WithTimeout(ctx, s.check)
 	defer cancel()
 	result := sandbox.Result{Output: cutText(ran.Result), ExitCode: ran.ExitCode}
-	if reachable, limited := s.reachable(); limited && refusedConnect(ran.Result) {
+	if reachable, limited := s.reachable(); limited && (refusedConnect(ran.Result) || s.blocked() && unreachable(ran.Result)) {
 		result.Refused = &sandbox.Refusal{Reachable: reachable, Router: s.mount.Proxy != nil}
 	}
 	outputs = distinct(outputs)
@@ -1043,7 +1046,7 @@ func quoted(word string) string {
 func (s *Sandbox) params() any {
 	domains := s.domains()
 	base := types.SandboxBaseParams{Language: types.CodeLanguagePython,
-		NetworkBlockAll: s.config.Isolated() && len(domains) == 0 && s.mount.Proxy == nil, Secrets: s.mount.Secrets, EnvVars: s.mount.Env,
+		NetworkBlockAll: s.blocked(), Secrets: s.mount.Secrets, EnvVars: s.mount.Env,
 		Labels: maps.Clone(s.labels)}
 	// Daytona's timers are the ones the meter keeps. Archiving stays Daytona's: it comes a week
 	// after a stop, long after the sandbox is deleted.
@@ -1205,14 +1208,51 @@ func refusedConnect(output string) bool {
 	return slices.ContainsFunc(refusedConnects, func(said string) bool { return strings.Contains(output, said) })
 }
 
-// reachable are the hosts the sandbox's proxy lets code reach, and whether a proxy limits
+// timedOut reports whether err ends a run that went past its timeout: Daytona's toolbox answers
+// 408 once it has killed the code, and run, the run's own bound, expires a little after that if
+// the answer never comes. A run its caller cut (ctx) did not time out.
+func timedOut(ctx, run context.Context, err error) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	return errors.Is(err, sdkerrors.ErrTimeout) || errors.Is(err, sdkerrors.ErrProcessExecutionTimeout) ||
+		errors.Is(run.Err(), context.DeadlineExceeded)
+}
+
+// unreachables are what a client prints when it cannot resolve a host or reach the network,
+// which is how code in a sandbox Daytona blocks from every network fails: there is no proxy to
+// answer it with a 403. glibc's getaddrinfo messages, as Python's socket.gaierror prints them;
+// ENETUNREACH as Python's OSError prints it; curl's CURLE_COULDNT_RESOLVE_HOST; Node's
+// getaddrinfo codes.
+var unreachables = []string{
+	"Temporary failure in name resolution",
+	"Name or service not known",
+	"Network is unreachable",
+	"Could not resolve host",
+	"getaddrinfo EAI_AGAIN",
+	"getaddrinfo ENOTFOUND",
+}
+
+// unreachable reports whether output shows a client that could not resolve a host or reach the
+// network. Only a sandbox blocked from every network reads it as a refusal.
+func unreachable(output string) bool {
+	return slices.ContainsFunc(unreachables, func(said string) bool { return strings.Contains(output, said) })
+}
+
+// blocked reports whether Daytona blocks the sandbox from every network: its config opens none,
+// and it has no domain to reach and no proxy.
+func (s *Sandbox) blocked() bool {
+	return s.config.Isolated() && len(s.domains()) == 0 && s.mount.Proxy == nil
+}
+
+// reachable are the hosts the sandbox's proxy lets code reach, and whether anything limits
 // them at all: the router's egress proxy takes the allowed domains and the hosts of the
-// grants the broker holds, and without it Daytona's own proxy takes the domain allow list it was
-// given (domains), when there is one.
+// grants the broker holds, without it Daytona's own proxy takes the domain allow list it was
+// given (domains), when there is one, and a sandbox blocked from every network reaches none.
 func (s *Sandbox) reachable() ([]string, bool) {
 	if s.mount.Proxy == nil {
 		domains := s.domains()
-		return domains, len(domains) > 0
+		return domains, len(domains) > 0 || s.blocked()
 	}
 	hosts := slices.Clone(s.config.AllowedDomains)
 	for _, grant := range s.grants {
