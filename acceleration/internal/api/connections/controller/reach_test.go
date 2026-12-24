@@ -6,6 +6,8 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/connections/payload"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/deps"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -71,4 +73,12 @@ func (s *ReachSuite) TestADeploymentWithoutADatabaseHasNoConnections() {
 	_, err := ReachableConnection(s.T().Context(), nil, backend(""), "any")
 
 	s.Equal(apierr.ErrNoConnections, err)
+}
+
+// It catches a handler that goes on without a caller: the request has no customer to scope the read to.
+func (s *ReachSuite) TestASetOfTakeToolEditsWithoutACustomerIsRefused() {
+	_, err := SetConnectionTakeToolEdits{Deps: deps.Container{}}.Handle(s.T().Context(),
+		&payload.SetConnectionTakeToolEditsInput{ID: "any"})
+
+	s.Equal(apierr.ErrMissingCustomer, err)
 }

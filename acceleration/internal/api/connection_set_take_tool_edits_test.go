@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"time"
 
@@ -211,11 +212,17 @@ func (s *ConnectionToolsSuite) TestAStoreFailureOnASetOfTakeToolEditsIsAServerEr
 	id := s.connection(bearer.Name)
 	s.failQueries("updated_at = CASE WHEN cc.take_tool_edits")
 
-	status, body := s.serverClient.call(http.MethodPut, takeToolEditsPath(id), map[string]any{"take_tool_edits": true})
+	response := s.serverClient.raw(http.MethodPut, takeToolEditsPath(id), map[string]any{"take_tool_edits": true})
+	body, err := io.ReadAll(response.Body)
+	s.Require().NoError(err)
 
-	s.Equal(http.StatusInternalServerError, status, string(body))
+	s.Equal(http.StatusInternalServerError, response.StatusCode, string(body))
 	s.Contains(string(body), `"code":"internal_error"`)
 	s.False(s.storedTakeToolEdits(id))
+	requestID := response.Header.Get(RequestIDHeader)
+	served := func() string { return lineWith(s.logged, `msg="served a request"`, " request_id="+requestID) }
+	s.Require().Eventually(func() bool { return served() != "" }, 5*time.Second, 20*time.Millisecond)
+	s.Contains(served(), "set connector connection take_tool_edits", "the log keeps the cause of the failed write")
 }
 
 // An operator who filters the access log by connector finds a setting change, as they find
@@ -231,4 +238,19 @@ func (s *ConnectionToolsSuite) TestTheAccessLineOfASetOfTakeToolEditsNamesTheCon
 	served := func() string { return lineWith(s.logged, `msg="served a request"`, " request_id="+requestID) }
 	s.Require().Eventually(func() bool { return served() != "" }, 5*time.Second, 20*time.Millisecond)
 	s.Contains(served(), " connector="+connector+" ")
+}
+
+// A store failure on the read of the connection is a 500 too, and the row keeps its value. It
+// catches a failed read that goes on with an empty connection.
+func (s *ConnectionToolsSuite) TestAStoreFailureOnTheReadOfASetOfTakeToolEditsIsAServerError() {
+	id := s.connection(bearer.Name)
+	s.failQueries(`"connector_connections" AS "cc" WHERE (customer_id =`)
+
+	status, body := s.serverClient.call(http.MethodPut, takeToolEditsPath(id), map[string]any{"take_tool_edits": true})
+
+	s.Equal(http.StatusInternalServerError, status, string(body))
+	s.Contains(string(body), `"code":"internal_error"`)
+	var stored bool
+	s.Require().NoError(s.store.GlobalDB().NewRaw("SELECT take_tool_edits FROM connector_connections WHERE id = ?", id).Scan(context.Background(), &stored))
+	s.False(stored)
 }
