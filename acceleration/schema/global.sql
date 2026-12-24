@@ -470,7 +470,7 @@ TABLE chat_bridge_outbox
     channel_id text NOT NULL
     done_at timestamp with time zone
     key text NOT NULL
-    leased_until timestamp with time zone
+    lease_until timestamp with time zone
     occurred_at timestamp with time zone NOT NULL
     ready boolean NOT NULL DEFAULT false
     received_at timestamp with time zone NOT NULL DEFAULT now()
