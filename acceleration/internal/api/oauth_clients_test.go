@@ -1178,9 +1178,8 @@ func (s *OAuthClientsOffSuite) TestAStoredWhatsAppAppIsStillAnsweredAsOnBaseByTh
 	s.Equal(methodNotAllowedBody, withoutDuration(read))
 }
 
-// With connectors off, a record's own events URL answers as the provider app URL does: a 404
-// to an event and a 405 to a handshake, as TestAWhatsAppAppItsEventsAndItsHandshakeAnswerAsOnBase
-// pins them.
+// With connectors off, a record's own events URL answers like the provider app URL does:
+// a 404 to an event and a 405 to a handshake.
 func (s *OAuthClientsOffSuite) TestARecordsOwnEventsURLAnswersAsTheProviderAppURL() {
 	record := &store.ConnectorOAuthClient{
 		CustomerID: s.customerID(), ConnectorID: "whatsapp", Registration: core.ClientCustomer,

@@ -151,8 +151,8 @@ func (s *OAuthClientEventsSuite) TestAStaleSignatureOnARecordsOwnURLIsRefused() 
 	s.Never(func() bool { return len(target.requests()) > 0 }, dropped, 20*time.Millisecond)
 }
 
-// Each shape is one an events id never has, so only the lookup by provider app id runs for it,
-// as on the base: a lookup by events id would fail and answer 500.
+// An id of another shape is never an events id, so the route looks it up only by provider app id.
+// The test makes every lookup by events id fail with a 500.
 func (s *OAuthClientEventsSuite) TestAMalformedEventsIDIsLookedUpOnlyAsAProviderAppID() {
 	unsigned := s.unsignedAnswer()
 	s.failQueries(byEventsID)
@@ -368,8 +368,8 @@ const methodNotAllowedBody = `{"error":{"message":"the method \"GET\" is not all
 // "events_id IS NULL" instead.
 const byEventsID = "events_id = '"
 
-// withEventsID writes a record of the test's app for connector with its own events id, as a
-// create will once the router mints one, with signingSecret sealed for it.
+// withEventsID writes a record of the test's app for connector with an events id of its own,
+// and with signingSecret sealed for it.
 func (s *OAuthClientEventsSuite) withEventsID(connector, providerAppID, signingSecret string) store.ConnectorOAuthClient {
 	return s.saved(connector, providerAppID, rand.Text(), signingSecret)
 }
