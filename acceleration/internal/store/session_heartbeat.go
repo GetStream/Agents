@@ -1,0 +1,80 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/uptrace/bun"
+	"github.com/uptrace/bun/dialect/pgdialect"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
+)
+
+// SessionHeartbeat is when the router running a session last said it still runs it.
+type SessionHeartbeat struct {
+	bun.BaseModel `bun:"table:session_heartbeats"`
+
+	CustomerID string    `bun:"customer_id,pk"`
+	SessionID  string    `bun:"session_id,pk"`
+	HeldAt     time.Time `bun:"held_at,notnull"`
+}
+
+// SessionHeartbeats are the beats of the sessions routers run, kept apart from agent_sessions:
+// every update of a session's row is shipped to the index and recorded for a data move, which a
+// beat every few minutes for every running session is not worth.
+type SessionHeartbeats struct {
+	store *Store
+}
+
+// Beat says the sessions named still run, as of the database's clock, in one statement.
+func (r *SessionHeartbeats) Beat(ctx context.Context, sessions []SessionKey) error {
+	if len(sessions) == 0 {
+		return nil
+	}
+	customers, ids := make([]string, len(sessions)), make([]string, len(sessions))
+	for i, session := range sessions {
+		customers[i], ids[i] = session.CustomerID, session.ID
+	}
+	_, err := r.store.shard.NewRaw(`INSERT INTO session_heartbeats (customer_id, session_id, held_at)
+		SELECT customer_id, session_id, now() FROM unnest(?::text[], ?::text[]) AS beat(customer_id, session_id)
+		ON CONFLICT (customer_id, session_id) DO UPDATE SET held_at = EXCLUDED.held_at`,
+		pgdialect.Array(customers), pgdialect.Array(ids)).Exec(ctx)
+	if err != nil {
+		return stack.Wrap(fmt.Errorf("store: beat sessions: %w", err))
+	}
+	return nil
+}
+
+// HeldAt is when a session was last said to run, false when it never was or its beat was pruned.
+func (r *SessionHeartbeats) HeldAt(ctx context.Context, customerID, id string) (time.Time, bool, error) {
+	var beat SessionHeartbeat
+	err := r.store.shard.NewSelect().Model(&beat).
+		Where("customer_id = ?", customerID).
+		Where("session_id = ?", id).
+		Scan(ctx)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, stack.Wrap(fmt.Errorf("store: read a session's beat: %w", err))
+	}
+	return beat.HeldAt, true, nil
+}
+
+// Prune deletes the beats older than before, and says how many.
+func (r *SessionHeartbeats) Prune(ctx context.Context, before time.Time) (int64, error) {
+	result, err := r.store.shard.NewDelete().Model((*SessionHeartbeat)(nil)).
+		Where("held_at < ?", before).
+		Exec(ctx)
+	if err != nil {
+		return 0, stack.Wrap(fmt.Errorf("store: prune session beats: %w", err))
+	}
+	pruned, err := result.RowsAffected()
+	if err != nil {
+		return 0, stack.Wrap(fmt.Errorf("store: prune session beats: %w", err))
+	}
+	return pruned, nil
+}

@@ -1963,3 +1963,31 @@ func (s *ShardedStoreSuite) TestAUserIdHeldASessionAsAGuestOnAnotherShardToo() {
 		s.Equal(guest, held, user)
 	}
 }
+
+// A beat is written for every session named in one statement, renewed by the next, and pruned once
+// nobody renews it.
+func (s *StoreSuite) TestASessionsBeatIsRenewedAndPrunedOnceStale() {
+	beats := s.store.SessionHeartbeats
+	s.Require().NoError(beats.Beat(s.ctx, []SessionKey{{CustomerID: "app", ID: "one"}, {CustomerID: "app", ID: "two"}}))
+	first, beaten, err := beats.HeldAt(s.ctx, "app", "one")
+	s.Require().NoError(err)
+	s.Require().True(beaten)
+	_, err = s.store.shard.ExecContext(s.ctx, "UPDATE session_heartbeats SET held_at = held_at - interval '2 hours' WHERE session_id = 'two'")
+	s.Require().NoError(err)
+
+	s.Require().NoError(beats.Beat(s.ctx, []SessionKey{{CustomerID: "app", ID: "one"}}))
+	again, _, err := beats.HeldAt(s.ctx, "app", "one")
+	s.Require().NoError(err)
+	s.False(again.Before(first), "the second beat renews the first")
+
+	pruned, err := beats.Prune(s.ctx, time.Now().Add(-time.Hour))
+	s.Require().NoError(err)
+	s.Equal(int64(1), pruned)
+	_, beaten, err = beats.HeldAt(s.ctx, "app", "two")
+	s.Require().NoError(err)
+	s.False(beaten, "a beat nobody renewed is pruned")
+	_, beaten, err = beats.HeldAt(s.ctx, "app", "one")
+	s.Require().NoError(err)
+	s.True(beaten)
+	s.NoError(beats.Beat(s.ctx, nil), "no session is no write")
+}

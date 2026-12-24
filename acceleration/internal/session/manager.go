@@ -276,7 +276,10 @@ type Manager struct {
 	// still writing how they ended, so a draining router waits on them and Shutdown keeps
 	// the recorders open for them (ended).
 	closing int
-	ended   sync.WaitGroup
+	// closingKeys are the ids of those sessions, by how many of them each names: a stop that
+	// finds no session held must not end the row of one still writing how it ended (CloseRow).
+	closingKeys map[Key]int
+	ended       sync.WaitGroup
 	// retiring holds the sessions retired (Retire) until they are closed (CloseRetired), or a
 	// look at them finds them ended.
 	retiring map[*Session]struct{}
@@ -319,6 +322,7 @@ func NewManager(options ManagerOptions) (*Manager, error) {
 		logger:        options.Logger,
 		sessions:      map[Key]*Session{},
 		opening:       map[Key]struct{}{},
+		closingKeys:   map[Key]int{},
 		localSlots:    map[string]int{},
 		conversations: options.Conversations,
 	}
@@ -2099,19 +2103,22 @@ func (m *Manager) Close(id string, owner Owner) (bool, error) {
 // router holds it either; api's onOwningNode has sent a request about a session a router holds
 // to that router before this runs.
 //
-// A row that already ended, belongs to somebody else, is not there, or was written under
-// unheldRowAge ago is false. A session this process holds or is opening is Close's.
+// A row that already ended, belongs to somebody else, or is not there is false, and so is one
+// written or beaten (Beat) under UnheldAfter ago. A session this process holds, is opening or is
+// closing is false too: Close's, or Create's.
 func (m *Manager) CloseRow(ctx context.Context, id string, owner Owner) (bool, error) {
 	if m.options.Store == nil || id == "" {
 		return false, nil
 	}
+	key := Key{owner.CustomerID, id}
 	m.mu.Lock()
-	_, held := m.sessions[Key{owner.CustomerID, id}]
-	_, opening := m.opening[Key{owner.CustomerID, id}]
+	_, held := m.sessions[key]
+	_, opening := m.opening[key]
+	closing := m.closingKeys[key] > 0
 	m.mu.Unlock()
-	// A Create here writes the row before it holds the session, so one still opening is not left
-	// behind either.
-	if held || opening {
+	// A Create here writes the row before it holds the session, and a session ending here is
+	// taken off the map before its end is queued, so neither is taken for one nobody holds.
+	if held || opening || closing {
 		return false, nil
 	}
 	// Why: rows are written behind the conversation, so the end of a session that closed here a
@@ -2134,11 +2141,19 @@ func (m *Manager) CloseRow(ctx context.Context, id string, owner Owner) (bool, e
 	if opened.IsZero() {
 		opened = row.CreatedAt
 	}
-	// Why: a Create on another router writes the row before it claims the session in the
-	// directory, and a router that went away keeps its claim until it lapses. A row written this
-	// recently may be either, so it is not taken for one nobody holds. Measured from the write,
-	// not the opening: a Create stamps its opening before it joins the call, which can take long.
-	if time.Since(row.UpdatedAt) < unheldRowAge {
+	// Why: a claim in the directory says a session runs only while Redis keeps it. A Redis
+	// failover, or a router stalled past the claim's 30 s, leaves a session that still runs with
+	// no claim, and a Create on another router writes the row before it claims the session. The
+	// row's last write and the beat of the router running it (Beat) are what say it ran lately.
+	beat, beaten, err := m.options.Store.SessionHeartbeats.HeldAt(ctx, owner.CustomerID, id)
+	if err != nil {
+		return false, err
+	}
+	last := row.UpdatedAt
+	if beaten && beat.After(last) {
+		last = beat
+	}
+	if time.Since(last) < UnheldAfter {
 		return false, nil
 	}
 	// The row's own opening, so a router that reopened it since this read keeps it open.
@@ -2150,9 +2165,38 @@ func (m *Manager) CloseRow(ctx context.Context, id string, owner Owner) (bool, e
 	return true, nil
 }
 
-// unheldRowAge is how long after a session's row was last written CloseRow may end it: past the
-// 30 s a router's claim on a session in the directory lasts without being renewed.
-const unheldRowAge = time.Minute
+// HeartbeatEvery is how often a router says again that it runs each of its sessions (Beat).
+const HeartbeatEvery = 5 * time.Minute
+
+// UnheldAfter is how long a session's row and its beat must have been quiet for CloseRow to end
+// it: three beats missed, so a router that missed one or two, or stalled for a while, keeps its
+// session. A session whose router went away is stoppable that long after its last beat.
+const UnheldAfter = 3 * HeartbeatEvery
+
+// heartbeatsKept is how long a beat is kept. One older says no more than none does: the row's
+// last write is then the only word, and it is older still.
+const heartbeatsKept = time.Hour
+
+// Beat says again, in one write, that this router runs each of the sessions it holds that keep a
+// row, and prunes the beats nobody renews. It runs every HeartbeatEvery.
+func (m *Manager) Beat(ctx context.Context) error {
+	if m.options.Store == nil {
+		return nil
+	}
+	m.mu.Lock()
+	held := make([]store.SessionKey, 0, len(m.sessions))
+	for key, found := range m.sessions {
+		if found.records != nil {
+			held = append(held, store.SessionKey{CustomerID: key.CustomerID, ID: key.ID})
+		}
+	}
+	m.mu.Unlock()
+	if err := m.options.Store.SessionHeartbeats.Beat(ctx, held); err != nil {
+		return err
+	}
+	_, err := m.options.Store.SessionHeartbeats.Prune(ctx, time.Now().Add(-heartbeatsKept))
+	return err
+}
 
 // close ends found and reports whether found was still the session registered under its id.
 // If another call ended it first, or a newer session now uses the same id, close leaves that
@@ -2286,10 +2330,14 @@ func (m *Manager) take(found *Session) (done func(), held bool) {
 	}
 	delete(m.sessions, found.Key())
 	m.closing++
+	m.closingKeys[found.Key()]++
 	m.ended.Add(1)
 	return func() {
 		m.mu.Lock()
 		m.closing--
+		if m.closingKeys[found.Key()]--; m.closingKeys[found.Key()] <= 0 {
+			delete(m.closingKeys, found.Key())
+		}
 		m.mu.Unlock()
 		m.ended.Done()
 	}, true

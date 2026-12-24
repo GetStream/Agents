@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -27,8 +28,7 @@ func (s *SessionStopSuite) SetupTest() {
 }
 
 // orphan is the id of a running row of the suite's app that no router holds, opened and last
-// written at opened by
-// userID, a signed-in user, or by the backend when userID is empty.
+// written at opened by userID, a signed-in user, or by the backend when userID is empty.
 func (s *SessionStopSuite) orphan(userID string, opened time.Time) string {
 	id := "session-" + s.utils.uuid()
 	kind := auth.KindServer
@@ -140,4 +140,65 @@ func (s *SessionStopSuite) TestARowWrittenAMomentAgoIsNotTakenForOneNobodyHolds(
 	listed, ok := s.stateOf(opening)
 	s.Require().True(ok)
 	s.Equal(Live, listed)
+}
+
+// beaten says a router ran the session id at at, as its heartbeat does.
+func (s *SessionStopSuite) beaten(id string, at time.Time) {
+	s.Require().NoError(s.store.SessionHeartbeats.Beat(context.Background(),
+		[]store.SessionKey{{CustomerID: s.customerID(), ID: id}}))
+	_, err := s.store.GlobalDB().ExecContext(context.Background(),
+		"UPDATE session_heartbeats SET held_at = ? WHERE customer_id = ? AND session_id = ?", at.UTC(), s.customerID(), id)
+	s.Require().NoError(err)
+}
+
+func (s *SessionStopSuite) TestARowARouterBeatLatelyIsNotTakenForOneNobodyHolds() {
+	// A router whose claim in the directory lapsed (a Redis failover, a stall) still runs it.
+	orphan := s.abandoned()
+	s.beaten(orphan, time.Now().Add(-session.HeartbeatEvery))
+
+	s.Equal(http.StatusNotFound, s.stop(s.serverClient, orphan))
+
+	listed, ok := s.stateOf(orphan)
+	s.Require().True(ok)
+	s.Equal(Live, listed)
+}
+
+func (s *SessionStopSuite) TestARowWhoseBeatsStoppedLongAgoIsEnded() {
+	orphan := s.abandoned()
+	s.beaten(orphan, time.Now().Add(-session.UnheldAfter-time.Minute))
+
+	s.Equal(http.StatusNoContent, s.stop(s.serverClient, orphan))
+
+	listed, _ := s.stateOf(orphan)
+	s.Equal(Ended, listed)
+}
+
+func (s *SessionStopSuite) TestARunningSessionIsBeatenByTheRouterHoldingIt() {
+	opened := s.serverClient.createSession(textSession(nil))
+	s.Require().NoError(s.router.sessions.FlushRecords(context.Background()))
+
+	s.Require().NoError(s.router.sessions.Beat(context.Background()))
+
+	at, beaten, err := s.store.SessionHeartbeats.HeldAt(context.Background(), s.customerID(), opened.Id)
+	s.Require().NoError(err)
+	s.True(beaten)
+	s.WithinDuration(time.Now(), at, time.Minute)
+}
+
+func (s *SessionStopSuite) TestARunningSessionIsNotStoppedByAnotherUser() {
+	owner := s.data.createUser()
+	opened := owner.createSession(textSession(nil))
+	s.Require().NoError(s.router.sessions.FlushRecords(context.Background()))
+	// Old enough that only the session being held here keeps its row.
+	_, err := s.store.GlobalDB().ExecContext(context.Background(),
+		"UPDATE agent_sessions SET updated_at = ? WHERE id = ?", time.Now().Add(-time.Hour).UTC(), opened.Id)
+	s.Require().NoError(err)
+
+	s.Equal(http.StatusNotFound, s.stop(s.data.createUser(), opened.Id))
+
+	s.Equal(Live, owner.getSession(opened.Id).State)
+	row, err := s.store.Sessions.Get(context.Background(), s.customerID(), opened.Id)
+	s.Require().NoError(err)
+	s.Equal(store.SessionRunning, row.State)
+	s.Nil(row.ClosedAt)
 }

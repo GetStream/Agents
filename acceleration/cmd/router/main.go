@@ -1398,6 +1398,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 	if sessions != nil {
 		defer sessions.Shutdown()
 		startMemoryMover(ctx, sessions, logger)
+		startHeartbeats(ctx, sessions, logger)
 	}
 	// A picture is posted into its conversation, which only sessions reach Stream Chat for.
 	if drawings != nil && sessions != nil {
