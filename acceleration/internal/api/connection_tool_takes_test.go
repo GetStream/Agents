@@ -254,14 +254,14 @@ func (s *ConnectionToolsSuite) TestAToolEditDuringAReconnectMovesNoPin() {
 	s.takeToolEdits(id)
 	commit := s.holdPin(id, "echo")
 	done := s.startValidate(id)
-	s.awaitLockWait(takeStatement)
+	s.awaitLockWait(takeStatement, id)
 	moved := make(chan error, 1)
 	go func() {
 		_, err := s.store.GlobalDB().ExecContext(context.Background(),
 			"UPDATE connector_connections SET connected_at = connected_at + interval '1 hour' WHERE id = ?", id)
 		moved <- err
 	}()
-	s.awaitLockWait("SET connected_at = connected_at + interval")
+	s.awaitLockWait("SET connected_at = connected_at + interval", id)
 	commit("UPDATE connector_tool_pins SET schema_digest = ?, connected_at = connected_at + interval '1 hour' "+
 		"WHERE connection_id = ? AND tool_name = 'echo'", listed["echo"], id)
 	s.Require().NoError(<-moved)
@@ -306,14 +306,14 @@ func (s *ConnectionToolsSuite) TestAConnectionDeletedDuringAToolEditIsNotFound()
 	s.takeToolEdits(id)
 	commit := s.holdPin(id, "fail")
 	done := s.startValidate(id)
-	s.awaitLockWait(takeStatement)
+	s.awaitLockWait(takeStatement, id)
 	deleted := make(chan error, 1)
 	go func() {
 		_, err := s.store.GlobalDB().ExecContext(context.Background(),
 			"UPDATE connector_connections SET deleted_at = now() WHERE id = ?", id)
 		deleted <- err
 	}()
-	s.awaitLockWait("SET deleted_at = now()")
+	s.awaitLockWait("SET deleted_at = now()", id)
 
 	commit(approveFail, listed["fail"], id)
 
@@ -479,7 +479,7 @@ func (s *ConnectionToolsSuite) TestATakeThatLosesTwiceAnswersAgainstThePinsAsThe
 	s.takeToolEdits(id)
 	commit := s.holdPin(id, "echo")
 	done := s.startValidate(id)
-	s.awaitLockWait(takeStatement)
+	s.awaitLockWait(takeStatement, id)
 	ctx := context.Background()
 	held, err := s.store.GlobalDB().BeginTx(ctx, nil)
 	s.Require().NoError(err)
@@ -489,10 +489,10 @@ func (s *ConnectionToolsSuite) TestATakeThatLosesTwiceAnswersAgainstThePinsAsThe
 		_, err := held.ExecContext(ctx, "SELECT 1 FROM connector_connections WHERE id = ? FOR UPDATE", id)
 		locked <- err
 	}()
-	s.awaitLockWait("FROM connector_connections WHERE id =")
+	s.awaitLockWait("FROM connector_connections WHERE id =", id)
 	commit("UPDATE connector_tool_pins SET schema_digest = 'moved-once' WHERE connection_id = ? AND tool_name = 'echo'", id)
 	s.Require().NoError(<-locked)
-	s.awaitLockWait("FOR SHARE")
+	s.awaitLockWait("FOR SHARE", id)
 	_, err = held.ExecContext(ctx, "UPDATE connector_tool_pins SET schema_digest = 'moved-twice' WHERE connection_id = ? AND tool_name = 'echo'", id)
 	s.Require().NoError(err)
 	s.Require().NoError(held.Commit())
@@ -572,6 +572,26 @@ func (s *ConnectionToolsSuite) TestAToolListedTwiceKeepsItsNameTwiceWhenTheSetti
 	}
 }
 
+// TestALockWaitOnAnotherRowDoesNotEndTheWaitForThisOne: a statement waits on the row of one
+// connection, and the wait for the row of another connection does not see it.
+func (s *ConnectionToolsSuite) TestALockWaitOnAnotherRowDoesNotEndTheWaitForThisOne() {
+	waited, other := s.connected(bearer.Name), s.connected(bearer.Name)
+	s.pin(waited, map[string]string{"echo": pinnedBefore})
+	commit := s.holdPin(waited, "echo")
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.store.GlobalDB().ExecContext(context.Background(),
+			"UPDATE connector_tool_pins SET schema_digest = schema_digest WHERE connection_id = ? AND tool_name = 'echo'", waited)
+		done <- err
+	}()
+	s.awaitLockWait("UPDATE connector_tool_pins", waited)
+
+	s.False(s.lockWaiting("UPDATE connector_tool_pins", other))
+
+	commit("SELECT 1")
+	s.Require().NoError(<-done)
+}
+
 // takeToolEdits turns the setting on in the connection's row.
 func (s *ConnectionToolsSuite) takeToolEdits(id string) {
 	_, err := s.store.GlobalDB().NewUpdate().Table("connector_connections").Set("take_tool_edits = true").
@@ -622,7 +642,7 @@ func (s *ConnectionToolsSuite) pinnedAt(id string) map[string]time.Time {
 func (s *ConnectionToolsSuite) racedTake(id, tool, change string, args ...any) (int, []byte) {
 	commit := s.holdPin(id, tool)
 	done := s.startValidate(id)
-	s.awaitLockWait(takeStatement)
+	s.awaitLockWait(takeStatement, id)
 	commit(change, args...)
 	got := <-done
 	return got.status, got.body
