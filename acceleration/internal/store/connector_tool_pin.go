@@ -151,6 +151,10 @@ func (r *ConnectorToolPins) Pin(ctx context.Context, connectionID string, connec
 // Nothing was written; reading again and retrying is the remedy.
 var ErrConnectorToolPinMoved = errors.New("store: a connector tool pin moved")
 
+// ErrToolEditsNotTaken says a take found the connection's take_tool_edits off in the row it locked:
+// the app turned it off after the caller read it. Nothing was written.
+var ErrToolEditsNotTaken = errors.New("store: the connection does not take tool edits")
+
 // ApprovedTool is one tool a re-approval pins at SchemaDigest, the digest the provider lists
 // now, for the connection's current grant, in place of PreviousSchemaDigest: the digest it
 // was pinned at for that grant, "" when it was not pinned for it.
@@ -238,17 +242,21 @@ func (r *ConnectorToolPins) move(ctx context.Context, connection ConnectorConnec
 	err := r.store.global.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		// FOR SHARE: a consent or a credentials write that begins a new grant updates this row,
 		// so one that comes later waits for this transaction, and one that came first is seen.
-		var sameGrant bool
+		var sameGrant, takesToolEdits bool
 		err := tx.NewSelect().Model((*ConnectorConnection)(nil)).
 			ColumnExpr("cc.connected_at IS NOT DISTINCT FROM ?", connection.ConnectedAt).
+			Column("cc.take_tool_edits").
 			Where("cc.customer_id = ? AND cc.id = ? AND cc.deleted_at IS NULL", connection.CustomerID, connection.ID).
 			For("SHARE").
-			Scan(ctx, &sameGrant)
+			Scan(ctx, &sameGrant, &takesToolEdits)
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("%w: %s", ErrNoConnectorConnection, connection.ID)
 		}
 		if err != nil {
 			return err
+		}
+		if action == AuditToolEditTaken && !takesToolEdits {
+			return ErrToolEditsNotTaken
 		}
 		if !sameGrant {
 			return ErrConnectorToolPinMoved
@@ -285,7 +293,7 @@ func (r *ConnectorToolPins) move(ctx context.Context, connection ConnectorConnec
 		_, err = tx.NewInsert().Model(&event).Exec(ctx)
 		return err
 	})
-	if errors.Is(err, ErrConnectorToolPinMoved) || errors.Is(err, ErrNoConnectorConnection) {
+	if errors.Is(err, ErrConnectorToolPinMoved) || errors.Is(err, ErrNoConnectorConnection) || errors.Is(err, ErrToolEditsNotTaken) {
 		return stack.Wrap(err)
 	}
 	if err != nil {

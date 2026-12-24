@@ -544,7 +544,7 @@ func (s *StoreSuite) TestAToolWhoseDescriptionHasANulCharacterIsPinned() {
 // TestATakenToolEditMovesThePinsAndKeepsTheTextInItsAuditRow: search's pin kept its definition,
 // fetch's kept none, so fetch's row has no previous text.
 func (s *StoreSuite) TestATakenToolEditMovesThePinsAndKeepsTheTextInItsAuditRow() {
-	connection := s.consented(s.connection("acme-app", userOwned("alice")))
+	connection := s.consented(s.connection("acme-app", takingToolEdits))
 	_, err := s.store.ConnectorToolPins.Pin(s.ctx, connection.ID, connection.ConnectedAt,
 		atDigests(map[string]string{"search": digestOf("a"), "fetch": digestOf("a")}))
 	s.Require().NoError(err)
@@ -580,7 +580,7 @@ func (s *StoreSuite) TestATakenToolEditMovesThePinsAndKeepsTheTextInItsAuditRow(
 // TestATakenToolEditOfAPinThatMovedWritesNothing: an approve came first, so the take writes no
 // pin and no audit row, as a re-approval does.
 func (s *StoreSuite) TestATakenToolEditOfAPinThatMovedWritesNothing() {
-	connection := s.consented(s.connection("acme-app", userOwned("alice")))
+	connection := s.consented(s.connection("acme-app", takingToolEdits))
 	_, err := s.store.ConnectorToolPins.Pin(s.ctx, connection.ID, connection.ConnectedAt, atDigests(map[string]string{"search": digestOf("c")}))
 	s.Require().NoError(err)
 
@@ -595,6 +595,34 @@ func (s *StoreSuite) TestATakenToolEditOfAPinThatMovedWritesNothing() {
 	events, err := s.store.ConnectorAuditEvents.Select(s.ctx, connection.CustomerID, AuditFilter{ConnectionID: connection.ID})
 	s.Require().NoError(err)
 	s.Empty(events)
+}
+
+// takingToolEdits makes a connection one that takes its server's tool edits.
+func takingToolEdits(connection *ConnectorConnection) {
+	userOwned("alice")(connection)
+	connection.TakeToolEdits = true
+}
+
+// TestATakenToolEditOfAConnectionThatDoesNotTakeThemWritesNothing: the setting is read in the row the
+// take locks, so a connection that has it off gets ErrToolEditsNotTaken, no pin and no audit row, and
+// a re-approval of the same connection is not refused.
+func (s *StoreSuite) TestATakenToolEditOfAConnectionThatDoesNotTakeThemWritesNothing() {
+	connection := s.consented(s.connection("acme-app", userOwned("alice")))
+	_, err := s.store.ConnectorToolPins.Pin(s.ctx, connection.ID, connection.ConnectedAt, atDigests(map[string]string{"search": digestOf("a")}))
+	s.Require().NoError(err)
+	tools := []ApprovedTool{{Name: "search", SchemaDigest: digestOf("b"), PreviousSchemaDigest: digestOf("a")}}
+
+	err = s.store.ConnectorToolPins.TakeToolEdits(s.ctx, connection, "", tools)
+
+	s.Require().ErrorIs(err, ErrToolEditsNotTaken)
+	pins, err := s.store.ConnectorToolPins.Select(s.ctx, connection.ID, connection.ConnectedAt)
+	s.Require().NoError(err)
+	s.Equal(map[string]string{"search": digestOf("a")}, pins)
+	events, err := s.store.ConnectorAuditEvents.Select(s.ctx, connection.CustomerID, AuditFilter{ConnectionID: connection.ID})
+	s.Require().NoError(err)
+	s.Empty(events)
+	s.Require().NoError(s.store.ConnectorToolPins.Reapprove(s.ctx, connection, "", tools))
+	s.Len(s.reapprovals(connection), 1)
 }
 
 // TestSelectReadsNoDefinition: a session opens with Select on every start, and a definition can be

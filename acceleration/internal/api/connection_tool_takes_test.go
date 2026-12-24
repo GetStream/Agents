@@ -413,6 +413,29 @@ func (s *ConnectionToolsSuite) TestATakenToolEditKeepsTheRequestIDOfItsValidate(
 	s.Equal(request, events[0]["request_id"])
 }
 
+// TestAToolEditIsNotTakenWhenTheSettingIsTurnedOffAfterTheRead: the app turns the setting off after
+// the validate read the pins, so the take reads it off in the row it locks. The validate answers as
+// with the setting off.
+func (s *ConnectionToolsSuite) TestAToolEditIsNotTakenWhenTheSettingIsTurnedOffAfterTheRead() {
+	id := s.connected(bearer.Name)
+	s.pin(id, map[string]string{"echo": pinnedBefore, "fail": pinnedBefore})
+	s.takeToolEdits(id)
+	turnedOff := make(chan error, 1)
+	s.hangUpAfterQuery(`FROM "connector_tool_pins" AS "ctp"`, func() {
+		_, err := s.store.GlobalDB().ExecContext(context.Background(),
+			"UPDATE connector_connections SET take_tool_edits = false WHERE id = ?", id)
+		turnedOff <- err
+	})
+
+	answer := s.validateAnswer(id)
+
+	s.Require().NoError(<-turnedOff)
+	s.Equal("needs_reapproval", answer["status"])
+	s.Equal([]any{"echo", "fail"}, answer["changed_tools"])
+	s.Equal(map[string]string{"echo": pinnedBefore, "fail": pinnedBefore}, s.pins(id))
+	s.Empty(s.takenEdits(id))
+}
+
 // takeToolEdits turns the setting on in the connection's row.
 func (s *ConnectionToolsSuite) takeToolEdits(id string) {
 	_, err := s.store.GlobalDB().NewUpdate().Table("connector_connections").Set("take_tool_edits = true").

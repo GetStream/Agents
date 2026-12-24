@@ -764,6 +764,9 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 				return nil, err
 			}
 			changed = changedTools(specs, pinDigests(pins), approved)
+		case errors.Is(err, store.ErrToolEditsNotTaken):
+			// The app turned the setting off after the row was read: answer as with it off.
+			takes = false
 		case errors.Is(err, store.ErrNoConnectorConnection):
 			return nil, connectionNotFound(connection.ID)
 		default:
