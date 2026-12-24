@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/uptrace/bun"
@@ -108,6 +109,12 @@ type ConnectorConnection struct {
 	Client ConnectorConnectionClient `bun:"embed:client_"`
 	// Validation is the connection's last validate, zero before the first.
 	Validation ConnectorConnectionValidation `bun:"embed:validation_"`
+}
+
+// TakesToolEdits reports whether a validate or a session pins this connection's changed tools at the
+// version that the provider lists now. Only a custom connector's connection can.
+func (c *ConnectorConnection) TakesToolEdits() bool {
+	return c.TakeToolEdits && strings.HasPrefix(c.ConnectorID, CustomPrefix)
 }
 
 // Validate refuses a connection the table refuses (connector_connections_owner and the

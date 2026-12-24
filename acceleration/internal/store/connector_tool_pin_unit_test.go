@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 )
 
 func TestConnectorToolPinValidate(t *testing.T) {
@@ -43,4 +45,51 @@ func TestAPinWhoseDigestMovedWithoutItsDefinitionKeepsNoDefinition(t *testing.T)
 func TestAPinWithNoDefinitionKeepsNoDefinition(t *testing.T) {
 	_, found := ConnectorToolPin{SchemaDigest: "d1"}.KeptDefinition()
 	require.False(t, found, "a pin from before pins kept definitions")
+}
+
+func TestTakenToolsTakesEachChangedToolAtTheVersionListedNow(t *testing.T) {
+	specs := []core.ToolSpec{{Name: "a", Description: "A, edited.", SchemaDigest: "a2"}, {Name: "b", Description: "B, edited.", SchemaDigest: "b2"},
+		{Name: "c", SchemaDigest: "c1"}}
+	pins := map[string]ConnectorToolPin{"a": {SchemaDigest: "a1"}, "b": {SchemaDigest: "b1"}, "c": {SchemaDigest: "c1"}}
+
+	taken := TakenTools([]string{"a", "b", "c"}, specs, pins)
+
+	require.Equal(t, []ApprovedTool{
+		{Name: "a", SchemaDigest: "a2", PreviousSchemaDigest: "a1", Description: "A, edited."},
+		{Name: "b", SchemaDigest: "b2", PreviousSchemaDigest: "b1", Description: "B, edited."}}, taken)
+}
+
+func TestTakenToolsTakesAToolListedTwiceAtItsLastCopy(t *testing.T) {
+	pins := map[string]ConnectorToolPin{"a": {SchemaDigest: "a1"}}
+	atThePin, edited := core.ToolSpec{Name: "a", SchemaDigest: "a1"}, core.ToolSpec{Name: "a", SchemaDigest: "a2"}
+
+	require.Equal(t, []ApprovedTool{{Name: "a", SchemaDigest: "a2", PreviousSchemaDigest: "a1"}},
+		TakenTools([]string{"a"}, []core.ToolSpec{atThePin, edited}, pins))
+	require.Empty(t, TakenTools([]string{"a"}, []core.ToolSpec{edited, atThePin}, pins))
+}
+
+func TestTakenToolsTakesAToolNamedTwiceOnce(t *testing.T) {
+	pins := map[string]ConnectorToolPin{"a": {SchemaDigest: "a1"}}
+	names := []string{"a", "a"}
+
+	taken := TakenTools(names, []core.ToolSpec{{Name: "a", SchemaDigest: "a2"}}, pins)
+
+	require.Len(t, taken, 1)
+	require.Equal(t, []string{"a", "a"}, names, "the caller's names stay as they are")
+}
+
+func TestTakenToolsLeavesAToolThatIsNotListedOrNotPinned(t *testing.T) {
+	specs := []core.ToolSpec{{Name: "unpinned", SchemaDigest: "u1"}}
+	pins := map[string]ConnectorToolPin{"gone": {SchemaDigest: "g1"}}
+
+	require.Empty(t, TakenTools([]string{"gone", "unpinned"}, specs, pins))
+}
+
+func TestTakenToolsKeepsTheDefinitionThePinKept(t *testing.T) {
+	kept := PinnedDefinition{SchemaDigest: "a1", Description: "A."}
+	pins := map[string]ConnectorToolPin{"a": {SchemaDigest: "a1", Definition: &kept}}
+
+	taken := TakenTools([]string{"a"}, []core.ToolSpec{{Name: "a", SchemaDigest: "a2"}}, pins)
+
+	require.Equal(t, []ApprovedTool{{Name: "a", SchemaDigest: "a2", PreviousSchemaDigest: "a1", Previous: &kept}}, taken)
 }

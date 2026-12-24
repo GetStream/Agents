@@ -66,6 +66,27 @@ func (p ConnectorToolPin) EditTo(spec core.ToolSpec) ApprovedTool {
 	return tool
 }
 
+// TakenTools is the pin move of each of names that specs list at another digest than its pin in pins.
+// A server can list one name twice, and a pin move writes one pin for a name, so each name is taken
+// once, at the copy listed last. A name that is not listed, or not pinned, or whose last copy is at its
+// pin, is not taken. It leaves names as it is.
+func TakenTools(names []string, specs []core.ToolSpec, pins map[string]ConnectorToolPin) []ApprovedTool {
+	listed := make(map[string]core.ToolSpec, len(specs))
+	for _, spec := range specs {
+		listed[spec.Name] = spec
+	}
+	tools := make([]ApprovedTool, 0, len(names))
+	for _, name := range slices.Compact(slices.Clone(names)) {
+		spec, found := listed[name]
+		pin, pinned := pins[name]
+		if !found || !pinned || spec.SchemaDigest == pin.SchemaDigest {
+			continue
+		}
+		tools = append(tools, pin.EditTo(spec))
+	}
+	return tools
+}
+
 // Validate refuses a pin with no tool or no digest to compare a later listing with.
 func (p *ConnectorToolPin) Validate() error {
 	return validate("connector tool pin").

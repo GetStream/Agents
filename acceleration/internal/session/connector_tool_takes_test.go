@@ -491,6 +491,121 @@ func (s *AttachConnectorsSuite) TestASessionWhoseSecondTakeLosesToTheNewVersionO
 	s.Empty(s.takenEdits(alice))
 }
 
+// TestASessionOffersEveryToolItTookInOneTake: whoami and echo both changed, and the session takes both.
+func (s *AttachConnectorsSuite) TestASessionOffersEveryToolItTookInOneTake() {
+	alice := s.connection("alice", "primary")
+	spec := s.spec(s.config(byName(s.chosen("crm", "whoami", "echo"))), "alice", map[string]string{"crm": alice})
+	s.attachOK(spec)
+	s.provider.redescribe("primary", changedWhoami)
+	s.provider.addTool("primary", "echo", "Answers with a note of its own.")
+	s.takeToolEdits(alice)
+
+	_, tools, unavailable, err := s.attach(spec)
+
+	s.Require().NoError(err)
+	s.Equal([]string{"crm__echo", "crm__whoami"}, names(tools))
+	s.Empty(unavailable)
+	s.Equal([][]string{{"echo", "whoami"}}, takenNames(s.takenEdits(alice)))
+}
+
+// TestASessionTakesAToolTheServerListsTwiceAtItsLastCopy: the first copy of whoami is at the pin and the
+// last copy is edited. A validate takes the last copy too.
+func (s *AttachConnectorsSuite) TestASessionTakesAToolTheServerListsTwiceAtItsLastCopy() {
+	alice := s.connection("alice", "primary")
+	spec := s.spec(s.config(byName(s.chosen("crm", "whoami", "secret"))), "alice", map[string]string{"crm": alice})
+	s.attachOK(spec)
+	s.provider.listWhoamiAs("primary", toolWhoami.Description, changedWhoami)
+	s.takeToolEdits(alice)
+
+	_, tools, unavailable, err := s.attach(spec)
+
+	s.Require().NoError(err)
+	s.Equal([]string{"crm__secret", "crm__whoami"}, names(tools))
+	s.Empty(unavailable)
+	s.Equal(whoamiDescribed(changedWhoami).SchemaDigest, s.pinOf(alice, "whoami").SchemaDigest)
+	s.Equal([][]string{{"whoami"}}, takenNames(s.takenEdits(alice)))
+}
+
+// TestASessionTakesNothingWhenTheLastCopyOfAToolTheServerListsTwiceIsPinned: the first copy of whoami is
+// edited and the last copy is at the pin. A validate takes nothing there either.
+func (s *AttachConnectorsSuite) TestASessionTakesNothingWhenTheLastCopyOfAToolTheServerListsTwiceIsPinned() {
+	alice := s.connection("alice", "primary")
+	spec := s.spec(s.config(byName(s.chosen("crm", "whoami", "secret"))), "alice", map[string]string{"crm": alice})
+	s.attachOK(spec)
+	pinned := s.pinOf(alice, "whoami").SchemaDigest
+	s.provider.listWhoamiAs("primary", changedWhoami, toolWhoami.Description)
+	s.takeToolEdits(alice)
+
+	_, tools, _, err := s.attach(spec)
+
+	s.Require().NoError(err)
+	s.Equal([]string{"crm__secret", "crm__whoami"}, names(tools))
+	s.Equal(pinned, s.pinOf(alice, "whoami").SchemaDigest)
+	s.Empty(s.takenEdits(alice))
+}
+
+// TestAnIncognitoSessionsTakeNamesNoSessionAndNoRequest: the audit row of its take has no session id
+// and no request id, as the row of its refresh has.
+func (s *AttachConnectorsSuite) TestAnIncognitoSessionsTakeNamesNoSessionAndNoRequest() {
+	alice := s.connection("alice", "primary")
+	spec := s.spec(s.config(byName(s.chosen("crm", "whoami", "secret"))), "alice", map[string]string{"crm": alice})
+	s.attachOK(spec)
+	s.provider.redescribe("primary", changedWhoami)
+	s.takeToolEdits(alice)
+	spec.ID = uuid.NewString()
+	spec.Incognito = true
+
+	_, tools, _, err := s.attach(spec)
+
+	s.Require().NoError(err)
+	s.Equal([]string{"crm__secret", "crm__whoami"}, names(tools))
+	events := s.takenEdits(alice)
+	s.Require().Len(events, 1)
+	s.Empty(events[0].SessionID)
+	s.Empty(events[0].RequestID)
+}
+
+// TestAFailedTakeIsLoggedWithTheSessionAndTheRequestsContext: the log handler adds the app to a line
+// logged with the context of the request, and the line names the session.
+func (s *AttachConnectorsSuite) TestAFailedTakeIsLoggedWithTheSessionAndTheRequestsContext() {
+	alice := s.connection("alice", "primary")
+	spec := s.spec(s.config(byName(s.chosen("crm", "whoami", "secret"))), "alice", map[string]string{"crm": alice})
+	s.attachOK(spec)
+	s.provider.redescribe("primary", changedWhoami)
+	s.takeToolEdits(alice)
+	spec.ID = uuid.NewString()
+	manager, logged := s.managerOn(&onQuery{marker: `INSERT INTO "connector_audit"`, fail: always})
+
+	d, _, _, err := manager.attachConnectors(context.WithValue(s.ctx, appMark{}, "app-1"), &spec)
+
+	s.Require().NoError(err)
+	s.T().Cleanup(d.Close)
+	s.Equal(1, strings.Count(logged.String(), takeFailed))
+	s.Contains(logged.String(), "app=app-1")
+	s.Contains(logged.String(), "session="+spec.ID)
+}
+
+// TestACancelledSessionOpenLogsNoTakeFailure: the request ends while the take writes, so the write
+// fails with the cancel, which no one needs a line for.
+func (s *AttachConnectorsSuite) TestACancelledSessionOpenLogsNoTakeFailure() {
+	alice := s.connection("alice", "primary")
+	spec := s.spec(s.config(byName(s.chosen("crm", "whoami", "secret"))), "alice", map[string]string{"crm": alice})
+	s.attachOK(spec)
+	s.provider.redescribe("primary", changedWhoami)
+	s.takeToolEdits(alice)
+	ctx, cancel := context.WithCancel(s.ctx)
+	s.T().Cleanup(cancel)
+	manager, logged := s.managerOn(&onQuery{marker: takeStatement, run: func(int) { cancel() }})
+
+	d, _, _, _ := manager.attachConnectors(ctx, &spec)
+
+	if d != nil {
+		s.T().Cleanup(d.Close)
+	}
+	s.Empty(s.takenEdits(alice))
+	s.NotContains(logged.String(), takeFailed)
+}
+
 // whoamiDescribed is whoami as the provider lists it with description, as a tool source reads it.
 func whoamiDescribed(description string) core.ToolSpec {
 	changed := *toolWhoami
@@ -585,8 +700,21 @@ func (s *AttachConnectorsSuite) movePin(id, tool, digest string) {
 func (s *AttachConnectorsSuite) loggingManager() (*Manager, *bytes.Buffer) {
 	manager := s.managerWith(fixtureRequestTimeout)
 	var logged bytes.Buffer
-	manager.logger = slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	manager.logger = slog.New(appHandler{slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelWarn})})
 	return manager, &logged
+}
+
+// appMark is the key of the app a request's context names in a test.
+type appMark struct{}
+
+// appHandler adds the app of the record's context, as the router's log handler does.
+type appHandler struct{ slog.Handler }
+
+func (h appHandler) Handle(ctx context.Context, record slog.Record) error {
+	if app, ok := ctx.Value(appMark{}).(string); ok {
+		record.AddAttrs(slog.String("app", app))
+	}
+	return h.Handler.Handle(ctx, record)
 }
 
 // managerOn is a logging manager on a store of its own, whose queries run through hooks.
