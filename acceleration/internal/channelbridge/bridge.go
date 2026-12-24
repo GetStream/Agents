@@ -253,7 +253,8 @@ type Options struct {
 	// Tasks enqueues outbound reply deliveries on the shared async runtime. When nil,
 	// Reply falls back to an untracked local goroutine (legacy tests).
 	Tasks tasks.Manager
-	// ChatBridge is set when the deployment serves ChatBridge (chat.bridge_addr). Only then are
+	// ChatBridge is set when the deployment is bridged to Chat (chat.bridge_callers, on every
+	// process, also one that serves no ChatBridge itself). Only then are
 	// WhatsApp statuses read, notices written into thread channels for staff, and the bridge's
 	// rows pruned. Without it the bridge behaves as it did before ChatBridge.
 	ChatBridge bool
