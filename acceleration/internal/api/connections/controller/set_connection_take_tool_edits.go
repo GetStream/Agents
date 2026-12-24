@@ -1,0 +1,73 @@
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/connections/payload"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/endpoint"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation/field"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+)
+
+// takeToolEditsField is the name of the body field that holds the setting.
+const takeToolEditsField = "take_tool_edits"
+
+// SetConnectionTakeToolEdits turns on or off the tool edits that a custom connection takes
+// without an approval.
+type SetConnectionTakeToolEdits struct {
+	Deps Deps
+}
+
+var _ endpoint.Controller[*payload.SetConnectionTakeToolEditsInput, *payload.SetConnectionTakeToolEditsOutput] = SetConnectionTakeToolEdits{}
+
+func (SetConnectionTakeToolEdits) Spec() endpoint.Spec {
+	return endpoint.Spec{
+		Name:    "setConnectionTakeToolEdits",
+		Summary: "Set whether a connection takes tool edits",
+		Description: "Turns on or off the tool edits that a connection of a custom MCP server takes without an approval. " +
+			"If take_tool_edits is true, agents use a tool or the instructions of the server as soon as the server " +
+			"changes them, and nobody checks the change first. A server that someone else controls, or that is hacked, " +
+			"can then give your agents new instructions or parameters. Each change that the router takes is in the " +
+			"connector audit as tool_edit_taken. If the connection uses a built-in connector, the response is a 400. " +
+			"If the caller cannot read the connection, the response is a 404. A client device cannot call it.",
+		StatusDescription: "The connection",
+		Errors: map[int]string{
+			http.StatusBadRequest:   "",
+			http.StatusUnauthorized: "",
+			http.StatusForbidden:    "",
+			http.StatusNotFound:     "",
+		},
+	}
+}
+
+func (c SetConnectionTakeToolEdits) Handle(ctx context.Context, in *payload.SetConnectionTakeToolEditsInput) (*payload.SetConnectionTakeToolEditsOutput, error) {
+	connection, err := ReachableConnection(ctx, c.Deps.Store(), in.ID)
+	if err != nil {
+		return nil, err
+	}
+	// Validate and sessions take only a custom MCP server's edits, so a built-in connection never uses the setting.
+	if !strings.HasPrefix(connection.ConnectorID, store.CustomPrefix) {
+		refused := field.Invalid(takeToolEditsField,
+			fmt.Sprintf("the built-in connector with ID %q does not take tool edits", quote.Value(connection.ConnectorID)), nil)
+		return nil, apierr.ValidationFailed(field.List(refused).Prefix("body").Error()).
+			WithExceptionFields(map[string]string{takeToolEditsField: refused.Message})
+	}
+	connection, err = c.Deps.Store().ConnectorConnections.SetTakeToolEdits(ctx, connection.CustomerID, connection.ID, in.Body.TakeToolEdits)
+	if errors.Is(err, store.ErrNoConnectorConnection) {
+		return nil, apierr.ConnectionNotFound(quote.Value(in.ID))
+	}
+	if err != nil {
+		return nil, err
+	}
+	shown, err := ReadConnection(ctx, c.Deps.Store(), connection)
+	if err != nil {
+		return nil, err
+	}
+	return &payload.SetConnectionTakeToolEditsOutput{Body: shown}, nil
+}

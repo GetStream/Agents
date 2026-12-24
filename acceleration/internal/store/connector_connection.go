@@ -295,6 +295,31 @@ func (r *ConnectorConnections) SetTools(ctx context.Context, customerID, id stri
 	return nil
 }
 
+// SetTakeToolEdits stores whether one live connection of the customer's takes its server's tool
+// edits, and returns the connection. updated_at moves only when the value changes, so a request
+// sent twice gets the same answer both times.
+func (r *ConnectorConnections) SetTakeToolEdits(ctx context.Context, customerID, id string, take bool) (ConnectorConnection, error) {
+	if customerID == "" || id == "" {
+		return ConnectorConnection{}, stack.Wrap(errors.New("store: a customer and a connection id are required"))
+	}
+	var updated []ConnectorConnection
+	err := r.store.global.NewUpdate().Model((*ConnectorConnection)(nil)).
+		Set("updated_at = CASE WHEN cc.take_tool_edits = ? THEN cc.updated_at ELSE ? END", take, time.Now().UTC()).
+		Set("take_tool_edits = ?", take).
+		Where("cc.customer_id = ?", customerID).
+		Where("cc.id = ?", id).
+		Where("cc.deleted_at IS NULL").
+		Returning("*").
+		Scan(ctx, &updated)
+	if err != nil {
+		return ConnectorConnection{}, stack.Wrap(fmt.Errorf("store: set connector connection take_tool_edits: %w", err))
+	}
+	if len(updated) == 0 {
+		return ConnectorConnection{}, stack.Wrap(fmt.Errorf("%w: %s", ErrNoConnectorConnection, id))
+	}
+	return updated[0], nil
+}
+
 // Select lists one owner's live connections, or with filter.EveryUser
 // every user's, newest first, one more than ConnectionLimit(filter.Limit).
 func (r *ConnectorConnections) Select(ctx context.Context, customerID string, filter ConnectionFilter) ([]ConnectorConnection, error) {

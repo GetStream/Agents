@@ -3481,6 +3481,16 @@ components:
         - needs_reauthorization
         - disconnected
       type: string
+    ConnectionTakeToolEditsRequest:
+      additionalProperties: false
+      description: Whether a connection takes the tool edits of its custom MCP server without an approval.
+      properties:
+        take_tool_edits:
+          description: If true, agents use a tool or the instructions of the custom MCP server as soon as the server changes them, with no approval. If false, a changed tool waits for approveConnectionTools.
+          type: boolean
+      required:
+        - take_tool_edits
+      type: object
     ConnectionToken:
       description: The access credential of a connection, for direct calls from your backend to the provider. It does not contain a refresh token.
       properties:
@@ -17030,6 +17040,55 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
           description: The call did not reach the provider, or the response of the provider did not come back
       summary: Call the provider of a connection (PUT)
+  /v1/agents/connections/{id}/take-tool-edits:
+    put:
+      description: Turns on or off the tool edits that a connection of a custom MCP server takes without an approval. If take_tool_edits is true, agents use a tool or the instructions of the server as soon as the server changes them, and nobody checks the change first. A server that someone else controls, or that is hacked, can then give your agents new instructions or parameters. Each change that the router takes is in the connector audit as tool_edit_taken. If the connection uses a built-in connector, the response is a 400. If the caller cannot read the connection, the response is a 404. A client device cannot call it.
+      operationId: setConnectionTakeToolEdits
+      parameters:
+        - description: The ID of the connection.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: The ID of the connection.
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConnectionTakeToolEditsRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Connection'
+          description: The connection
+          headers:
+            X-Stream-Balance-Micros:
+              $ref: '#/components/headers/X-Stream-Balance-Micros'
+            X-Stream-Balance-Warning:
+              $ref: '#/components/headers/X-Stream-Balance-Warning'
+            X-Stream-Cost-Estimated:
+              $ref: '#/components/headers/X-Stream-Cost-Estimated'
+            X-Stream-Cost-Micros:
+              $ref: '#/components/headers/X-Stream-Cost-Micros'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "402":
+          $ref: '#/components/responses/PaymentRequired'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "500":
+          $ref: '#/components/responses/InternalError'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      summary: Set whether a connection takes tool edits
   /v1/agents/connections/{id}/token:
     post:
       description: Returns the current access credential of a connection, for direct calls from your backend to the provider. For an oauth2_code connection, it is the OAuth access token, which the router renews first if it expires soon. For an api_key connection, it is the API key. An oauth2_code connection must have a grant that was issued to your own OAuth client, and this client must still be the OAuth client of the connector. Otherwise, and for other auth schemes, the response is a 403. If the connection has no credential, the response is a 409. If the connector no longer takes the owner.type of the connection, the response is a 409. The router records each export in the connector audit as token_export. A client device cannot call it.
