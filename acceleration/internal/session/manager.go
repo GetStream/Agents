@@ -2099,7 +2099,7 @@ func (m *Manager) Close(id string, owner Owner) (bool, error) {
 // router holds it either; api's onOwningNode has sent a request about a session a router holds
 // to that router before this runs.
 //
-// A row that already ended, belongs to somebody else, is not there, or opened under
+// A row that already ended, belongs to somebody else, is not there, or was written under
 // unheldRowAge ago is false. A session this process holds or is opening is Close's.
 func (m *Manager) CloseRow(ctx context.Context, id string, owner Owner) (bool, error) {
 	if m.options.Store == nil || id == "" {
@@ -2135,9 +2135,10 @@ func (m *Manager) CloseRow(ctx context.Context, id string, owner Owner) (bool, e
 		opened = row.CreatedAt
 	}
 	// Why: a Create on another router writes the row before it claims the session in the
-	// directory, and a router that went away keeps its claim until it lapses. A row opened this
-	// recently may be either, so it is not taken for one nobody holds.
-	if time.Since(opened) < unheldRowAge {
+	// directory, and a router that went away keeps its claim until it lapses. A row written this
+	// recently may be either, so it is not taken for one nobody holds. Measured from the write,
+	// not the opening: a Create stamps its opening before it joins the call, which can take long.
+	if time.Since(row.UpdatedAt) < unheldRowAge {
 		return false, nil
 	}
 	// The row's own opening, so a router that reopened it since this read keeps it open.
@@ -2149,7 +2150,7 @@ func (m *Manager) CloseRow(ctx context.Context, id string, owner Owner) (bool, e
 	return true, nil
 }
 
-// unheldRowAge is how long after a session opened its row may be ended by CloseRow: past the
+// unheldRowAge is how long after a session's row was last written CloseRow may end it: past the
 // 30 s a router's claim on a session in the directory lasts without being renewed.
 const unheldRowAge = time.Minute
 

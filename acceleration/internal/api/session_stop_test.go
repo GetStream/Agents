@@ -26,7 +26,8 @@ func (s *SessionStopSuite) SetupTest() {
 	s.useApp(s.data.createApp())
 }
 
-// orphan is the id of a running row of the suite's app that no router holds, opened at opened by
+// orphan is the id of a running row of the suite's app that no router holds, opened and last
+// written at opened by
 // userID, a signed-in user, or by the backend when userID is empty.
 func (s *SessionStopSuite) orphan(userID string, opened time.Time) string {
 	id := "session-" + s.utils.uuid()
@@ -38,6 +39,10 @@ func (s *SessionStopSuite) orphan(userID string, opened time.Time) string {
 		ID: id, CustomerID: s.customerID(), UserID: userID, CallerKind: string(kind),
 		CreatedAt: opened, OpenedAt: opened,
 	}))
+	// Upsert stamps the write with now; the row is made as old as its opening.
+	_, err := s.store.GlobalDB().ExecContext(context.Background(),
+		"UPDATE agent_sessions SET updated_at = ? WHERE id = ?", opened.UTC(), id)
+	s.Require().NoError(err)
 	return id
 }
 
@@ -122,9 +127,13 @@ func (s *SessionStopSuite) TestAUserStopsTheirOwnSessionNoRouterHolds() {
 	s.Equal(Ended, listed)
 }
 
-func (s *SessionStopSuite) TestARowOpenedAMomentAgoIsNotTakenForOneNobodyHolds() {
-	// Another router may be opening it: it writes the row before it claims the session.
-	opening := s.orphan("", time.Now())
+func (s *SessionStopSuite) TestARowWrittenAMomentAgoIsNotTakenForOneNobodyHolds() {
+	// Another router may be opening it: it writes the row before it claims the session, and
+	// stamps its opening before it joins the call, which can be long before the write.
+	opening := s.orphan("", time.Now().Add(-time.Hour))
+	_, err := s.store.GlobalDB().ExecContext(context.Background(),
+		"UPDATE agent_sessions SET updated_at = ? WHERE id = ?", time.Now().UTC(), opening)
+	s.Require().NoError(err)
 
 	s.Equal(http.StatusNotFound, s.stop(s.serverClient, opening))
 
