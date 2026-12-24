@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"time"
@@ -158,10 +159,13 @@ func (s *AgentSuite) TestALineThatArrivesAfterItsRequestWasCancelledIsNotSaid() 
 		s.waitsForAnUpdateRequest()
 		time.Sleep(4 * time.Second)
 
-		s.Require().NoError(s.agent.Finish(s.ctx))
+		finishing, cancel := context.WithTimeout(s.ctx, time.Second)
+		defer cancel()
+		err := s.agent.Finish(finishing)
 		close(written)
 		time.Sleep(500 * time.Millisecond)
 
+		s.NoError(err)
 		s.False(s.spokenText(stillCalling))
 	})
 }
