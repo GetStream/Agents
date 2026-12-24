@@ -402,8 +402,13 @@ func (s *AgentSuite) TestAModelThatRecoversBeforeTheLimitStillWritesBothUpdates(
 // waitsForTwoTools has alice wait for an order lookup and a parcel lookup at once. The agent names the order lookup
 // as its work first, and the parcel lookup after the order lookup ends.
 func (s *AgentSuite) waitsForTwoTools(order, parcel time.Duration, takes ...time.Duration) {
+	s.waitsForBothTools(callsLast(map[string]time.Duration{quickLookup.ID: order, slowParcel.ID: parcel}), takes...)
+}
+
+// waitsForBothTools is waitsForTwoTools with runner running the two lookups.
+func (s *AgentSuite) waitsForBothTools(runner *stubToolRunner, takes ...time.Duration) {
 	s.tracksParcels([]string{willLook}, 0, takes...)
-	s.agent.options.ToolRunner = callsLast(map[string]time.Duration{quickLookup.ID: order, slowParcel.ID: parcel})
+	s.agent.options.ToolRunner = runner
 	s.model.calls = []llm.ToolCall{{ID: quickLookup.ID, Name: quickLookup.Name, Arguments: slowParcel.Arguments}, slowParcel}
 	s.asksForTheParcel()
 }

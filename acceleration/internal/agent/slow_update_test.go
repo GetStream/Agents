@@ -213,6 +213,58 @@ func (s *AgentSuite) TestAnUpdateWrittenBeforeOneOfTwoToolsEndedIsNotSaidAfterIt
 	})
 }
 
+// waitsForALookupThatEndsBadly has alice wait for two lookups. The second one takes parcel and returns failure, and it
+// returns at once when it is cancelled. The first one runs for a minute.
+func (s *AgentSuite) waitsForALookupThatEndsBadly(parcel time.Duration, failure error) {
+	s.waitsForBothTools(&stubToolRunner{run: func(ctx context.Context, call llm.ToolCall) ([]llm.ContentPart, error) {
+		takes, err := time.Minute, error(nil)
+		if call.ID == slowParcel.ID {
+			takes, err = parcel, failure
+		}
+		select {
+		case <-time.After(takes):
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
+		return llm.TextParts(parcelInUtrecht), err
+	}}, slowLine, 0)
+}
+
+func (s *AgentSuite) TestAnUpdateWrittenBeforeAToolFailedIsNotSaidAfterIt() {
+	s.onFakeClock(func() {
+		s.waitsForALookupThatEndsBadly(14*time.Second, errors.New("the depot is down"))
+
+		time.Sleep(20 * time.Second)
+
+		s.Equal([]string{willLook, "Looking further."}, s.heard())
+	})
+}
+
+func (s *AgentSuite) TestAnUpdateWrittenBeforeAToolWasCancelledIsNotSaidAfterIt() {
+	s.onFakeClock(func() {
+		s.waitsForALookupThatEndsBadly(time.Minute, nil)
+		time.Sleep(14 * time.Second)
+
+		s.agent.dropTool(slowParcel.Name)
+		time.Sleep(6 * time.Second)
+
+		s.Equal([]string{willLook, "Looking further."}, s.heard())
+	})
+}
+
+func (s *AgentSuite) TestAnUpdateThatRunsOutOfTimeIsLogged() {
+	s.onFakeClock(func() {
+		s.logs = &logLines{}
+		s.waitsForTheParcel([]string{willLook}, time.Minute, tooSlow)
+
+		time.Sleep(22 * time.Second)
+
+		records := s.logs.records(unwritten)
+		s.Require().Len(records, 1)
+		s.Equal(kindUpdate, records[0]["kind"])
+	})
+}
+
 func (s *AgentSuite) TestAToolThatEndsLeavesAnUpdateThreeSecondsFromItsRequest() {
 	for takes, first := range map[time.Duration]string{
 		composeTimeout - time.Millisecond: "Still looking.", composeTimeout + 500*time.Millisecond: "Looking further.",
