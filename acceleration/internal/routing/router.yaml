@@ -1883,6 +1883,7 @@ tts:
           ko,
           nl,
           no,
+          nb,
           pt,
           ro,
           ru,
@@ -1895,6 +1896,8 @@ tts:
         ]
       realtime: true
       tier: low-latency
+      # A new vendor and voice in default failover should be opted into, not joined by every key.
+      explicit_only: true
       # The same account as AssemblyAI's speech-to-text entries. Their retention page offers
       # zero data retention "of audio and transcripts for our TTS product" only to an
       # account that opted out of model training, and says nothing more about the text sent
@@ -2915,6 +2918,7 @@ tts:
           ko,
           nl,
           no,
+          nb,
           pt,
           ro,
           ru,
@@ -2927,6 +2931,8 @@ tts:
         ]
       realtime: true
       tier: low-latency
+      # A new vendor and voice in default failover should be opted into, not joined by every key.
+      explicit_only: true
       data_policy:
         trains_on_data: "yes"
         retention: unspecified
