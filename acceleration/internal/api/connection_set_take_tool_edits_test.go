@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
 )
@@ -101,7 +102,11 @@ func (s *ConnectionToolsSuite) TestAUsersConnectionSetsTakeToolEditsOnlyFromTheB
 
 	s.Equal(http.StatusNotFound, s.serverClient.actingFor(other).do(http.MethodPut, takeToolEditsPath(created.ID), sent, nil))
 	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodPut, takeToolEditsPath(created.ID), sent, nil))
-	s.Equal(http.StatusForbidden, owner.do(http.MethodPut, takeToolEditsPath(created.ID), sent, nil))
+	status, body := owner.call(http.MethodPut, takeToolEditsPath(created.ID), sent)
+	s.Equal(http.StatusForbidden, status, string(body))
+	var refused ErrorResponse
+	s.Require().NoError(json.Unmarshal(body, &refused))
+	s.Equal("server_side_only", refused.Error.Code)
 	s.False(s.storedTakeToolEdits(created.ID))
 
 	s.True(s.setTakeToolEdits(s.serverClient.actingFor(owner), created.ID, true).TakeToolEdits)
@@ -184,7 +189,7 @@ func (s *ConnectionToolsSuite) TestAConnectionDeletedDuringASetOfTakeToolEditsIs
 	id := s.connection(bearer.Name)
 	hook := &beforeQuery{}
 	hook.step.Store(&queryStep{marker: "updated_at = CASE WHEN cc.take_tool_edits", run: func() {
-		s.Require().NoError(s.store.ConnectorConnections.Delete(context.Background(), s.customerID(), id))
+		s.NoError(s.store.ConnectorConnections.Delete(context.Background(), s.customerID(), id))
 	}})
 	s.store.GlobalDB().AddQueryHook(hook)
 	s.T().Cleanup(func() { hook.step.Store(nil) })
@@ -199,4 +204,31 @@ func (s *ConnectionToolsSuite) TestAConnectionDeletedDuringASetOfTakeToolEditsIs
 	gone, err := s.store.ConnectorConnections.GetAny(context.Background(), s.customerID(), id)
 	s.Require().NoError(err)
 	s.False(gone.TakeToolEdits)
+}
+
+// A store failure on the write is a 500, and the row keeps its value.
+func (s *ConnectionToolsSuite) TestAStoreFailureOnASetOfTakeToolEditsIsAServerError() {
+	id := s.connection(bearer.Name)
+	s.failQueries("updated_at = CASE WHEN cc.take_tool_edits")
+
+	status, body := s.serverClient.call(http.MethodPut, takeToolEditsPath(id), map[string]any{"take_tool_edits": true})
+
+	s.Equal(http.StatusInternalServerError, status, string(body))
+	s.Contains(string(body), `"code":"internal_error"`)
+	s.False(s.storedTakeToolEdits(id))
+}
+
+// An operator who filters the access log by connector finds a setting change, as they find
+// every other operation on a connection.
+func (s *ConnectionToolsSuite) TestTheAccessLineOfASetOfTakeToolEditsNamesTheConnector() {
+	connector := s.connector(bearer.Name, "")
+	id := s.connectionTo(connector)
+
+	response := s.serverClient.raw(http.MethodPut, takeToolEditsPath(id), map[string]any{"take_tool_edits": true})
+
+	s.Require().Equal(http.StatusOK, response.StatusCode)
+	requestID := response.Header.Get(RequestIDHeader)
+	served := func() string { return lineWith(s.logged, `msg="served a request"`, " request_id="+requestID) }
+	s.Require().Eventually(func() bool { return served() != "" }, 5*time.Second, 20*time.Millisecond)
+	s.Contains(served(), " connector="+connector+" ")
 }

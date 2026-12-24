@@ -118,14 +118,6 @@ func CallerFrom(ctx context.Context) routing.Caller {
 	return caller
 }
 
-// ActingUserFrom returns the user a server-side caller acts for, and empty for anyone else.
-func ActingUserFrom(ctx context.Context) string {
-	if !ServerSideFrom(ctx) {
-		return ""
-	}
-	return CallerFrom(ctx).UserID
-}
-
 // KindFrom returns what sort of caller made the request.
 func KindFrom(ctx context.Context) auth.Kind {
 	kind, _ := ctx.Value(kindKey{}).(auth.Kind)

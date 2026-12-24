@@ -16,6 +16,7 @@ import (
 	"github.com/getsentry/sentry-go"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/actingfor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	connectioncontroller "github.com/GetStream/Vision-Agents/acceleration/internal/api/connections/controller"
@@ -205,7 +206,7 @@ func (s *Server) createConnection(ctx context.Context, request *createConnection
 	if err != nil {
 		return nil, err
 	}
-	nameConnector(ctx, definition.ID)
+	activity.NoteConnector(ctx, definition.ID)
 	if !definition.Manifest.AllowsOwner(string(sent.Owner.Type)) {
 		return nil, ownerNotAllowed(definition, newOwnerRefusal(definition)).Because("the connector does not take a connection of this owner type")
 	}
@@ -740,12 +741,11 @@ func (s *Server) auditGrant(ctx context.Context, customerID, connectionID, conne
 // reachableConnection is the live connection id names, if the caller may have it, and
 // otherwise the one not-found every other missing connection gets.
 func (s *Server) reachableConnection(ctx context.Context, id string) (store.ConnectorConnection, error) {
-	connection, err := connectioncontroller.ReachableConnection(ctx, s.store, id)
-	if err != nil {
-		return store.ConnectorConnection{}, err
+	identity := reqctx.IdentityFrom(ctx)
+	if identity == nil {
+		return store.ConnectorConnection{}, errMissingCustomer
 	}
-	nameConnector(ctx, connection.ConnectorID)
-	return connection, nil
+	return connectioncontroller.ReachableConnection(ctx, s.store, *identity, id)
 }
 
 // resolveConnectionOwner is the owner id a new connection is filed under, or why the owner cannot be it.
@@ -831,5 +831,8 @@ func ownerNoLongerTaken(latest store.ConnectorDefinition) APIError {
 // never reaches these operations, which are server-side only; the check is kept so the
 // owner rule does not lean on that alone.
 func actingUser(ctx context.Context) string {
-	return reqctx.ActingUserFrom(ctx)
+	if !ServerSideFrom(ctx) {
+		return ""
+	}
+	return CallerFrom(ctx).UserID
 }

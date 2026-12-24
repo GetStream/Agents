@@ -925,7 +925,7 @@ func mayUse(spec Spec, binding store.ConnectorBinding, connection store.Connecto
 
 // verifiedCaller reports whether the caller's name was vouched for: an end user whose token
 // was verified, or the app's backend naming the user it acts for, as the connection
-// endpoints take it (api.mayReach). A guest is refused, though its token was verified, whether
+// endpoints take it (connections.ReachableConnection). A guest is refused, though its token was verified, whether
 // its kind says so or only routing.Caller.Guest does: its account is a temporary one the app
 // does not know.
 func verifiedCaller(spec Spec) bool {

@@ -148,11 +148,3 @@ func (s *ReqCtxSuite) TestIdentityAuthHelpers() {
 	_, _, ok = emptyUser.VerifiedUser()
 	s.False(ok)
 }
-
-// It catches a device's user id taken as the user a backend acts for.
-func (s *ReqCtxSuite) TestActingUserFromIsTheCallerOfAServerSideRequestOnly() {
-	ctx := routing.WithCaller(s.T().Context(), routing.Caller{UserID: "jane"})
-
-	s.Equal("jane", ActingUserFrom(WithServerSide(ctx, true)))
-	s.Empty(ActingUserFrom(WithServerSide(ctx, false)))
-}

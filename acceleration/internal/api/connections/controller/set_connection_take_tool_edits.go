@@ -47,7 +47,11 @@ func (SetConnectionTakeToolEdits) Spec() endpoint.Spec {
 }
 
 func (c SetConnectionTakeToolEdits) Handle(ctx context.Context, in *payload.SetConnectionTakeToolEditsInput) (*payload.SetConnectionTakeToolEditsOutput, error) {
-	connection, err := ReachableConnection(ctx, c.Deps.Store(), in.ID)
+	identity, err := c.Deps.Identity(ctx)
+	if err != nil {
+		return nil, err
+	}
+	connection, err := ReachableConnection(ctx, c.Deps.Store(), identity, in.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -55,8 +59,7 @@ func (c SetConnectionTakeToolEdits) Handle(ctx context.Context, in *payload.SetC
 	if !strings.HasPrefix(connection.ConnectorID, store.CustomPrefix) {
 		refused := field.Invalid(takeToolEditsField,
 			fmt.Sprintf("the built-in connector with ID %q does not take tool edits", quote.Value(connection.ConnectorID)), nil)
-		return nil, apierr.ValidationFailed(field.List(refused).Prefix("body").Error()).
-			WithExceptionFields(map[string]string{takeToolEditsField: refused.Message})
+		return nil, apierr.BodyFieldRefused(refused, takeToolEditsField)
 	}
 	connection, err = c.Deps.Store().ConnectorConnections.SetTakeToolEdits(ctx, connection.CustomerID, connection.ID, in.Body.TakeToolEdits)
 	if errors.Is(err, store.ErrNoConnectorConnection) {
