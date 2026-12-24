@@ -50,17 +50,19 @@ func RangeProblem(entry string) string {
 	if err != nil {
 		return "is not a CIDR range"
 	}
-	prefix = prefix.Masked()
-	if prefix.Addr().Is4In6() {
-		return "is an IPv4-mapped IPv6 range: write it as an IPv4 range"
-	}
-	if wideRange(prefix) {
+	if prefix.Addr().Is4() && prefix.Bits() < MinIPv4PrefixBits || prefix.Addr().Is6() && prefix.Bits() < MinIPv6PrefixBits {
 		least := MinIPv4PrefixBits
 		if prefix.Addr().Is6() {
 			least = MinIPv6PrefixBits
 		}
 		return fmt.Sprintf("is wider than /%d: set the ranges of the hosts that the code uses", least)
 	}
+	// The mapped range is tested on the prefix as parsed and by overlap, since masking a
+	// prefix shorter than /96 clears the ffff that marks an address as mapped.
+	if prefix.Addr().Is4In6() || prefix.Masked().Overlaps(mappedRange) {
+		return fmt.Sprintf("includes IPv4-mapped addresses (%s): write the range as an IPv4 range", mappedRange)
+	}
+	prefix = prefix.Masked()
 	for _, special := range specialRanges {
 		if prefix.Overlaps(special.prefix) {
 			return fmt.Sprintf("includes the %s range %s: set only public ranges", special.kind, special.prefix)
@@ -69,9 +71,16 @@ func RangeProblem(entry string) string {
 	return ""
 }
 
-// wideRange reports whether prefix is wider than an allow list may name. An IPv4-mapped IPv6
-// range is measured as the IPv4 range it maps.
+// mappedRange holds the IPv4-mapped IPv6 addresses, each of which reaches an IPv4 address.
+var mappedRange = netip.MustParsePrefix("::ffff:0:0/96")
+
+// wideRange reports whether a masked prefix is wider than an allow list may name. An
+// IPv4-mapped IPv6 range is measured as the IPv4 range it maps, and a range that holds every
+// mapped address holds every IPv4 address.
 func wideRange(prefix netip.Prefix) bool {
+	if prefix.Bits() <= mappedRange.Bits() && prefix.Overlaps(mappedRange) {
+		return true
+	}
 	if prefix.Addr().Is4In6() {
 		return prefix.Bits()-96 < MinIPv4PrefixBits
 	}
@@ -156,7 +165,9 @@ func (c Config) ReachesTheWholeNetwork() bool {
 		if entry == "*" {
 			return true
 		}
-		if name, wildcard := strings.CutPrefix(entry, "*."); wildcard && publicSuffix(strings.TrimSuffix(name, ".")) {
+		name, wildcard := strings.CutPrefix(entry, "*.")
+		name = strings.TrimSuffix(name, ".")
+		if wildcard && hostName(name) && publicSuffix(name) {
 			return true
 		}
 	}

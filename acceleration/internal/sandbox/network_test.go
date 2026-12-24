@@ -72,6 +72,10 @@ func (s *NetworkEntrySuite) TestARangeIsRefusedForAPrivateRangeItIncludesNotOnly
 func (s *NetworkEntrySuite) TestAnIPv4MappedRangeIsRefused() {
 	s.refusedRange("::ffff:10.0.0.0/104", "IPv4-mapped")
 	s.refusedRange("::ffff:203.0.113.0/120", "IPv4-mapped")
+	s.refusedRange("::ffff:0.0.0.0/88", "IPv4-mapped")
+	s.refusedRange("::fffe:0:0/95", "IPv4-mapped")
+	s.Empty(RangeProblem("::ff00:0:0/95"), "a range beside the mapped addresses holds none of them")
+	s.refusedRange("::/64", "IPv4-mapped")
 }
 
 func (s *NetworkEntrySuite) TestAnEntryThatIsNotARangeIsRefused() {
@@ -128,6 +132,7 @@ func (s *NetworkEntrySuite) TestAnAllowListOfEveryAddressReachesTheWholeNetwork(
 	s.True(Config{NetworkAllowList: []string{"203.0.113.0/24", "::/0"}}.ReachesTheWholeNetwork())
 	s.True(Config{NetworkAllowList: []string{"32.0.0.0/3"}}.ReachesTheWholeNetwork())
 	s.True(Config{NetworkAllowList: []string{"::ffff:0.0.0.0/96"}}.ReachesTheWholeNetwork())
+	s.True(Config{NetworkAllowList: []string{"::ffff:0.0.0.0/88"}}.ReachesTheWholeNetwork())
 	s.True(Config{AllowedDomains: []string{"*"}}.ReachesTheWholeNetwork())
 	s.True(Config{AllowedDomains: []string{"*.com"}}.ReachesTheWholeNetwork())
 	s.True(Config{AllowedDomains: []string{"api.example.org", "*.co.uk"}}.ReachesTheWholeNetwork())
@@ -137,4 +142,5 @@ func (s *NetworkEntrySuite) TestANarrowAllowListDoesNotReachTheWholeNetwork() {
 	s.False(Config{NetworkAllowList: []string{"203.0.113.0/24", "10.0.0.0/8"}}.ReachesTheWholeNetwork())
 	s.False(Config{AllowedDomains: []string{"*.example.org", "com"}}.ReachesTheWholeNetwork())
 	s.False(Config{Network: true}.ReachesTheWholeNetwork())
+	s.False(Config{AllowedDomains: []string{"*.", "*..", "*.com:443"}}.ReachesTheWholeNetwork(), "an entry that is no domain names no top-level domain")
 }

@@ -248,7 +248,12 @@ func (s *Server) createAgentConfig(ctx context.Context, request *createAgentConf
 	} else if !ok {
 		return nil, invalidRequest(message)
 	}
-	if failure, refused := s.sandboxLimitsComplaint(ctx, customerID, config, nil); refused {
+	// A test copy carries the sandbox of the config it copies, which its limits already let through.
+	var copiedSandbox *savedSandbox
+	if testCopy.ID != "" {
+		copiedSandbox = sandboxOfConfig(testCopy)
+	}
+	if failure, refused := s.sandboxLimitsComplaint(ctx, customerID, config, copiedSandbox); refused {
 		return nil, failure
 	}
 	if failure, refused, err := s.routingPolicyRefusal(ctx, config); err != nil {
