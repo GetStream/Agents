@@ -78,8 +78,17 @@ func (e *Edge) Audio() <-chan agent.InboundAudio { return e.inbound }
 
 // PublishAudio takes the agent's speech at the rate it is heard rather than the rate it is
 // synthesised.
-func (e *Edge) PublishAudio(pcm audio.PcmData) error {
+func (e *Edge) PublishAudio(pcm audio.PcmData) error { return e.PublishAudioGated(pcm, nil, nil) }
+
+// PublishAudioGated is PublishAudio that drops the chunk when abandoned reports true under the
+// edge's lock, satisfying agent.GatedPlayout. The caller can cut in while a chunk is on its way
+// here, and the other end must not hear it after the cut. The loopback reports no marks.
+func (e *Edge) PublishAudioGated(pcm audio.PcmData, _ agent.PlayoutMarks, abandoned func() bool) error {
 	e.mu.Lock()
+	if abandoned != nil && abandoned() {
+		e.mu.Unlock()
+		return nil
+	}
 	if e.playhead.Before(time.Now()) {
 		e.playhead = time.Now()
 	}

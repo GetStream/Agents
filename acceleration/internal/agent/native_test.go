@@ -2078,12 +2078,11 @@ const thirdOfTheLateReply = "One two three four"
 func (s *AgentSuite) TestANativeChunkTheGateDropsAfterACutIsNotCountedAsHeard() {
 	s.onFakeClock(func() {
 		edge := &skippingPlayout{loopbackEdge: newLoopbackEdge()}
-		a, _ := s.lateNativeReply(edge)
+		a, _ := startLateNativeReply(s.T(), edge)
 		defer a.Close()
 
 		edge.cutIn = a.Interrupt
-		a.replyAudio(replySilence(2 * time.Second))
-		a.replyComplete(sts.ResponseComplete{ResponseID: "r1", Generation: 1, Interrupted: true, AudioDurationMs: 3000})
+		publishTheLateChunkAndCut(a)
 
 		s.Equal([]llm.Message{{Role: llm.Assistant, Content: thirdOfTheLateReply}}, a.History())
 	})
@@ -2092,12 +2091,11 @@ func (s *AgentSuite) TestANativeChunkTheGateDropsAfterACutIsNotCountedAsHeard() 
 func (s *AgentSuite) TestANativeChunkTheEdgeRefusesAfterACutIsNotCountedAsHeard() {
 	s.onFakeClock(func() {
 		edge := &skippingPlayout{loopbackEdge: newLoopbackEdge()}
-		a, _ := s.lateNativeReply(edge)
+		a, _ := startLateNativeReply(s.T(), edge)
 		defer a.Close()
 
 		edge.cutIn, edge.refuse = a.Interrupt, errEncoderRefused
-		a.replyAudio(replySilence(2 * time.Second))
-		a.replyComplete(sts.ResponseComplete{ResponseID: "r1", Generation: 1, Interrupted: true, AudioDurationMs: 3000})
+		publishTheLateChunkAndCut(a)
 
 		s.Equal([]llm.Message{{Role: llm.Assistant, Content: thirdOfTheLateReply}}, a.History())
 	})
@@ -2108,7 +2106,7 @@ func (s *AgentSuite) TestANativeChunkTheEdgeRefusesAfterACutIsNotCountedAsHeard(
 func (s *AgentSuite) TestANativeChunkTheEdgeRefusesWithNoCutStillCountsAsPublished() {
 	s.onFakeClock(func() {
 		edge := &skippingPlayout{loopbackEdge: newLoopbackEdge()}
-		a, said := s.lateNativeReply(edge)
+		a, said := startLateNativeReply(s.T(), edge)
 		defer a.Close()
 
 		edge.refuse = errEncoderRefused
@@ -2120,8 +2118,8 @@ func (s *AgentSuite) TestANativeChunkTheEdgeRefusesWithNoCutStillCountsAsPublish
 	})
 }
 
-// cuttingEdge is a plain edge, such as an audio socket, on which the caller cuts in while a
-// chunk is being published, so the chunk is queued after the cut.
+// cuttingEdge is an edge with no gate, on which the caller cuts in while a chunk is being
+// published, so the chunk is queued after the cut.
 type cuttingEdge struct {
 	*loopbackEdge
 	cutIn func()
@@ -2137,7 +2135,7 @@ func (e *cuttingEdge) PublishAudio(pcm audio.PcmData) error {
 func (s *AgentSuite) TestANativeChunkQueuedAfterACutIsDroppedBeforeItIsHeard() {
 	s.onFakeClock(func() {
 		edge := &cuttingEdge{loopbackEdge: newLoopbackEdge()}
-		a, _ := s.lateNativeReply(edge)
+		a, _ := startLateNativeReply(s.T(), edge)
 		defer a.Close()
 
 		edge.cutIn = a.Interrupt
@@ -2147,18 +2145,25 @@ func (s *AgentSuite) TestANativeChunkQueuedAfterACutIsDroppedBeforeItIsHeard() {
 	})
 }
 
-// lateNativeReply starts a reply of twelve words on edge, whose first second of audio the track
-// plays in full. The model's next audio is three seconds late, so the track runs dry.
-func (s *AgentSuite) lateNativeReply(edge Edge) (*Agent, string) {
+// startLateNativeReply starts a reply of twelve words on edge, whose first second of audio the
+// track plays in full. The model's next audio is three seconds late, so the track runs dry.
+func startLateNativeReply(t *testing.T, edge Edge) (*Agent, string) {
 	a, err := New(Options{CustomerID: "acme", Edge: edge, STS: &stsrouter.Router{}, STSTarget: "openai/gpt-realtime-2"})
-	s.Require().NoError(err)
-	a.ctx, a.cancel = context.WithCancel(s.T().Context())
+	require.NoError(t, err)
+	a.ctx, a.cancel = context.WithCancel(t.Context())
 	said := "One two three four five six seven eight nine ten eleven twelve"
 	a.replyStarted(sts.ResponseStarted{ResponseID: "r1", Generation: 1})
 	a.saidNative(sts.OutputTranscript{ResponseID: "r1", Mode: stt.ModeDelta, Text: said})
 	a.replyAudio(replySilence(time.Second))
 	time.Sleep(3 * time.Second)
 	return a, said
+}
+
+// publishTheLateChunkAndCut publishes the late two seconds of startLateNativeReply's reply, then
+// settles the reply as cut by the caller.
+func publishTheLateChunkAndCut(a *Agent) {
+	a.replyAudio(replySilence(2 * time.Second))
+	a.replyComplete(sts.ResponseComplete{ResponseID: "r1", Generation: 1, Interrupted: true, AudioDurationMs: 3000})
 }
 
 // The cut comes two seconds after the publish, so the test fails if the agent counts audio as
