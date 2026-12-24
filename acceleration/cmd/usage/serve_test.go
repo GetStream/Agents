@@ -515,12 +515,12 @@ func (s *ServeSuite) TestEveryListenerClosesTheConnectionOfAClientThatReadsNothi
 	}
 }
 
-// TestAClientThatReadsSlowlyButSteadilyGetsEveryAnswerFromTheMetricsListenerAsOnBase is the control, the behaviour of
-// base 477f66396: a client asks for the metrics page 4000 times at once, about 54 MB, more than the buffers of both ends
-// hold, and reads 256 KiB every 10 ms, so the transfer lasts several times the send timeout. Every answer must arrive.
+// TestAClientThatReadsSlowlyButSteadilyGetsEveryAnswerFromTheMetricsListenerAsOnBase is the control: a client asks for
+// the metrics page 4000 times at once, about 54 MB, more than the buffers of both ends hold, and reads 256 KiB every
+// 10 ms, so the transfer lasts several times the send timeout. Every answer must arrive, as on base 477f66396.
 //
-// The pace keeps each write far from the cut. At 64 KiB every 20 ms, Linux let one write wait the whole 300 ms, since
-// it wakes a writer blocked on a full send buffer only once about a third of it has drained (see slowclient.Listener).
+// The pace keeps each write far from the cut. At 64 KiB every 20 ms, a write on Linux could wait the whole 300 ms and
+// be cut, since Linux wakes a writer blocked on a full send buffer only once about a third of it has drained.
 func (s *ServeSuite) TestAClientThatReadsSlowlyButSteadilyGetsEveryAnswerFromTheMetricsListenerAsOnBase() {
 	s.shorten(&sendTimeout, 300*time.Millisecond)
 	apiAddr, metricsAddr := s.freeAddressPair(20000 + (os.Getpid()%2000)*6)
@@ -549,7 +549,7 @@ func (s *ServeSuite) TestAClientThatReadsSlowlyButSteadilyGetsEveryAnswerFromThe
 	s.Greater(time.Since(started), 3*300*time.Millisecond)
 }
 
-// pacedReader reads at most step bytes every interval of every.
+// pacedReader waits every, then reads at most step bytes.
 type pacedReader struct {
 	conn  net.Conn
 	step  int
