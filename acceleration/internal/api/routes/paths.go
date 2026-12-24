@@ -31,6 +31,11 @@ const (
 	ProviderAppEventsPath = "/connectors/events/"
 )
 
+// OAuthClientEventsSegment follows the connector id in the events URL of a record that has an
+// events id. The URL then has one segment more than ProviderAppEventsPath's, so the two routes never
+// match the same path.
+const OAuthClientEventsSegment = "/oauth-client/"
+
 // The consent routes keep their version in the path: the callback is the redirect URI each OAuth
 // provider has on file, whatever version the API is on.
 const (

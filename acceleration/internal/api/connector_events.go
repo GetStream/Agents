@@ -29,7 +29,9 @@ const connectorEventsPath = routes.Version + routes.ConnectorEventsPath
 // (T38, AI-878; channels.md on connectors/planning, «Integration modes: one Slack app for each
 // customer»). The URL names the app, and with it the customer and the signing secret, so no
 // lookup by account picks the customer. It names the connector too, because an app id is
-// unique only among one connector's records (connector_oauth_clients_provider_app).
+// unique only among one connector's records that have no events id
+// (connector_oauth_clients_provider_app). A record with an events id has its own URL, under
+// routes.OAuthClientEventsSegment, and may share its app id with other records.
 const providerAppEventsPath = routes.Version + routes.ProviderAppEventsPath
 
 // providerAppEventsURLPrefix is the URL a connector's provider apps deliver to, without the
@@ -174,7 +176,29 @@ func (s *Server) receiveConnectorEvent(w http.ResponseWriter, r *http.Request) {
 // receiveProviderAppEvent is the inbound handler for the events of one customer's provider
 // app (T38), verified with that app's own signing secret, which api.ProviderApp opens. A
 // request signed with another app's secret fails the verifier, so a customer's events act only
-// on that customer's connections and threads.
+// on that customer's connections and threads. It serves only records without an events id.
+func (s *Server) receiveProviderAppEvent(w http.ResponseWriter, r *http.Request) {
+	connectorID, appID := r.PathValue("connector_id"), r.PathValue("provider_app_id")
+	s.receiveAppEvent(w, r, connectorID, slog.String("provider_app", appID),
+		func(ctx context.Context) (store.ConnectorOAuthClient, string, error) {
+			return ProviderApp(ctx, s.store, s.connectorSecrets, s.connectorDataKeys, connectorID, appID)
+		})
+}
+
+// receiveOAuthClientEvent is receiveProviderAppEvent for a record that has an events id, which its
+// URL names. Records with an events id may share a provider app id, so the id in the URL is what
+// picks the one record, its customer and its signing secret.
+func (s *Server) receiveOAuthClientEvent(w http.ResponseWriter, r *http.Request) {
+	connectorID, eventsID := r.PathValue("connector_id"), r.PathValue("events_id")
+	s.receiveAppEvent(w, r, connectorID, slog.String("events_id", eventsID),
+		func(ctx context.Context) (store.ConnectorOAuthClient, string, error) {
+			return eventsRecord(ctx, s.store, s.connectorSecrets, s.connectorDataKeys, connectorID, eventsID)
+		})
+}
+
+// receiveAppEvent runs the steps that both routes of a provider app share. find is the route's
+// lookup of the record and its opened signing secret. named is what names the record in the URL,
+// for the log.
 //
 //	read the body, at most maxConnectorEventBytes   413 past it
 //	the deployment has connectors                   404 errNoConnectorEvents
@@ -183,7 +207,8 @@ func (s *Server) receiveConnectorEvent(w http.ResponseWriter, r *http.Request) {
 //	  reads a provider app's events                 401 errUnsigned
 //	verify with the app's secret                    401 errUnsigned, nothing changed
 //	then receiveEvent's steps, for the app's customer alone
-func (s *Server) receiveProviderAppEvent(w http.ResponseWriter, r *http.Request) {
+func (s *Server) receiveAppEvent(w http.ResponseWriter, r *http.Request, connectorID string, named slog.Attr,
+	find func(context.Context) (store.ConnectorOAuthClient, string, error)) {
 	body, ok := readConnectorEvent(w, r)
 	if !ok {
 		return
@@ -192,11 +217,10 @@ func (s *Server) receiveProviderAppEvent(w http.ResponseWriter, r *http.Request)
 		writeError(w, errNoConnectorEvents)
 		return
 	}
-	connectorID, appID := r.PathValue("connector_id"), r.PathValue("provider_app_id")
-	app, secret, err := ProviderApp(r.Context(), s.store, s.connectorSecrets, s.connectorDataKeys, connectorID, appID)
+	app, secret, err := find(r.Context())
 	if errors.Is(err, store.ErrNoConnectorOAuthClient) {
 		s.logger.Info("dropped a provider app's event: no customer holds the provider app with a signing secret",
-			"connector", connectorID, "provider_app", appID)
+			"connector", connectorID, named)
 		writeError(w, errUnsigned)
 		return
 	}
@@ -207,7 +231,7 @@ func (s *Server) receiveProviderAppEvent(w http.ResponseWriter, r *http.Request)
 	definition, err := s.store.ConnectorDefinitions.Latest(r.Context(), app.CustomerID, connectorID)
 	if errors.Is(err, store.ErrNoConnectorDefinition) {
 		s.logger.Info("dropped a provider app's event: the customer has no definition of the connector",
-			"connector", connectorID, "provider_app", appID, "app_id", app.CustomerID)
+			"connector", connectorID, named, "app_id", app.CustomerID)
 		writeError(w, errUnsigned)
 		return
 	}
@@ -218,7 +242,7 @@ func (s *Server) receiveProviderAppEvent(w http.ResponseWriter, r *http.Request)
 	manifest := definition.Manifest
 	if !manifest.ReadsProviderAppEvents() {
 		s.logger.Info("dropped a provider app's event: the connector reads no provider app's events",
-			"connector", connectorID, "provider_app", appID, "app_id", app.CustomerID)
+			"connector", connectorID, named, "app_id", app.CustomerID)
 		countEvent(manifest.ID, eventRefused)
 		writeError(w, errUnsigned)
 		return
@@ -232,19 +256,36 @@ func (s *Server) receiveProviderAppEvent(w http.ResponseWriter, r *http.Request)
 // app's id, which the URL names (wave 3d Q1): nothing else is stored for it, since every
 // delivery is still verified with the app's own secret. Every other GET here, and every GET
 // with connectors off, is answered as the route answered before it served one.
+func (s *Server) answerProviderAppHandshake(w http.ResponseWriter, r *http.Request) {
+	connectorID, appID := r.PathValue("connector_id"), r.PathValue("provider_app_id")
+	s.answerAppHandshake(w, r, connectorID, func(ctx context.Context) (store.ConnectorOAuthClient, error) {
+		return providerAppWithSecret(ctx, s.store, connectorID, appID)
+	})
+}
+
+// answerOAuthClientHandshake is answerProviderAppHandshake for a record that has an events id. The
+// verify token is still the record's provider app id, so a provider sees the same check on both URLs.
+func (s *Server) answerOAuthClientHandshake(w http.ResponseWriter, r *http.Request) {
+	connectorID, eventsID := r.PathValue("connector_id"), r.PathValue("events_id")
+	s.answerAppHandshake(w, r, connectorID, func(ctx context.Context) (store.ConnectorOAuthClient, error) {
+		return eventsRecordWithSecret(ctx, s.store, connectorID, eventsID)
+	})
+}
+
+// answerAppHandshake runs the handshake steps that both routes of a provider app share. find is
+// the route's lookup of the record, whose signing secret stays sealed.
 //
 //	the provider app's record                          405, as for any method not served
 //	the customer's latest definition, with a handshake 405, as for any method not served
 //	the query agrees (core.ChannelRule.AnswerHandshake) 405, as for any method not served
 //	                                                   200 text/plain, the challenge
-func (s *Server) answerProviderAppHandshake(w http.ResponseWriter, r *http.Request) {
+func (s *Server) answerAppHandshake(w http.ResponseWriter, r *http.Request, connectorID string,
+	find func(context.Context) (store.ConnectorOAuthClient, error)) {
 	if s.store == nil || s.connectorResolver == nil || s.connectorSecrets == nil {
 		methodNotAllowed(w, r)
 		return
 	}
-	connectorID, appID := r.PathValue("connector_id"), r.PathValue("provider_app_id")
-	// The handshake never uses the signing secret, so it stays sealed.
-	app, err := providerAppWithSecret(r.Context(), s.store, connectorID, appID)
+	app, err := find(r.Context())
 	if errors.Is(err, store.ErrNoConnectorOAuthClient) {
 		methodNotAllowed(w, r)
 		return

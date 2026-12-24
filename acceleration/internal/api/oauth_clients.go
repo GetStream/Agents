@@ -758,12 +758,28 @@ func ProviderApp(ctx context.Context, records *store.Store, secrets *auth.Sealer
 	if err != nil {
 		return store.ConnectorOAuthClient{}, "", err
 	}
+	return openSigningSecret(ctx, secrets, dataKeys, record)
+}
+
+// eventsRecord is ProviderApp for the record that an events id names.
+func eventsRecord(ctx context.Context, records *store.Store, secrets *auth.Sealer, dataKeys *appkeys.Keys,
+	connectorID, eventsID string) (store.ConnectorOAuthClient, string, error) {
+	record, err := eventsRecordWithSecret(ctx, records, connectorID, eventsID)
+	if err != nil {
+		return store.ConnectorOAuthClient{}, "", err
+	}
+	return openSigningSecret(ctx, secrets, dataKeys, record)
+}
+
+// openSigningSecret opens the signing secret of a provider app record for the verifier.
+func openSigningSecret(ctx context.Context, secrets *auth.Sealer, dataKeys *appkeys.Keys,
+	record store.ConnectorOAuthClient) (store.ConnectorOAuthClient, string, error) {
 	aad := providerAppAAD(record.CustomerID, record.ConnectorID, record.ProviderAppID)
 	secret, err := openOAuthSecret(ctx, secrets, dataKeys, newSigningSecretRecord(record), record.SigningSecretSealed,
 		record.SigningKEKVersion, record.SigningSecretDataKeyVersion, aad)
 	if err != nil {
 		return store.ConnectorOAuthClient{}, "", stack.Wrap(fmt.Errorf("api: the signing secret of provider app %s of %s does not open: %w",
-			providerAppID, connectorID, err))
+			record.ProviderAppID, record.ConnectorID, err))
 	}
 	return record, secret, nil
 }
@@ -771,13 +787,27 @@ func ProviderApp(ctx context.Context, records *store.Store, secrets *auth.Sealer
 // providerAppWithSecret is the provider app record that holds a signing secret, left sealed. A
 // record without one is store.ErrNoConnectorOAuthClient.
 func providerAppWithSecret(ctx context.Context, records *store.Store, connectorID, providerAppID string) (store.ConnectorOAuthClient, error) {
-	record, err := records.ConnectorOAuthClients.GetByProviderApp(ctx, connectorID, providerAppID)
+	return withSigningSecret(records.ConnectorOAuthClients.GetByProviderApp(ctx, connectorID, providerAppID))
+}
+
+// eventsRecordWithSecret is providerAppWithSecret for the record that an events id names. A malformed
+// id is store.ErrNoConnectorOAuthClient without a query, since anybody can put any text in the URL.
+func eventsRecordWithSecret(ctx context.Context, records *store.Store, connectorID, eventsID string) (store.ConnectorOAuthClient, error) {
+	if !store.IsEventsID(eventsID) {
+		return store.ConnectorOAuthClient{}, stack.Wrap(fmt.Errorf("%w: %s has no events id of this shape", store.ErrNoConnectorOAuthClient, connectorID))
+	}
+	return withSigningSecret(records.ConnectorOAuthClients.GetByEventsID(ctx, connectorID, eventsID))
+}
+
+// withSigningSecret passes on a record that holds a signing secret. A record without one is
+// store.ErrNoConnectorOAuthClient.
+func withSigningSecret(record store.ConnectorOAuthClient, err error) (store.ConnectorOAuthClient, error) {
 	if err != nil {
 		return store.ConnectorOAuthClient{}, err
 	}
 	if len(record.SigningSecretSealed) == 0 {
 		return store.ConnectorOAuthClient{}, stack.Wrap(fmt.Errorf("%w: provider app %s of %s has no signing secret",
-			store.ErrNoConnectorOAuthClient, providerAppID, connectorID))
+			store.ErrNoConnectorOAuthClient, record.ProviderAppID, record.ConnectorID))
 	}
 	return record, nil
 }

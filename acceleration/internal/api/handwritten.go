@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routes"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/mcpevents"
@@ -638,6 +639,60 @@ func documentHandWritten(api huma.API) {
 			"401": {Description: "The request is not signed with the signing secret of the app, or its signed timestamp is more than the max_age of the manifest from the time of the router. The response is the same if the provider app does not exist or its connector does not accept events at this URL."},
 			"404": {Description: "This deployment has no connectors, so it does not accept events at this URL"},
 			"413": {Description: "The event is larger than 256 KiB"},
+		},
+	})
+	document.AddOperation(&huma.Operation{
+		OperationID: "receiveOAuthClientEvent",
+		Method:      http.MethodPost,
+		Path:        providerAppEventsPath + "{connector_id}" + routes.OAuthClientEventsSegment + "{events_id}",
+		Summary:     "Receive an event at the events URL of an OAuth client",
+		Description: "Receives the events that a provider sends to the events URL of the OAuth client of one customer, " +
+			"for example to the Request URL of the Slack app of a customer. The events ID in the URL selects the " +
+			"OAuth client. The router checks each request with the verifier of the connector manifest " +
+			"(channel.verifier) and the signing secret of that OAuth client. An event that is not signed with that " +
+			"secret gets a 401 and changes nothing. If no OAuth client of the connector has the events ID, the " +
+			"response is the same 401. The router answers a URL verification with its challenge as text/plain. If an " +
+			"event ends a grant, the connections of the customer to that provider account go to " +
+			"needs_reauthorization, except connections that connected after the event. The router writes each " +
+			"message that an agent answers into the thread channel of its external thread in Stream Chat, and drops " +
+			"a message that the provider sends again. The router also forwards each event to the event destinations " +
+			"of the customer. The body must be 256 KiB or smaller. It has no authentication. Only the provider calls it.",
+		Security: []map[string][]string{},
+		Parameters: []*huma.Param{
+			{Name: "connector_id", In: "path", Description: "The ID of the connector of the OAuth client, for example slack_bot.", Required: true, Schema: &huma.Schema{Type: huma.TypeString}},
+			{Name: "events_id", In: "path", Description: "The events ID of the OAuth client.", Required: true, Schema: &huma.Schema{Type: huma.TypeString}},
+		},
+		Responses: map[string]*huma.Response{
+			"200": {Description: "The router accepted the event, or the body is the challenge of a URL verification", Content: map[string]*huma.MediaType{"text/plain": {Schema: &huma.Schema{Type: huma.TypeString}}}},
+			"401": {Description: "The request is not signed with the signing secret of the OAuth client, or its signed timestamp is more than the max_age of the manifest from the time of the router. The response is the same if no OAuth client has the events ID or its connector does not accept events at this URL."},
+			"404": {Description: "This deployment has no connectors, so it does not accept events at this URL"},
+			"413": {Description: "The event is larger than 256 KiB"},
+		},
+	})
+	document.AddOperation(&huma.Operation{
+		OperationID: "answerOAuthClientHandshake",
+		Method:      http.MethodGet,
+		Path:        providerAppEventsPath + "{connector_id}" + routes.OAuthClientEventsSegment + "{events_id}",
+		Summary:     "Answer the handshake at the events URL of an OAuth client",
+		Description: "Answers the check that a provider does on the events URL of an OAuth client before it sends " +
+			"events, for example the Verify Token check of Meta for the WhatsApp webhook of a customer. Only a " +
+			"connector whose manifest declares channel.handshake answers it. The verify token is the provider_app_id " +
+			"of the OAuth client. The router still checks each event with the signing secret of the OAuth client. If " +
+			"hub.mode is subscribe, hub.verify_token is the provider_app_id of the OAuth client, and hub.challenge has " +
+			"only digits, the response is the challenge as text/plain. In every other case, for example a query that " +
+			"does not match or an events ID that no OAuth client has, the response is a 405. It has no authentication. " +
+			"Only the provider calls it.",
+		Security: []map[string][]string{},
+		Parameters: []*huma.Param{
+			{Name: "connector_id", In: "path", Description: "The ID of the connector of the OAuth client, for example whatsapp.", Required: true, Schema: &huma.Schema{Type: huma.TypeString}},
+			{Name: "events_id", In: "path", Description: "The events ID of the OAuth client.", Required: true, Schema: &huma.Schema{Type: huma.TypeString}},
+			{Name: "hub.mode", In: "query", Description: "The mode of the check. It must be \"subscribe\".", Schema: &huma.Schema{Type: huma.TypeString}},
+			{Name: "hub.verify_token", In: "query", Description: "The verify token. It must be the provider_app_id of the OAuth client.", Schema: &huma.Schema{Type: huma.TypeString}},
+			{Name: "hub.challenge", In: "query", Description: "The challenge to return. It must have only digits.", Schema: &huma.Schema{Type: huma.TypeString}},
+		},
+		Responses: map[string]*huma.Response{
+			"200": {Description: "The challenge", Content: map[string]*huma.MediaType{"text/plain": {Schema: &huma.Schema{Type: huma.TypeString}}}},
+			"405": {Description: "This URL does not answer the query: the query does not match the handshake, no OAuth client has the events ID, its connector has no handshake, or the deployment has no connectors."},
 		},
 	})
 	// The direct-call proxy is one route for every method a provider's API takes, so it is one

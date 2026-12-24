@@ -23516,6 +23516,84 @@ paths:
           $ref: '#/components/responses/InternalError'
       security: []
       summary: Receive an event of a provider app
+  /v1/connectors/events/{connector_id}/oauth-client/{events_id}:
+    get:
+      description: Answers the check that a provider does on the events URL of an OAuth client before it sends events, for example the Verify Token check of Meta for the WhatsApp webhook of a customer. Only a connector whose manifest declares channel.handshake answers it. The verify token is the provider_app_id of the OAuth client. The router still checks each event with the signing secret of the OAuth client. If hub.mode is subscribe, hub.verify_token is the provider_app_id of the OAuth client, and hub.challenge has only digits, the response is the challenge as text/plain. In every other case, for example a query that does not match or an events ID that no OAuth client has, the response is a 405. It has no authentication. Only the provider calls it.
+      operationId: answerOAuthClientHandshake
+      parameters:
+        - description: The ID of the connector of the OAuth client, for example whatsapp.
+          in: path
+          name: connector_id
+          required: true
+          schema:
+            type: string
+        - description: The events ID of the OAuth client.
+          in: path
+          name: events_id
+          required: true
+          schema:
+            type: string
+        - description: The mode of the check. It must be "subscribe".
+          in: query
+          name: hub.mode
+          schema:
+            type: string
+        - description: The verify token. It must be the provider_app_id of the OAuth client.
+          in: query
+          name: hub.verify_token
+          schema:
+            type: string
+        - description: The challenge to return. It must have only digits.
+          in: query
+          name: hub.challenge
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            text/plain:
+              schema:
+                type: string
+          description: The challenge
+        "405":
+          description: 'This URL does not answer the query: the query does not match the handshake, no OAuth client has the events ID, its connector has no handshake, or the deployment has no connectors.'
+        "500":
+          $ref: '#/components/responses/InternalError'
+      security: []
+      summary: Answer the handshake at the events URL of an OAuth client
+    post:
+      description: Receives the events that a provider sends to the events URL of the OAuth client of one customer, for example to the Request URL of the Slack app of a customer. The events ID in the URL selects the OAuth client. The router checks each request with the verifier of the connector manifest (channel.verifier) and the signing secret of that OAuth client. An event that is not signed with that secret gets a 401 and changes nothing. If no OAuth client of the connector has the events ID, the response is the same 401. The router answers a URL verification with its challenge as text/plain. If an event ends a grant, the connections of the customer to that provider account go to needs_reauthorization, except connections that connected after the event. The router writes each message that an agent answers into the thread channel of its external thread in Stream Chat, and drops a message that the provider sends again. The router also forwards each event to the event destinations of the customer. The body must be 256 KiB or smaller. It has no authentication. Only the provider calls it.
+      operationId: receiveOAuthClientEvent
+      parameters:
+        - description: The ID of the connector of the OAuth client, for example slack_bot.
+          in: path
+          name: connector_id
+          required: true
+          schema:
+            type: string
+        - description: The events ID of the OAuth client.
+          in: path
+          name: events_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            text/plain:
+              schema:
+                type: string
+          description: The router accepted the event, or the body is the challenge of a URL verification
+        "401":
+          description: The request is not signed with the signing secret of the OAuth client, or its signed timestamp is more than the max_age of the manifest from the time of the router. The response is the same if no OAuth client has the events ID or its connector does not accept events at this URL.
+        "404":
+          description: This deployment has no connectors, so it does not accept events at this URL
+        "413":
+          description: The event is larger than 256 KiB
+        "500":
+          $ref: '#/components/responses/InternalError'
+      security: []
+      summary: Receive an event at the events URL of an OAuth client
   /v1/connectors/mcp-events/{token}:
     post:
       description: Receives the events that the MCP server of a connection sends for the subscriptions of the connector bindings of an agent config. The server signs each delivery with Standard Webhooks (MCP Events, a draft). The token in the path identifies the subscription. The router checks each delivery with the secret of that subscription. The router answers a verification with its challenge. For each new event, the router opens a text conversation from the agent config. For an event that the router already received, it opens no second conversation. The body must be 256 KiB or smaller. It has no authentication. Only the MCP server calls it.
