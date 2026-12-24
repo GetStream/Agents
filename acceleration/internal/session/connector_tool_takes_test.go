@@ -135,18 +135,24 @@ func (s *AttachConnectorsSuite) TestADigestTheAgentConfigWroteWinsOverTakingTool
 
 // TestTakingToolEditsListsTheToolsOnceMoreForAToolGrantedByName: with every tool pinned, a session
 // lists the tools for the take, and Open lists them again. Without the setting, Open alone lists them
-// (TestWithoutTheSettingASessionLeavesAChangedToolOutAsOnBase).
+// (TestWithoutTheSettingASessionLeavesAChangedToolOutAsOnBase). With nothing changed, it reads no
+// pin definitions either, so a failing read of them logs nothing.
 func (s *AttachConnectorsSuite) TestTakingToolEditsListsTheToolsOnceMoreForAToolGrantedByName() {
 	alice := s.connection("alice", "primary")
 	spec := s.spec(s.config(byName(s.chosen("crm", "whoami", "secret"))), "alice", map[string]string{"crm": alice})
 	s.attachOK(spec)
 	s.takeToolEdits(alice)
+	manager, logged := s.managerOn(&onQuery{marker: `"ctp"."definition"`, fail: always})
 	sent := len(s.provider.sent("primary"))
 
-	s.attachOK(spec)
+	d, tools, _, err := manager.attachConnectors(s.ctx, &spec)
 
+	s.Require().NoError(err)
+	s.T().Cleanup(d.Close)
+	s.Equal([]string{"crm__secret", "crm__whoami"}, names(tools))
 	s.Equal([]string{"server/discover", "tools/list", "server/discover", "tools/list"}, s.provider.sent("primary")[sent:])
 	s.Empty(s.takenEdits(alice))
+	s.Empty(logged.String())
 }
 
 // TestWithoutTheSettingASessionLeavesAChangedToolOutAsOnBase is the control. Every expected value
