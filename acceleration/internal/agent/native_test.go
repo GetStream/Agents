@@ -2318,7 +2318,16 @@ func (s *AgentSuite) TestAnInterruptedNativeReplyPartiallyHeardIsTruncatedInHist
 		source <- sts.ResponseStarted{ResponseID: "r1", Generation: 1}
 		source <- sts.OutputTranscript{ResponseID: "r1", Mode: stt.ModeDelta, Text: full}
 		source <- replySilence(4 * time.Second)
-		s.eventually(func() bool { return len(edge.heard()) == 1 }, "audio chunk was never published")
+		// The chunk counts as published only once replyAudio has noted it, after the edge took
+		// it. A cut before then would find a chunk that has not been queued for any time.
+		s.eventually(func() bool {
+			if len(edge.heard()) != 1 {
+				return false
+			}
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			return a.heard["r1"] != nil && a.heard["r1"].publishedUs.Load() > 0
+		}, "audio chunk was never counted as published")
 
 		// Deliver Interrupted completion through receiveSTS so receiveSTS records cutAt.
 		source <- sts.ResponseComplete{ResponseID: "r1", Generation: 1, Interrupted: true, AudioDurationMs: 4000}
