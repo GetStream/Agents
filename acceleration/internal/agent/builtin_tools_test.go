@@ -21,10 +21,14 @@ func TestEveryDefaultToolIsABuiltInTool(t *testing.T) {
 	}
 }
 
-// The caller's own tool keeps these names: the agent asks the caller for video frames, and
-// offers its own load_skill and scheduling tools only when the caller declared none by the name.
+// A caller's tool by these names still runs: the agent asks the caller for video frames,
+// offers its own tool by the name only when the caller declared none, or takes the name only
+// from some sessions.
 func TestToolsTheCallerMayNameAreNotBuiltIn(t *testing.T) {
-	for _, name := range []string{VideoFramesTool, harness.LoadSkillTool, harness.ReadSkillFileTool, "schedule_task"} {
+	for _, name := range []string{
+		VideoFramesTool, harness.LoadSkillTool, "schedule_task", confirmTool, forgetMemoriesTool,
+		GenerateImageTool, delegateSkill, cancelSkill, harness.SearchToolName,
+	} {
 		_, builtIn := BuiltInTool(name)
 		require.False(t, builtIn, name)
 	}

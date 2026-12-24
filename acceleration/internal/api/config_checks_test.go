@@ -174,7 +174,7 @@ func (s *ConfigChecksSuite) TestASyncOfAnotherFieldKeepsAStoredLlmNamingARouterC
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/sync",
 		map[string]any{"name": "assistant", "hash": "v2", "instructions": "Be brief."}, &result))
 	s.Contains(result.Warnings, `llm names the router config "support_llm", which an agent cannot use: a session of the agent `+
-		`routes llm by a shortcut or a provider/model and does not read router configs, so its sessions fail to start. `+
+		`routes llm by a shortcut or a provider/model and does not read router configs, so its sessions cannot route it. `+
 		`Set a shortcut or a provider/model in agent.yaml`)
 }
 

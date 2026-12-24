@@ -129,7 +129,7 @@ func (s *Server) routerConfigTargets(ctx context.Context, customerID string, con
 		if !named.stored {
 			return problem + ". Set a shortcut or a provider/model", true, nil, nil
 		}
-		warnings = append(warnings, problem+", so its sessions fail to start. Set a shortcut or a provider/model in agent.yaml")
+		warnings = append(warnings, problem+", so its sessions cannot route it. Set a shortcut or a provider/model in agent.yaml")
 	}
 	return "", false, warnings, nil
 }
