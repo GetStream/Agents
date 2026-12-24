@@ -208,8 +208,9 @@ func (b *Bridge) NoticeStaffChange(ctx context.Context, thread store.ChannelThre
 	if err != nil {
 		return err
 	}
-	// Why: marking a failed message not delivered (markUndelivered) is itself an update Chat
-	// hands over, and the customer never saw that message anyway.
+	// The customer never got a failed message, so its edit or delete changes nothing they see.
+	// (Chat hands over an edit only when the text changed, so markUndelivered's custom field
+	// write never comes back here.)
 	if sent.Status == "failed" {
 		return nil
 	}
