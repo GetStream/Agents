@@ -730,6 +730,19 @@ func (s *WriterSuite) TestALiveOnlyWriterSkipsNoRowOnAStalledRedis() {
 }
 
 func (s *WriterSuite) TestALiveOnlyWriterClosesByItsDeadlineOnAStalledRedis() {
+	stalled, proxy := s.stalledLive()
+	writer := NewWriter(WriterOptions{Live: stalled, Logger: s.logger, WriteTimeout: time.Minute})
+	s.stuckOnRedis(writer, proxy)
+
+	ctx, cancel := context.WithTimeout(s.ctx, 300*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	writer.Close(ctx)
+
+	s.Less(time.Since(started), time.Second, "Close stops at its deadline, not at Redis's")
+}
+
+func (s *WriterSuite) TestALiveOnlyWriterThatGivesUpOnAPipelinedRoundTripLogsNoError() {
 	stalled, proxy := s.pipelinedLive()
 	writer := NewWriter(WriterOptions{Live: stalled, Logger: s.logger, WriteTimeout: time.Minute})
 	s.stuckOnRedis(writer, proxy)
@@ -754,15 +767,13 @@ func ended(ch <-chan struct{}) bool {
 	}
 }
 
-// pipelinedLive is stalledLive with every connection of the client running its background pipeline,
-// as the router's shared client runs them because many calls share it. On such a connection a cancel
-// ends a round trip that waits for Redis, and on a connection that only had one call at a time it does not.
+// pipelinedLive is stalledLive with each connection running its background pipeline, as the router's
+// shared client does. Only on such a connection does a cancel end a round trip that waits for Redis.
 func (s *WriterSuite) pipelinedLive() (*live.Client, *testenv.RedisProxy) {
 	client, proxy := s.stalledLive()
 	proxy.Held.Store(false)
-	// A call whose context can be cancelled and has no deadline starts the pipeline of its connection.
-	// The client picks one of at most four connections at random, so 64 calls miss one by a chance
-	// below 1 in 10 million.
+	// A call with a cancellable context and no deadline starts the pipeline of its connection. The client picks
+	// one of at most four connections at random, so 64 calls leave one of them unused with a chance below 1 in 10 million.
 	ctx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
 	warm := s.row(func(request *store.Request) { request.CustomerID = "writer-warm-" + uuid.NewString() })
