@@ -2985,6 +2985,12 @@ func (c *Conversation) sendWith(ctx context.Context, client *getstream.Stream, o
 		text = fit(custom, files)
 		custom["support_runtime"] = runtime
 		channelType, id := channelOf(c.data.CID)
+		// Why: Chat sends every message of a bridge channel without skip_bridge to the Router as a
+		// staff message, and the agent's reply already leaves through OnFinishedReply, so the person
+		// would get it twice.
+		if channelType == store.BridgeChannelType {
+			custom["skip_bridge"] = true
+		}
 		var forceModeration *bool
 		// Assistant placeholders start empty in "thinking" state and are moderated only on the
 		// final durable update; finished assistant replies created directly (Service.Post) are
