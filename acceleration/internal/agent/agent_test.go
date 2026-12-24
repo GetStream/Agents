@@ -386,7 +386,7 @@ type stubLLM struct {
 	// weighs, if set, answers whether a person refuses a transfer, from what they have said. Without it the model
 	// gives no clear answer.
 	weighs func(ctx context.Context, said string) (string, error)
-	// weighed are the requests about that, kept apart from asked as composed is.
+	// weighed holds those requests outside asked, so a test that counts replies does not count them.
 	weighed []llm.ResponseParams
 
 	// capabilities are what the model says it takes: text alone unless a test says more.

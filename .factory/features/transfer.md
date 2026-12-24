@@ -109,7 +109,8 @@ An interrupt from the API or a pressed key still stops the summary, and then the
 speaks again. A speech-to-speech model hears the caller itself. Such a model can stop the summary on
 its own when it hears the caller, and then the agent stays too. If the person leaves before the
 summary has ended, the agent stays and tells the caller. The agent waits at most one minute for the
-summary to end, and then leaves, so a longer summary is cut. It stays then too if the person refused.
+summary to end. Then it cuts a longer summary and leaves. If the person refused, it cuts the summary
+and stays.
 
 If the agent is still saying an earlier answer when the person joins, somebody can stop that answer
 by speaking, until the summary starts.
