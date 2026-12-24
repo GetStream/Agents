@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 )
 
 // digestOf is a synthetic schema digest, 64 hex characters of c.
@@ -551,7 +553,7 @@ func (s *StoreSuite) TestATakenToolEditMovesThePinsAndKeepsTheTextInItsAuditRow(
 	schema := map[string]any{"type": "object"}
 	previous := &PinnedDefinition{SchemaDigest: digestOf("a"), Description: "Searches the docs.", InputSchema: schema}
 
-	err = s.store.ConnectorToolPins.TakeToolEdits(s.ctx, connection, "request-1", []ApprovedTool{
+	err = s.store.ConnectorToolPins.TakeToolEdits(s.ctx, connection, core.Correlation{RequestID: "request-1", SessionID: "session-1"}, []ApprovedTool{
 		{Name: "search", SchemaDigest: digestOf("b"), PreviousSchemaDigest: digestOf("a"),
 			Description: "Searches the docs and the wiki.", InputSchema: schema, Previous: previous},
 		{Name: "fetch", SchemaDigest: digestOf("c"), PreviousSchemaDigest: digestOf("a"), Description: "Fetches a page."},
@@ -568,6 +570,7 @@ func (s *StoreSuite) TestATakenToolEditMovesThePinsAndKeepsTheTextInItsAuditRow(
 	s.Require().Len(events, 1)
 	s.Equal(AuditToolEditTaken, events[0].Action)
 	s.Equal("request-1", events[0].RequestID)
+	s.Equal("session-1", events[0].SessionID)
 	s.Equal([]ApprovedTool{
 		{Name: "fetch", SchemaDigest: digestOf("c"), PreviousSchemaDigest: digestOf("a"),
 			Taken: &PinnedDefinition{SchemaDigest: digestOf("c"), Description: "Fetches a page."}},
@@ -584,7 +587,7 @@ func (s *StoreSuite) TestATakenToolEditOfAPinThatMovedWritesNothing() {
 	_, err := s.store.ConnectorToolPins.Pin(s.ctx, connection.ID, connection.ConnectedAt, atDigests(map[string]string{"search": digestOf("c")}))
 	s.Require().NoError(err)
 
-	err = s.store.ConnectorToolPins.TakeToolEdits(s.ctx, connection, "", []ApprovedTool{
+	err = s.store.ConnectorToolPins.TakeToolEdits(s.ctx, connection, core.Correlation{}, []ApprovedTool{
 		{Name: "search", SchemaDigest: digestOf("b"), PreviousSchemaDigest: digestOf("a")},
 	})
 
@@ -612,7 +615,7 @@ func (s *StoreSuite) TestATakenToolEditOfAConnectionThatDoesNotTakeThemWritesNot
 	s.Require().NoError(err)
 	tools := []ApprovedTool{{Name: "search", SchemaDigest: digestOf("b"), PreviousSchemaDigest: digestOf("a")}}
 
-	err = s.store.ConnectorToolPins.TakeToolEdits(s.ctx, connection, "", tools)
+	err = s.store.ConnectorToolPins.TakeToolEdits(s.ctx, connection, core.Correlation{}, tools)
 
 	s.Require().ErrorIs(err, ErrToolEditsNotTaken)
 	pins, err := s.store.ConnectorToolPins.Select(s.ctx, connection.ID, connection.ConnectedAt)
@@ -643,7 +646,7 @@ func (s *StoreSuite) takenWithText(tools ...takenText) []ApprovedTool {
 	_, err := s.store.ConnectorToolPins.Pin(s.ctx, connection.ID, connection.ConnectedAt, atDigests(pinned))
 	s.Require().NoError(err)
 
-	s.Require().NoError(s.store.ConnectorToolPins.TakeToolEdits(s.ctx, connection, "", taking))
+	s.Require().NoError(s.store.ConnectorToolPins.TakeToolEdits(s.ctx, connection, core.Correlation{}, taking))
 
 	events, err := s.store.ConnectorAuditEvents.Select(s.ctx, connection.CustomerID, AuditFilter{ConnectionID: connection.ID})
 	s.Require().NoError(err)

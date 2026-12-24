@@ -773,7 +773,7 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 	// An approve or another validate can move a pin between the read and the write. The take
 	// then writes nothing, so the pins are read again and what is still changed is taken once more.
 	for attempt := 0; takes && attempt < 2 && len(changed) > 0; attempt++ {
-		err := s.store.ConnectorToolPins.TakeToolEdits(ctx, resolved, core.CorrelationOf(ctx).RequestID,
+		err := s.store.ConnectorToolPins.TakeToolEdits(ctx, resolved, core.Correlation{RequestID: core.CorrelationOf(ctx).RequestID},
 			takenTools(changed, specs, pins))
 		switch {
 		case err == nil:
@@ -909,13 +909,7 @@ func takenTools(changed []string, specs []core.ToolSpec, pins map[string]store.C
 	listed := specsByName(specs)
 	tools := make([]store.ApprovedTool, 0, len(changed))
 	for _, name := range slices.Compact(changed) {
-		spec, pin := listed[name], pins[name]
-		tool := store.ApprovedTool{Name: name, SchemaDigest: spec.SchemaDigest, PreviousSchemaDigest: pin.SchemaDigest,
-			Description: spec.Description, InputSchema: spec.InputSchema}
-		if kept, found := pin.KeptDefinition(); found {
-			tool.Previous = &kept
-		}
-		tools = append(tools, tool)
+		tools = append(tools, pins[name].EditTo(listed[name]))
 	}
 	return tools
 }

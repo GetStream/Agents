@@ -563,7 +563,12 @@ func (m *Manager) openBinding(ctx context.Context, spec Spec, binding store.Conn
 		// it no longer lists, or that the connector leaves out for a scope it never asks for
 		// (AI-1394), stays a tool this session cannot run, as before. A second tools/list, only
 		// when a granted tool is not offered.
-		listed := m.listedDigests(ctx, binding.Name, resolved)
+		listed := map[string]string{}
+		for _, source := range m.listAgain(ctx, binding.Name, resolved) {
+			for _, spec := range source.specs {
+				listed[spec.Name] = spec.SchemaDigest
+			}
+		}
 		expected := make(map[string]string, len(grants))
 		for _, grant := range grants {
 			expected[grant.Name] = grant.SchemaDigest
@@ -600,6 +605,8 @@ func (m *Manager) instructionsPinned(ctx context.Context, alias string, connecti
 			return false, err
 		}
 	}
+	said := []discovered{{specs: []core.ToolSpec{{Name: core.InstructionsPin, Description: text, SchemaDigest: digest}}}}
+	pins = m.takeToolEdits(ctx, alias, connection, said, pins, []string{core.InstructionsPin})
 	if pins[core.InstructionsPin] == digest {
 		return true, nil
 	}
@@ -609,10 +616,10 @@ func (m *Manager) instructionsPinned(ctx context.Context, alias string, connecti
 	return false, nil
 }
 
-// listedDigests is the digest of each tool the binding's connection lists, by name; nil when the
-// provider cannot list them, which is logged.
-func (m *Manager) listedDigests(ctx context.Context, alias string, resolved core.ResolvedBinding) map[string]string {
-	listed := map[string]string{}
+// listAgain lists the tools of each tool source of the binding's connection, as discover does, for a
+// binding that opens either way. It is nil when the provider cannot list them, which is logged.
+func (m *Manager) listAgain(ctx context.Context, alias string, resolved core.ResolvedBinding) []discovered {
+	var sources []discovered
 	for _, kind := range sourceKinds(resolved.Manifest) {
 		source, found := m.options.Connectors.Registry.ToolSources[kind]
 		if !found {
@@ -623,11 +630,9 @@ func (m *Manager) listedDigests(ctx context.Context, alias string, resolved core
 			m.logger.Warn("a connector binding's tools could not be listed again", "connector", alias, "error", err)
 			return nil
 		}
-		for _, spec := range specs {
-			listed[spec.Name] = spec.SchemaDigest
-		}
+		sources = append(sources, discovered{kind: kind, specs: specs})
 	}
-	return listed
+	return sources
 }
 
 // onlyLeftOut reports whether every granted tool binding does not offer is one left out for
@@ -736,6 +741,7 @@ func (m *Manager) patternGrants(ctx context.Context, binding store.ConnectorBind
 			return nil, nil, "", err
 		}
 	}
+	pins = m.takeToolEdits(ctx, binding.Name, connection, sources, pins, matched)
 	var missed []string
 	maskedDigests := map[string]string{}
 	grants := make([]core.ToolGrant, 0, len(matched))
@@ -872,9 +878,12 @@ func (m *Manager) pinGrants(ctx context.Context, alias string, connection store.
 	if err != nil {
 		return "", err
 	}
-	if slices.ContainsFunc(named, func(i int) bool { _, pinned := pins[grants[i].Name]; return !pinned }) {
+	var sources []discovered
+	switch {
+	case slices.ContainsFunc(named, func(i int) bool { _, pinned := pins[grants[i].Name]; return !pinned }):
 		listed := map[string]core.ToolSpec{}
-		sources, reason := m.discover(ctx, alias, resolved)
+		var reason string
+		sources, reason = m.discover(ctx, alias, resolved)
 		if reason != "" {
 			return reason, nil
 		}
@@ -897,11 +906,92 @@ func (m *Manager) pinGrants(ctx context.Context, alias string, connection store.
 		if err != nil {
 			return "", err
 		}
+	case takesToolEdits(connection):
+		// Every tool is pinned, so only a take needs the list. A list that fails takes nothing, and a
+		// changed tool stays left out, as it is without the setting.
+		sources = m.listAgain(ctx, alias, resolved)
 	}
+	names := make([]string, 0, len(named))
+	for _, i := range named {
+		names = append(names, grants[i].Name)
+	}
+	pins = m.takeToolEdits(ctx, alias, connection, sources, pins, names)
 	for _, i := range named {
 		grants[i].SchemaDigest = pins[grants[i].Name]
 	}
 	return "", nil
+}
+
+// takesToolEdits reports whether a session pins a changed tool of connection at the version that the
+// provider lists now. Only the connection of a custom connector can take its server's edits.
+func takesToolEdits(connection store.ConnectorConnection) bool {
+	return connection.TakeToolEdits && strings.HasPrefix(connection.ConnectorID, store.CustomPrefix)
+}
+
+// takeToolEdits moves the pin of each of names that sources list at another digest to the version
+// listed now, if the connection takes its server's tool edits, and returns the pins as they are after.
+// A pin that some source lists is that tool, so it stays. A take that fails leaves the pins as they
+// were read, so the session leaves the tool out, as it does without the setting.
+func (m *Manager) takeToolEdits(ctx context.Context, alias string, connection store.ConnectorConnection,
+	sources []discovered, pins map[string]string, names []string) map[string]string {
+	if !takesToolEdits(connection) {
+		return pins
+	}
+	listed, lists := map[string]core.ToolSpec{}, core.ListedDigests{}
+	for _, source := range sources {
+		for _, spec := range source.specs {
+			listed[spec.Name] = spec
+		}
+		lists.Add(source.specs)
+	}
+	edited := func(name, pin string) bool {
+		_, found := listed[name]
+		return found && pin != "" && !lists.Lists(name, pin)
+	}
+	if !slices.ContainsFunc(names, func(name string) bool { return edited(name, pins[name]) }) {
+		return pins
+	}
+	// An approve, a validate or another session can move a pin between the read and the write. The take
+	// then writes nothing, so the pins are read again and what is still changed is taken once more.
+	for attempt := 0; attempt < 2; attempt++ {
+		kept, err := m.options.Store.ConnectorToolPins.SelectPins(ctx, connection.ID, connection.ConnectedAt)
+		if err != nil {
+			m.logger.Warn("could not take the tool edits of a connector server", "connector", alias, "connection", connection.ID, "error", err)
+			return pins
+		}
+		pins = make(map[string]string, len(kept))
+		var tools []store.ApprovedTool
+		for name, pin := range kept {
+			pins[name] = pin.SchemaDigest
+			if slices.Contains(names, name) && edited(name, pin.SchemaDigest) {
+				tools = append(tools, pin.EditTo(listed[name]))
+			}
+		}
+		if len(tools) == 0 {
+			return pins
+		}
+		err = m.options.Store.ConnectorToolPins.TakeToolEdits(ctx, connection, core.CorrelationOf(ctx), tools)
+		switch {
+		case err == nil:
+			for _, tool := range tools {
+				pins[tool.Name] = tool.SchemaDigest
+			}
+			return pins
+		case errors.Is(err, store.ErrConnectorToolPinMoved):
+		case errors.Is(err, store.ErrToolEditsNotTaken):
+			return pins
+		default:
+			m.logger.Warn("could not take the tool edits of a connector server", "connector", alias, "connection", connection.ID, "error", err)
+			return pins
+		}
+	}
+	// The second take lost too, so the session uses the pins as they are now.
+	now, err := m.options.Store.ConnectorToolPins.Select(ctx, connection.ID, connection.ConnectedAt)
+	if err != nil {
+		m.logger.Warn("could not take the tool edits of a connector server", "connector", alias, "connection", connection.ID, "error", err)
+		return pins
+	}
+	return now
 }
 
 // pinnedDefinition returns the definition that a pin keeps for spec.

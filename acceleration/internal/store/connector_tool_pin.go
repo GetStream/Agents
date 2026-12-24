@@ -14,6 +14,7 @@ import (
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect/pgdialect"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
@@ -52,6 +53,16 @@ func (p ConnectorToolPin) KeptDefinition() (PinnedDefinition, bool) {
 		return PinnedDefinition{}, false
 	}
 	return *p.Definition, true
+}
+
+// EditTo is the pin move that takes spec, the tool as the provider lists it now, in place of p.
+func (p ConnectorToolPin) EditTo(spec core.ToolSpec) ApprovedTool {
+	tool := ApprovedTool{Name: spec.Name, SchemaDigest: spec.SchemaDigest, PreviousSchemaDigest: p.SchemaDigest,
+		Description: spec.Description, InputSchema: spec.InputSchema}
+	if kept, found := p.KeptDefinition(); found {
+		tool.Previous = &kept
+	}
+	return tool
 }
 
 // Validate refuses a pin with no tool or no digest to compare a later listing with.
@@ -232,18 +243,19 @@ RETURNING ctp.tool_name, ctp.xmax = 0 AS inserted`
 // or a consent never replaces what that one wrote, nor brings back a pin it replaced. A
 // connection deleted since is ErrNoConnectorConnection.
 func (r *ConnectorToolPins) Reapprove(ctx context.Context, connection ConnectorConnection, requestID string, tools []ApprovedTool) error {
-	return r.move(ctx, connection, requestID, AuditToolReapproved, tools)
+	return r.move(ctx, connection, core.Correlation{RequestID: requestID}, AuditToolReapproved, tools)
 }
 
 // TakeToolEdits pins each of tools at its SchemaDigest with the same compare-and-set as Reapprove.
 // Its audit row is tool_edit_taken: each tool's Previous, and the definition pinned now as Taken.
-// A connection with take_tool_edits off gets ErrToolEditsNotTaken, and nothing is written.
-func (r *ConnectorToolPins) TakeToolEdits(ctx context.Context, connection ConnectorConnection, requestID string, tools []ApprovedTool) error {
-	return r.move(ctx, connection, requestID, AuditToolEditTaken, tools)
+// The audit row keeps the request and the session of correlation. A connection with take_tool_edits
+// off gets ErrToolEditsNotTaken, and nothing is written.
+func (r *ConnectorToolPins) TakeToolEdits(ctx context.Context, connection ConnectorConnection, correlation core.Correlation, tools []ApprovedTool) error {
+	return r.move(ctx, connection, correlation, AuditToolEditTaken, tools)
 }
 
 // move moves the pins for Reapprove and TakeToolEdits, and records action in the audit row.
-func (r *ConnectorToolPins) move(ctx context.Context, connection ConnectorConnection, requestID, action string, tools []ApprovedTool) error {
+func (r *ConnectorToolPins) move(ctx context.Context, connection ConnectorConnection, correlation core.Correlation, action string, tools []ApprovedTool) error {
 	if connection.CustomerID == "" || connection.ID == "" || len(tools) == 0 {
 		return stack.Wrap(errors.New("store: a pin move needs a customer, a connection and a tool"))
 	}
@@ -317,7 +329,7 @@ func (r *ConnectorToolPins) move(ctx context.Context, connection ConnectorConnec
 		}
 		event := ConnectorAuditEvent{ID: newID(), CustomerID: connection.CustomerID,
 			ConnectionID: connection.ID, ConnectorID: connection.ConnectorID, OwnerType: connection.OwnerType,
-			Action: action, Revision: connection.Revision, RequestID: requestID,
+			Action: action, Revision: connection.Revision, RequestID: correlation.RequestID, SessionID: correlation.SessionID,
 			Tools: ordered, CreatedAt: now}
 		if err := event.Validate(); err != nil {
 			return err
