@@ -680,8 +680,9 @@ func (s *AgentSuite) TestAnIntroductionDoesNotWaitForeverForPeopleToStopTalking(
 
 		s.GreaterOrEqual(began, 5*time.Second)
 		s.Less(began, 5500*time.Millisecond)
-		s.eventually(s.left, "the agent stayed on a call it had handed over")
+		// The agent then waits for the end of the sentence too.
 		time.Sleep(10 * time.Second)
+		s.True(s.left(), "the agent stayed on a call it had handed over")
 	})
 }
 

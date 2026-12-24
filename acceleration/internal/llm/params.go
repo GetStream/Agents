@@ -22,7 +22,7 @@ type ResponseParams struct {
 	// ID correlates every event belonging to one response. Providers generate one when
 	// it is empty. It is not sent upstream.
 	ID string
-	// Purpose names the model's role in a call: reply (PurposeReply), flow or subagent.
+	// Purpose names the model's role in a call: reply (PurposeReply), flow, subagent or transfer (PurposeTransfer).
 	Purpose string
 	// TurnID is the caller exchange behind this request, including delegated work.
 	TurnID string
@@ -98,6 +98,9 @@ type AnthropicParams struct {
 
 // PurposeReply is the Purpose of the request that writes the agent's answer to a turn.
 const PurposeReply = "reply"
+
+// PurposeTransfer is the Purpose of the request that asks whether a person refuses a warm transfer.
+const PurposeTransfer = "transfer"
 
 // CallTiming is the time spent in one provider attempt.
 type CallTiming struct {

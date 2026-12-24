@@ -607,6 +607,24 @@ func (c *cadence) Active() (stt.Participant, time.Time, bool) {
 
 func (c *cadence) Ready() <-chan candidate { return c.ready }
 
+// Unsettled returns the words that nobody has ruled on yet, by who says them. Text is empty for somebody who is
+// speaking now and whose words are not known yet.
+func (c *cadence) Unsettled() []candidate {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	var unsettled []candidate
+	for _, current := range c.speakers {
+		if current.text != "" {
+			unsettled = append(unsettled, candidate{Participant: current.participant, Text: current.text, Answered: current.answered()})
+		}
+		if !current.glimpsedAt.IsZero() && time.Since(current.glimpsedAt) < callerHold {
+			unsettled = append(unsettled, candidate{Participant: current.participant})
+		}
+	}
+	return unsettled
+}
+
 // Repeating is what a participant's words being gathered open with that the agent already
 // acted on.
 func (c *cadence) Repeating(participantID string) string {
