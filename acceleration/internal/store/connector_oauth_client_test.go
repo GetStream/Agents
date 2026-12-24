@@ -356,12 +356,7 @@ func (s *StoreSuite) TestACustomerClientNeitherReplacesNorDeletesTheOperatorsOne
 // managedClient puts the app the router created for the customer at the connector, with its
 // provider app and a sealed signing secret, and returns it as stored.
 func (s *StoreSuite) managedClient(customerID, connectorID, providerAppID string) ConnectorOAuthClient {
-	return s.oauthClient(customerID, connectorID, func(c *ConnectorOAuthClient) {
-		c.Registration = core.ClientManaged
-		c.ProviderAppID = providerAppID
-		c.SigningSecretSealed = []byte("sealed signing secret of " + providerAppID)
-		c.SigningKEKVersion = 1
-	})
+	return s.eventsClient(customerID, connectorID, providerAppID, "")
 }
 
 // eventsClient is managedClient for a record put with an events id; eventsID may be empty.
@@ -369,7 +364,7 @@ func (s *StoreSuite) eventsClient(customerID, connectorID, providerAppID, events
 	return s.oauthClient(customerID, connectorID, func(c *ConnectorOAuthClient) {
 		c.Registration = core.ClientManaged
 		c.ProviderAppID = providerAppID
-		c.SigningSecretSealed = []byte("sealed signing secret of " + customerID)
+		c.SigningSecretSealed = []byte("sealed signing secret of " + providerAppID)
 		c.SigningKEKVersion = 1
 		c.EventsID = eventsID
 	})
@@ -383,7 +378,7 @@ func (s *StoreSuite) TestARecordIsFoundByItsEventsIDAtItsConnectorOnly() {
 	s.Require().NoError(err)
 	s.Equal("acme-app", found.CustomerID)
 	s.Equal(acme.EventsID, found.EventsID)
-	s.Equal([]byte("sealed signing secret of acme-app"), found.SigningSecretSealed)
+	s.Equal([]byte("sealed signing secret of A012ABCD0A0"), found.SigningSecretSealed)
 	found, err = s.store.ConnectorOAuthClients.GetByEventsID(s.ctx, "acme_chat", globex.EventsID)
 	s.Require().NoError(err)
 	s.Equal("globex-app", found.CustomerID)
