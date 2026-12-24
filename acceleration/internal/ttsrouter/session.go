@@ -118,9 +118,11 @@ type pending struct {
 	// heard is set once a completion with sound settled another sentence of its id. That sound may have been
 	// this sentence, so it is charged even if it fails.
 	heard bool
+	// unpaid is set once it failed with no audio and was not charged.
+	unpaid bool
 	// renewed is set once renew reserved its money after it became unpaid. Only renew uses it.
 	renewed bool
-	// letGo is set once renew ended and released its reservation, so it is not reserved or released again.
+	// letGo is set as its reservation is released, so that no later call reserves its money again.
 	letGo bool
 }
 
@@ -324,7 +326,7 @@ func (s *Session) hold(id string, sentence *pending) {
 		s.mu.Unlock()
 		_ = s.recorder.Reserve(s.config, s.owner, sentence.reserved, pricing.Quantities{pricing.Characters: asked}, s.reserveFor)
 		s.mu.Lock()
-		kept = asked > 0 && !sentence.letGo && (slices.Contains(s.sentences[id], sentence) || slices.Contains(s.unpaid[id], sentence))
+		kept = asked > 0 && !sentence.letGo && (sentence.unpaid || slices.Contains(s.sentences[id], sentence))
 	}
 	s.mu.Unlock()
 	if !kept {
@@ -373,18 +375,13 @@ func (s *Session) renew() {
 // letUnpaidGo releases the reservations of the unpaid text. The session still remembers the text, so sound that
 // comes while the voice closes pays for it.
 func (s *Session) letUnpaidGo() {
-	var held []uuid.UUID
+	var unpaid []*pending
 	s.mu.Lock()
 	for _, sentences := range s.unpaid {
-		for _, sentence := range sentences {
-			sentence.letGo = true
-			held = append(held, sentence.reserved)
-		}
+		unpaid = append(unpaid, sentences...)
 	}
 	s.mu.Unlock()
-	for _, reserved := range held {
-		s.recorder.Release(reserved)
-	}
+	s.release(unpaid)
 }
 
 // take removes the unpaid sentences of id and returns them with their total number of characters. The caller
@@ -400,9 +397,14 @@ func (s *Session) take(id string) ([]*pending, int64) {
 	return sentences, characters
 }
 
+// release lets go of the reservation of each sentence, once.
 func (s *Session) release(sentences []*pending) {
 	for _, sentence := range sentences {
-		if !sentence.letGo {
+		s.mu.Lock()
+		released := sentence.letGo
+		sentence.letGo = true
+		s.mu.Unlock()
+		if !released {
 			s.recorder.Release(sentence.reserved)
 		}
 	}
@@ -843,6 +845,7 @@ func (s *Session) settle(typed tts.SynthesisComplete) (settled, bool) {
 	if typed.AudioDurationMs > 0 {
 		done.paid, done.unpaid = s.take(id)
 	} else if done.free && oldest.characters > 0 {
+		oldest.unpaid = true
 		s.unpaid[id] = append(s.unpaid[id], oldest)
 		s.owing++
 		// The money for the text stays reserved, so the free row needs a usage id of its own.

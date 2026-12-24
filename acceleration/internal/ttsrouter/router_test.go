@@ -1439,9 +1439,14 @@ type blockingReserver struct {
 	refuse   error
 	// beside is, for each row with a cost, what was reserved apart from the row's own reservation.
 	beside [][]int64
+	// settling runs before a row with a cost is counted.
+	settling func()
 }
 
 func (r *blockingReserver) Settle(_ routing.Owner, usageID uuid.UUID, _ int64) []int64 {
+	if r.settling != nil {
+		r.settling()
+	}
 	held := r.held()
 	delete(held, usageID)
 	r.beside = append(r.beside, slices.Sorted(maps.Values(held)))

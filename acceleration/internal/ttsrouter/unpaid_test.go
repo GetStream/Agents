@@ -704,6 +704,26 @@ func (s *TTSRouterSuite) TestAnUnpaidTextStaysReservedUntilTheRowOfSoundWithNoUt
 	s.reservedAtTheRow(tts.AudioChunk{SynthesisID: "u1"})
 }
 
+// The reservation of "hello" that began after its failure ends just before the row is counted.
+func (s *TTSRouterSuite) TestAnUnpaidTextReservedAgainAsItIsChargedStaysReservedUntilItsRowIsRecorded() {
+	s.onFakeClock(func() {
+		provider := &takingTTS{stubTTS: newStubTTS()}
+		voice := s.billedVoice(provider)
+		voice.say("u1", "hello")
+		voice.stalls()
+		voice.ends(provider, tts.SynthesisComplete{Characters: 5, Failure: broken()})
+		s.arrives(voice.gate.in)
+		voice.gate.settling = func() {
+			close(voice.gate.release)
+			time.Sleep(time.Second)
+		}
+		voice.hears(provider, 5)
+
+		s.Equal([][]int64{{250}}, voice.gate.beside)
+		s.Empty(voice.amounts())
+	})
+}
+
 // whileReserved: one goroutine sends "hello" as "u1". The meanwhile argument runs while the session reserves
 // the money for it. The voice says "hello" last.
 func (s *TTSRouterSuite) whileReserved(perSentence bool, meanwhile func(voice *billedVoice, provider *takingTTS)) []string {
