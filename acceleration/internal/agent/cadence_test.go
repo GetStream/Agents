@@ -1299,6 +1299,7 @@ func TestWhatIsAnotherReadingOfTheSameWords(t *testing.T) {
 		{"I'm in a meeting", "I am in a meeting", true},
 		{"I am in a meeting", "I'm in a meeting", true},
 		{"No, I said no", "No", false},
+		{"Meeting", "I am in a meeting", true},
 		{"I'm in a meeting call me later", "I am in a meeting", false},
 		{"Hello", "...", false},
 		{"いま会議中です", "今は会議中です", true},
