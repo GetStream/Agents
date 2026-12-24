@@ -125,6 +125,9 @@ func TestTheAgentPrintsAFailureWithoutTheKeyItEchoed(t *testing.T) {
 		"  lookup failed: 502 Bad Gateway: upstream error\nrequest headers: [redacted]\n", stderr.String())
 }
 
+// testAgentID is the agent whose channel the transcript tests open.
+const testAgentID = "front-desk"
+
 // agentChannelOf makes the agent's channel in a fresh Chat, saved for customer, or for none
 // when customer is "", and returns the options the agent opens its transcript with.
 func agentChannelOf(t *testing.T, customer string) (*chattest.Server, chatlog.Options) {
@@ -135,10 +138,10 @@ func agentChannelOf(t *testing.T, customer string) (*chattest.Server, chatlog.Op
 	if customer != "" {
 		data.Custom = map[string]any{conversation.CustomerField: customer}
 	}
-	_, err := chat.Client.Chat().GetOrCreateChannel(context.Background(), "agent", "front-desk", &getstream.GetOrCreateChannelRequest{Data: data})
+	_, err := chat.Client.Chat().GetOrCreateChannel(context.Background(), "agent", testAgentID, &getstream.GetOrCreateChannelRequest{Data: data})
 	require.NoError(t, err)
 	return chat, chatlog.Options{
-		AgentID: "front-desk", Agent: chatlog.User{ID: "vision-agent"}, Client: chat.Client, Logger: slog.New(slog.DiscardHandler),
+		AgentID: testAgentID, Agent: chatlog.User{ID: "vision-agent"}, Client: chat.Client, Logger: slog.New(slog.DiscardHandler),
 	}
 }
 
@@ -155,7 +158,7 @@ func TestTheAgentRunsWithoutATranscriptWhenItsChannelIsSavedForACustomer(t *test
 	closeTranscript()
 	require.Contains(t, said.String(), `msg="not storing the transcript"`)
 	require.Contains(t, said.String(), "conversation: the channel belongs to another customer")
-	require.Empty(t, chat.Messages("front-desk"))
+	require.Empty(t, chat.Messages(testAgentID))
 }
 
 // Any other failure to open the transcript keeps stopping the agent.
@@ -182,14 +185,14 @@ func TestTheAgentWritesIntoAChannelNoCustomerIsSavedOn(t *testing.T) {
 	transcript.Reply("said by the agent")
 	closeTranscript()
 
-	require.Equal(t, []string{"said by the agent"}, chat.Messages("front-desk"))
+	require.Equal(t, []string{"said by the agent"}, chat.Messages(testAgentID))
 }
 
 // An agent that cannot build its transcript still runs, as before.
 func TestTheAgentRunsWithoutATranscriptItCannotBuild(t *testing.T) {
 	var said bytes.Buffer
 
-	published, closeTranscript, err := openTranscript(context.Background(), chatlog.Options{AgentID: "front-desk"}, newLogger(&said, slog.LevelWarn))
+	published, closeTranscript, err := openTranscript(context.Background(), chatlog.Options{AgentID: testAgentID}, newLogger(&said, slog.LevelWarn))
 
 	require.NoError(t, err)
 	require.Nil(t, published)
