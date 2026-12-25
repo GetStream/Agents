@@ -37,6 +37,8 @@ type store struct {
 	calls map[string][]Participant
 	// callMembers are the member ids of each call, by "<type>:<id>".
 	callMembers map[string][]string
+	// presses are the digits Stream SIP was asked to press, in order.
+	presses []Press
 	// made are the bodies calls were created with, by "<type>:<id>", with the custom an
 	// update merged in.
 	made     map[string]map[string]any
@@ -364,6 +366,19 @@ func (s *Server) PutCallParticipants(callType, id string, participants ...Partic
 	s.db.mu.Lock()
 	defer s.db.mu.Unlock()
 	s.db.calls[callType+":"+id] = participants
+}
+
+// Press is one request to press digits on a SIP participant of a call (sip_dtmf).
+type Press struct {
+	CallCID, UserID, UserSessionID, RequestID, Digits string
+}
+
+// Presses are the digits Stream SIP was asked to press, in order. A request for a participant
+// the call's session does not have is answered 404, as Stream does, and is not here.
+func (s *Server) Presses() []Press {
+	s.db.mu.Lock()
+	defer s.db.mu.Unlock()
+	return slices.Clone(s.db.presses)
 }
 
 // PutCallMembers has the call hold the members named, whether in its session or not.
@@ -854,6 +869,23 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 		event, _ := body["event"].(map[string]any)
 		db.events[cid] = append(db.events[cid], event)
 		result["event"] = event
+	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/sip_dtmf"):
+		// The path is .../video/call/<type>/<id>/sip_dtmf.
+		cid := parts[len(parts)-3] + ":" + parts[len(parts)-2]
+		press := Press{CallCID: cid}
+		press.UserID, _ = body["user_id"].(string)
+		press.UserSessionID, _ = body["user_session_id"].(string)
+		press.RequestID, _ = body["request_id"].(string)
+		press.Digits, _ = body["digits"].(string)
+		if !slices.Contains(db.calls[cid], Participant{UserID: press.UserID, UserSessionID: press.UserSessionID}) {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 16, "message": "participant not found", "StatusCode": http.StatusNotFound})
+			return
+		}
+		db.presses = append(db.presses, press)
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"request_id": press.RequestID, "duration": "1ms"})
+		return
 	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/api/v2/app"):
 		db.appReads++
 		app := db.appFor(r)

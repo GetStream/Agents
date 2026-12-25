@@ -61,6 +61,9 @@ type OutcomeSuite struct {
 	callbackURL string
 	// sealer seals the trunk password a vendor that fetches its call plan on answer is given.
 	sealer *auth.Sealer
+	// deployment is the deployment's Stream app, and apps the Stream apps the service reaches.
+	deployment *chattest.Server
+	apps       *testApps
 }
 
 func TestOutcomeSuite(t *testing.T) { suite.Run(t, new(OutcomeSuite)) }
@@ -116,11 +119,12 @@ func (s *OutcomeSuite) buildGated(vendor Provider, publicURL string, gate *dlc.G
 	for _, name := range declared.Credentials {
 		s.T().Setenv(name, "set")
 	}
-	deployment := chattest.NewServer(s.T())
+	s.deployment = chattest.NewServer(s.T())
+	s.apps = &testApps{deployment: s.deployment, own: map[string]*chattest.Server{}, pins: map[string]int64{}, blocked: map[string]bool{}}
 	s.service, err = NewService(ServiceOptions{
 		Registry: registry, Store: s.store, Recorder: recorder, PublicURL: publicURL, CallbackURL: s.callbackURL,
 		Now: s.clock.now, Sealer: s.sealer,
-		Apps:   &testApps{deployment: deployment, own: map[string]*chattest.Server{}, pins: map[string]int64{}, blocked: map[string]bool{}},
+		Apps:   s.apps,
 		Gate:   gate,
 		Logger: slog.New(slog.DiscardHandler),
 	})

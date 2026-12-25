@@ -437,6 +437,73 @@ func (s *Stream) CallParticipants(ctx context.Context, callType, callID string) 
 	return sessions, nil
 }
 
+// PhoneParticipant is the user id of the phone in the call's session that joined it with the
+// user session session, and false when the session has no such phone.
+func (s *Stream) PhoneParticipant(ctx context.Context, callType, callID, session string) (string, bool, error) {
+	call, err := s.client.Video().GetCall(ctx, callType, callID, &getstream.GetCallRequest{})
+	if notFound(err) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, stack.Wrap(fmt.Errorf("phone: get call %s:%s: %w", callType, callID, err))
+	}
+	if call.Data.Call.Session == nil {
+		return "", false, nil
+	}
+	for _, participant := range call.Data.Call.Session.Participants {
+		if _, phone := CallerNumber(participant.User.ID); phone && participant.UserSessionID == session {
+			return participant.User.ID, true, nil
+		}
+	}
+	return "", false, nil
+}
+
+// SIPPress is digits to press on one SIP participant of a call.
+type SIPPress struct {
+	UserID        string `json:"user_id"`
+	UserSessionID string `json:"user_session_id"`
+	// RequestID makes a press that Stream gets twice press its digits once.
+	RequestID string `json:"request_id"`
+	Digits    string `json:"digits"`
+}
+
+// sipParticipantNotReachable is the code in Stream's 400 when the SIP participant cannot be
+// reached now. Stream's 400 with any other code is a request the router got wrong.
+const sipParticipantNotReachable = 147
+
+// PressSIP has Stream SIP press digits on a SIP participant; the error comes from the status
+// and code of Stream's answer, never its text.
+func (s *Stream) PressSIP(ctx context.Context, callType, callID string, press SIPPress) error {
+	var answer struct{}
+	_, err := getstream.MakeRequest[SIPPress, struct{}](s.client.Client, ctx, http.MethodPost,
+		"/api/v2/video/call/{type}/{id}/sip_dtmf", nil, &press, &answer,
+		map[string]string{"type": callType, "id": callID})
+	if err == nil {
+		return nil
+	}
+	var refused *getstream.StreamError
+	// The SDK gives a network failure as a StreamError with no status; it keeps its cause, so
+	// a cancelled or timed-out press still says so.
+	if errors.As(err, &refused) && refused.StatusCode != 0 {
+		switch refused.StatusCode {
+		case http.StatusNotFound:
+			return stack.Wrap(ErrCallNotFound)
+		case http.StatusTooManyRequests:
+			return stack.Wrap(fmt.Errorf("%w: stream answered %d", ErrPressBusy, refused.StatusCode))
+		case http.StatusBadRequest:
+			if refused.Code == sipParticipantNotReachable {
+				return stack.Wrap(fmt.Errorf("%w: stream answered %d", ErrPressBusy, refused.StatusCode))
+			}
+		case http.StatusForbidden:
+			return stack.Wrap(fmt.Errorf("%w: %s:%s", ErrSIPPressOff, callType, callID))
+		}
+		// Stream's message is dropped because it can hold the digits, and this error goes to the log.
+		return stack.Wrap(fmt.Errorf("phone: press digits on a sip participant of %s:%s: stream answered %d with code %d",
+			callType, callID, refused.StatusCode, refused.Code))
+	}
+	return stack.Wrap(fmt.Errorf("phone: press digits on a sip participant of %s:%s: %w", callType, callID, err))
+}
+
 // sipURI makes sure the trunk address is a SIP uri, since Stream reports the host without
 // the scheme and a vendor needs the whole thing.
 func sipURI(uri string) string {

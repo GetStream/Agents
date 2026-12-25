@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/telnyx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/vendors"
@@ -52,6 +53,7 @@ func (s *PhoneDigitsSuite) SetupSuite() {
 		return telnyx.New(telnyx.Options{APIKey: "k", BaseURL: s.telnyx.URL})
 	})
 	s.phoneVendors = registry
+	s.phoneOnChat = true
 	s.RouterSuite.SetupSuite()
 }
 
@@ -155,4 +157,55 @@ func (s *PhoneDigitsSuite) TestDigitsOnAnUnknownCallAreNotFoundAndNeverSent() {
 
 	s.Equal(http.StatusNotFound, status, payload)
 	s.Empty(s.sentFor(vendorCallID))
+}
+
+// A Twilio leg is pressed on its phone's participant in the Stream call, so a press before the
+// phone joins is a 409 the caller can retry after the answer.
+func (s *PhoneDigitsSuite) TestAPressBeforeThePhoneJoinedIsAConflict() {
+	vendorCallID := "CA" + s.utils.uuid()
+	_, err := s.store.CallLegs.Open(context.Background(), &store.CallLeg{
+		CustomerID: s.customerID(), CallType: "default", CallID: s.utils.uuid(),
+		Vendor: "twilio", VendorCallID: vendorCallID, Direction: store.Outbound,
+		LocalNumber: s.utils.number(), RemoteNumber: s.utils.number(),
+	})
+	s.Require().NoError(err)
+
+	status, payload := s.pressAt("", vendorCallID)
+
+	s.Equal(http.StatusConflict, status, payload)
+	s.Contains(payload, `"code":"conflict"`)
+	s.Contains(payload, "has not joined the call yet")
+}
+
+// A 503 means Stream SIP cannot take the press now (the phone is unreachable, code 147, or too
+// many keys wait), so the caller can send it again; a 403 is not configured.
+func (s *PhoneDigitsSuite) TestStreamSIPRefusingAPressIsAnsweredByWhatTheCallerCanDo() {
+	for name, want := range map[string]struct {
+		refusal chattest.Refusal
+		status  int
+		code    string
+	}{
+		"queue full":    {chattest.Refusal{Status: http.StatusTooManyRequests, Code: 9, Message: "busy"}, http.StatusServiceUnavailable, `"code":"unavailable"`},
+		"not reachable": {chattest.Refusal{Status: http.StatusBadRequest, Code: 147, Message: "not reachable"}, http.StatusServiceUnavailable, `"code":"unavailable"`},
+		"not available": {chattest.Refusal{Status: http.StatusForbidden, Code: 17, Message: "not available"}, http.StatusBadRequest, `"code":"not_configured"`},
+	} {
+		vendorCallID, session, callID := "CA"+s.utils.uuid(), "phone-"+s.utils.uuid(), s.utils.uuid()
+		_, err := s.store.CallLegs.Open(context.Background(), &store.CallLeg{
+			CustomerID: s.customerID(), CallType: "default", CallID: callID,
+			Vendor: "twilio", VendorCallID: vendorCallID, Direction: store.Outbound,
+			LocalNumber: s.utils.number(), RemoteNumber: s.utils.number(), ParticipantSession: session,
+		})
+		s.Require().NoError(err)
+		s.chat.PutCallParticipants("default", callID, chattest.Participant{UserID: "sip-+15125550123", UserSessionID: session})
+		s.chat.RefuseWith(http.MethodPost, "/sip_dtmf", want.refusal)
+
+		got, payload := s.serverClient.call(http.MethodPost, "/v1/phone/calls/"+vendorCallID+"/digits",
+			PressDigitsRequest{Digits: "90718"})
+
+		s.Equal(want.status, got, name)
+		s.Contains(string(payload), want.code, name)
+		s.NotContains(string(payload), "90718", name)
+		s.NotContains(string(payload), "another vendor", name)
+		s.chat.Heal(http.MethodPost, "/sip_dtmf")
+	}
 }
