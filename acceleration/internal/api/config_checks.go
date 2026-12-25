@@ -269,9 +269,10 @@ func (e sandboxEntry) message(where string) string {
 // so a config stored before the check can still be changed in other ways; a sync warns about it
 // (sandboxEntryWarnings).
 func sandboxEntryRefusal(options, prior sandbox.Config) (APIError, bool) {
-	if tooManyRanges(options) && slices.ContainsFunc(options.NetworkAllowList, func(entry string) bool {
-		return !slices.Contains(prior.NetworkAllowList, entry)
-	}) {
+	if tooManyRanges(options) && (len(options.NetworkAllowList) > len(prior.NetworkAllowList) ||
+		slices.ContainsFunc(options.NetworkAllowList, func(entry string) bool {
+			return !slices.Contains(prior.NetworkAllowList, entry)
+		})) {
 		problem := fmt.Sprintf("must have %d items or fewer", sandbox.MaxNetworkAllowList)
 		return APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed, Message: "sandbox_options.network_allow_list " + problem}.
 			WithExceptionFields(map[string]string{"sandbox_options.network_allow_list": problem}), true

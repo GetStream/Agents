@@ -36,6 +36,8 @@ var specialRanges = []specialRange{
 	{netip.MustParsePrefix("192.168.0.0/16"), "private"},
 	{netip.MustParsePrefix("224.0.0.0/4"), "multicast"},
 	{netip.MustParsePrefix("240.0.0.0/4"), "reserved"},
+	{netip.MustParsePrefix("192.0.0.0/24"), "reserved"},
+	{netip.MustParsePrefix("198.18.0.0/15"), "reserved"},
 }
 
 // RangeProblem says what is wrong with an entry of a network allow list, or "" when it is a
@@ -84,7 +86,7 @@ func DomainProblem(entry string) string {
 	if !publicName(name) {
 		return "is not a public domain: set a domain that the code reaches on the internet"
 	}
-	if publicSuffix(name) {
+	if publicSuffix(name, wildcard) {
 		if wildcard {
 			return "covers a whole top-level domain: set a domain under it"
 		}
@@ -113,15 +115,19 @@ func hostName(name string) bool {
 }
 
 // publicSuffix reports whether name is a top-level domain or another public suffix under which
-// anyone can register a domain, such as com or co.uk. Only the suffixes of the ICANN section
-// of the list count, so a provider's suffix such as github.io can still be allowed.
-func publicSuffix(name string) bool {
+// anyone can register a domain, such as com or co.uk, or, for a wildcard entry, whether its
+// children are. Only the suffixes of the ICANN section of the list count, so a provider's suffix
+// such as github.io can still be allowed.
+func publicSuffix(name string, wildcard bool) bool {
 	name = strings.ToLower(name)
-	suffix, icann := publicsuffix.PublicSuffix(name)
+	if suffix, icann := publicsuffix.PublicSuffix(name); suffix == name && icann {
+		return true
+	}
 	// A wildcard rule of the list (*.kawasaki.jp) makes each child of the name a public suffix,
-	// so *. and the name covers domains that anyone can register.
-	child, childICANN := publicsuffix.PublicSuffix("x." + name)
-	return suffix == name && icann || child == "x."+name && childICANN
+	// so *. and the name covers domains that anyone can register, while the name alone is one
+	// host.
+	child, icann := publicsuffix.PublicSuffix("x." + name)
+	return wildcard && child == "x."+name && icann
 }
 
 // publicName reports whether name is under a suffix of the public suffix list. The list's
@@ -150,8 +156,9 @@ func (c Config) ReachesTheWholeNetwork() bool {
 		}
 	}
 	for _, entry := range c.AllowedDomains {
-		name := strings.TrimLeft(strings.TrimSuffix(strings.ToLower(entry), "."), "*.")
-		if name == "" || publicSuffix(name) {
+		host := strings.TrimSuffix(strings.ToLower(entry), ".")
+		name := strings.TrimLeft(host, "*.")
+		if name == "" || publicSuffix(name, name != host) {
 			return true
 		}
 	}

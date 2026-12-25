@@ -54,6 +54,8 @@ func (s *NetworkEntrySuite) TestALoopbackLinkLocalSharedOrUnspecifiedRangeIsRefu
 	s.refusedRange("0.0.0.0/32", "the unspecified range")
 	s.refusedRange("239.1.1.1/32", "the multicast range")
 	s.refusedRange("250.0.0.0/8", "the reserved range")
+	s.refusedRange("198.18.0.0/16", "the reserved range 198.18.0.0/15")
+	s.refusedRange("192.0.0.8/32", "the reserved range 192.0.0.0/24")
 }
 
 func (s *NetworkEntrySuite) TestARangeIsRefusedForAPrivateRangeItIncludesNotOnlyForItsFirstAddress() {
@@ -107,6 +109,7 @@ func (s *NetworkEntrySuite) TestATopLevelDomainOrAPublicSuffixIsRefused() {
 	s.refusedDomain("co.uk", "is a top-level domain")
 	s.refusedDomain("*.kawasaki.jp", "covers a whole top-level domain")
 	s.Empty(DomainProblem("*.city.kawasaki.jp"), "an exception of the list's wildcard rule is a domain")
+	s.Empty(DomainProblem("kawasaki.jp"), "the parent of a wildcard rule is one host")
 }
 
 func (s *NetworkEntrySuite) TestANameThatIsNotOnTheInternetIsRefused() {
@@ -155,6 +158,7 @@ func (s *NetworkEntrySuite) TestADomainTheProxyReadsAsATopLevelDomainReachesTheW
 
 func (s *NetworkEntrySuite) TestANarrowAllowListDoesNotReachTheWholeNetwork() {
 	s.False(Config{NetworkAllowList: []string{"203.0.113.0/24", "10.0.0.0/8"}}.ReachesTheWholeNetwork())
-	s.False(Config{AllowedDomains: []string{"*.example.org", "*.github.io", "*.com:443"}}.ReachesTheWholeNetwork())
+	s.False(Config{AllowedDomains: []string{"*.example.org", "*.github.io", "*.com:443", "kawasaki.jp"}}.ReachesTheWholeNetwork())
+	s.True(Config{AllowedDomains: []string{".kawasaki.jp"}}.ReachesTheWholeNetwork(), "the proxy reads .kawasaki.jp as *.kawasaki.jp")
 	s.False(Config{Network: true}.ReachesTheWholeNetwork())
 }

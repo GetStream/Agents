@@ -122,6 +122,19 @@ func (s *SandboxEntriesSuite) TestAStoredListOfMoreThanTenRangesIsKeptAndWarnedA
 	s.Equal("sandbox_options.network_allow_list must have 10 items or fewer", message)
 }
 
+func (s *SandboxEntriesSuite) TestAStoredListThatGrowsPastTenByRepeatingARangeIsRefused() {
+	entries := make([]string, 10)
+	for i := range entries {
+		entries[i] = fmt.Sprintf("203.0.%d.0/24", i)
+	}
+	id := s.stored(entries, nil)
+
+	status, message := s.serverClient.failure(http.MethodPatch, "/v1/agents/configs/"+id,
+		map[string]any{"sandbox_options": ranges(append(entries, entries[0])...)})
+	s.Equal(http.StatusBadRequest, status, message)
+	s.Equal("sandbox_options.network_allow_list must have 10 items or fewer", message)
+}
+
 func (s *SandboxEntriesSuite) TestAnUpdateWithALinkLocalAddressIsRefused() {
 	id := s.created(ranges("203.0.113.0/24"))
 
