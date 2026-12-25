@@ -256,6 +256,9 @@ func (c *Client) Classify(
 	}
 	httpRequest.Header.Set("Authorization", "Bearer "+c.apiKey)
 	httpRequest.Header.Set("Content-Type", "application/json")
+	if strings.Contains(strings.ToLower(c.url), "api.perplexity.ai") {
+		httpRequest.Header.Set("X-Pplx-Integration", "getstream-agents")
+	}
 
 	httpResponse, err := c.client.Do(httpRequest)
 	if err != nil {
