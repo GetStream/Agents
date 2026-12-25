@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -69,7 +70,12 @@ func (v *billedVoice) billed() []store.Request {
 			v.suite.NotContains(v.gate.held(), row.UsageID)
 		}
 	}
-	lines := v.suite.synthesisLines(bytes.NewBufferString(logged))
+	// A text that never completed has a line with no cost, and no row.
+	lines := slices.DeleteFunc(v.suite.synthesisLines(bytes.NewBufferString(logged)), func(line map[string]any) bool {
+		return line["cost_micros"] == nil && !slices.ContainsFunc(rows, func(row store.Request) bool {
+			return row.OperationID == line["operation"]
+		})
+	})
 	v.suite.Require().Len(lines, len(rows))
 	for i, row := range rows {
 		v.suite.EqualValues(row.CostMicros, lines[i]["cost_micros"])
