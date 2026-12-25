@@ -5,6 +5,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -120,6 +121,34 @@ func (s *SandboxEntriesSuite) TestAStoredListOfMoreThanTenRangesIsKeptAndWarnedA
 		map[string]any{"sandbox_options": ranges(append(entries[1:], "198.51.100.0/24")...)})
 	s.Equal(http.StatusBadRequest, status, message)
 	s.Equal("sandbox_options.network_allow_list must have 10 items or fewer", message)
+}
+
+func (s *SandboxEntriesSuite) TestAReorderedStoredListOfMoreThanTenRangesIsKept() {
+	entries := make([]string, 12)
+	for i := range entries {
+		entries[i] = fmt.Sprintf("203.0.%d.0/24", i)
+	}
+	id := s.stored(entries, nil)
+	reordered := slices.Clone(entries)
+	slices.Reverse(reordered)
+
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+id,
+		map[string]any{"sandbox_options": ranges(reordered...)}, nil))
+}
+
+// A list of the same length that repeats a stored range in place of another holds no new range
+// and is no longer than the stored one.
+func (s *SandboxEntriesSuite) TestAStoredListOfMoreThanTenRangesWithARepeatedRangeIsKept() {
+	entries := make([]string, 12)
+	for i := range entries {
+		entries[i] = fmt.Sprintf("203.0.%d.0/24", i)
+	}
+	id := s.stored(entries, nil)
+	repeated := slices.Clone(entries)
+	repeated[11] = entries[0]
+
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+id,
+		map[string]any{"sandbox_options": ranges(repeated...)}, nil))
 }
 
 func (s *SandboxEntriesSuite) TestAStoredListThatGrowsPastTenByRepeatingARangeIsRefused() {

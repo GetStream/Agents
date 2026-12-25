@@ -146,12 +146,25 @@ func (s *NetworkEntrySuite) TestAnAllowListOfEveryAddressReachesTheWholeNetwork(
 	s.True(Config{AllowedDomains: []string{"*.com"}}.ReachesTheWholeNetwork())
 	s.True(Config{AllowedDomains: []string{"api.example.org", "*.co.uk"}}.ReachesTheWholeNetwork())
 	s.True(Config{AllowedDomains: []string{"*.kawasaki.jp"}}.ReachesTheWholeNetwork())
+	s.True(Config{AllowedDomains: []string{"com"}}.ReachesTheWholeNetwork(), "a bare public suffix counts")
+	s.True(Config{AllowedDomains: []string{"co.uk"}}.ReachesTheWholeNetwork(), "a bare public suffix counts")
+}
+
+// IPv6 ranges are refused on a write, but a config can store one from before.
+func (s *NetworkEntrySuite) TestAStoredWideIPv6RangeReachesTheWholeNetwork() {
+	s.True(Config{NetworkAllowList: []string{"203.0.113.0/24", "::/0"}}.ReachesTheWholeNetwork())
+	s.True(Config{NetworkAllowList: []string{"2000::/3"}}.ReachesTheWholeNetwork())
+	s.True(Config{NetworkAllowList: []string{"::ffff:0.0.0.0/96"}}.ReachesTheWholeNetwork())
+	s.True(Config{NetworkAllowList: []string{"::ffff:0.0.0.0/88"}}.ReachesTheWholeNetwork())
+	s.True(Config{NetworkAllowList: []string{"::/80"}}.ReachesTheWholeNetwork(), "the range holds every IPv4-mapped address")
+	s.False(Config{NetworkAllowList: []string{"2001:db8::/32"}}.ReachesTheWholeNetwork())
+	s.False(Config{NetworkAllowList: []string{"::ffff:203.0.113.0/120"}}.ReachesTheWholeNetwork())
 }
 
 // The egress proxy takes every leading * and . of an allowed domain as *., so each of these
 // is *.com there.
 func (s *NetworkEntrySuite) TestADomainTheProxyReadsAsATopLevelDomainReachesTheWholeNetwork() {
-	for _, entry := range []string{".com", "..com", "**.com", "*.*.com", ".*.com", "*.COM.", "*.", "."} {
+	for _, entry := range []string{".com", "..com", "**.com", "*.*.com", ".*.com", "*.COM.", "*.com..", "*.", "."} {
 		s.True(Config{AllowedDomains: []string{entry}}.ReachesTheWholeNetwork(), entry)
 	}
 }

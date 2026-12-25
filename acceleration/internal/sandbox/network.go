@@ -130,6 +130,27 @@ func publicSuffix(name string, wildcard bool) bool {
 	return wildcard && child == "x."+name && icann
 }
 
+// wideRange reports whether prefix holds many networks: an IPv4 range wider than
+// MinIPv4PrefixBits, an IPv4-mapped range wider than that, a range that holds every IPv4-mapped
+// address, or another IPv6 range wider than /16.
+func wideRange(prefix netip.Prefix) bool {
+	if prefix.Addr().Is4() {
+		return prefix.Bits() < MinIPv4PrefixBits
+	}
+	// Tested on the prefix as parsed and by overlap, since masking a prefix shorter than /96
+	// clears the ffff that marks an address as mapped.
+	if prefix.Addr().Is4In6() {
+		return prefix.Bits()-96 < MinIPv4PrefixBits
+	}
+	if prefix.Bits() <= mappedRange.Bits() && prefix.Masked().Overlaps(mappedRange) {
+		return true
+	}
+	return prefix.Bits() < 16
+}
+
+// mappedRange holds every IPv4-mapped IPv6 address.
+var mappedRange = netip.MustParsePrefix("::ffff:0:0/96")
+
 // publicName reports whether name is under a suffix of the public suffix list. The list's
 // default rule makes the last label of any other name its suffix, so a name under a top-level
 // domain that does not exist on the internet (internal, local, localhost, a number) has a suffix
@@ -145,18 +166,20 @@ func isAddress(name string) bool {
 	return err == nil
 }
 
-// ReachesTheWholeNetwork reports whether an allow list of c reaches about as much as Network
-// alone: a range wider than MinIPv4PrefixBits, or a domain that names every domain or a whole
-// top-level domain. A domain is read as the egress proxy reads it, with every leading * and .
-// taken as *., so .com and *.*.com are *.com, and * is no name at all.
+// ReachesTheWholeNetwork reports whether an allow list of c is classified as the whole network,
+// as Network alone is: a range wider than MinIPv4PrefixBits, or a domain that names every domain,
+// a whole top-level domain or another public suffix. A bare public suffix such as com or co.uk
+// counts too. A domain is read as the egress proxy reads it, with every leading * and . taken as
+// *. and every trailing . removed, so .com, *.*.com and *.com.. are *.com, and * is no name at
+// all. IPv6 ranges are refused on a write, but a config can store one from before.
 func (c Config) ReachesTheWholeNetwork() bool {
 	for _, entry := range c.NetworkAllowList {
-		if prefix, err := netip.ParsePrefix(entry); err == nil && prefix.Addr().Is4() && prefix.Bits() < MinIPv4PrefixBits {
+		if prefix, err := netip.ParsePrefix(entry); err == nil && wideRange(prefix) {
 			return true
 		}
 	}
 	for _, entry := range c.AllowedDomains {
-		host := strings.TrimSuffix(strings.ToLower(entry), ".")
+		host := strings.TrimRight(strings.ToLower(entry), ".")
 		name := strings.TrimLeft(host, "*.")
 		if name == "" || publicSuffix(name, name != host) {
 			return true
