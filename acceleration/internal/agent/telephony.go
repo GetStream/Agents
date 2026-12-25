@@ -394,7 +394,8 @@ func (a *Agent) SpendSubagentRound() bool {
 
 // ShowSubagentTool sends the start or the end of a call an inline subagent made, after what the
 // agent sent of its own call to the subagent. The model is told only what the subagent answers.
-func (a *Agent) ShowSubagentTool(event Event) {
+// ctx is the call's.
+func (a *Agent) ShowSubagentTool(ctx context.Context, event Event) {
 	switch typed := event.(type) {
 	case ToolStarted:
 		if a.options.OnToolStarted != nil {
@@ -406,7 +407,7 @@ func (a *Agent) ShowSubagentTool(event Event) {
 			closing := a.closed
 			a.mu.Unlock()
 			// As in executeTool: a call that Close aborted is ended by the conversation.
-			if closing {
+			if closing && ctx.Err() != nil {
 				return
 			}
 			typed.Result, typed.Err = toldFailure(typed.Err), toolTold{typed.Err}

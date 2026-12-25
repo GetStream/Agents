@@ -346,7 +346,9 @@ func (s *ChildAgentsSuite) TestWhyASubagentsToolFailedIsOnlyInTheLog() {
 	s.Equal("That did not work: the tool failed. Tell the caller, in your own words.", ran["result"], "as a call of the agent's own")
 	s.Equal("the tool failed", s.await(events, "tool_call.finished")["error"])
 
-	s.Eventually(func() bool { return strings.Contains(s.logged.String(), "dispatch: lookup_order did not answer within 50ms") },
+	s.Eventually(func() bool {
+		return strings.Contains(s.logged.String(), "dispatch: lookup_order did not answer within 50ms")
+	},
 		5*time.Second, 10*time.Millisecond)
 }
 

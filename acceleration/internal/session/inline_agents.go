@@ -114,11 +114,11 @@ func (p *parentTools) Run(ctx context.Context, call llm.ToolCall) ([]llm.Content
 
 	// Two subagents' models may give their calls the same id.
 	call.ID, call.TurnID = p.call.ID+"-"+call.ID, p.call.TurnID
-	p.parent.current().ShowSubagentTool(agent.ToolStarted{ID: call.ID, TurnID: call.TurnID, Tool: call.Name, Arguments: call.Arguments,
+	p.parent.current().ShowSubagentTool(running, agent.ToolStarted{ID: call.ID, TurnID: call.TurnID, Tool: call.Name, Arguments: call.Arguments,
 		StartedAt: time.Now().UTC(), ParentID: p.call.ID})
 	answer, err := p.next.Run(running, call)
 	agent.ReportTool(ctx, *report)
-	p.parent.current().ShowSubagentTool(agent.ToolRan{ID: call.ID, TurnID: call.TurnID, Tool: call.Name,
+	p.parent.current().ShowSubagentTool(running, agent.ToolRan{ID: call.ID, TurnID: call.TurnID, Tool: call.Name,
 		Arguments: call.Arguments, Result: llm.TextOf(answer), Err: err, ParentID: p.call.ID})
 	return answer, err
 }
