@@ -1170,3 +1170,102 @@ func (s *TTSRouterSuite) TestAnUnpaidTextKeepsItsMoneyWhenTheBalanceRunsOutWhile
 		s.Equal([]string{"u1 0", "u1 5"}, voice.charges())
 	})
 }
+
+// "hello" fails while the session reserves the money for "bye". The voice then says "hello" before "bye" is sent.
+func (s *TTSRouterSuite) TestAnUnpaidTextHeardWhileMoreIsReservedIsChargedWithoutTheNewText() {
+	s.onFakeClock(func() {
+		provider := &takingTTS{stubTTS: newStubTTS()}
+		voice := s.billedVoice(provider)
+		s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
+		voice.stalls()
+		sent := make(chan error, 1)
+		go func() { sent <- voice.Synthesize(tts.Request{ID: "u1", Text: "bye"}) }()
+		s.arrives(voice.gate.in)
+		voice.ends(provider, tts.SynthesisComplete{Characters: 5, Failure: broken()})
+		voice.hears(provider, 5)
+		close(voice.gate.release)
+		s.Require().NoError(s.returned(sent))
+		voice.hears(provider, 3)
+
+		s.Equal([]string{"u1 0", "u1 5", "u1 3"}, voice.charges())
+	})
+}
+
+// The caller barges in while the session reserves the money for more text of an unfinished sentence, which the
+// barge-in drops. "hello" of the same id still waits for its end.
+func (s *TTSRouterSuite) TestASentenceDroppedWhileMoreOfItIsReservedIsNotLeftReserved() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	provider.perSentence = true
+	voice := s.billedVoice(provider)
+	voice.say("u1", "hello")
+	s.Require().NoError(voice.Interrupt())
+	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "by"}))
+	voice.stalls()
+	sent := make(chan error, 1)
+	go func() { sent <- voice.Synthesize(tts.Request{ID: "u1", Text: "e"}) }()
+	s.arrives(voice.gate.in)
+	s.Require().NoError(voice.Interrupt())
+	close(voice.gate.release)
+	s.Require().ErrorIs(s.returned(sent), ErrInterrupted)
+
+	s.Equal([]int64{250}, voice.amounts())
+}
+
+// "hello" is heard while the session reserves the money for "bye". Another goroutine sends "x" under the same id
+// before "bye" is sent.
+func (s *TTSRouterSuite) TestATextIsChargedWhenItsSentenceSettledAndAnotherOneWaits() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
+	voice.stalls()
+	sent := make(chan error, 1)
+	go func() { sent <- voice.Synthesize(tts.Request{ID: "u1", Text: "bye"}) }()
+	s.arrives(voice.gate.in)
+	voice.hears(provider, 5)
+	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "x"}))
+	close(voice.gate.release)
+	s.Require().NoError(s.returned(sent))
+	voice.hears(provider, 4)
+
+	s.Equal([]string{"u1 5", "u1 4"}, voice.charges())
+}
+
+// No utterance is open when the sound comes, so one row pays for both texts that failed.
+func (s *TTSRouterSuite) TestTwoUnpaidTextsAreChargedForSoundWithNoOpenUtterance() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	voice.fails(provider, "hello")
+	voice.fails(provider, "bye")
+	voice.sends(provider, tts.AudioChunk{SynthesisID: "u1"})
+
+	s.Equal([]string{"u1 0", "u1 0", "u1 8"}, voice.charges())
+}
+
+// "bye" joins the sentence of "hello" while another goroutine still reserves the money for "hello".
+func (s *TTSRouterSuite) TestATextThatJoinsOneBeingReservedReservesTheMoneyForBoth() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	voice.stalls()
+	sent := make(chan error, 1)
+	go func() { sent <- voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}) }()
+	s.arrives(voice.gate.in)
+	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "bye"}))
+
+	s.Equal([]int64{400}, voice.amounts())
+	close(voice.gate.release)
+	s.Require().NoError(s.returned(sent))
+}
+
+// "hello" was cut off, and its end is not read yet. The two texts after it are one sentence.
+func (s *TTSRouterSuite) TestTheTextsSentAfterABargeInAreChargedAsOneSentence() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
+	s.Require().NoError(voice.Interrupt())
+	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "bye"}))
+	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: " now"}))
+	voice.ends(provider, tts.SynthesisComplete{Characters: 5, Interrupted: true})
+	voice.hears(provider, 7)
+
+	s.Equal([]string{"u1 5", "u1 7"}, voice.charges())
+}
