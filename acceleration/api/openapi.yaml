@@ -550,7 +550,7 @@ components:
           type: object
       type: object
     AgentCalls:
-      description: 'The tools of an agent on a phone call: end the call, press keys, hear keys and transfer. A tool that you set replaces all stored settings of that tool, except that a transfer sent without sip_destinations keeps the stored SIP destinations.'
+      description: 'The tools of an agent on a call: end the call, press keys, hear keys, transfer and see video. A tool that you set replaces all stored settings of that tool, except that a transfer sent without sip_destinations keeps the stored SIP destinations.'
       properties:
         end_call:
           $ref: '#/components/schemas/EndCallSettings'
@@ -564,6 +564,9 @@ components:
         transfer:
           $ref: '#/components/schemas/TransferSettings'
           description: The tool that lets the agent transfer the call to a person. The tool is on by default.
+        video:
+          $ref: '#/components/schemas/VideoSettings'
+          description: The settings for the cameras and the shared screens that the agent sees on a video call. When enabled, the agent gets still frames of them. Video is off by default. Each frame is input to the model, so it adds to the cost of the session.
       type: object
     AgentChanges:
       description: The changes to an agent after the last sync of its directory.
@@ -13655,6 +13658,24 @@ components:
       required:
         - items
         - has_more
+      type: object
+    VideoSettings:
+      properties:
+        enabled:
+          description: If true, the agent sees the camera and the shared screen of each person on the call. Defaults to false.
+          type: boolean
+        frames_per_second:
+          description: The number of frames each second that the agent gets of one camera or one shared screen. When the picture changes much, the agent gets one more frame before the next one is due. Defaults to 1.
+          format: double
+          maximum: 2
+          minimum: 0.1
+          type: number
+        max_frames_per_session:
+          description: The maximum number of frames that the agent gets in one session. After this number, the agent gets no more frames. Defaults to 600.
+          format: int64
+          maximum: 10000
+          minimum: 1
+          type: integer
       type: object
     VideoSource:
       properties:

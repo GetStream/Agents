@@ -357,6 +357,7 @@ type usageMetadata struct {
 	ResponseTokenCount      int64            `json:"responseTokenCount"`
 	ThoughtsTokenCount      int64            `json:"thoughtsTokenCount"`
 	PromptTokensDetails     []modalityTokens `json:"promptTokensDetails"`
+	CacheTokensDetails      []modalityTokens `json:"cacheTokensDetails"`
 	ResponseTokensDetails   []modalityTokens `json:"responseTokensDetails"`
 }
 
@@ -1120,7 +1121,7 @@ func (s *STS) handleMessage(message serverMessage) {
 	}
 	if message.UsageMetadata != nil {
 		s.mu.Lock()
-		s.usage = usageOf(*message.UsageMetadata)
+		s.usage = usageOf(*message.UsageMetadata, cachedRateModels[s.options.Model])
 		s.mu.Unlock()
 	}
 	if message.ToolCallCancellation != nil {
@@ -1555,11 +1556,17 @@ func (s *STS) settle(interrupted bool, deliver func(sts.Event)) {
 	deliver(turn.Complete(ProviderName, s.options.Model, interrupted, usage))
 }
 
+// cachedRateModels are the models Google price a cached prompt token for, by its modality
+// (aistudio.google.com/docs/pricing, read 2026-12-21). The others list no cached rate, so
+// their cached tokens stay in their modality at its input rate.
+var cachedRateModels = map[string]bool{"gemini-live-1": true}
+
 // usageOf is what the server's count means in this package's words. Google bills each
 // modality at its own rate, on the details rather than promptTokenCount, which they fall
 // short of. Thinking is not in responseTokenCount and is billed as text output, as is any
-// part of the response the details leave out, such as a function call.
-func usageOf(reported usageMetadata) sts.Usage {
+// part of the response the details leave out, such as a function call. Where the model has
+// cached rates, the cache details split the cached part of each modality out.
+func usageOf(reported usageMetadata, cachedRates bool) sts.Usage {
 	cost := sts.Usage{
 		InputTokens:       reported.PromptTokenCount,
 		CachedInputTokens: reported.CachedContentTokenCount,
@@ -1575,6 +1582,20 @@ func usageOf(reported usageMetadata) sts.Usage {
 		// Google price video at the image rate.
 		case "IMAGE", "VIDEO":
 			cost.InputImageTokens += detail.TokenCount
+		}
+	}
+	// The cached part is taken out of a modality the prompt's details describe, so a prompt
+	// without them keeps its cached tokens at the audio rate below.
+	if cachedRates && len(reported.PromptTokensDetails) > 0 {
+		for _, detail := range reported.CacheTokensDetails {
+			switch detail.Modality {
+			case "TEXT":
+				cost.CachedInputTextTokens += detail.TokenCount
+			case "AUDIO":
+				cost.CachedInputAudioTokens += detail.TokenCount
+			case "IMAGE", "VIDEO":
+				cost.CachedInputImageTokens += detail.TokenCount
+			}
 		}
 	}
 	// A prompt with no details is priced at the audio rate, the dearest and what a prompt

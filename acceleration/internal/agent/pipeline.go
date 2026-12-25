@@ -579,6 +579,9 @@ func (a *Agent) startNative(prep *prepared) {
 	a.mu.Lock()
 	a.pipe = p
 	a.sts = prep.sts
+	// The model is sent the frames from here on, so what was kept for the cascade's next turn
+	// would be old by the time the session is back on one.
+	clear(a.frames)
 	a.forgetUtterancesLocked()
 	if prep.harness != nil {
 		drained = make(chan struct{})
@@ -837,6 +840,7 @@ func (a *Agent) openSpeech(ctx context.Context, s Settings, delegating bool, fai
 		LanguageHints: a.options.LanguageHints,
 		Failed:        failed,
 		Tools:         tools,
+		Video:         a.options.Video,
 		Options: options.STS{
 			Instructions:     instructions,
 			Voice:            s.Voice,

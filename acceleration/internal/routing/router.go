@@ -536,6 +536,9 @@ type Request struct {
 	TTS    options.TTS
 	STS    options.STS
 	Search options.Search
+	// Video says a conversation will send the frames of a live video, which a factory is told in
+	// Spec.Video.
+	Video bool
 	// Failovers carries a caller's own walk over candidates, each asked with a Select of its
 	// own, from one Select to the next: the candidate the last one moved past on a failure,
 	// or the caller marked failed in its use, counts as a failover once the next Select
@@ -1259,6 +1262,7 @@ func (r *Router[P]) startCandidate(ctx context.Context, request Request, candida
 	spec.Keyterms = request.Keyterms
 	spec.Tools = request.Tools
 	spec.STT, spec.TTS, spec.STS, spec.Search = request.STT, request.TTS, request.STS, request.Search
+	spec.Video = request.Video
 	spec.DataPolicy = request.DataPolicy
 	spec.Overwrites = r.overwrites(request, candidate.Config.Provider)
 	spec.Endpoint = candidate.endpoint

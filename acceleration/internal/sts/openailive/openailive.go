@@ -19,6 +19,10 @@
 // neither acknowledged nor spoken while the session is silent, and the paths that append
 // something and then wait to hear it send silence until the model answers.
 //
+// A session that will send video is opened over WebRTC instead (webrtc.go), since that is the
+// only way the live model sees: the same events go on a data channel there, and the audio on a
+// media track.
+//
 // Reasoning and tools are delegated to a backend Responses model the session names. Its
 // function calls arrive wrapped in response.event envelopes and their results go back as
 // response.item.create followed by response.create, which is the one thing that makes the
@@ -37,6 +41,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -46,6 +51,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/openai"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
@@ -83,6 +89,10 @@ const apiKeyEnvVar = "OPENAI_API_KEY"
 // modelPrefix is what every Live conversation model is called, and what tells the openai
 // factory to build this package rather than openairealtime.
 const modelPrefix = "gpt-live-1"
+
+// seeingModel is the first Live model that takes video, so it and its snapshots accept frames
+// and GPT-Live-1 still refuses them.
+const seeingModel = "gpt-live-1.2"
 
 // Client event types.
 const (
@@ -138,7 +148,11 @@ const closeGrace = 2 * time.Second
 type Options struct {
 	APIKey string
 	Model  string
-	URL    string
+	// URL is the Live socket. A WebRTC session posts its offer to the same address over HTTP.
+	URL string
+	// Video opens the session over WebRTC with a video track, so SendFrame shows the live model
+	// the frames. Without it the session is a socket, which hears only.
+	Video bool
 	// Voice is one of the Live voices, such as marin or quartz. Empty leaves marin.
 	Voice string
 	// Instructions go to both the live model and the backend: the one decides what to
@@ -190,7 +204,7 @@ type sessionConfig struct {
 }
 
 type audioConfig struct {
-	Format audioFormat  `json:"format"`
+	Format *audioFormat `json:"format,omitempty"`
 	Output *audioOutput `json:"output,omitempty"`
 }
 
@@ -360,7 +374,7 @@ type STS struct {
 	emitter *sts.Emitter
 
 	mu   sync.Mutex
-	conn *websocket.Conn
+	conn wire
 	// writeMu serialises writes: a websocket connection allows only one writer.
 	writeMu sync.Mutex
 
@@ -398,6 +412,9 @@ type STS struct {
 	// carrying is whether silence is going up to move the session clock along, which only
 	// happens while waiting for something appended to be spoken.
 	carrying bool
+	// sawVideo is whether a frame has gone up, from when the session's seconds are billed at
+	// the audio and video rate: OpenAI's usage counts only seconds, not what they carried.
+	sawVideo bool
 	state    sessionState
 	// finished is closed once session.closed has been read or the connection has ended,
 	// which is what Close waits for.
@@ -437,6 +454,8 @@ func New(settings Options) (*STS, error) {
 	if settings.ReplyGap == 0 {
 		settings.ReplyGap = DefaultReplyGap
 	}
+	// A model that does not see has no use for a video track, so it stays on the socket.
+	settings.Video = settings.Video && CapabilitiesFor(settings.Model).Accepts(options.ModalityImage)
 	if settings.HandshakeTimeout == 0 {
 		settings.HandshakeTimeout = 30 * time.Second
 	}
@@ -461,13 +480,19 @@ func Serves(model string) bool { return strings.HasPrefix(model, modelPrefix) }
 
 // CapabilitiesFor is what a Live model can be asked for.
 //
-// It hears no images and has no turn detector to tune: listening and speaking are the
-// model's own business, so neither endpointing nor semantic_turns is anything this package
-// could send. Its instructions are fixed at startup; the backend's tools are not. Usage is
-// session seconds rather than tokens per reply, reported as SessionUsage, with each backend
-// response as BackendUsage; OpenAI has published no session limit.
-func CapabilitiesFor(string) sts.Capabilities {
+// Only GPT-Live-1.2 takes images. No Live model has a turn detector to tune: listening and
+// speaking are the model's own business, so neither endpointing nor semantic_turns is
+// anything this package could send. Its instructions are fixed at startup; the backend's
+// tools are not. Usage is session seconds rather than tokens per reply, reported as
+// SessionUsage, with each backend response as BackendUsage; OpenAI has published no session
+// limit.
+func CapabilitiesFor(model string) sts.Capabilities {
+	var modalities []string
+	if strings.HasPrefix(model, seeingModel) {
+		modalities = []string{options.ModalityImage}
+	}
 	return sts.Capabilities{
+		InputModalities:  modalities,
 		Text:             true,
 		Tools:            true,
 		FullDuplex:       true,
@@ -504,21 +529,21 @@ func (s *STS) Start(ctx context.Context) error {
 		s.mu.Unlock()
 	}
 
-	dialer := &websocket.Dialer{HandshakeTimeout: s.options.HandshakeTimeout}
-	conn, response, _, err := s.keys.Dial(ctx, dialer, func(key string) (string, http.Header) {
-		return s.options.URL, http.Header{"Authorization": []string{"Bearer " + key}}
-	})
+	var conn wire
+	var err error
+	if s.options.Video {
+		conn, err = s.dialWebRTC(ctx)
+	} else {
+		conn, err = s.dialSocket(ctx)
+	}
 	if err != nil {
 		rollback()
-		if response != nil {
-			return stack.Wrap(fmt.Errorf("openailive: dial: %w (http %d)", err, response.StatusCode))
-		}
-		return stack.Wrap(fmt.Errorf("openailive: dial: %w", err))
+		return err
 	}
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	stop := context.AfterFunc(ctx, conn.close)
 	defer stop()
 	if err := s.handshake(conn); err != nil {
-		conn.Close()
+		conn.close()
 		rollback()
 		return err
 	}
@@ -526,7 +551,7 @@ func (s *STS) Start(ctx context.Context) error {
 	s.mu.Lock()
 	if s.state != sessionDialing {
 		s.mu.Unlock()
-		conn.Close()
+		conn.close()
 		return stack.Wrap(errors.New("openailive: session closed"))
 	}
 	s.conn = conn
@@ -536,6 +561,20 @@ func (s *STS) Start(ctx context.Context) error {
 	s.emitter.Send(sts.Connected{Provider: ProviderName, Model: s.options.Model, At: time.Now()})
 	goroutine.Go(ctx, func() { s.readLoop(conn) })
 	return nil
+}
+
+func (s *STS) dialSocket(ctx context.Context) (wire, error) {
+	dialer := &websocket.Dialer{HandshakeTimeout: s.options.HandshakeTimeout}
+	conn, response, _, err := s.keys.Dial(ctx, dialer, func(key string) (string, http.Header) {
+		return s.options.URL, http.Header{"Authorization": []string{"Bearer " + key}}
+	})
+	if err != nil {
+		if response != nil {
+			return nil, stack.Wrap(fmt.Errorf("openailive: dial: %w (http %d)", err, response.StatusCode))
+		}
+		return nil, stack.Wrap(fmt.Errorf("openailive: dial: %w", err))
+	}
+	return socketWire{conn}, nil
 }
 
 // carryTheClock sends silence until the model starts speaking or the caller does.
@@ -556,8 +595,7 @@ func (s *STS) carryTheClock() {
 	s.mu.Unlock()
 
 	goroutine.Go(call, func() {
-		quiet := make([]byte, SampleRate/int(time.Second/silenceFrame)*2)
-		payload := base64.StdEncoding.EncodeToString(quiet)
+		quiet := make([]int16, SampleRate/int(time.Second/silenceFrame))
 		ticker := time.NewTicker(silenceFrame)
 		defer ticker.Stop()
 
@@ -569,7 +607,7 @@ func (s *STS) carryTheClock() {
 				return
 			}
 			s.mu.Unlock()
-			if err := s.send(clientEvent{Type: eventAudioAppend, Audio: payload}); err != nil {
+			if err := s.sendAudio(quiet); err != nil {
 				s.logger.Debug("could not keep the session clock moving", "error", err)
 				s.dropTheClock()
 				return
@@ -597,8 +635,26 @@ func (s *STS) ProcessAudio(pcm sts.PcmData, participant sts.Participant) error {
 	s.participant = participant
 	s.mu.Unlock()
 
-	pcm = audio.Resample(pcm, SampleRate, 1)
-	return s.send(clientEvent{Type: eventAudioAppend, Audio: base64.StdEncoding.EncodeToString(pcm.Bytes())})
+	return s.sendAudio(audio.Resample(pcm, SampleRate, 1).Samples)
+}
+
+// sendAudio sends the caller's audio at SampleRate: on the audio track of a WebRTC session, and
+// in session.input_audio.append on the socket.
+func (s *STS) sendAudio(samples []int16) error {
+	if p, ok := s.live().(*peer); ok {
+		return p.writeAudio(samples)
+	}
+	return s.send(clientEvent{Type: eventAudioAppend, Audio: base64.StdEncoding.EncodeToString(audio.PcmData{Samples: samples}.Bytes())})
+}
+
+// live is the WebRTC session or the socket while the session runs, and nil otherwise.
+func (s *STS) live() wire {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state != sessionRunning {
+		return nil
+	}
+	return s.conn
 }
 
 // SendText hands a typed turn to the backend so exact values reach tools and also tells
@@ -637,8 +693,36 @@ func thinkingExcerpt(text string) string {
 	return string(runes[:thinkingAppendRuneCap]) + "..."
 }
 
-// SendFrame is refused: the live model hears and speaks only.
-func (s *STS) SendFrame(llm.ImagePart) error { return sts.ErrNoImages }
+// SendFrame shows the live model a still on the video track of a WebRTC session. A socket
+// session refuses it, since OpenAI show the live model video only over WebRTC, and so does a
+// session whose video OpenAI declined.
+func (s *STS) SendFrame(frame llm.ImagePart) error {
+	if !s.Capabilities().Accepts(options.ModalityImage) {
+		return sts.ErrNoImages
+	}
+	if len(frame.Data) == 0 {
+		return stack.Wrap(errors.New("openailive: a frame has to carry its bytes"))
+	}
+	conn := s.live()
+	if conn == nil {
+		return stack.Wrap(errors.New("openailive: not running"))
+	}
+	p, ok := conn.(*peer)
+	if !ok || !p.sees {
+		return stack.Wrap(sts.ErrNoImages)
+	}
+	pic, err := pictureOf(frame.Data)
+	if err != nil {
+		return err
+	}
+	if err := p.writePicture(pic); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.sawVideo = true
+	s.mu.Unlock()
+	return nil
+}
 
 // SetInstructions is refused. The live model's instructions are fixed at startup, and what
 // the API offers instead appends to them, which is not the replacement this asks for.
@@ -762,7 +846,7 @@ func (s *STS) Close() error {
 		s.finishTurn(turn, true, false)
 		s.flushIncompleteHearing(func(ev sts.Event) { _ = s.emitter.SendWithin(ev, closeGrace) })
 		if conn != nil {
-			conn.Close()
+			conn.close()
 		}
 		s.emitter.Close()
 		return nil
@@ -785,7 +869,7 @@ func (s *STS) Close() error {
 		s.finishTurn(turn, true, false)
 		s.flushIncompleteHearing(func(ev sts.Event) { _ = s.emitter.SendWithin(ev, closeGrace) })
 		if conn != nil {
-			conn.Close()
+			conn.close()
 		}
 		s.emitter.Close()
 		return nil
@@ -828,25 +912,32 @@ func (s *STS) Capabilities() sts.Capabilities { return CapabilitiesFor(s.options
 // model's own work.
 func (s *STS) BackendModel() string { return s.options.Backend }
 
-// handshake sends session.start and waits for session.started. Anything the server rejects
-// arrives as an error frame instead.
-func (s *STS) handshake(conn *websocket.Conn) error {
-	payload, err := json.Marshal(clientEvent{Type: eventSessionStart, Session: s.session()})
-	if err != nil {
-		return stack.Wrap(err)
-	}
-	if err := conn.WriteMessage(websocket.TextMessage, payload); err != nil {
-		return stack.Wrap(fmt.Errorf("openailive: send session.start: %w", err))
-	}
-
-	if err := conn.SetReadDeadline(time.Now().Add(s.options.HandshakeTimeout)); err != nil {
-		return stack.Wrap(fmt.Errorf("openailive: read session.started: %w", err))
-	}
-	defer conn.SetReadDeadline(time.Time{})
-
-	for {
-		_, raw, err := conn.ReadMessage()
+// handshake waits for session.started, sending session.start first on the socket: a WebRTC
+// session was configured by its offer. Anything the server rejects arrives as an error frame
+// instead.
+func (s *STS) handshake(conn wire) error {
+	if _, ok := conn.(*peer); !ok {
+		payload, err := json.Marshal(clientEvent{Type: eventSessionStart, Session: s.session()})
 		if err != nil {
+			return stack.Wrap(err)
+		}
+		if err := conn.write(payload); err != nil {
+			return stack.Wrap(fmt.Errorf("openailive: send session.start: %w", err))
+		}
+	}
+
+	var expired atomic.Bool
+	timer := time.AfterFunc(s.options.HandshakeTimeout, func() {
+		expired.Store(true)
+		conn.close()
+	})
+	defer timer.Stop()
+	for {
+		raw, err := conn.read()
+		if err != nil {
+			if expired.Load() {
+				return stack.Wrap(fmt.Errorf("openailive: no session.started within %s", s.options.HandshakeTimeout))
+			}
 			return stack.Wrap(fmt.Errorf("openailive: read session.started: %w", err))
 		}
 		var event serverEvent
@@ -865,17 +956,23 @@ func (s *STS) handshake(conn *websocket.Conn) error {
 	}
 }
 
-// session is the session.start configuration: the model, its voice and instructions, audio
-// both ways at SampleRate, and the backend delegated work goes to.
+// session is the session's configuration: the model, its voice and instructions, audio both
+// ways at SampleRate on the socket, and the backend delegated work goes to. WebRTC negotiates
+// the audio format in SDP, so OpenAI ask for none in the configuration there.
 func (s *STS) session() *sessionConfig {
 	configured := &sessionConfig{
 		Model:           s.options.Model,
 		Instructions:    s.options.Instructions,
 		SpeechEagerness: s.options.SpeechEagerness,
-		Audio:           &audioConfig{Format: audioFormat{Type: "audio/pcm", Rate: SampleRate}},
 		Delegation:      s.delegation(s.options.Tools, true),
 	}
+	if !s.options.Video {
+		configured.Audio = &audioConfig{Format: &audioFormat{Type: "audio/pcm", Rate: SampleRate}}
+	}
 	if s.options.Voice != "" {
+		if configured.Audio == nil {
+			configured.Audio = &audioConfig{}
+		}
 		configured.Audio.Output = &audioOutput{Voice: s.options.Voice}
 	}
 	return configured
@@ -930,31 +1027,31 @@ func (s *STS) send(frame any) error {
 	default:
 		return stack.Wrap(errors.New("openailive: session closed"))
 	}
-	if err := conn.WriteMessage(websocket.TextMessage, payload); err != nil {
+	if err := conn.write(payload); err != nil {
 		return stack.Wrap(fmt.Errorf("openailive: write: %w", err))
 	}
 	return nil
 }
 
-func (s *STS) writeFrame(conn *websocket.Conn, frame any) error {
+func (s *STS) writeFrame(conn wire, frame any) error {
 	payload, err := json.Marshal(frame)
 	if err != nil {
 		return stack.Wrap(err)
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	if err := conn.WriteMessage(websocket.TextMessage, payload); err != nil {
+	if err := conn.write(payload); err != nil {
 		return stack.Wrap(fmt.Errorf("openailive: write: %w", err))
 	}
 	return nil
 }
 
 // readLoop translates server frames into events until the connection ends.
-func (s *STS) readLoop(conn *websocket.Conn) {
+func (s *STS) readLoop(conn wire) {
 	defer s.Close()
 	defer s.finish()
 	for {
-		_, raw, err := conn.ReadMessage()
+		raw, err := conn.read()
 		if err != nil {
 			s.handleReadError(err)
 			return
@@ -1002,7 +1099,7 @@ func (s *STS) handleMessage(event serverEvent) {
 			s.logger.Debug("undecodable audio", "error", err)
 			return
 		}
-		s.spoke(raw)
+		s.spoke(audio.FromBytes(raw, SampleRate, 1))
 	case eventInputTranscript:
 		if event.Delta != "" {
 			s.heard(event)
@@ -1141,12 +1238,15 @@ func (s *STS) delegatedIn(raw json.RawMessage) {
 
 // billed reports the seconds the session has been open, which the voice is billed by. The
 // running total is rounded, so the rows its growth bills add up to the last one rounded. The
-// one on session.closed is final.
+// one on session.closed is final. Once a frame has gone up, the seconds are video seconds.
 func (s *STS) billed(usage *sessionUsage, final bool) {
 	if usage == nil {
 		return
 	}
-	s.emitter.Send(sts.SessionUsage{Seconds: int64(math.Round(usage.Seconds)), Final: final})
+	s.mu.Lock()
+	video := s.sawVideo
+	s.mu.Unlock()
+	s.emitter.Send(sts.SessionUsage{Seconds: int64(math.Round(usage.Seconds)), Video: video, Final: final})
 }
 
 // backendBilled reports a settled backend response, billed on top of the voice at the rates
@@ -1259,8 +1359,7 @@ func (s *STS) flushIncompleteHearing(send func(sts.Event)) {
 // (https://developers.openai.com/api/docs/guides/voice-websockets). So only a piece with
 // something to hear opens a reply, keeps one going or stands in for the clock. A silent
 // piece inside a reply is a pause between its words and goes out with it.
-func (s *STS) spoke(raw []byte) {
-	pcm := audio.FromBytes(raw, SampleRate, 1)
+func (s *STS) spoke(pcm audio.PcmData) {
 	if !audio.Audible(pcm.Samples) {
 		s.mu.Lock()
 		turn := s.turn

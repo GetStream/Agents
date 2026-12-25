@@ -83,6 +83,9 @@ type Request struct {
 	// detector. A term named here narrows the candidates to the models that declared it,
 	// so it is either honoured or the request is refused.
 	Options options.STS
+	// Video says the session will send the frames of a live video with SendFrame. Unlike
+	// Options.Images it narrows nothing: a model that does not see refuses the frames.
+	Video bool
 }
 
 // Router selects a speech-to-speech provider and opens conversations.
@@ -190,6 +193,7 @@ func (r *Router) Start(ctx context.Context, request Request) (*Session, error) {
 		Terms:           request.Options.Terms(),
 		DataPolicy:      request.Options.DataPolicy,
 		STS:             request.Options,
+		Video:           request.Video,
 	}
 	provider, config, err := r.Select(ctx, core)
 	if err != nil {

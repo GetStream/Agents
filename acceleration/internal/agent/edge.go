@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
 
@@ -41,6 +42,26 @@ type Edge interface {
 	// longer than the chunk it was given represents.
 	PublishAudio(pcm audio.PcmData) error
 	Leave() error
+}
+
+// InboundFrame is one still frame of a participant's camera or screen share.
+type InboundFrame struct {
+	Participant stt.Participant
+	// ScreenShare is true for a frame of a shared screen, false for one of a camera.
+	ScreenShare bool
+	// Image is the frame, encoded as JPEG, ready to hand to a model that sees.
+	Image llm.ImagePart
+	// Expires is when the frame no longer shows what its participant shows, unless a newer one
+	// of the same camera or screen came: a camera or screen turned off sends no frame to say
+	// so. Zero is never.
+	Expires time.Time
+}
+
+// VideoEdge is an edge that also carries what the participants show. Frames come already
+// sampled to the agent's frame rate and cap, so whoever reads them may hand each one on.
+// The channel closes when the edge leaves.
+type VideoEdge interface {
+	Video() <-chan InboundFrame
 }
 
 // PlayoutMarks is told when the speech an edge was handed reaches its outgoing track.

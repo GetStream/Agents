@@ -212,6 +212,10 @@ func (s *RoutingSuite) TestGeminiLive1AndDuplexCostWhatGoogleBills() {
 	}
 	s.EqualValues(18_993_750, vendorCost(list, STS, live, liveStat))
 
+	// A video call's frames read again from the cache: 1M at $0.05, fresh frames at $1.00.
+	frames := Stat{Meters: pricing.Quantities{pricing.InputImageTokens: 1_000_000, pricing.CachedInputImageTokens: 1_000_000}}
+	s.EqualValues(1_050_000, vendorCost(list, STS, live, frames))
+
 	duplex, _ := s.builtIn(STS, "gemini/gemini-live-duplex-1")
 	audioMinute := Stat{Meters: pricing.Quantities{pricing.SessionSeconds: 60}}
 	s.EqualValues(90_000, vendorCost(list, STS, duplex, audioMinute), "$0.09/min audio session")
@@ -235,6 +239,12 @@ func (s *RoutingSuite) TestGPTLive12CostsWhatOpenAIBills() {
 
 	audioMinute := Stat{Meters: pricing.Quantities{pricing.AudioMs: 60_000}}
 	s.EqualValues(50_000, vendorCost(list, STS, live, audioMinute), "$0.05/min free-reply audio reference")
+
+	videoMinute := Stat{
+		Attributes: map[string]string{"video": "true"},
+		Meters:     pricing.Quantities{pricing.SessionSeconds: 60},
+	}
+	s.EqualValues(70_000, vendorCost(list, STS, live, videoMinute), "$0.07/min active audio and video session")
 }
 
 func (s *RoutingSuite) TestMistralModelsCostItsListPricePlusTheEUEndpointsTenPercent() {

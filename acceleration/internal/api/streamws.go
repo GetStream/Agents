@@ -698,6 +698,7 @@ func (s *Server) streamSTS(
 		LanguageHints: held.Languages,
 		Tools:         tools,
 		Options:       held,
+		Video:         held.Images != nil && *held.Images,
 	})
 	if err != nil {
 		return err

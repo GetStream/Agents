@@ -579,9 +579,17 @@ func (r *AgentConfigs) Get(ctx context.Context, customerID, id string) (AgentCon
 	if customerID == "" || id == "" {
 		return AgentConfig{}, stack.Wrap(errors.New("store: a customer and a config id are required"))
 	}
-	return cached(ctx, r.store, agentConfigKey(customerID, id), func(ctx context.Context) (AgentConfig, error) {
-		return r.where(ctx, customerID, "id", id)
-	})
+	name := agentConfigKey(customerID, id)
+	load := func(ctx context.Context) (cachedAgentConfig, error) {
+		config, err := r.where(ctx, customerID, "id", id)
+		return cachedAgentConfig{AgentConfig: config, Release: agentConfigRelease}, err
+	}
+	answer, err := cached(ctx, r.store, name, load)
+	if err == nil && answer.Release < agentConfigRelease {
+		r.store.forget(ctx, name)
+		answer, err = load(ctx)
+	}
+	return answer.AgentConfig, err
 }
 
 // GetByName returns the config a customer holds under this name, and ErrNoAgentConfig when it
@@ -591,13 +599,14 @@ func (r *AgentConfigs) GetByName(ctx context.Context, customerID, name string) (
 	if customerID == "" || name == "" {
 		return AgentConfig{}, stack.Wrap(errors.New("store: a customer and a config name are required"))
 	}
-	answer, err := cached(ctx, r.store, agentConfigNameKey(customerID, name), func(ctx context.Context) (found[AgentConfig], error) {
+	key := agentConfigNameKey(customerID, name)
+	answer, err := cached(ctx, r.store, key, func(ctx context.Context) (found[cachedAgentConfig], error) {
 		config, err := r.where(ctx, customerID, "name", name)
 		if errors.Is(err, ErrNoAgentConfig) {
 			rueidisaside.OverrideCacheTTL(ctx, missTTL)
-			return found[AgentConfig]{}, nil
+			return found[cachedAgentConfig]{}, nil
 		}
-		return found[AgentConfig]{Value: config, Found: err == nil}, err
+		return found[cachedAgentConfig]{Value: cachedAgentConfig{AgentConfig: config, Release: agentConfigRelease}, Found: err == nil}, err
 	})
 	if err != nil {
 		return AgentConfig{}, err
@@ -605,7 +614,11 @@ func (r *AgentConfigs) GetByName(ctx context.Context, customerID, name string) (
 	if !answer.Found {
 		return AgentConfig{}, unknownAgentConfig(name)
 	}
-	return answer.Value, nil
+	if answer.Value.Release < agentConfigRelease {
+		r.store.forget(ctx, key)
+		return r.where(ctx, customerID, "name", name)
+	}
+	return answer.Value.AgentConfig, nil
 }
 
 // GetUnscoped returns a config by id alone, without being told whose it is.
@@ -851,6 +864,20 @@ func normalizeConfig(config *AgentConfig) {
 
 func unknownAgentConfig(id string) error {
 	return stack.Wrap(fmt.Errorf("%w %s", ErrNoAgentConfig, id))
+}
+
+// agentConfigRelease is raised when a config gains a setting, so that a router does not use the
+// copy an older release cached: that release drops the settings it does not know, and routers of
+// both share the cache during a deploy.
+const agentConfigRelease = 1
+
+// cachedAgentConfig is a config as it is cached. The key stays the same for every release, so a
+// write by a router of either one still deletes the copy both read.
+type cachedAgentConfig struct {
+	AgentConfig
+	// Release is the agentConfigRelease of the router that cached it, and 0 from before there
+	// was one.
+	Release int `json:"cached_release"`
 }
 
 func agentConfigKey(customerID, id string) string {

@@ -223,6 +223,9 @@ type Options struct {
 	Duplex         DuplexOptions
 	VideoSource    string
 	VideoMaxFrames int
+	// Video says the edge hands over what the participants show, so a speech-to-speech session
+	// is opened able to see it.
+	Video bool
 
 	// SpeculativeReplies starts the reply to a settled turn while the flow controller is
 	// still deciding whether it was meant for the agent, and holds it until the ruling says
@@ -662,6 +665,9 @@ type Agent struct {
 	// turnImages are the images that last thing came with, kept the same way, so the reply
 	// after a tool still sees what it was asked about. The next turn drops them.
 	turnImages []llm.ImagePart
+	// frames are the latest frame each participant showed since their last turn, of their
+	// camera and of their screen, for that turn to show the model (takeFramesLocked).
+	frames map[frameSource]InboundFrame
 	// turnSaid is the last turn's words as its replies are sent them while turnImages go
 	// with them, and turnKept the same words as history keeps them, with the note of its
 	// photos.
@@ -906,6 +912,7 @@ func New(options Options) (*Agent, error) {
 		hearings:         map[string]*hearing{},
 		voices:           map[string]string{},
 		speakers:         map[string]nameTag{},
+		frames:           map[frameSource]InboundFrame{},
 		abandoned:        map[string]struct{}{},
 		toldInterrupts:   map[string]struct{}{},
 		heard:            map[string]*utterance{},
@@ -1092,6 +1099,10 @@ func (a *Agent) Join(ctx context.Context) error {
 		if keypad, ok := a.options.Edge.(Keypad); ok && a.options.Keypad != nil {
 			a.running.Add(1)
 			goroutine.Go(a.ctx, func() { a.consumeKeys(keypad) })
+		}
+		if video, ok := a.options.Edge.(VideoEdge); ok {
+			a.running.Add(1)
+			goroutine.Go(a.ctx, func() { a.consumeVideo(video) })
 		}
 	}
 
@@ -2052,6 +2063,7 @@ func (a *Agent) attend(attendance Attendance) {
 	a.resumePlayoutFor(attendance.Participant.ID)
 	a.mu.Lock()
 	a.departed[attendance.Participant.ID] = time.Time{}
+	a.dropFramesLocked(attendance.Participant.ID)
 	// A leave can come with no join before it, and still says the user has no session.
 	delete(a.sessionsLocked(attendance.Participant.UserID), attendance.Participant.ID)
 	listener := a.listeners[attendance.Participant.ID]
@@ -3124,6 +3136,9 @@ func (a *Agent) respondTurn(
 	// is not taken for a question still playing.
 	if !listened.typed || callerTyped(sender, scheduled) {
 		a.heardLocked(drained)
+	}
+	if !listened.typed {
+		images = a.takeFramesLocked(participant)
 	}
 	said := participant
 	switch {

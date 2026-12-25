@@ -4,6 +4,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -272,6 +273,55 @@ func (s *StoreSuite) TestANameNoConfigHoldsIsCachedForAMinuteOnly() {
 	s.Positive(s.expiryOf(agentConfigNameKey("acme-app", missing)), "the miss is cached")
 	s.LessOrEqual(s.expiryOf(agentConfigNameKey("acme-app", missing)), time.Minute)
 	s.Greater(s.expiryOf(agentConfigNameKey("acme-app", config.Name)), 59*time.Minute, "a config found is still cached for the hour")
+}
+
+// During a deploy, a router of the release before reads a config into the cache both share, and
+// drops the settings it does not know.
+func (s *StoreSuite) TestACopyAnOlderReleaseCachedDoesNotHideANewSetting() {
+	config := s.boundConfig("acme-app")
+	config.Calls.Video = &VideoSettings{Enabled: true}
+	s.Require().NoError(s.store.AgentConfigs.Update(s.ctx, &config))
+	byID, byName := agentConfigKey("acme-app", config.ID), agentConfigNameKey("acme-app", config.Name)
+	older := config
+	older.Calls.Video = nil
+	s.cacheAs(byID, older)
+	s.cacheAs(byName, found[AgentConfig]{Value: older, Found: true})
+
+	for range 2 {
+		read, err := s.store.AgentConfigs.Get(s.ctx, "acme-app", config.ID)
+		s.Require().NoError(err)
+		s.True(read.Calls.VideoOn(), "read by id")
+		read, err = s.store.AgentConfigs.GetByName(s.ctx, "acme-app", config.Name)
+		s.Require().NoError(err)
+		s.True(read.Calls.VideoOn(), "read by name")
+	}
+
+	s.Zero(s.countQueries(func() {
+		_, err := s.store.AgentConfigs.Get(s.ctx, "acme-app", config.ID)
+		s.Require().NoError(err)
+		_, err = s.store.AgentConfigs.GetByName(s.ctx, "acme-app", config.Name)
+		s.Require().NoError(err)
+	}), "the config is cached again")
+	var read AgentConfig
+	s.Require().NoError(json.Unmarshal([]byte(s.cachedAt(byID)), &read), "an older release still reads the new copy")
+	s.Equal(config.Name, read.Name)
+	s.Equal(config.Instructions, read.Instructions)
+}
+
+// cacheAs caches value at key, as another router does.
+func (s *StoreSuite) cacheAs(key string, value any) {
+	raw, err := json.Marshal(value)
+	s.Require().NoError(err)
+	redis := s.store.sharedRedis()
+	s.Require().NoError(redis.Do(s.ctx, redis.B().Set().Key(s.store.redisKey(key)).Value(string(raw)).Ex(cacheTTL).Build()).Error())
+}
+
+// cachedAt is what Redis holds at key.
+func (s *StoreSuite) cachedAt(key string) string {
+	redis := s.store.sharedRedis()
+	held, err := redis.Do(s.ctx, redis.B().Get().Key(s.store.redisKey(key)).Build()).ToString()
+	s.Require().NoError(err)
+	return held
 }
 
 // expiryOf is how long a key has left in Redis.

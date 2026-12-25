@@ -1186,6 +1186,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 			Duplex:             spec.duplex(),
 			VideoSource:        spec.VideoSource,
 			VideoMaxFrames:     spec.VideoMaxFrames,
+			Video:              spec.Calls.VideoOn(),
 			Voice:              spec.Voice,
 			LanguageHints:      spec.LanguageHints,
 			Keyterms:           spec.Keyterms,
