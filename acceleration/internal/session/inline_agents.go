@@ -38,8 +38,6 @@ func (r *childRunner) inline(ctx context.Context, call llm.ToolCall, child store
 		Limits: store.AgentLimits{MaxConcurrent: &unlimited},
 	})
 	r.inherit(&spec, child)
-	// A session's usage is read by its agent id as well as its session id.
-	spec.AgentID = parent.AgentID
 	spec.Team, spec.Timezone = parent.Team, parent.Timezone
 	spec.MaxToolRounds = r.parent.current().SubagentRounds(child.MaxToolRounds)
 	if child.LLM == "" {
@@ -72,6 +70,16 @@ func (r *childRunner) inline(ctx context.Context, call llm.ToolCall, child store
 		}
 	}
 	return spec
+}
+
+// spendingAgent is the agent id spec's requests are counted under: an inline subagent's are its
+// parent's, since a session's usage is read by both ids. Its own AgentID stays apart, so a Chat
+// message for the parent never finds the subagent's session.
+func spendingAgent(spec Spec) string {
+	if spec.within != nil {
+		return spec.within.parent.Spec().AgentID
+	}
+	return spec.AgentID
 }
 
 // parentTools runs what an inline subagent calls as calls of its parent's session, so each has

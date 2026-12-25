@@ -89,6 +89,9 @@ func (s *ChildAgentsSuite) TestAnInlineSubagentRunsOnlyTheToolsItNamesAsCallsOfI
 		calls[call["id"]] = true
 		s.Equal(opened.Id, call["session_id"], "the worker sees the parent's session, and so its sandbox")
 		s.Equal(map[string]any{"id": device.userID}, call["user"])
+		held, running := s.manager.ByAgent(opened.AgentId)
+		s.Require().True(running)
+		s.Equal(opened.Id, held.ID(), "a message for the agent goes to the parent while its subagent runs")
 		s.Require().NoError(worker.WriteJSON(map[string]any{"type": "tool_result", "id": call["id"], "output": "it ships tomorrow"}))
 	}
 	s.Len(calls, 2, "two subagents' calls stay apart though their models gave them one id")
