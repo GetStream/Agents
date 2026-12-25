@@ -2214,10 +2214,32 @@ func (s *Session) DecideCommandTool(id, commandID, turnID string, allowed bool, 
 		return false
 	}
 	s.tools.decide(id, turnID)
-	decided := agent.ToolApprovalDecided{ID: id, TurnID: turnID, Allowed: allowed, Summary: summary}
-	s.persisted.Observe(decided)
-	s.trackToolCall(decided)
+	s.decided(id, turnID, allowed, summary)
 	return true
+}
+
+// DecideTool is DecideCommandTool for a call whose result need not name a command
+// (ResolveToolParts). An empty turnID is any turn. The first answer holds, since a second one,
+// such as from another of the person's devices, comes while the call runs, and a call that asks
+// nobody takes none.
+func (s *Session) DecideTool(id, turnID string, allowed bool, summary string) {
+	if s.persisted != nil && !s.Voicing() && s.spec.Caller.UserID != "" {
+		return
+	}
+	name, _ := s.tools.nameOf(id)
+	asked, _ := s.tools.turnOf(id)
+	if (turnID == "" || turnID == asked) && s.approves(name) && s.tools.decide(id, asked) {
+		s.decided(id, asked, allowed, summary)
+	}
+}
+
+// decided shows a person's answer to a call on its step and in its state.
+func (s *Session) decided(id, turnID string, allowed bool, summary string) {
+	decided := agent.ToolApprovalDecided{ID: id, TurnID: turnID, Allowed: allowed, Summary: summary}
+	if s.persisted != nil {
+		s.persisted.Observe(decided)
+	}
+	s.trackToolCall(decided)
 }
 
 // Close leaves the call and releases everything the session opened. It is safe to call
