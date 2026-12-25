@@ -2166,17 +2166,22 @@ parent has in that session, and each call runs as the parent's own, with the par
 connections, approvals and session id, whether the router, a worker or the caller's device runs
 it. A name the parent does not have is logged and left out, and a subagent cannot call another.
 It is handed only `input`: none of the conversation, and none of the parent's instructions or
-skills. For the parent's knowledge, `tools` names `lookup`. Time a call waits for a person's
-approval counts toward `timeout_ms`.
+skills. For the parent's knowledge, `tools` names `lookup`, and for the web `search`. The tools
+the router runs only for the parent's own conversation cannot be shared, and a save that names
+one is refused: `run_code`, `generate_image`, `forget_memories`, `load_skill`, `search_tool`,
+`load_tool`, `confirm_tool_call`, `delegate_skill`, `cancel_skill`, `transfer`, `press` and
+`end_call`. Time a call waits for a person's approval counts toward `timeout_ms`.
 
-- **Limits.** A session's `max_tool_rounds` holds for the parent and these subagents together. A
-  user's daily limit and the run's `timeout_ms` hold for every subagent. A run that reaches
+- **Limits.** A session's `max_tool_rounds` holds for the parent and these subagents together,
+  their `search` and `lookup` calls included. A user's daily limit and the run's `timeout_ms` hold for every subagent. A run that reaches
   `max_cost_micros` is ended before its next reply, so it can pass the limit by the reply that
   reached it.
 - **Cost.** Its requests carry the parent's session id and tags, and the tag `subagent` with the
   name of its tool, unless the app uses that tag itself. A run's `children` has it by tool.
 - **Progress.** Its tool calls are sent on the parent's socket as `tool_started`, `tool_ran` and
-  `tool_call.*`, with the `parent_tool_call_id` of the call to the subagent.
+  `tool_call.*`, with the `parent_tool_call_id` of the call to the subagent, and recorded in the
+  parent's response items with the same id as `parent_call_id`. The parent's model never reads
+  them. Its `search` and `lookup` calls are in neither.
 
 To try it, give one agent two subagents that answer at the same time:
 

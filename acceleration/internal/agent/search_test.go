@@ -189,3 +189,19 @@ func (s *AgentSuite) TestSearchIsNotOfferedWithoutAProvider() {
 
 	s.False(offered)
 }
+
+func (s *AgentSuite) TestALookupAndASearchNeedATurnsRoundWhenTheRoundsAreShared() {
+	s.join(false)
+	var asked []string
+	s.agent.options.SpendToolRound = func(turn string) bool {
+		asked = append(asked, turn)
+		return false
+	}
+
+	for _, name := range []string{toolLookup, toolSearch} {
+		_, _, err := s.agent.callTool(context.Background(), llm.ToolCall{Name: name, TurnID: "turn-1", Arguments: `{"query":"delivery"}`})
+
+		s.ErrorIs(err, errSharedRoundsSpent, name)
+	}
+	s.Equal([]string{"turn-1", "turn-1"}, asked)
+}

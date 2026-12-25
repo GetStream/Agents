@@ -392,6 +392,30 @@ func (a *Agent) SpendSubagentRound() bool {
 	return true
 }
 
+// ShowSubagentTool sends the start or the end of a call an inline subagent made, after what the
+// agent sent of its own call to the subagent. The model is told only what the subagent answers.
+func (a *Agent) ShowSubagentTool(event Event) {
+	switch typed := event.(type) {
+	case ToolStarted:
+		if a.options.OnToolStarted != nil {
+			a.options.OnToolStarted(typed)
+		}
+	case ToolRan:
+		if typed.Err != nil {
+			a.mu.Lock()
+			closing := a.closed
+			a.mu.Unlock()
+			// As in executeTool: a call that Close aborted is ended by the conversation.
+			if closing {
+				return
+			}
+			typed.Result, typed.Err = toldFailure(typed.Err), toolTold{typed.Err}
+			event = typed
+		}
+	}
+	a.emitter.Send(event)
+}
+
 // nativeToolRoundLocked counts a tool round when the model gets the result of a call of the
 // batch round. All the calls of one batch are one round, and a call with no round is a round
 // of its own. It returns true when the model's reply to this result must answer without
@@ -468,6 +492,11 @@ type toldAs struct {
 
 func (t toldAs) Error() string { return t.said }
 func (t toldAs) Unwrap() error { return t.err }
+
+// toldFailure is what the model is told of a call that failed with err.
+func toldFailure(err error) string {
+	return fmt.Sprintf(didNotWork+"%s. Tell the caller, in your own words.", harness.ToolFailure(err))
+}
 
 // answeredSinceCaller returns the result of an identical call, the same tool with the same
 // arguments, already answered since the caller last spoke, while no call since may have
@@ -905,7 +934,7 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 	var reported error
 	if err != nil {
 		reported = toolTold{err}
-		parts = llm.TextParts(fmt.Sprintf(didNotWork+"%s. Tell the caller, in your own words.", reported))
+		parts = llm.TextParts(toldFailure(err))
 	}
 	// An interrupt that cuts the introduction, or comes right after it, also cancels ctx, but the people on the call
 	// must still get an answer.
@@ -1171,6 +1200,9 @@ func (a *Agent) callTool(ctx context.Context, call llm.ToolCall) ([]llm.ContentP
 		}
 		return nil, false, err
 	}
+	if spend := a.options.SpendToolRound; spend != nil && !spend(call.TurnID) {
+		return nil, false, errSharedRoundsSpent
+	}
 	if a.native() && (call.Name == delegateSkill || call.Name == cancelSkill) {
 		return a.nativeDelegate(ctx, call)
 	}
@@ -1246,6 +1278,9 @@ func (a *Agent) callTool(ctx context.Context, call llm.ToolCall) ([]llm.ContentP
 	result, err := a.options.ToolRunner.Run(ctx, call)
 	return result, false, err
 }
+
+// errSharedRoundsSpent refuses a call when Options.SpendToolRound has no round for it.
+var errSharedRoundsSpent = harness.Correctable(errors.New("no tool rounds are left: answer with what you have"))
 
 // errToolRoundsSpent refuses a native call made after the turn's last tool round. It gives the
 // model the same AnswerNow note the cascade's last reply gets, without its final period, since

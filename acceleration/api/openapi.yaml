@@ -1375,7 +1375,7 @@ components:
           type: integer
         payload:
           additionalProperties: {}
-          description: The data of the item that the text field cannot contain, for example the arguments of a tool, the reason of a guardrail, or the ID that connects a tool call to its result.
+          description: The data of the item that the text field cannot contain, for example the arguments of a tool, the reason of a guardrail, or the ID that connects a tool call to its result. For a call that an inline subagent made, parent_call_id is the ID of the call to the subagent.
           type: object
         response_id:
           type: string
@@ -2907,10 +2907,14 @@ components:
         instructions:
           description: 'The system prompt of a subagent that has no agent config of its own. It works inside the session of this agent: it uses only the tools of this agent that tools names, for the same user, and its cost counts to the session. Each item must have config or instructions, and not both.'
           minLength: 1
+          pattern: '[^\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]'
+          patternDescription: not blank
           type: string
         llm:
           description: The model of a subagent with instructions, as a provider/model or a shortcut. Defaults to the model of this agent, with its fallbacks. It must be empty if the item has config.
           minLength: 1
+          pattern: '[^\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]'
+          patternDescription: not blank
           type: string
         max_cost_micros:
           description: 'The maximum cost of the model calls of one call, in micro-USD. If a reply reaches it and is the answer, the model of this agent gets the answer. If not, the router stops the agent: the model of this agent gets a failed tool call and the run continues. The cost can be more than the limit by the reply in progress. By default, there is no limit.'
@@ -2933,7 +2937,7 @@ components:
           patternDescription: 1 to 64 letters, digits, underscores or hyphens
           type: string
         tools:
-          description: The names of the tools of this agent that a subagent with instructions can call. A tool of a connector has the name that the model of this agent gets. Defaults to no tools. The names must not include a tool of agents. The router ignores a name that the session has no tool for. The field must be empty if the item has config.
+          description: 'The names of the tools of this agent that a subagent with instructions can call. A tool of a connector has the name that the model of this agent gets. Defaults to no tools. The names must be unique. They must not include a tool of agents, or a tool that the router gives only to this agent: run_code, generate_image, forget_memories, load_skill, search_tool, load_tool, confirm_tool_call, delegate_skill, cancel_skill, or the tools of a phone call (transfer, press and end_call). The router ignores a name that the session has no tool for. The field must be empty if the item has config.'
           items:
             type: string
           type: array

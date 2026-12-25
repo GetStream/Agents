@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -64,6 +65,7 @@ func (s *ChildAgentsSuite) SetupSuite() {
 		{Provider: "offering", Model: "offering-model", Languages: []string{"la"}},
 		{Provider: "chaining", Model: "chaining-model", Languages: []string{"la"}, Price: countedPrice},
 		{Provider: "chaining-orders", Model: "chaining-model", Languages: []string{"la"}},
+		{Provider: "chaining-searches", Model: "chaining-model", Languages: []string{"la"}},
 		{Provider: "calling", Model: "calling-model", Languages: []string{"la"}, Price: countedPrice},
 		{Provider: "retiring", Model: "retiring-model", Languages: []string{"la"}, Region: pricing.RegionEU},
 		{Provider: "answering", Model: "answering-model", Languages: []string{"la"}, Region: pricing.RegionEU},
@@ -99,10 +101,13 @@ func (s *ChildAgentsSuite) SetupSuite() {
 			return &scriptedLLM{reply: "answered in the eu"}, nil
 		}, routing.OverrideRegion)
 		registry.Register("chaining", func(routing.Spec) (llmrouter.Provider, error) {
-			return &chainingLLM{}, nil
+			return &chainingLLM{call: llm.ToolCall{Name: harness.LoadSkillTool, Arguments: `{"name":"policy"}`}}, nil
 		})
 		registry.Register("chaining-orders", func(routing.Spec) (llmrouter.Provider, error) {
-			return &chainingLLM{ordering: true}, nil
+			return &chainingLLM{call: llm.ToolCall{Name: lookupOrder, Arguments: `{"order":"#"}`}}, nil
+		})
+		registry.Register("chaining-searches", func(routing.Spec) (llmrouter.Provider, error) {
+			return &chainingLLM{call: llm.ToolCall{Name: "search", Arguments: `{"query":"delivery #"}`}}, nil
 		})
 		// Reaches for the parent's lookup_order in its first reply, under an id every session of it
 		// uses, then recites what came back.
@@ -658,28 +663,32 @@ func (r *retiringLLM) Create(ctx context.Context, params llm.ResponseParams) (*l
 // chainedRounds is how many tool results chainingLLM reads before it answers of its own accord.
 const chainedRounds = 12
 
-// chainingLLM loads the policy skill again for as long as it is offered tools, up to
-// chainedRounds tool results, and then says how many it read and whether tools were offered.
+// chainingLLM makes call again for as long as it is offered tools, up to chainedRounds tool
+// results, and then says how many it read, whether tools were offered and how many were refused
+// a round.
 type chainingLLM struct {
 	scriptedLLM
-	// ordering calls the parent's lookup_order in place of loading the skill.
-	ordering bool
+	// call is made with each # of its arguments replaced by the number of results read, since a
+	// call made before is answered from its result.
+	call llm.ToolCall
 }
 
 func (c *chainingLLM) Create(ctx context.Context, params llm.ResponseParams) (*llm.Stream, error) {
-	results := 0
+	results, refused := 0, 0
 	for _, message := range params.Input {
 		if message.Role == llm.ToolResult {
 			results++
+			if strings.Contains(message.Content, "no tool rounds are left") {
+				refused++
+			}
 		}
 	}
 	// The agent withdraws tools by tool choice, keeping them in the prompt for the cache.
 	offeredTools := len(params.Tools) > 0 && params.ToolChoice != "none"
 	if offeredTools && results < chainedRounds {
-		call := llm.ToolCall{ID: store.NewID(), Name: harness.LoadSkillTool, Arguments: `{"name":"policy"}`}
-		if c.ordering {
-			call.Name, call.Arguments = lookupOrder, `{"order":"12"}`
-		}
+		call := c.call
+		call.ID = store.NewID()
+		call.Arguments = strings.ReplaceAll(call.Arguments, "#", strconv.Itoa(results))
 		next := &scriptedLLM{usage: spent, takes: 20 * time.Millisecond, calls: []llm.ToolCall{call}}
 		return next.Create(ctx, params)
 	}
@@ -687,6 +696,6 @@ func (c *chainingLLM) Create(ctx context.Context, params llm.ResponseParams) (*l
 	if offeredTools {
 		offered = "still offered tools"
 	}
-	answer := &scriptedLLM{reply: fmt.Sprintf("%s after %d tool results", offered, results)}
+	answer := &scriptedLLM{reply: fmt.Sprintf("%s after %d tool results, %d refused", offered, results, refused)}
 	return answer.Create(ctx, params)
 }

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sensitive"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -22,9 +23,9 @@ var childToolName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 type ChildAgent struct {
 	// Config is sent when it is empty too: a client from before instructions requires it.
 	Config        string    `json:"config" required:"false" doc:"The agent config that gets the work, by name or ID. It must be a text agent of the same app, and it uses its own model, connectors and tools. The router stores its name. Each item must have config or instructions, and not both. It is an empty string for an item with instructions."`
-	Instructions  *string   `json:"instructions,omitempty" minLength:"1" doc:"The system prompt of a subagent that has no agent config of its own. It works inside the session of this agent: it uses only the tools of this agent that tools names, for the same user, and its cost counts to the session. Each item must have config or instructions, and not both."`
-	LLM           *string   `json:"llm,omitempty" minLength:"1" doc:"The model of a subagent with instructions, as a provider/model or a shortcut. Defaults to the model of this agent, with its fallbacks. It must be empty if the item has config."`
-	Tools         *[]string `json:"tools,omitempty" doc:"The names of the tools of this agent that a subagent with instructions can call. A tool of a connector has the name that the model of this agent gets. Defaults to no tools. The names must not include a tool of agents. The router ignores a name that the session has no tool for. The field must be empty if the item has config."`
+	Instructions  *string   `json:"instructions,omitempty" minLength:"1" validate:"notblank" doc:"The system prompt of a subagent that has no agent config of its own. It works inside the session of this agent: it uses only the tools of this agent that tools names, for the same user, and its cost counts to the session. Each item must have config or instructions, and not both."`
+	LLM           *string   `json:"llm,omitempty" minLength:"1" validate:"notblank" doc:"The model of a subagent with instructions, as a provider/model or a shortcut. Defaults to the model of this agent, with its fallbacks. It must be empty if the item has config."`
+	Tools         *[]string `json:"tools,omitempty" doc:"The names of the tools of this agent that a subagent with instructions can call. A tool of a connector has the name that the model of this agent gets. Defaults to no tools. The names must be unique. They must not include a tool of agents, or a tool that the router gives only to this agent: run_code, generate_image, forget_memories, load_skill, search_tool, load_tool, confirm_tool_call, delegate_skill, cancel_skill, or the tools of a phone call (transfer, press and end_call). The router ignores a name that the session has no tool for. The field must be empty if the item has config."`
 	Tool          string    `json:"tool" pattern:"^[a-zA-Z0-9_-]{1,64}$" patternDescription:"1 to 64 letters, digits, underscores or hyphens" doc:"The tool name that the model uses to call the agent. The tool names in agents must be unique."`
 	Description   *string   `json:"description,omitempty" doc:"The description of the agent for the model. The model uses it to decide when to call the agent."`
 	TimeoutMs     *int      `json:"timeout_ms,omitempty" minimum:"1000" maximum:"600000" doc:"The maximum duration of one call, in milliseconds. Defaults to 120000. A call cannot continue after the end of the run that made it. If the call times out or the agent fails, the model gets a failed tool call and the run continues."`
@@ -41,7 +42,7 @@ func toStoreChildAgents(sent *[]ChildAgent) []store.ChildAgent {
 	for _, child := range *sent {
 		stored = append(stored, store.ChildAgent{
 			Config: child.Config, Tool: child.Tool, Description: value(child.Description), TimeoutMs: value(child.TimeoutMs),
-			MaxToolRounds: value(child.MaxToolRounds), Instructions: value(child.Instructions), LLM: strings.TrimSpace(value(child.LLM)),
+			MaxToolRounds: value(child.MaxToolRounds), Instructions: value(child.Instructions), LLM: value(child.LLM),
 			Tools: value(child.Tools), MaxCostMicros: value(child.MaxCostMicros),
 		})
 	}
@@ -153,9 +154,9 @@ func (s *Server) childAgentsComplaint(ctx context.Context, customerID string, co
 // inlineComplaint refuses the entry i of agents when it does not say in one way who gets the
 // work: a config, with everything that agent has, or instructions, with what this entry gives.
 func inlineComplaint(child store.ChildAgent, i int, all []store.ChildAgent) (string, bool) {
-	inline := strings.TrimSpace(child.Instructions) != ""
+	inline := child.Instructions != ""
 	switch {
-	case child.Config != "" && child.Instructions != "":
+	case child.Config != "" && inline:
 		return fmt.Sprintf("agents[%d] must not have both config and instructions", i), false
 	case child.Config == "" && !inline:
 		return fmt.Sprintf("agents[%d] must have config or instructions", i), false
@@ -164,10 +165,19 @@ func inlineComplaint(child store.ChildAgent, i int, all []store.ChildAgent) (str
 	case !inline && len(child.Tools) > 0:
 		return fmt.Sprintf("agents[%d].tools must be empty: the agent config %q has its own tools", i, quote.Value(child.Config)), false
 	}
-	for _, other := range all {
-		if slices.Contains(child.Tools, other.Tool) {
-			return fmt.Sprintf("agents[%d].tools must not have %q: a subagent cannot call a subagent", i, other.Tool), false
+	named := map[string]bool{}
+	for _, tool := range child.Tools {
+		switch {
+		case strings.TrimSpace(tool) == "":
+			return fmt.Sprintf("agents[%d].tools must not have an empty name", i), false
+		case named[tool]:
+			return fmt.Sprintf("the names in agents[%d].tools must be unique: %q occurs more than once", i, quote.Value(tool)), false
+		case agent.OnlyItsOwn(tool):
+			return fmt.Sprintf("agents[%d].tools must not have %q: an agent cannot share this tool with a subagent", i, tool), false
+		case slices.ContainsFunc(all, func(other store.ChildAgent) bool { return other.Tool == tool }):
+			return fmt.Sprintf("agents[%d].tools must not have %q: a subagent cannot call a subagent", i, tool), false
 		}
+		named[tool] = true
 	}
 	return "", true
 }

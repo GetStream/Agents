@@ -5,12 +5,14 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -208,6 +210,26 @@ func (s *ChildAgentsSuite) TestAnEntryThatDoesNotSayInOneWayWhoGetsTheWorkIsRefu
 	s.refused([]ChildAgent{inline("ask", "", "rank"), inline("rank", "")}, `agents[0].tools must not have "rank"`)
 }
 
+func (s *ChildAgentsSuite) TestTheToolsOfAnInlineSubagentAreNamedOnceAndCanBeShared() {
+	s.refused([]ChildAgent{inline("ask", "", lookupOrder, lookupOrder)}, `agents[0].tools must be unique: "lookup_order" occurs more than once`)
+	s.refused([]ChildAgent{inline("ask", "", lookupOrder, " ")}, "agents[0].tools must not have an empty name")
+	for _, tool := range []string{"run_code", "generate_image", "forget_memories", "load_skill", "end_call"} {
+		s.refused([]ChildAgent{inline("ask", "", tool)}, `agents[0].tools must not have "`+tool+`": an agent cannot share this tool`)
+	}
+	s.saveParent(http.StatusCreated, []ChildAgent{inline("ask", "", "search", "lookup", lookupOrder)})
+}
+
+func (s *ChildAgentsSuite) TestBlankInstructionsOrABlankModelAreRefused() {
+	blankModel, blankInstructions := inline("ask", "  "), inline("ask", "")
+	blankInstructions.Instructions = pointerTo(" \n")
+
+	for _, one := range []ChildAgent{blankModel, blankInstructions} {
+		status, failure := s.saveConfig(map[string]any{"name": "lead-" + s.utils.uuid(), "mode": "text", "llm": "echo/echo-model", "agents": []ChildAgent{one}})
+		s.Equal(http.StatusBadRequest, status)
+		s.Equal("validation_failed", failure.Code)
+	}
+}
+
 func (s *ChildAgentsSuite) TestASubagentModelOnATextAgentPointsToAgents() {
 	status, failure := s.saveConfig(map[string]any{"name": "lead-" + s.utils.uuid(), "mode": "text",
 		"llm": "echo/echo-model", "subagent": "echo/echo-model"})
@@ -279,4 +301,88 @@ func (s *ChildAgentsSuite) TestAnEntryWithAConfigReadsAsItDidAndAnInlineOneStill
 	s.Equal(`{"config":"`+named+`","tool":"ask"}`, string(read.Agents[0]))
 	// A client that requires config, as every one did before instructions, still decodes the agent.
 	s.JSONEq(`{"config":"","instructions":"be brief","tool":"rank"}`, string(read.Agents[1]))
+}
+
+func (s *ChildAgentsSuite) TestASubagentsSearchesSpendTheCallersToolRoundsToo() {
+	lead := s.textConfig("fanning/fanning-model")
+	s.change(lead.Id, func(config *store.AgentConfig) {
+		for _, tool := range fanned {
+			config.Agents = append(config.Agents, store.ChildAgent{Tool: tool, Instructions: "be brief",
+				LLM: "chaining-searches/chaining-model", Tools: []string{"search"}})
+		}
+	})
+	opened := s.serverClient.createSession(CreateSessionRequest{ConfigId: &lead.Id, MaxToolRounds: pointerTo(3)})
+	events := s.serverClient.opens("/v1/agents/sessions/" + opened.Id + "/events")
+	s.Require().NoError(events.WriteJSON(map[string]any{"type": "respond", "text": "what does delivery cost"}))
+
+	results, refused := 0, 0
+	for range fanned {
+		said, _ := s.await(events, "tool_ran")["result"].(string)
+		var read, without int
+		_, err := fmt.Sscanf(said, "offered no tools after %d tool results, %d refused", &read, &without)
+		s.Require().NoError(err, said)
+		results, refused = results+read, refused+without
+	}
+
+	s.Equal(9, results)
+	s.Equal(2, results-refused, "the round that called the three subagents, and two of the nine they asked for")
+}
+
+func (s *ChildAgentsSuite) TestWhyASubagentsToolFailedIsOnlyInTheLog() {
+	config := store.AgentConfig{CustomerID: s.customerID(), Name: "orders-" + s.utils.uuid(), Mode: store.AgentModeText,
+		Models:     store.AgentModels{LLM: "delegating/delegating-model"},
+		ToolGroups: []store.ToolGroup{{Name: "orders", Tools: []string{lookupOrder}}},
+		Agents:     []store.ChildAgent{{Tool: "ask", Instructions: "be brief", LLM: "calling/calling-model", Tools: []string{lookupOrder}}}}
+	s.Require().NoError(s.store.AgentConfigs.Insert(context.Background(), &config))
+	s.await(s.serverClient.opens("/v1/dispatch"), "ready")
+	s.Require().NoError(s.dispatch.Host(s.dispatch.Workers(s.customerID())[0], config.Name,
+		[]dispatch.Tool{{Name: lookupOrder, Description: "find an order by its number"}}, 50*time.Millisecond))
+	opened := s.serverClient.createSession(CreateSessionRequest{ConfigId: &config.ID})
+	events := s.serverClient.opens("/v1/agents/sessions/" + opened.Id + "/events")
+	s.Require().NoError(events.WriteJSON(map[string]any{"type": "respond", "text": "where is my order"}))
+
+	ran := s.await(events, "tool_ran")
+	s.Equal(lookupOrder, ran["tool"])
+	s.Equal("That did not work: the tool failed. Tell the caller, in your own words.", ran["result"], "as a call of the agent's own")
+	s.Equal("the tool failed", s.await(events, "tool_call.finished")["error"])
+
+	s.Eventually(func() bool { return strings.Contains(s.logged.String(), "dispatch: lookup_order did not answer within 50ms") },
+		5*time.Second, 10*time.Millisecond)
+}
+
+func (s *ChildAgentsSuite) TestAnInlineSubagentsCallIsRecordedInTheReplyItWasMadeFor() {
+	config := store.AgentConfig{CustomerID: s.customerID(), Name: "orders-" + s.utils.uuid(), Mode: store.AgentModeText,
+		Models:     store.AgentModels{LLM: "delegating/delegating-model"},
+		ToolGroups: []store.ToolGroup{{Name: "orders", Tools: []string{lookupOrder}}},
+		Agents:     []store.ChildAgent{{Tool: "ask", Instructions: "be brief", LLM: "calling/calling-model", Tools: []string{lookupOrder}}}}
+	s.Require().NoError(s.store.AgentConfigs.Insert(context.Background(), &config))
+	worker := s.hostsLookupOrder(config.Name)
+	opened := s.serverClient.createSession(CreateSessionRequest{ConfigId: &config.ID})
+	events := s.serverClient.opens("/v1/agents/sessions/" + opened.Id + "/events")
+	s.Require().NoError(events.WriteJSON(map[string]any{"type": "respond", "text": "where is my order"}))
+	outer := s.await(events, "tool_started")
+	s.Equal("ask", outer["tool"])
+	call := s.await(worker, "tool_call")
+	s.Require().NoError(worker.WriteJSON(map[string]any{"type": "tool_result", "id": call["id"], "output": "it ships tomorrow"}))
+
+	s.Eventually(func() bool {
+		_, payload := s.serverClient.call(http.MethodGet, "/v1/agents/sessions/"+opened.Id+"/responses/items", nil)
+		var page struct {
+			Items []struct {
+				Kind     string         `json:"kind"`
+				ToolName string         `json:"tool_name"`
+				Payload  map[string]any `json:"payload"`
+			} `json:"items"`
+		}
+		if json.Unmarshal(payload, &page) != nil {
+			return false
+		}
+		kinds := map[string]bool{}
+		for _, item := range page.Items {
+			if item.ToolName == lookupOrder && item.Payload["parent_call_id"] == outer["tool_call_id"] {
+				kinds[item.Kind] = true
+			}
+		}
+		return kinds[store.ItemToolCall] && kinds[store.ItemToolResult]
+	}, 5*time.Second, 20*time.Millisecond)
 }

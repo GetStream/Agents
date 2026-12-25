@@ -2,7 +2,6 @@ package session
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -91,7 +90,7 @@ type parentTools struct {
 	rounds map[string]bool
 }
 
-// spend counts the tool round a call is made in once, however many calls it has.
+// spend counts a tool round of the subagent on the parent's turn once, however many calls it has.
 func (p *parentTools) spend(round string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -107,9 +106,6 @@ func (p *parentTools) Run(ctx context.Context, call llm.ToolCall) ([]llm.Content
 	if !slices.ContainsFunc(p.tools, named(call.Name)) {
 		return nil, harness.Correctable(fmt.Errorf("there is no tool called %s", call.Name))
 	}
-	if !p.spend(call.TurnID) {
-		return nil, harness.Correctable(errors.New("no tool rounds are left: answer with what you have"))
-	}
 	// The parent's context says whom the call is for. The subagent's ends it too.
 	running, cancel := context.WithCancel(p.ctx)
 	defer cancel()
@@ -118,25 +114,11 @@ func (p *parentTools) Run(ctx context.Context, call llm.ToolCall) ([]llm.Content
 
 	// Two subagents' models may give their calls the same id.
 	call.ID, call.TurnID = p.call.ID+"-"+call.ID, p.call.TurnID
-	p.show(agent.ToolStarted{ID: call.ID, TurnID: call.TurnID, Tool: call.Name, Arguments: call.Arguments,
+	p.parent.current().ShowSubagentTool(agent.ToolStarted{ID: call.ID, TurnID: call.TurnID, Tool: call.Name, Arguments: call.Arguments,
 		StartedAt: time.Now().UTC(), ParentID: p.call.ID})
 	answer, err := p.next.Run(running, call)
 	agent.ReportTool(ctx, *report)
-	ran := agent.ToolRan{ID: call.ID, TurnID: call.TurnID, Tool: call.Name, Arguments: call.Arguments,
-		Result: llm.TextOf(answer), Err: err, ParentID: p.call.ID}
-	if err != nil {
-		ran.Result = harness.ToolFailure(err)
-	}
-	p.show(ran)
+	p.parent.current().ShowSubagentTool(agent.ToolRan{ID: call.ID, TurnID: call.TurnID, Tool: call.Name,
+		Arguments: call.Arguments, Result: llm.TextOf(answer), Err: err, ParentID: p.call.ID})
 	return answer, err
-}
-
-// show puts a subagent's call beside the parent's own. It is no part of the parent's turn: the
-// parent's model reads only what the subagent answers.
-func (p *parentTools) show(event agent.Event) {
-	if p.parent.persisted != nil {
-		p.parent.persisted.Observe(event)
-	}
-	p.parent.events.Publish(event)
-	p.parent.trackToolCall(event)
 }
