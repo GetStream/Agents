@@ -159,10 +159,14 @@ func (s *NetworkEntrySuite) TestAStoredWideIPv6RangeReachesTheWholeNetwork() {
 	s.True(Config{NetworkAllowList: []string{"::/80"}}.ReachesTheWholeNetwork(), "the range holds every IPv4-mapped address")
 	s.False(Config{NetworkAllowList: []string{"2001:db8::/32"}}.ReachesTheWholeNetwork())
 	s.False(Config{NetworkAllowList: []string{"::ffff:203.0.113.0/120"}}.ReachesTheWholeNetwork())
+	s.True(Config{NetworkAllowList: []string{"::ffff:0.0.0.0/103"}}.ReachesTheWholeNetwork(), "wider than /8 as IPv4")
+	s.False(Config{NetworkAllowList: []string{"::ffff:11.0.0.0/104"}}.ReachesTheWholeNetwork(), "a /8 as IPv4")
+	s.True(Config{NetworkAllowList: []string{"2000::/15"}}.ReachesTheWholeNetwork())
+	s.False(Config{NetworkAllowList: []string{"2000::/16"}}.ReachesTheWholeNetwork())
 }
 
-// The egress proxy takes every leading * and . of an allowed domain as *., so each of these
-// is *.com there.
+// The egress proxy takes every leading * and . of an allowed domain as *., and the router also
+// removes every trailing ., so each of these counts as the whole network.
 func (s *NetworkEntrySuite) TestADomainTheProxyReadsAsATopLevelDomainReachesTheWholeNetwork() {
 	for _, entry := range []string{".com", "..com", "**.com", "*.*.com", ".*.com", "*.COM.", "*.com..", "*.", "."} {
 		s.True(Config{AllowedDomains: []string{entry}}.ReachesTheWholeNetwork(), entry)

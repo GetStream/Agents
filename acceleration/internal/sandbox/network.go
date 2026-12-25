@@ -169,9 +169,10 @@ func isAddress(name string) bool {
 // ReachesTheWholeNetwork reports whether an allow list of c is classified as the whole network,
 // as Network alone is: a range wider than MinIPv4PrefixBits, or a domain that names every domain,
 // a whole top-level domain or another public suffix. A bare public suffix such as com or co.uk
-// counts too. A domain is read as the egress proxy reads it, with every leading * and . taken as
-// *. and every trailing . removed, so .com, *.*.com and *.com.. are *.com, and * is no name at
-// all. IPv6 ranges are refused on a write, but a config can store one from before.
+// counts too. Every leading * and . of a domain is taken as *., as the egress proxy reads it, so
+// .com and *.*.com are *.com, and * is no name at all. Every trailing . is removed, which is more
+// than the proxy removes, so that *.com.. also counts. IPv6 ranges are refused on a write, but a
+// config can store one from before.
 func (c Config) ReachesTheWholeNetwork() bool {
 	for _, entry := range c.NetworkAllowList {
 		if prefix, err := netip.ParsePrefix(entry); err == nil && wideRange(prefix) {
