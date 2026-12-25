@@ -1256,6 +1256,15 @@ func (s *TTSRouterSuite) TestATextThatJoinsOneBeingReservedReservesTheMoneyForBo
 	s.Require().NoError(s.returned(sent))
 }
 
+// "bye" joins the sentence of "hello" after "hello" was sent.
+func (s *TTSRouterSuite) TestEachTextOfASentenceIsReservedOnce() {
+	voice := s.billedVoice(&takingTTS{stubTTS: newStubTTS()})
+	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
+	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "bye"}))
+
+	s.Equal([]int64{400}, voice.amounts())
+}
+
 // "hello" was cut off, and its end is not read yet. The two texts after it are one sentence.
 func (s *TTSRouterSuite) TestTheTextsSentAfterABargeInAreChargedAsOneSentence() {
 	provider := &takingTTS{stubTTS: newStubTTS()}
