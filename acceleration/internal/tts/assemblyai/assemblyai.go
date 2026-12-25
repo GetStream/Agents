@@ -49,6 +49,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -124,6 +125,12 @@ const retireBefore = 10 * time.Second
 // renewBackoffFirst is how long a failed renewal holds off the next one. It doubles with each
 // failure in a row, and a refusal that asks for a longer wait gets it.
 const renewBackoffFirst = 15 * time.Second
+
+// renewalHandshakeTimeout bounds the connect and the wait for Begin of a renewal, which runs
+// while the socket it replaces is still healthy. A Final may be waiting on the turn behind it,
+// so a slow dial gives up early and the Final goes out on the current socket. A reopen, which
+// has no socket to fall back on, keeps HandshakeTimeout.
+const renewalHandshakeTimeout = 2 * time.Second
 
 // cancelWait is how long a Cancel may go unanswered. The server answers each one with a
 // Cancelled frame, in the order they were sent, and until it does every frame is taken for
@@ -351,6 +358,9 @@ type TTS struct {
 	keepAliveEvery time.Duration
 	// cancelWait is how long a Cancel may go unanswered, cancelWait unless a test shortens it.
 	cancelWait time.Duration
+	// turnWaiting counts the callers waiting in takeTurn, so a test can tell when a Final is
+	// queued behind the turn.
+	turnWaiting atomic.Int32
 
 	// call is the context Start got: the goroutines of the session run under it, also
 	// after the session is replaced.
@@ -395,6 +405,9 @@ type TTS struct {
 	expired bool
 	// voice is the voice the last socket spoke in, kept while no socket is open.
 	voice string
+	// textLimit is the most text the last socket's Begin said the server holds, kept while no
+	// socket is open, or zero when no Begin said.
+	textLimit int
 
 	// renewNotBefore is when the next renewal may be tried after one failed, and renewBackoff
 	// how long the last failure held it off. Guarded by the turn.
@@ -505,7 +518,7 @@ func (t *TTS) Start(ctx context.Context) error {
 	// Close cancels session, which has to abort a dial still in progress as well.
 	dialCtx, cancelDial := context.WithCancel(ctx)
 	stopSession := context.AfterFunc(session, cancelDial)
-	opened, err := t.dial(dialCtx)
+	opened, err := t.dial(dialCtx, t.options.HandshakeTimeout)
 	stopSession()
 	cancelDial()
 	if err != nil {
@@ -549,6 +562,7 @@ func (t *TTS) publish(opened *connection, needed func() bool) bool {
 	if opened.voice != "" {
 		t.voice = opened.voice
 	}
+	t.textLimit = opened.textLimit
 	t.mu.Unlock()
 
 	if previous != nil {
@@ -636,8 +650,16 @@ func (t *TTS) Synthesize(request tts.Request) error {
 // takeTurn waits for the turn, unless the epoch closes or the session ends first. A nil epoch
 // is never interrupted.
 func (t *TTS) takeTurn(epoch <-chan struct{}) error {
+	t.turnWaiting.Add(1)
+	defer t.turnWaiting.Add(-1)
 	select {
 	case t.turn <- struct{}{}:
+		// Why: select picks at random among ready cases, so the turn can be won after the
+		// barge-in that dropped this Final, and nothing may be dialed or retired for it.
+		if interrupted(epoch) {
+			<-t.turn
+			return stack.Wrap(ErrInterrupted)
+		}
 		return nil
 	case <-epoch:
 		return stack.Wrap(ErrInterrupted)
@@ -715,6 +737,12 @@ func (t *TTS) speak(epoch <-chan struct{}, current *utterance, text string, open
 		t.mu.Unlock()
 		return abandoned, stack.Wrap(ErrInterrupted)
 	}
+	// Close sets shutdown under mu before it waits for sendMu, so an utterance committed past
+	// this point is one Close sees in the queue.
+	if t.shutdown {
+		t.mu.Unlock()
+		return abandoned, stack.Wrap(errors.New("assemblyai: session closed"))
+	}
 	target := t.current
 	if target == nil {
 		t.mu.Unlock()
@@ -761,12 +789,13 @@ func remove(list *[]*utterance, target *utterance) bool {
 }
 
 // admit refuses a text longer than the server holds not yet synthesized, which would close
-// the session with 3010 for every utterance on it. It is the caller's to split.
+// the session with 3010 for every utterance on it. It is the caller's to split. While no
+// socket is open, the limit is the last Begin's, as the next session is opened the same way.
 func (t *TTS) admit(text string) error {
 	t.mu.Lock()
 	limit := defaultTextBuffer
-	if t.current != nil && t.current.textLimit > 0 {
-		limit = t.current.textLimit
+	if t.textLimit > 0 {
+		limit = t.textLimit
 	}
 	t.mu.Unlock()
 	if characters := utf8.RuneCountInString(text); characters > limit {
@@ -828,7 +857,11 @@ func (t *TTS) replace(epoch <-chan struct{}, mayReopen bool) error {
 		return nil
 	}
 
-	opened, err := t.dialUnless(session, epoch)
+	timeout := t.options.HandshakeTimeout
+	if !reopen {
+		timeout = min(timeout, renewalHandshakeTimeout)
+	}
+	opened, err := t.dialUnless(session, epoch, timeout)
 	switch {
 	case err == nil:
 	case interrupted(epoch):
@@ -864,8 +897,8 @@ func (t *TTS) replace(epoch <-chan struct{}, mayReopen bool) error {
 	return nil
 }
 
-// dialUnless dials under the session, and gives up when the epoch closes.
-func (t *TTS) dialUnless(session context.Context, epoch <-chan struct{}) (*connection, error) {
+// dialUnless dials under the session within timeout, and gives up when the epoch closes.
+func (t *TTS) dialUnless(session context.Context, epoch <-chan struct{}, timeout time.Duration) (*connection, error) {
 	ctx, cancel := context.WithCancel(session)
 	defer cancel()
 	goroutine.Go(ctx, func() {
@@ -875,7 +908,7 @@ func (t *TTS) dialUnless(session context.Context, epoch <-chan struct{}) (*conne
 		case <-ctx.Done():
 		}
 	})
-	return t.dial(ctx)
+	return t.dial(ctx, timeout)
 }
 
 // renewalWait is how long a failed renewal holds off the next one: a backoff that starts at
@@ -922,6 +955,12 @@ func (t *TTS) announce(current *utterance) {
 // and nobody has settled it yet.
 func (t *TTS) settle(current *utterance, interrupted bool) {
 	t.mu.Lock()
+	// Why: a Final that Close cut short would otherwise race Close's sweep, and its completion
+	// could land after Disconnected or be dropped. Close settles it as interrupted, in order.
+	if interrupted && t.shutdown {
+		t.mu.Unlock()
+		return
+	}
 	owed := remove(&t.unsettled, current)
 	t.mu.Unlock()
 	if owed {
@@ -1174,9 +1213,9 @@ func (t *TTS) endpoint() string {
 	return t.options.URL + separator + query.Encode()
 }
 
-// dial opens a socket and waits for the server to open the session on it.
-func (t *TTS) dial(ctx context.Context) (*connection, error) {
-	dialer := &websocket.Dialer{HandshakeTimeout: t.options.HandshakeTimeout}
+// dial opens a socket and waits for the server to open the session on it, each within timeout.
+func (t *TTS) dial(ctx context.Context, timeout time.Duration) (*connection, error) {
+	dialer := &websocket.Dialer{HandshakeTimeout: timeout}
 	conn, response, key, err := t.keys.Dial(ctx, dialer, func(key string) (string, http.Header) {
 		return t.endpoint(), http.Header{apiKeyHeader: []string{key}}
 	})
@@ -1187,7 +1226,7 @@ func (t *TTS) dial(ctx context.Context) (*connection, error) {
 		return nil, stack.Wrap(fmt.Errorf("assemblyai: dial: %w", err))
 	}
 
-	opened, err := t.handshake(ctx, conn, key)
+	opened, err := t.handshake(ctx, conn, key, timeout)
 	if err != nil {
 		// Best effort: the session never opened.
 		_ = conn.Close()
@@ -1198,12 +1237,12 @@ func (t *TTS) dial(ctx context.Context) (*connection, error) {
 
 // handshake waits for Begin and checks the session is the one asked for. A refused key or
 // an invalid parameter arrives here as an Error frame rather than as a refused upgrade.
-func (t *TTS) handshake(ctx context.Context, conn *websocket.Conn, key string) (*connection, error) {
+func (t *TTS) handshake(ctx context.Context, conn *websocket.Conn, key string, timeout time.Duration) (*connection, error) {
 	// Close unblocks ReadMessage at once if ctx is cancelled mid-handshake.
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 
-	if err := conn.SetReadDeadline(time.Now().Add(t.options.HandshakeTimeout)); err != nil {
+	if err := conn.SetReadDeadline(time.Now().Add(timeout)); err != nil {
 		return nil, stack.Wrap(fmt.Errorf("assemblyai: read handshake: %w", err))
 	}
 	_, raw, err := conn.ReadMessage()
@@ -1303,11 +1342,12 @@ func (t *TTS) keepAlive() {
 		case <-ticker.C:
 			t.mu.Lock()
 			target := t.current
+			renewDue := target != nil && due(target, reopenBefore)
 			t.mu.Unlock()
 			if target == nil {
 				continue
 			}
-			if due(target, reopenBefore) {
+			if renewDue {
 				if t.takeTurn(nil) != nil {
 					return
 				}
@@ -1399,6 +1439,13 @@ func (t *TTS) lost(source *connection, err error) {
 	}
 	abandoned := t.queue
 	t.queue = nil
+	if !routine && !shutdown {
+		// The session is not reopened, so a partial gathered on it can never be spoken.
+		for _, gathered := range t.gathering {
+			abandoned = append(abandoned, gathered)
+		}
+		clear(t.gathering)
+	}
 	t.mu.Unlock()
 
 	switch {

@@ -528,7 +528,76 @@ func (s *AssemblyAISocketSuite) TestAQuietSessionAboutToExpireIsReplacedWithoutA
 	}
 
 	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "Still here.", Final: true}))
-	s.Equal(clientMessage{Type: clientGenerate, Text: "Still here."}, s.read(second))
+	// Keepalives already on the wire before the utterance are read past.
+	frame := s.read(second)
+	for frame.Type == clientKeepAlive {
+		frame = s.read(second)
+	}
+	s.Equal(clientMessage{Type: clientGenerate, Text: "Still here."}, frame)
+}
+
+func (s *AssemblyAISocketSuite) TestARenewalLeavesABusySocketAlone() {
+	fake := newFakeTTS(s)
+	// Run after Close: a renewal that went wrong dials on every tick, and the fake's handlers
+	// would block on its full channels until the test times out.
+	s.T().Cleanup(func() {
+		for {
+			select {
+			case conn := <-fake.conns:
+				_ = conn.Close()
+			case <-fake.requests:
+			case <-time.After(100 * time.Millisecond):
+				return
+			}
+		}
+	})
+	provider, err := New(Options{APIKey: "test-key", URL: fake.endpoint()})
+	s.Require().NoError(err)
+	provider.keepAliveEvery = 20 * time.Millisecond
+	s.T().Cleanup(func() { _ = provider.Close() })
+	s.Require().NoError(provider.Start(s.T().Context()))
+	s.IsType(tts.Connected{}, s.next(provider))
+	conn := s.accepted(fake)
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "Hello.", Final: true}))
+	// Keepalives already on the wire before the utterance are read past.
+	for s.read(conn).Type != clientFlush {
+	}
+	s.IsType(tts.SynthesisStarted{}, s.next(provider))
+	// Within the renewal window, short of retirement, with u1 still waiting for FlushDone.
+	s.expireAt(provider, time.Now().Add(time.Minute))
+
+	// The keepalive ticks, and a Final comes, while u1 is in flight: neither renews.
+	time.Sleep(100 * time.Millisecond)
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u2", Text: "Again.", Final: true}))
+	s.Equal(clientMessage{Type: clientGenerate, Text: "Again."}, s.read(conn))
+	s.Equal(clientMessage{Type: clientFlush}, s.read(conn))
+	select {
+	case <-fake.conns:
+		s.FailNow("a busy socket was renewed")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	s.audio(conn)
+	s.say(conn, `{"type":"FlushDone","flush_id":0,"audio_duration_ms":80}`)
+	complete := s.until(provider, completed)
+	last := complete[len(complete)-1].(tts.SynthesisComplete)
+	s.Equal("u1", last.SynthesisID)
+	s.False(last.Interrupted, "u1 finishes on the socket it was sent on")
+}
+
+func (s *AssemblyAISocketSuite) TestAPartialIsSettledWhenTheSocketFails() {
+	fake := newFakeTTS(s)
+	provider, conn := s.started(fake, Options{})
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "Half a "}))
+	s.IsType(tts.SynthesisStarted{}, s.next(provider))
+	_ = conn.conn.Close()
+
+	events := s.until(provider, completed)
+	complete := events[len(events)-1].(tts.SynthesisComplete)
+	s.Equal("u1", complete.SynthesisID)
+	s.True(complete.Interrupted, "a partial the failed socket can never speak ends interrupted")
 }
 
 func (s *AssemblyAISocketSuite) TestAVoiceOtherThanTheSessionsIsRefused() {
@@ -778,6 +847,20 @@ func (s *AssemblyAISocketSuite) TestTheLimitBeginNamesIsTheOneApplied() {
 
 	s.ErrorIs(provider.Synthesize(tts.Request{ID: "u1", Text: "Eleven char", Final: true}), ErrRefused)
 	s.silent(conn)
+}
+
+func (s *AssemblyAISocketSuite) TestTheLimitBeginNamedHoldsWhileNoSocketIsOpen() {
+	fake := newFakeTTS(s)
+	fake.greeting = func() []byte { return beginWithLimit(10) }
+	provider, first := s.started(fake, Options{})
+	s.endRoutinely(provider, first)
+
+	s.ErrorIs(provider.Synthesize(tts.Request{ID: "u1", Text: "Eleven char", Final: true}), ErrRefused)
+	select {
+	case <-fake.conns:
+		s.Fail("a text the next session cannot hold opened one")
+	case <-time.After(100 * time.Millisecond):
+	}
 }
 
 func (s *AssemblyAISocketSuite) TestARefusedTextAfterPartialsSettlesTheUtterance() {
@@ -1187,8 +1270,8 @@ func (s *AssemblyAISocketSuite) TestAnInterruptDropsAFinalWaitingBehindOneBeingO
 	go func() { spoken <- provider.Synthesize(tts.Request{ID: "u1", Text: "First.", Final: true}) }()
 	second := s.accepted(fake)
 	go func() { spoken <- provider.Synthesize(tts.Request{ID: "u2", Text: "Second.", Final: true}) }()
-	// Long enough for u2 to be waiting behind u1, which waits for the session to open.
-	time.Sleep(50 * time.Millisecond)
+	s.Require().Eventually(func() bool { return provider.turnWaiting.Load() == 1 },
+		2*time.Second, time.Millisecond, "u2 waits behind u1, which waits for the session to open")
 
 	s.Require().NoError(provider.Interrupt())
 	// Whatever the server opens after the barge-in, neither Final is spoken on it. The socket
@@ -1209,9 +1292,19 @@ func (s *AssemblyAISocketSuite) TestAnInterruptDropsAFinalWaitingBehindOneBeingO
 	default:
 	}
 
+	// The late Begin may have opened the second socket before the cancelled dial gave up, so
+	// the next Final goes out on it or on a third.
 	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u3", Text: "After.", Final: true}))
-	third := s.accepted(fake)
-	s.Equal(clientMessage{Type: clientGenerate, Text: "After."}, s.read(third))
+	var frame clientMessage
+	select {
+	case frame = <-second.frames:
+	case conn := <-fake.conns:
+		s.T().Cleanup(func() { _ = conn.Close() })
+		frame = s.read(newPeer(conn))
+	case <-time.After(2 * time.Second):
+		s.FailNow("the Final after the barge-in was not sent")
+	}
+	s.Equal(clientMessage{Type: clientGenerate, Text: "After."}, frame)
 }
 
 func (s *AssemblyAISocketSuite) TestCloseDuringAReopenEmitsNothingForAnUtteranceThatNeverStarted() {
