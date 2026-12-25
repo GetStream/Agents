@@ -255,7 +255,9 @@ slots, merge order and how not to burn tokens.
   random-looking string, even a made-up one: this public repo is scanned for leaked secrets, and
   each high-entropy literal opens an incident that security has to triage. When a test needs a
   length or a character such as `+`, `/` or `=`, build it in code (`strings.Repeat("x", 40)`,
-  `"test-tok/1+2=3"`).
+  `"test-tok/1+2=3"`). Never write a JWT as a literal (`eyJ...`): the scanner flags any
+  well-formed JWT, however fake its claims and signature look. Build it in the test from a JSON
+  header and payload with `base64.RawURLEncoding`.
 
 ## Code style
 
