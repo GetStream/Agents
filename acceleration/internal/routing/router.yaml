@@ -4259,6 +4259,18 @@ llm:
         trains_on_data: "no"
         retention: unspecified
 
+    # TODO(verify): the vendor's price and API terms were not in the announcement facts.
+    # Add its rates to acceleration/prices/vendor.json and verify the placeholder fields
+    # below before routing live traffic to this model.
+    - provider: subquadratic
+      model: subq-savant-1.5
+      description: "Subquadratic's language model."
+      # TODO(verify): context window, languages, tier and realtime were not in the facts.
+      context_window: 128000
+      languages: [en]
+      realtime: true
+      tier: high-quality
+
     # The open-weight models, and the hosts that serve them.
     #
     # The weights are the same wherever they run, so a second host of a model already

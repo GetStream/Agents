@@ -13,6 +13,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/deepseek"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/gemini"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/openai"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/subquadratic"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/xai"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
@@ -42,7 +43,7 @@ llm:
 
 func (s *LLMRouterSuite) TestTheVendorsWhoseClientsTakeAHostAndAKeyHonorBoth() {
 	registry := DefaultRegistry()
-	for _, vendor := range []string{openai.ProviderName, anthropic.ProviderName, gemini.ProviderName, xai.ProviderName, deepseek.ProviderName} {
+	for _, vendor := range []string{openai.ProviderName, anthropic.ProviderName, gemini.ProviderName, xai.ProviderName, deepseek.ProviderName, subquadratic.ProviderName} {
 		s.True(registry.Honors(vendor, routing.OverrideBaseURL), vendor)
 		s.True(registry.Honors(vendor, routing.OverrideAPIKey), vendor)
 		s.False(registry.Honors(vendor, routing.OverrideRegion), "%s's default host is one region's", vendor)
