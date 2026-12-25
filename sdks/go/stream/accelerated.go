@@ -241,6 +241,9 @@ type Pipeline struct {
 	watcher   sync.WaitGroup
 	holds     holds
 	listeners listeners
+	// unconfirmed are the tool results the router has not said it took, by call id. Writing one
+	// succeeds on a socket that is already dead, so a reconnect sends them again.
+	unconfirmed map[string]Frame
 
 	// changing runs one change of the session's tools at a time, across its request.
 	changing sync.Mutex
@@ -401,6 +404,7 @@ func (p *Pipeline) Watch(ctx context.Context, session *acceleration.Session) err
 	p.socket = socket
 	p.events = watched
 	p.stop = stop
+	p.unconfirmed = map[string]Frame{}
 	p.mu.Unlock()
 
 	p.watcher.Add(1)
@@ -956,6 +960,21 @@ func (p *Pipeline) watch(ctx context.Context, socket *Socket, out chan<- Event, 
 		if socket = p.reconnect(ctx, cursor); socket == nil {
 			return
 		}
+		p.resend(socket)
+	}
+}
+
+// resend answers again, on the socket that came back, the calls the router may still wait on.
+// One it already took is answered with tool_result_ignored and changes nothing.
+func (p *Pipeline) resend(socket *Socket) {
+	p.mu.Lock()
+	results := slices.Collect(maps.Values(p.unconfirmed))
+	p.mu.Unlock()
+	for _, result := range results {
+		if err := socket.Send(result); err != nil {
+			p.logger.Warn("could not send a tool result again", "call", result.String("tool_call_id"), "error", err)
+			return
+		}
 	}
 }
 
@@ -1009,6 +1028,10 @@ func (p *Pipeline) read(ctx context.Context, socket *Socket, out chan<- Event, c
 			}
 		case "tool_held":
 			p.holds.answer(frame.String("id"), true)
+		case "tool_call.finished", "tool_result_ignored":
+			p.mu.Lock()
+			delete(p.unconfirmed, frame.String("tool_call_id"))
+			p.mu.Unlock()
 		case "resumed":
 			if !reconnected {
 				continue
@@ -1124,13 +1147,14 @@ func (p *Pipeline) runTool(ctx context.Context, frame Frame) {
 	}
 
 	p.mu.Lock()
+	p.unconfirmed[frame.String("id")] = result
 	socket := p.socket
 	p.mu.Unlock()
 	if socket == nil || !socket.IsOpen() {
 		return
 	}
 	if err := socket.Send(result); err != nil {
-		p.logger.Error("the tool result never reached the model", "tool", name, "error", err)
+		p.logger.Error("could not send the tool result", "tool", name, "error", err)
 	}
 }
 
