@@ -31,6 +31,10 @@ func (c *Clients) withToken(identity Identity) *http.Client {
 }
 
 func (t *tokenTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request.Response != nil {
+		// A redirect can lead to another host, which must not get the app's token.
+		return t.base.RoundTrip(request)
+	}
 	sent := *t.acting.Load()
 	response, err := t.base.RoundTrip(signedAs(request, sent))
 	// Any 401 is about the token: Stream's edge answers a wrong signature with the code it has for

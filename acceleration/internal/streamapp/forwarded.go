@@ -93,6 +93,9 @@ type Forwarded struct {
 	// what the gateway said, or errJustReplaced. An entry is dropped when its window has passed, the
 	// next time any refusal is stored.
 	refused map[mintAsk]refusal
+	// spent holds the tokens that Stream refused, until they expire. The store can still hold one,
+	// since it keeps the token that expires last.
+	spent map[Secret]time.Time
 	// minting merges the callers that ask the gateway for the same app and key at the same time.
 	minting singleflight.Group
 }
@@ -128,7 +131,7 @@ func NewForwarded(options ForwardedOptions) (*Forwarded, error) {
 	return &Forwarded{
 		store: options.Store, sealer: options.Sealer, keys: options.Keys, mint: options.Mint, baseURL: options.BaseURL,
 		logger: cmp.Or(options.Logger, slog.Default()), now: now,
-		held: map[int64]heldToken{}, refused: map[mintAsk]refusal{},
+		held: map[int64]heldToken{}, refused: map[mintAsk]refusal{}, spent: map[Secret]time.Time{},
 	}, nil
 }
 
@@ -293,8 +296,12 @@ func (f *Forwarded) mintToken(ctx context.Context, customer string, app int64, a
 // refuses right after it was minted is not made right by another.
 func (f *Forwarded) replace(ctx context.Context, rejected Identity) (Identity, bool) {
 	app := rejected.StreamApp
+	f.spend(rejected)
 	with := func(token heldToken) (Identity, bool) {
-		if token.token == rejected.Token || !token.expires.After(f.now()) {
+		f.mu.Lock()
+		_, spent := f.spent[token.token]
+		f.mu.Unlock()
+		if spent || token.token == rejected.Token || !token.expires.After(f.now()) {
 			return Identity{}, false
 		}
 		replaced := rejected
@@ -336,6 +343,19 @@ func (f *Forwarded) replace(ctx context.Context, rejected Identity) (Identity, b
 	}
 	f.refuse(mintAsk{app: app, apiKey: rejected.APIKey}, errJustReplaced)
 	return replaced, ok
+}
+
+// spend remembers that Stream refused the token of an identity, and drops the tokens that expired.
+func (f *Forwarded) spend(rejected Identity) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	now := f.now()
+	for token, expires := range f.spent {
+		if !expires.After(now) {
+			delete(f.spent, token)
+		}
+	}
+	f.spent[rejected.Token] = rejected.TokenExpires
 }
 
 // refuse remembers err as the answer to ask, so the gateway is not asked it again for refusalWindow,

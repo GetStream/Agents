@@ -25,7 +25,9 @@ type rotatingApp struct {
 	mu sync.Mutex
 	// secret is what Stream checks with, and known what the gateway signs with.
 	secret, known string
-	down          bool
+	// key is the API key that Stream takes a token with.
+	key  string
+	down bool
 	// mints is how often the gateway was asked, and names each token it mints, so no two are equal
 	// unless same holds one to hand out again.
 	mints  int
@@ -34,14 +36,14 @@ type rotatingApp struct {
 }
 
 func (s *StoredSuite) rotatingApp() *rotatingApp {
-	a := &rotatingApp{clock: s.clock, secret: "first-secret", known: "first-secret"}
+	a := &rotatingApp{clock: s.clock, secret: "first-secret", known: "first-secret", key: forwardedKey}
 	a.stream = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		_, err := jwt.Parse(r.Header.Get("Authorization"), func(*jwt.Token) (any, error) { return []byte(a.secret), nil },
 			jwt.WithTimeFunc(a.clock.Now))
-		if err != nil || r.URL.Query().Get("api_key") != forwardedKey {
+		if err != nil || r.URL.Query().Get("api_key") != a.key {
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"code":5,"message":"Token signature is invalid","StatusCode":401}`))
 			return
@@ -193,11 +195,56 @@ func (s *StoredSuite) TestATokenTheStoreDidNotKeepStillReplacesTheRefusedOne() {
 
 	refused := s.bound(clients).Identity.Token
 	s.NoError(s.call(s.bound(clients)))
+	s.NotEqual(refused.Reveal(), s.bound(clients).Identity.Token.Reveal(), "the next use does not wait for identityTTL")
 	s.clock.Advance(identityTTL + time.Second)
 
 	s.NotEqual(refused.Reveal(), s.bound(clients).Identity.Token.Reveal())
 	s.NoError(s.call(s.bound(clients)))
 	s.Equal(1, app.asked())
+
+	app.rotate("third-secret")
+	s.NoError(s.call(s.bound(clients)), "the store still holds the token of the first secret")
+	s.Equal(2, app.asked())
+}
+
+// An app can have several keys, and the token that replaces a refused one can go with another key.
+func (s *StoredSuite) TestATokenOfAnotherKeyIsSentWithThatKey() {
+	app := s.rotatingApp()
+	clients := s.rotatingReplica(app)
+	bound := s.bound(clients)
+	app.rotate("second-secret")
+	app.set(func() { app.key = "another-key" })
+	_, err := s.forwarded(nil).Keep(s.ctx, s.customer, "another-key", app.signed("second-secret", s.clock.Now().Add(48*time.Hour)))
+	s.Require().NoError(err)
+
+	s.NoError(s.call(bound))
+}
+
+func (s *StoredSuite) TestARedirectToAnotherHostDoesNotGetTheToken() {
+	app := s.rotatingApp()
+	clients := s.rotatingReplica(app)
+	var got []*http.Request
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer other.Close()
+	// net/http treats two ports of one address as one host.
+	elsewhere := strings.Replace(other.URL, "127.0.0.1", "localhost", 1)
+	redirecting := httptest.NewServer(http.RedirectHandler(elsewhere, http.StatusTemporaryRedirect))
+	defer redirecting.Close()
+	request, err := http.NewRequestWithContext(s.ctx, http.MethodGet, redirecting.URL, http.NoBody)
+	s.Require().NoError(err)
+	asked := app.asked()
+
+	response, err := clients.withToken(s.bound(clients).Identity).Do(request)
+
+	s.Require().NoError(err)
+	s.Require().NoError(response.Body.Close())
+	s.Require().Len(got, 1)
+	s.Empty(got[0].Header.Get("Authorization"))
+	s.Empty(got[0].URL.Query().Get("api_key"))
+	s.Equal(asked+1, app.asked(), "only the first token was asked for")
 }
 
 func (s *StoredSuite) TestAGatewayThatIsDownIsAskedOnceAWindowToReplaceARefusedToken() {
