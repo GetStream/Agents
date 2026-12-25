@@ -610,9 +610,10 @@ func (s *Server) applyCommand(
 		if found.DecideCommandTool(command.ToolCallID, command.CommandID, command.TurnID, *command.Allowed, command.Summary) {
 			return true
 		}
-		// A client call outside a durable command records no answer: the approval comes before
-		// its tool_result, which settles it. The JS SDK's decide sends one there.
+		// A client call outside a durable command still waits for its tool_result after the
+		// answer. The JS SDK's decide sends one there.
 		if command.CommandID == "" && found.WaitsForResult(command.ToolCallID) {
+			found.DecideTool(command.ToolCallID, command.TurnID, *command.Allowed, command.Summary)
 			return true
 		}
 		// The sender cannot tell otherwise that the person's answer reached nothing. A call the
