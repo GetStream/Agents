@@ -182,12 +182,23 @@ func (f *Forwarded) keep(ctx context.Context, app int64, token heldToken) (bool,
 	if err != nil || !kept {
 		return false, err
 	}
+	f.hold(app, token)
+	return true, nil
+}
+
+// hold keeps a token in memory unless the one held is better, and returns the better of the two. A
+// token that Stream did not refuse is better than one it did, and otherwise the one that expires later.
+func (f *Forwarded) hold(app int64, token heldToken) heldToken {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if held, ok := f.held[app]; !ok || held.expires.Before(token.expires) {
+	held, ok := f.held[app]
+	_, heldSpent := f.spent[held.token]
+	_, spent := f.spent[token.token]
+	if !ok || heldSpent && !spent || heldSpent == spent && held.expires.Before(token.expires) {
 		f.held[app] = token
+		return token
 	}
-	return true, nil
+	return held
 }
 
 // requestKeyContextKey holds the vouched api_key of the request being served, if any.
@@ -277,6 +288,8 @@ func (f *Forwarded) mintToken(ctx context.Context, customer string, app int64, a
 		if _, err := f.keep(ctx, app, token); err != nil {
 			f.logger.Warn("stream: could not keep a token the gateway minted", "stream_app", app, "error", err)
 		}
+		// Held even when the store kept another token, since that one can be refused.
+		f.hold(app, token)
 		return token, nil
 	})
 	select {
@@ -332,12 +345,7 @@ func (f *Forwarded) replace(ctx context.Context, rejected Identity) (Identity, b
 		return inMemory()
 	}
 	replaced, ok := with(minted)
-	if ok {
-		// Held even when the store kept another token, since the one in memory is refused.
-		f.mu.Lock()
-		f.held[app] = minted
-		f.mu.Unlock()
-	} else {
+	if !ok {
 		f.logger.Warn("stream: the gateway minted the token Stream refused, not asking again for a while",
 			"stream_app", app, "retry_after", refusalWindow)
 	}
@@ -383,7 +391,7 @@ func (f *Forwarded) read(ctx context.Context, app int64) (heldToken, error) {
 	return f.readStored(ctx, app)
 }
 
-// readStored is the token the store holds for an app, or the one in memory when that expires later.
+// readStored is the token the store holds for an app, or the one in memory when that is better.
 func (f *Forwarded) readStored(ctx context.Context, app int64) (heldToken, error) {
 	row, err := f.store.StreamAppTokens.Get(ctx, app)
 	if errors.Is(err, store.ErrNoStreamAppToken) {
@@ -414,13 +422,7 @@ func (f *Forwarded) readStored(ctx context.Context, app int64) (heldToken, error
 	if dataKeyVersion == nil {
 		f.reseal(ctx, row, opened)
 	}
-	read := heldToken{customer: row.CustomerID, apiKey: row.APIKey, token: NewSecret(string(opened)), expires: row.ExpiresAt}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if held, ok := f.held[app]; !ok || held.expires.Before(read.expires) {
-		f.held[app] = read
-	}
-	return f.held[app], nil
+	return f.hold(app, heldToken{customer: row.CustomerID, apiKey: row.APIKey, token: NewSecret(string(opened)), expires: row.ExpiresAt}), nil
 }
 
 // reseal moves a token that opened under the router's key to the app's data key when sealing is

@@ -207,6 +207,31 @@ func (s *StoredSuite) TestATokenTheStoreDidNotKeepStillReplacesTheRefusedOne() {
 	s.Equal(2, app.asked())
 }
 
+// Catches a replica that goes back to the refused token, which the store still holds, when the one
+// that replaced it is about to expire.
+func (s *StoredSuite) TestTheTokenThatReplacedARefusedOneIsUsedUntilItExpires() {
+	app := s.rotatingApp()
+	clients := s.rotatingReplica(app)
+	_, err := s.forwarded(nil).Keep(s.ctx, s.customer, forwardedKey, app.signed("first-secret", s.clock.Now().Add(48*time.Hour)))
+	s.Require().NoError(err)
+	s.Require().NoError(s.call(s.bound(clients)))
+	app.rotate("second-secret")
+	s.Require().NoError(s.call(s.bound(clients)))
+	app.set(func() { app.down = true })
+	s.clock.Advance(24*time.Hour - refreshBefore/2)
+
+	s.NoError(s.call(s.bound(clients)))
+
+	app.set(func() { app.down = false })
+	s.clock.Advance(refusalWindow + time.Second)
+	asked := app.asked()
+	for range 2 {
+		s.NoError(s.call(s.bound(clients)))
+		s.clock.Advance(identityTTL + time.Second)
+	}
+	s.Equal(asked+1, app.asked(), "the refreshed token is held, though the store keeps the refused one")
+}
+
 // An app can have several keys, and the token that replaces a refused one can go with another key.
 func (s *StoredSuite) TestATokenOfAnotherKeyIsSentWithThatKey() {
 	app := s.rotatingApp()
