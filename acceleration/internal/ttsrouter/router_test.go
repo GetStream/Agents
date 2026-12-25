@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1252,7 +1254,7 @@ func (s *TTSRouterSuite) TestAnUtteranceIsStampedWithWhenTheCustomerAsked() {
 	askedAt := time.Now().Add(-2 * time.Second)
 
 	session.observe(tts.SynthesisStarted{SynthesisID: "u1", At: askedAt})
-	settled, _ := session.settle("u1", 0)
+	settled, _ := session.settle(tts.SynthesisComplete{SynthesisID: "u1"})
 
 	s.WithinDuration(askedAt.UTC(), settled.startedAt, time.Millisecond,
 		"a stat row should cover the whole wait, not just the audio")
@@ -1261,7 +1263,7 @@ func (s *TTSRouterSuite) TestAnUtteranceIsStampedWithWhenTheCustomerAsked() {
 func (s *TTSRouterSuite) TestAnUtteranceTheSessionNeverSawStartIsStillTimed() {
 	session, _ := s.newSession()
 
-	settled, _ := session.settle("never-seen", 0)
+	settled, _ := session.settle(tts.SynthesisComplete{SynthesisID: "never-seen"})
 
 	s.WithinDuration(time.Now().UTC(), settled.startedAt, time.Second)
 	s.Empty(settled.errorCode)
@@ -1274,7 +1276,7 @@ func (s *TTSRouterSuite) TestAFailedUtteranceIsOneFailedRowRatherThanTwo() {
 	session.observe(tts.Error{SynthesisID: "u1", Err: context.Canceled, Context: "audio"})
 
 	// The failure is remembered, not recorded, so the completion is what settles it.
-	settled, _ := session.settle("u1", 0)
+	settled, _ := session.settle(tts.SynthesisComplete{SynthesisID: "u1"})
 	s.Equal("audio", settled.errorCode,
 		"the completion should report the failure instead of adding a second row")
 }
@@ -1286,7 +1288,7 @@ func (s *TTSRouterSuite) TestTheFirstFailureIsTheOneThatExplainsAnUtterance() {
 	session.observe(tts.Error{SynthesisID: "u1", Err: context.Canceled, Context: "request"})
 	session.observe(tts.Error{SynthesisID: "u1", Err: context.Canceled, Context: "audio"})
 
-	settled, _ := session.settle("u1", 0)
+	settled, _ := session.settle(tts.SynthesisComplete{SynthesisID: "u1"})
 	s.Equal("request", settled.errorCode)
 }
 
@@ -1295,13 +1297,13 @@ func (s *TTSRouterSuite) TestSettlingAnUtteranceTwiceCannotBillItTwice() {
 	askedAt := time.Now().Add(-time.Second)
 
 	session.observe(tts.SynthesisStarted{SynthesisID: "u1", At: askedAt})
-	settled, repeated := session.settle("u1", 0)
+	settled, repeated := session.settle(tts.SynthesisComplete{SynthesisID: "u1"})
 	s.False(repeated)
 	s.WithinDuration(askedAt.UTC(), settled.startedAt, time.Millisecond)
 
 	// The second settle finds the utterance settled and not started again, so it is a
 	// repeat that records nothing.
-	_, repeated = session.settle("u1", 0)
+	_, repeated = session.settle(tts.SynthesisComplete{SynthesisID: "u1"})
 	s.True(repeated)
 }
 
@@ -1423,27 +1425,44 @@ func (s *TTSRouterSuite) TestCartesiaRecorderRefusesAnIdThatIsNotItsOwnAsTheCall
 }
 
 type blockingReserver struct {
-	mu       sync.Mutex
-	in       chan struct{}
-	release  chan struct{}
-	hold     bool
+	mu      sync.Mutex
+	in      chan struct{}
+	release chan struct{}
+	// hold makes the next reservation wait until the test closes release.
+	hold bool
+	// takes is how long each reservation takes.
+	takes    time.Duration
 	reserved map[uuid.UUID]int64
+	// expires is when each reservation runs out unless it is made again.
+	expires  map[uuid.UUID]time.Time
 	released []uuid.UUID
 	refuse   error
+	// beside is, for each row with a cost, what was reserved apart from the row's own reservation.
+	beside [][]int64
+	// settling runs before a row with a cost is counted.
+	settling func()
+}
+
+func (r *blockingReserver) Settle(_ routing.Owner, usageID uuid.UUID, _ int64) []int64 {
+	if r.settling != nil {
+		r.settling()
+	}
+	held := r.held()
+	delete(held, usageID)
+	r.beside = append(r.beside, slices.Sorted(maps.Values(held)))
+	return nil
 }
 
 func (r *blockingReserver) Admit(context.Context, routing.Owner) (routing.Admission, error) {
 	return routing.Admission{}, nil
 }
 
-func (r *blockingReserver) Reserve(_ routing.Owner, usageID uuid.UUID, micros int64, _ time.Duration) error {
+func (r *blockingReserver) Reserve(_ routing.Owner, usageID uuid.UUID, micros int64, ttl time.Duration) error {
 	r.mu.Lock()
-	if r.reserved == nil {
-		r.reserved = map[uuid.UUID]int64{}
-	}
-	r.reserved[usageID] = micros
-	hold, in, rel, refuse := r.hold, r.in, r.release, r.refuse
+	hold, in, rel, refuse, takes := r.hold, r.in, r.release, r.refuse, r.takes
+	r.hold = false
 	r.mu.Unlock()
+	time.Sleep(takes)
 	if hold {
 		select {
 		case in <- struct{}{}:
@@ -1451,7 +1470,29 @@ func (r *blockingReserver) Reserve(_ routing.Owner, usageID uuid.UUID, micros in
 		}
 		<-rel
 	}
-	return refuse
+	if refuse != nil {
+		return refuse
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.reserved == nil {
+		r.reserved, r.expires = map[uuid.UUID]int64{}, map[uuid.UUID]time.Time{}
+	}
+	r.reserved[usageID], r.expires[usageID] = micros, time.Now().Add(ttl)
+	return nil
+}
+
+// held is every reservation that has not run out.
+func (r *blockingReserver) held() map[uuid.UUID]int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	held := map[uuid.UUID]int64{}
+	for id, micros := range r.reserved {
+		if time.Now().Before(r.expires[id]) {
+			held[id] = micros
+		}
+	}
+	return held
 }
 
 func (r *blockingReserver) Release(usageID uuid.UUID) {

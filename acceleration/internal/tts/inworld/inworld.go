@@ -21,7 +21,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
@@ -517,8 +516,6 @@ func (t *TTS) Synthesize(request tts.Request) error {
 
 		if request.Text != "" {
 			current.tracker.AddText(request.Text)
-			// It does not count as taken until it is sent, since a failed write can settle the utterance.
-			current.tracker.Uncount(-utf8.RuneCountInString(request.Text))
 			// Continuations belong to the socket where the context was created; redialing a new
 			// socket without Create would send an unknown context ID and orphan sibling utterances.
 			if err := t.sendOn(targetConn, clientFrame{
@@ -530,8 +527,6 @@ func (t *TTS) Synthesize(request tts.Request) error {
 					current.announce()
 				}
 				retErr = stack.Wrap(fmt.Errorf("inworld: send text: %w", err))
-			} else {
-				current.tracker.Uncount(utf8.RuneCountInString(request.Text))
 			}
 		}
 
@@ -888,14 +883,16 @@ func refusesKey(frameError any) bool {
 			strings.Contains(message, "Invalid authorization credentials"))
 }
 
-// bind says which connection an utterance is on. That connection may have refused the key already.
+// bind puts the utterance on conn. It also gives the utterance any refusal that conn already has,
+// since the server can refuse the key before the utterance is bound.
 func (t *TTS) bind(current *utterance, conn *websocket.Conn) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	current.conn, current.refusal = conn, t.refusal
 }
 
-// refuse keeps that the server refused the key of conn, for what is said on it now and later.
+// refuse records that the server refused the key of conn, so that every utterance on conn, now or
+// later, carries the refusal.
 func (t *TTS) refuse(conn *websocket.Conn, frameError any) {
 	failure := t.frameFailure(frameError)
 	t.mu.Lock()

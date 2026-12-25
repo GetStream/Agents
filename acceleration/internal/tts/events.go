@@ -67,9 +67,6 @@ type SynthesisComplete struct {
 	Model       string
 	// Characters is the text that was billed for, in Unicode code points.
 	Characters int64
-	// Uncounted is what to add to Characters to get the text the adapter took: a space it trimmed,
-	// less a text it counted and then failed to send.
-	Uncounted int64
 	// AudioDurationMs is how much speech came back.
 	AudioDurationMs float64
 	// TimeToFirstByteMs is how long the listener waited to hear anything, which is the
@@ -79,8 +76,8 @@ type SynthesisComplete struct {
 	SynthesisTimeMs float64
 	// Interrupted is true when barge-in cut the utterance short.
 	Interrupted bool
-	// Failure is the provider failure that ended the utterance, nil when none did. An utterance
-	// with a failure and no audio is not charged for.
+	// Failure is the provider failure that ended the utterance, nil when none did. As a rule, an
+	// utterance with a failure and no audio is charged for only if sound comes later under its id.
 	Failure *Error
 }
 

@@ -294,7 +294,6 @@ func (d *Dialogue) Synthesize(request tts.Request) error {
 			d.requestMu.Unlock()
 			return stack.Wrap(fmt.Errorf("elevenlabs: send text: %w", err))
 		}
-		current.tracker.Uncount(len(request.Text) - len(text))
 		current.tracker.AddText(text)
 	}
 	if request.Final {
@@ -799,8 +798,8 @@ func (d *Dialogue) handleMessage(conn *websocket.Conn, message dialogueServerMes
 	}
 }
 
-// fail keeps the failure for the utterance it names, and for each one on conn when the server refused
-// the key or is out of quota. No audio can follow the completion of an utterance here.
+// fail records a failure for the named utterance. A refused key or a spent quota is recorded for every
+// utterance on conn. No audio can follow a completion here, so recording the failure is safe.
 func (d *Dialogue) fail(conn *websocket.Conn, code string, failure *tts.Error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()

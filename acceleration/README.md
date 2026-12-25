@@ -3647,8 +3647,9 @@ go run github.com/bufbuild/buf/cmd/buf@v1.73.0 generate
   for text-to-speech, a completed completion for an LLM, one question asked for a search,
   alongside rows for sessions that
   failed to start. If a provider fails before any audio comes back, the synthesis is a failed row
-  that costs nothing. Everything is keyed by `modality`, so the same provider can serve two of
-  them without its numbers mixing.
+  that, as a rule, costs nothing. If sound comes later under the same id, the text is charged
+  then. Everything is keyed by `modality`, so the same provider can serve two of them without its
+  numbers mixing.
 - **Latency is the number the customer felt.** For speech-to-text that is the provider's
   decode time; for text-to-speech it is the wait for the first audio, since the rest
   arrives while the listener is already hearing it; for an LLM it is the wait for the first

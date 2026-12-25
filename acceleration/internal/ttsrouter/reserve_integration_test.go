@@ -231,6 +231,87 @@ func spoken(t *testing.T, session *Session, provider *stubTTS, id string, charac
 	}
 }
 
+// unpaidHello is a session in which "hello" failed with no audio. The reservation for "hello" takes all the
+// credit of its owner, and a reservation lasts 200 ms.
+func unpaidHello(t *testing.T, money *policytest.Money) (*Session, *stubTTS, routing.Owner) {
+	t.Helper()
+	previous := reserveFor
+	reserveFor = 200 * time.Millisecond
+	t.Cleanup(func() { reserveFor = previous })
+	session, provider, owner := reservingSession(t, money, 5_000_000, false)
+	require.NoError(t, session.Synthesize(tts.Request{ID: "u1", Text: "hello", Final: true}))
+	ends(t, session, provider, tts.SynthesisComplete{Failure: broken()})
+	return session, provider, owner
+}
+
+// ends completes "u1", and waits until the session has settled it.
+func ends(t *testing.T, session *Session, provider *stubTTS, complete tts.SynthesisComplete) {
+	t.Helper()
+	complete.SynthesisID = "u1"
+	provider.emitter.Send(complete)
+	select {
+	case <-session.Events():
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "the utterance did not settle")
+	}
+}
+
+// suspend suspends the owner's organization, and waits until the enforcer has read that.
+func suspend(t *testing.T, money *policytest.Money, owner routing.Owner) {
+	t.Helper()
+	money.Usage.Suspend(t, owner.OrganizationID, "a test")
+	require.Eventually(t, func() bool {
+		_, err := money.Enforcer.Admit(t.Context(), owner)
+		return errors.Is(err, policy.ErrSuspended)
+	}, 5*time.Second, 5*time.Millisecond, "the suspension is read")
+}
+
+// chargedForHello checks that the failed row is free and that the row of the sound charges for "hello".
+func chargedForHello(t *testing.T, money *policytest.Money, owner routing.Owner) {
+	t.Helper()
+	rows := rowsOf(t, money, owner, 2)
+	require.Zero(t, rows[0].CostMicros)
+	require.EqualValues(t, 5, rows[1].Characters)
+	require.NotEqual(t, rows[0].UsageID, rows[1].UsageID)
+}
+
+func TestAnUnpaidTextStaysReservedUntilItIsCharged(t *testing.T) {
+	money := policytest.Start(t, "ttsrouter_reserve")
+	session, provider, owner := unpaidHello(t, money)
+
+	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		require.ErrorIs(t, money.Spend(t, owner), policy.ErrNoCredits, "\"hello\" may still be heard")
+	}
+	ends(t, session, provider, tts.SynthesisComplete{Characters: 5, AudioDurationMs: 100})
+
+	chargedForHello(t, money, owner)
+}
+
+func TestAnUnpaidTextIsNotReservedAfterTheSessionCloses(t *testing.T) {
+	money := policytest.Start(t, "ttsrouter_reserve")
+	session, _, owner := unpaidHello(t, money)
+	require.ErrorIs(t, money.Spend(t, owner), policy.ErrNoCredits)
+
+	require.NoError(t, session.Close())
+
+	require.Eventually(t, func() bool { return money.Spend(t, owner) == nil }, 2*time.Second, 10*time.Millisecond)
+	for deadline := time.Now().Add(500 * time.Millisecond); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		require.NoError(t, money.Spend(t, owner), "it is not reserved again")
+	}
+}
+
+func TestAnUnpaidTextIsChargedAfterItCouldNotBeReservedAgain(t *testing.T) {
+	money := policytest.Start(t, "ttsrouter_reserve")
+	session, provider, owner := unpaidHello(t, money)
+	suspend(t, money, owner)
+	// The reservation runs out in this time.
+	time.Sleep(500 * time.Millisecond)
+
+	ends(t, session, provider, tts.SynthesisComplete{Characters: 5, AudioDurationMs: 100})
+
+	chargedForHello(t, money, owner)
+}
+
 // voiceKinds is a voice that streams text into one utterance and one that takes each
 // sentence as its own request, by whether it is per-sentence. Text for an id whose utterance
 // settled is a new sentence on both.
@@ -713,11 +794,7 @@ func TestASuspensionRefusesMoreTextOfAnUtterance(t *testing.T) {
 			session, provider, owner := reservingSession(t, money, 9_000_000, perSentence)
 			require.NoError(t, session.Synthesize(tts.Request{ID: "u1", Text: "a"}))
 
-			money.Usage.Suspend(t, owner.OrganizationID, "a test")
-			require.Eventually(t, func() bool {
-				_, err := money.Enforcer.Admit(t.Context(), owner)
-				return errors.Is(err, policy.ErrSuspended)
-			}, 5*time.Second, 5*time.Millisecond, "the suspension is read")
+			suspend(t, money, owner)
 
 			require.ErrorIs(t, session.Synthesize(tts.Request{ID: "u1", Text: "b"}), policy.ErrSuspended)
 			require.Len(t, provider.said, 1)

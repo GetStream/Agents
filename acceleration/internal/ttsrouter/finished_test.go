@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 )
 
 func TestASessionRemembersOnlyItsLastSettledUtterances(t *testing.T) {
@@ -16,7 +17,7 @@ func TestASessionRemembersOnlyItsLastSettledUtterances(t *testing.T) {
 	defer session.Close()
 
 	for i := range finishedKept + 10 {
-		session.settle(fmt.Sprintf("u%d", i), 0)
+		session.settle(tts.SynthesisComplete{SynthesisID: fmt.Sprintf("u%d", i)})
 	}
 
 	session.mu.Lock()

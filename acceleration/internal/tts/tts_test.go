@@ -162,18 +162,6 @@ func (s *TTSSuite) TestTheFirstFailureOfAnUtteranceIsKept() {
 	s.Same(refused, synthesis.Complete("cartesia", "sonic-3", true).Failure)
 }
 
-func (s *TTSSuite) TestACompletionSaysHowMuchTextItsCountLeavesOut() {
-	synthesis := NewSynthesis("s1")
-	synthesis.AddText("hello")
-	synthesis.Uncount(1)
-	synthesis.Uncount(-3)
-
-	complete := synthesis.Complete("cartesia", "sonic-3", true)
-
-	s.EqualValues(5, complete.Characters)
-	s.EqualValues(-2, complete.Uncounted)
-}
-
 func (s *TTSSuite) TestAConnectionWeClosedDidNotFail() {
 	s.Nil(ReadFailure("cartesia", "sonic-3", &net.OpError{Op: "read", Err: net.ErrClosed}))
 }

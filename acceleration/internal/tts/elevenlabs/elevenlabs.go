@@ -23,7 +23,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 
@@ -628,15 +627,10 @@ func (t *TTS) Synthesize(request tts.Request) error {
 		if !opened {
 			text = strings.TrimPrefix(text, " ")
 		}
-		current.tracker.Uncount(len(request.Text) - len(text))
 		current.tracker.AddText(text)
-		// It does not count as taken until it is sent, since a failed write can settle the utterance.
-		current.tracker.Uncount(-utf8.RuneCountInString(request.Text))
 		if err := t.writeMessage(current.socket, clientMessage{Text: text + " ", ContextID: current.tracker.ID}); err != nil {
 			writeErr = err
 			retErr = stack.Wrap(fmt.Errorf("elevenlabs: send text: %w", err))
-		} else {
-			current.tracker.Uncount(utf8.RuneCountInString(request.Text))
 		}
 	}
 
