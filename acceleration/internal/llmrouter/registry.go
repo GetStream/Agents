@@ -36,6 +36,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/qwen"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/sailresearch"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/siliconflow"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/subquadratic"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/together"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/venice"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/wafer"
@@ -122,6 +123,12 @@ func DefaultRegistry() *Registry {
 	registry.Register(xai.ProviderName, func(spec routing.Spec) (Provider, error) {
 		return Started(xai.New(xai.Options{
 			Model: spec.Model, APIKey: spec.APIKey, BaseURL: spec.BaseURL, ReasoningEffort: spec.ReasoningEffort, Logger: spec.Logger,
+		}))
+	}, instanced...)
+
+	registry.Register(subquadratic.ProviderName, func(spec routing.Spec) (Provider, error) {
+		return Started(subquadratic.New(subquadratic.Options{
+			Model: spec.Model, APIKey: spec.APIKey, BaseURL: spec.BaseURL, Logger: spec.Logger,
 		}))
 	}, instanced...)
 
