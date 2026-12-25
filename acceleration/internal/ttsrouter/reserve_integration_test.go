@@ -231,8 +231,8 @@ func spoken(t *testing.T, session *Session, provider *stubTTS, id string, charac
 	}
 }
 
-// unpaidHello is a session in which "hello" failed with no audio. It cost all the credit of its owner, and a
-// reservation lasts 200 ms.
+// unpaidHello is a session in which "hello" failed with no audio. The reservation for "hello" takes all the
+// credit of its owner, and a reservation lasts 200 ms.
 func unpaidHello(t *testing.T, money *policytest.Money) (*Session, *stubTTS, routing.Owner) {
 	t.Helper()
 	previous := reserveFor

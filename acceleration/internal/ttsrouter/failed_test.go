@@ -448,8 +448,7 @@ func (s *TTSRouterSuite) TestAVoiceThatTakesWholeSentencesIsChargedForAllOfOne()
 	s.charged(rows[0], "u1", "", 8)
 }
 
-// The voice refuses "bye". The sentence of "hello" then fails while the session is reserving its cost
-// again.
+// The voice refuses "bye". While the session reserves the cost of "hello" again, "hello" fails.
 func (s *TTSRouterSuite) TestNothingStaysReservedWhenASentenceFailsWhileItsHoldIsPutBack() {
 	provider := &takingTTS{stubTTS: newStubTTS()}
 	voice := s.billedVoice(provider)

@@ -1151,7 +1151,7 @@ func (s *TTSRouterSuite) TestAnUnpaidTextKeepsItsMoneyWhenTheBalanceRunsOutWhile
 		s.arrives(voice.gate.in)
 		voice.ends(provider, tts.SynthesisComplete{Characters: 5, Failure: broken()})
 		synctest.Wait()
-		// The balance check of "bye" goes on, and its reservation waits in turn.
+		// The test lets the balance check of "bye" return, and then stalls the reservation that follows it.
 		first := voice.gate.release
 		voice.gate.release = make(chan struct{})
 		voice.stalls()

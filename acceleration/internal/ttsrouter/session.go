@@ -782,7 +782,8 @@ type settled struct {
 	// paid is the sentences of that text.
 	paid []*pending
 	// counted is set when the id has settled before, this utterance has no text of its own, and no second
-	// sentence of the id waits. An earlier row charged for its text, that text is still unpaid, or it had no text.
+	// sentence of the id waits. The mark stops a report of missing usage. That is right, since the earlier text
+	// of this id is already charged, is still unpaid, or was empty.
 	// A voice that takes whole sentences gets the mark only for an end whose start the session did not see.
 	counted bool
 	// sent is false for an utterance that never went through Synthesize here, whose
