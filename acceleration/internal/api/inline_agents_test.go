@@ -45,6 +45,13 @@ func (s *ChildAgentsSuite) TestInlineSubagentsAnswerTogetherAndTheirCostIsTheSes
 			Where("session_id = ? AND modality = 'llm' AND tags ->> 'subagent' <> ''", opened.Id).Scan(context.Background()))
 		return len(rows) == len(fanned)
 	}, settleFor, 20*time.Millisecond, "each subagent's reply is counted to the session, under its name")
+
+	var spent CallTokens
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/sessions/"+opened.Id+"/tokens", nil, &spent))
+	for _, row := range rows {
+		s.Equal(opened.AgentId, row.AgentID)
+	}
+	s.GreaterOrEqual(spent.Requests, int64(len(rows)+1), "the session's own reply and each subagent's")
 }
 
 func (s *ChildAgentsSuite) TestAnInlineSubagentUsesTheParentsModelAndCannotCallASubagent() {

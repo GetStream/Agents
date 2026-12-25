@@ -38,6 +38,8 @@ func (r *childRunner) inline(ctx context.Context, call llm.ToolCall, child store
 		Limits: store.AgentLimits{MaxConcurrent: &unlimited},
 	})
 	r.inherit(&spec, child)
+	// A session's usage is read by its agent id as well as its session id.
+	spec.AgentID = parent.AgentID
 	spec.Team, spec.Timezone = parent.Team, parent.Timezone
 	spec.MaxToolRounds = r.parent.current().SubagentRounds(child.MaxToolRounds)
 	if child.LLM == "" {
