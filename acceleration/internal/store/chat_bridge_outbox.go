@@ -62,10 +62,10 @@ type ChatBridgeEvent struct {
 	// Attempts counts the tries of the event by its own task, or by any drain once its task is
 	// taken as lost (not ready past chatBridgeUnreadyFor), so other tasks' drains do not use up
 	// its tries.
-	Attempts    int       `bun:"attempts,notnull"`
+	Attempts   int       `bun:"attempts,notnull"`
 	LeaseUntil time.Time `bun:"lease_until,nullzero"`
-	ReceivedAt  time.Time `bun:"received_at,nullzero,notnull,default:current_timestamp"`
-	DoneAt      time.Time `bun:"done_at,nullzero"`
+	ReceivedAt time.Time `bun:"received_at,nullzero,notnull,default:current_timestamp"`
+	DoneAt     time.Time `bun:"done_at,nullzero"`
 
 	// due is set on the head Drain reads: ready, or unready past chatBridgeUnreadyFor.
 	Due bool `bun:"due,scanonly"`
