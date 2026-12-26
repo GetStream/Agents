@@ -285,8 +285,11 @@ func (b *Bridge) failed(ctx context.Context, thread store.ChannelThread, message
 // would repeat what they have.
 func (b *Bridge) NoticeNotSent(ctx context.Context, thread store.ChannelThread, messageID string) error {
 	text := notSentText
+	// Why: both callers run this on the last attempt, so nothing retries it; a failed read costs
+	// the partial wording, not the notice.
 	if partly, err := b.sentBefore(ctx, thread, messageID); err != nil {
-		return err
+		b.logger.Warn("could not tell whether a staff message was partly sent", "channel", thread.ChannelID,
+			"message", messageID, "error", err)
 	} else if partly {
 		text = partSentText
 	}
