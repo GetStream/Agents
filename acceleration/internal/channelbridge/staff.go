@@ -129,7 +129,7 @@ func (b *Bridge) SendStaffMessage(ctx context.Context, thread store.ChannelThrea
 			}
 			row := &store.BridgeMessage{
 				WAMID: wamid, CustomerID: thread.CustomerID, StreamAppPK: message.StreamAppPK, ChatMessageID: message.ID,
-				PhoneNumberID: thread.ProviderUnitID, Recipient: to,
+				ChannelID: thread.ChannelID, PhoneNumberID: thread.ProviderUnitID, Recipient: to,
 			}
 			// The message is already on WhatsApp and claimed, so a failed write of its map row does not
 			// send it again. Only a later quote, reaction or status of it finds no match.

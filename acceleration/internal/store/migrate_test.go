@@ -213,6 +213,67 @@ func (s *MigrateSuite) TestTheEventsIDMigrationKeepsStoredRecordsAndStepsBack() 
 	s.JSONEq(stored, rows("to_jsonb(c)"), "stepping back leaves the rows as they were")
 }
 
+// Defect: recreating channel_threads_thread over a thread with a closed and an open row fails
+// half way and leaves an invalid index, which IF NOT EXISTS then skips for good. Stepping back
+// refuses while such a thread exists, and builds the index once it is gone.
+func (s *MigrateSuite) TestSteppingBackOverTheThreadIndexDropRefusesAThreadWithTwoRows() {
+	stepped := s.shardTo("stepped_thread_index", math.MaxInt64)
+	defer stepped.Close()
+	versions, err := database.NewStore(database.DialectPostgres, globalSet.table)
+	s.Require().NoError(err)
+	provider, err := goose.NewProvider("", stepped.global.DB, globalSet.files, goose.WithStore(versions))
+	s.Require().NoError(err)
+	closed := thread("thread-one", "C0000CHAN:1")
+	_, err = stepped.ChannelThreads.Link(s.ctx, closed)
+	s.Require().NoError(err)
+	s.Require().NoError(stepped.ChannelThreads.SetState(s.ctx, "thread-one", ChannelFrozen, time.Now()))
+	_, err = stepped.ChannelThreads.Link(s.ctx, thread("thread-two", "C0000CHAN:1"))
+	s.Require().NoError(err)
+	index := func(name string) (found bool) {
+		s.Require().NoError(stepped.global.QueryRowContext(s.ctx,
+			"SELECT to_regclass(?) IS NOT NULL", name).Scan(&found))
+		return found
+	}
+	s.True(index("channel_threads_key"), "the plain index takes the full one's place")
+
+	_, err = provider.ApplyVersion(s.ctx, 20270301011240, false)
+	s.Require().ErrorContains(err, "deduplicate")
+	s.False(index("channel_threads_thread"), "no invalid index is left behind")
+
+	_, err = stepped.global.ExecContext(s.ctx, "DELETE FROM channel_threads WHERE channel_id = 'thread-one'")
+	s.Require().NoError(err)
+	_, err = provider.ApplyVersion(s.ctx, 20270301011240, false)
+	s.Require().NoError(err)
+	s.True(index("channel_threads_thread"))
+	s.False(index("channel_threads_key"), "stepping back drops the plain index")
+}
+
+// Catches stepping back over the thread index drop while an earlier try left channel_threads_thread
+// invalid: IF NOT EXISTS skipped it, so routers of the release before failed every link. The
+// invalid index is built anew.
+func (s *MigrateSuite) TestSteppingBackOverTheThreadIndexDropRebuildsAnInvalidOne() {
+	stepped := s.shardTo("stepped_invalid_thread_index", math.MaxInt64)
+	defer stepped.Close()
+	versions, err := database.NewStore(database.DialectPostgres, globalSet.table)
+	s.Require().NoError(err)
+	provider, err := goose.NewProvider("", stepped.global.DB, globalSet.files, goose.WithStore(versions))
+	s.Require().NoError(err)
+	// An earlier try's failed concurrent build, as Postgres leaves it.
+	_, err = stepped.global.ExecContext(s.ctx, `CREATE UNIQUE INDEX channel_threads_thread
+		ON channel_threads (customer_id, connector_id, provider_unit_id, thread_key)`)
+	s.Require().NoError(err)
+	_, err = stepped.global.ExecContext(s.ctx, "UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'channel_threads_thread'::regclass")
+	s.Require().NoError(err)
+
+	_, err = provider.ApplyVersion(s.ctx, 20270301011240, false)
+
+	s.Require().NoError(err)
+	var valid bool
+	s.Require().NoError(stepped.global.QueryRowContext(s.ctx,
+		"SELECT indisvalid FROM pg_index WHERE indexrelid = 'channel_threads_thread'::regclass").Scan(&valid))
+	s.True(valid)
+}
+
 // Every database deployed before the squash ran the whole history, so it holds the initial
 // migration's schema and starts as it is.
 func (s *MigrateSuite) TestADatabaseThatRanTheSquashedHistoryStartsAsItIs() {

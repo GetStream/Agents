@@ -186,9 +186,7 @@ func (b *Bridge) ApplyStatus(ctx context.Context, status bridgetasks.Status) err
 		count("stale")
 		return nil
 	}
-	thread, err := b.store.ChannelThreads.GetByKey(ctx, status.CustomerID, store.ChannelThreadKey{
-		ConnectorID: store.WhatsAppConnector, ProviderUnitID: message.PhoneNumberID, ThreadKey: strings.TrimPrefix(message.Recipient, "+"),
-	})
+	thread, err := b.threadOf(ctx, message)
 	// Why: the person's data was erased since the message was sent; there is no channel left.
 	if errors.Is(err, store.ErrNoChannelThread) {
 		count("no_thread")
@@ -196,6 +194,12 @@ func (b *Bridge) ApplyStatus(ctx context.Context, status bridgetasks.Status) err
 	}
 	if err != nil {
 		return err
+	}
+	// Why: Chat froze or deleted the message's channel since it was sent, so staff no longer
+	// write there and Chat may refuse a notice or mark into it; the status is recorded above.
+	if !thread.ClosedAt.IsZero() {
+		count("closed")
+		return nil
 	}
 	if status.Status == "failed" {
 		return b.failed(ctx, thread, message, status, count)
@@ -212,6 +216,18 @@ func (b *Bridge) ApplyStatus(ctx context.Context, status bridgetasks.Status) err
 	}
 	count("marked")
 	return nil
+}
+
+// threadOf is the thread a staff message was sent in: its channel's, which may have closed since
+// while the key went on to a new channel, else, for a row from before the channel was recorded,
+// the key's.
+func (b *Bridge) threadOf(ctx context.Context, message store.BridgeMessage) (store.ChannelThread, error) {
+	if message.ChannelID != "" {
+		return b.store.ChannelThreads.Get(ctx, message.ChannelID)
+	}
+	return b.store.ChannelThreads.GetByKey(ctx, message.CustomerID, store.ChannelThreadKey{
+		ConnectorID: store.WhatsAppConnector, ProviderUnitID: message.PhoneNumberID, ThreadKey: strings.TrimPrefix(message.Recipient, "+"),
+	})
 }
 
 // mark marks the thread channel delivered or read up to a message, as the WhatsApp person's

@@ -233,6 +233,10 @@ func (b *Bridge) announceOptOuts(ctx context.Context, thread store.ChannelThread
 		return
 	}
 	for _, reached := range threads {
+		// A thread channel Chat froze or deleted is one staff no longer write in.
+		if !reached.ClosedAt.IsZero() {
+			continue
+		}
 		_, optedOut, err := b.optedOut(ctx, reached)
 		if err == nil {
 			err = b.announce(ctx, reached.ChannelID, noticeOptOut, optedOut)
@@ -259,8 +263,9 @@ func (b *Bridge) announceRefusal(ctx context.Context, thread store.ChannelThread
 		return
 	}
 	// Why: a thread linked before notices existed has no window_close timer and no announced
-	// opt-out, so its staff would type into a closed channel with no notice.
-	if thread.Notices&n.bit != 0 {
+	// opt-out, so its staff would type into a closed channel with no notice. A closed channel gets
+	// none: staff no longer write there, and a late reply to it must not post one.
+	if thread.Notices&n.bit != 0 || !thread.ClosedAt.IsZero() {
 		return
 	}
 	if err := b.announce(ctx, thread.ChannelID, n, true); err != nil {

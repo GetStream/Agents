@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -59,8 +60,8 @@ type ChannelThread struct {
 	Notices   int16 `bun:"notices,notnull"`
 	NoticeSeq int64 `bun:"notice_seq,notnull"`
 	// PersonSalt makes the user the thread's person writes as a new one (AuthorUserID): set when
-	// Chat refused the old user as deleted or deactivated (SetPersonSalt), and taken from a
-	// WhatsApp person's latest earlier thread (Link), "" before either.
+	// Chat refused the old user as deleted or deactivated (SetPersonSalt), and on a WhatsApp
+	// person's first thread (Link), "" before either.
 	PersonSalt string `bun:"person_salt,notnull"`
 	// Type is the Stream Chat channel type of the thread channel (ChannelType): agent for a
 	// thread linked before WhatsApp threads moved to bridge channels.
@@ -188,14 +189,8 @@ func (r *ChannelThreads) Link(ctx context.Context, thread *ChannelThread) (creat
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	thread.LastInboundAt, thread.CreatedAt = now, now
 	thread.ThreadParts = orEmptyMap(thread.ThreadParts)
-	// The predicate makes both channel_threads_open_thread and the full channel_threads_thread
-	// arbiters while both exist, so two first messages at once never fail on the other index.
-	// shortcut: while channel_threads_thread exists, the key of a closed thread conflicts on it
-	// and this updates and returns the closed row, so the person is written into the closed
-	// channel as the release before does, until the contract migration drops
-	// channel_threads_thread. Reopening the closed row on a new channel is not done instead,
-	// since channel_id is the key its members, messages and inbound rows hang off, and erasure
-	// and notices still need the closed channel's row.
+	// The predicate infers channel_threads_open_thread, so a thread whose channel closed gets a
+	// new row and channel, and the closed row stays for erasure and notices.
 	_, err = r.store.global.NewInsert().Model(thread).
 		On("CONFLICT (customer_id, connector_id, provider_unit_id, thread_key) WHERE closed_at IS NULL DO UPDATE").
 		Set("connection_id = EXCLUDED.connection_id").
@@ -209,12 +204,10 @@ func (r *ChannelThreads) Link(ctx context.Context, thread *ChannelThread) (creat
 }
 
 // personSaltOf is the salt a new thread of a WhatsApp person starts with: their latest earlier
-// thread's, so a person writing after their channel closed stays the same Chat user, or "" for a
-// person with none, the user a router of the release before writes them as.
-//
-// shortcut: a person whose threads an erasure deleted comes back as the erased user, as on the
-// release before; the next release gives a person with no thread a random salt, once no router
-// that writes the unsalted user, or erases only it, runs.
+// thread's, so a person writing after their channel closed stays the same Chat user, or a new
+// random one for a person with none, such as one whose threads an erasure deleted, so the user
+// they become is not the erased one's (AuthorUserID). Every router writes salted users by now:
+// this release deploys only once every shard runs the one that keeps a person's salt.
 func (r *ChannelThreads) personSaltOf(ctx context.Context, thread *ChannelThread) (string, error) {
 	var salt string
 	err := r.store.global.NewSelect().Model((*ChannelThread)(nil)).Column("person_salt").
@@ -222,7 +215,7 @@ func (r *ChannelThreads) personSaltOf(ctx context.Context, thread *ChannelThread
 			thread.CustomerID, thread.ConnectorID, thread.ProviderUnitID, thread.ThreadKey).
 		OrderExpr("created_at DESC").Limit(1).Scan(ctx, &salt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
+		return rand.Text(), nil
 	}
 	if err != nil {
 		return "", stack.Wrap(fmt.Errorf("store: channel thread person salt: %w", err))
@@ -369,7 +362,7 @@ const (
 // older than the change recorded last is left out, since Chat retries an event late and the
 // thread would otherwise take back a state staff already changed; a delete is final, so nothing
 // after it reopens the thread. A closed thread channel lets go of its external thread (Link opens
-// a new one, once channel_threads_thread is dropped).
+// a new one).
 func (r *ChannelThreads) SetState(ctx context.Context, channelID string, state ChannelState, at time.Time) error {
 	if channelID == "" {
 		return stack.Wrap(errors.New("store: a channel id is required"))
