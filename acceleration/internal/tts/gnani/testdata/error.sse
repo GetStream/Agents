@@ -1,0 +1,4 @@
+event: error
+data: {"error":"synthesis failed"}
+
+: end

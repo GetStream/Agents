@@ -1,0 +1,13 @@
+event: start
+data: {"status":"streaming_started"}
+
+event: chunk
+data: {"audio":"AQD+/wA=","chunk_index":1,"is_final":false}
+
+event: chunk
+data: {"audio":"/w==","chunk_index":2,"is_final":false}
+
+event: complete
+data: {"audio":"","chunk_index":3,"is_final":true}
+
+: end

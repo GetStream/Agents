@@ -29,6 +29,7 @@ var BYOKModalities = []string{"llm", "knowledge", "sandbox"}
 const (
 	RegionUS = "us"
 	RegionEU = "eu"
+	RegionIN = "in"
 )
 
 // DefaultRegion is the region a provider instance runs in when its config names none. It is
