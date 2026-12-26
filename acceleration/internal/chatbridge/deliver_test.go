@@ -59,6 +59,7 @@ type DeliverSuite struct {
 	queue  *failingQueue
 	runner *taskstest.Runner
 	bridge bridgev1.ChatBridgeClient
+	events *sentEvents
 }
 
 func TestDeliverSuite(t *testing.T) {
@@ -69,10 +70,13 @@ func (s *DeliverSuite) SetupTest() {
 	s.Suite.SetupTest()
 	s.runner = taskstest.New(s.T(), taskstest.RecordOnly(chatbridgetasks.Deliver{}))
 	s.queue = &failingQueue{Manager: tasks.NewManager(s.runner)}
+	s.events = &sentEvents{sent: map[string][]string{}, block: map[string]chan struct{}{}}
 	_, conn := served(s.T(), chatbridge.Options{
 		Apps:    servedApps{},
 		Threads: s.Store.ChannelThreads,
 		Seen:    s.Store.DeliveriesSeen,
+		Outbox:  s.Store.ChatBridgeOutbox,
+		Hold:    chatbridge.DefaultHold,
 		Tasks:   s.queue,
 	})
 	s.bridge = bridgev1.NewChatBridgeClient(conn)
@@ -86,7 +90,7 @@ func (s *DeliverSuite) linked(app int64) string {
 		ThreadKey: uuid.NewString(), ConnectionID: "connection", StreamAppPK: app,
 	})
 	s.Require().NoError(err)
-	return "agent:" + channel
+	return store.BridgeChannelType + ":" + channel
 }
 
 func messageNew(cid, messageID string) *bridgev1.DeliverRequest {
@@ -181,7 +185,7 @@ func (s *DeliverSuite) TestAnEventsKeyIsRecordedOnlyAfterItsTaskIsQueued() {
 	key := "4242:" + cid + ":message_new:m-1"
 	probe := &probingQueue{Manager: tasks.NewManager(s.runner), seen: s.Store.DeliveriesSeen, key: key}
 	_, conn := served(s.T(), chatbridge.Options{
-		Apps: servedApps{}, Threads: s.Store.ChannelThreads, Seen: s.Store.DeliveriesSeen, Tasks: probe,
+		Apps: servedApps{}, Threads: s.Store.ChannelThreads, Seen: s.Store.DeliveriesSeen, Outbox: s.Store.ChatBridgeOutbox, Tasks: probe,
 	})
 	bridge := bridgev1.NewChatBridgeClient(conn)
 
@@ -217,7 +221,7 @@ func (q *slowFailingQueue) Publish(ctx context.Context, t tasks.Task, opts ...ta
 func (s *DeliverSuite) TestARetryDuringAFailingPublishIsQueued() {
 	queue := &slowFailingQueue{Manager: s.queue.Manager, entered: make(chan struct{}), release: make(chan struct{})}
 	_, conn := served(s.T(), chatbridge.Options{
-		Apps: servedApps{}, Threads: s.Store.ChannelThreads, Seen: s.Store.DeliveriesSeen, Tasks: queue,
+		Apps: servedApps{}, Threads: s.Store.ChannelThreads, Seen: s.Store.DeliveriesSeen, Outbox: s.Store.ChatBridgeOutbox, Tasks: queue,
 	})
 	client := bridgev1.NewChatBridgeClient(conn)
 	req := messageNew(s.linked(servedApp), uuid.NewString())
@@ -250,7 +254,7 @@ func (s *DeliverSuite) TestAnEventFromTwentyFiveMinutesAgoIsAccepted() {
 }
 
 func (s *DeliverSuite) TestAChannelNoThreadIsLinkedToIsIgnored() {
-	answer, err := s.deliver(messageNew("agent:"+uuid.NewString(), "m-1"))
+	answer, err := s.deliver(messageNew(store.BridgeChannelType+":"+uuid.NewString(), "m-1"))
 
 	s.Require().NoError(err)
 	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, answer)
@@ -268,10 +272,29 @@ func (s *DeliverSuite) TestAThreadOfAnotherAppIsIgnored() {
 func (s *DeliverSuite) TestAChannelOfAnotherTypeIsIgnored() {
 	_, id, _ := strings.Cut(s.linked(servedApp), ":")
 
-	answer, err := s.deliver(messageNew("messaging:"+id, "m-1"))
+	// agent is the type a thread channel had before WhatsApp threads moved to Chat's bridge type;
+	// this thread was linked as bridge.
+	answer, err := s.deliver(messageNew("agent:"+id, "m-1"))
 
 	s.Require().NoError(err)
 	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, answer)
+}
+
+// Catches staff of a WhatsApp thread linked before bridge channels ignored: its channel is of the
+// agent type, as stored on its row, and its events are accepted in that channel.
+func (s *DeliverSuite) TestAnEventOfAThreadFromBeforeBridgeChannelsIsAccepted() {
+	channel := uuid.NewString()
+	_, err := s.Store.ChannelThreads.Link(s.Ctx, &store.ChannelThread{
+		ChannelID: channel, CustomerID: "customer-4242", ConnectorID: "whatsapp", ProviderUnitID: "unit",
+		ThreadKey: uuid.NewString(), ConnectionID: "connection", StreamAppPK: servedApp, Type: "agent",
+	})
+	s.Require().NoError(err)
+
+	answer, err := s.deliver(messageNew("agent:"+channel, "m-1"))
+
+	s.Require().NoError(err)
+	s.Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, answer)
+	s.Len(s.queued(), 1)
 }
 
 func (s *DeliverSuite) TestAnAppThisRouterDoesNotServeIsIgnored() {
@@ -318,15 +341,46 @@ func (s *DeliverSuite) TestAfterAFreezeAMessageIsIgnoredAndAfterTheUnfreezeAccep
 	s.Require().NoError(err)
 	whileFrozen, err := s.deliver(messageNew(cid, uuid.NewString()))
 	s.Require().NoError(err)
-	unfrozen, err := s.deliver(channelEvent(cid, &bridgev1.ChannelFrozen{Frozen: false}))
+	unfreeze := channelEvent(cid, &bridgev1.ChannelFrozen{Frozen: false})
+	unfreeze.OccurredAtMs++
+	unfrozen, err := s.deliver(unfreeze)
 	s.Require().NoError(err)
-	after, err := s.deliver(messageNew(cid, uuid.NewString()))
+	afterUnfreeze := messageNew(cid, uuid.NewString())
+	afterUnfreeze.OccurredAtMs = unfreeze.OccurredAtMs + 1
+	after, err := s.deliver(afterUnfreeze)
 	s.Require().NoError(err)
 
 	s.Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, frozen)
 	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, whileFrozen)
 	s.Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, unfrozen)
 	s.Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, after)
+	s.Len(s.queued(), 1, "only the message after the unfreeze is queued")
+}
+
+// Chat lets some users write in a frozen channel. An event written while the channel was frozen
+// that arrives after the unfreeze is IGNORED; one written after the unfreeze is accepted. Catches
+// an unfreeze that forgets the freeze it ends.
+func (s *DeliverSuite) TestAMessageWrittenWhileFrozenThatArrivesAfterTheUnfreezeIsIgnored() {
+	cid := s.linked(servedApp)
+	freeze := channelEvent(cid, &bridgev1.ChannelFrozen{Frozen: true})
+	whileFrozen := messageNew(cid, uuid.NewString())
+	whileFrozen.OccurredAtMs = freeze.OccurredAtMs + 500
+	unfreeze := channelEvent(cid, &bridgev1.ChannelFrozen{Frozen: false})
+	unfreeze.OccurredAtMs = freeze.OccurredAtMs + 1000
+	after := messageNew(cid, uuid.NewString())
+	after.OccurredAtMs = freeze.OccurredAtMs + 1500
+	for _, req := range []*bridgev1.DeliverRequest{freeze, unfreeze} {
+		_, err := s.deliver(req)
+		s.Require().NoError(err)
+	}
+
+	late, err := s.deliver(whileFrozen)
+	s.Require().NoError(err)
+	later, err := s.deliver(after)
+	s.Require().NoError(err)
+
+	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, late)
+	s.Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, later)
 	s.Len(s.queued(), 1, "only the message after the unfreeze is queued")
 }
 
@@ -362,6 +416,49 @@ func (s *DeliverSuite) TestADeleteWhileFrozenIsStillRecorded() {
 	s.True(recorded)
 }
 
+// Defect: a freeze Chat retried after staff unfroze the channel closed the thread again, so
+// every later staff message was IGNORED. A freeze older than the unfreeze changes nothing.
+func (s *DeliverSuite) TestAFreezeRetriedAfterTheUnfreezeIsLeftOut() {
+	cid := s.linked(servedApp)
+	freeze := channelEvent(cid, &bridgev1.ChannelFrozen{Frozen: true})
+	unfreeze := channelEvent(cid, &bridgev1.ChannelFrozen{Frozen: false})
+	unfreeze.OccurredAtMs = freeze.OccurredAtMs + 1000
+	_, err := s.deliver(freeze)
+	s.Require().NoError(err)
+	_, err = s.deliver(unfreeze)
+	s.Require().NoError(err)
+
+	retried := proto.Clone(freeze).(*bridgev1.DeliverRequest)
+	retried.IdempotencyKey = uuid.NewString()
+	_, err = s.deliver(retried)
+	s.Require().NoError(err)
+	afterUnfreeze := messageNew(cid, uuid.NewString())
+	afterUnfreeze.OccurredAtMs = unfreeze.OccurredAtMs + 1
+	after, err := s.deliver(afterUnfreeze)
+
+	s.Require().NoError(err)
+	s.Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, after)
+}
+
+// Defect: an unfreeze Chat retried after it deleted the channel reopened the deleted channel.
+// Nothing reopens a deleted one, however late in Chat the unfreeze happened.
+func (s *DeliverSuite) TestAnUnfreezeAfterTheDeleteIsLeftOut() {
+	cid := s.linked(servedApp)
+	deleted := channelEvent(cid, &bridgev1.ChannelDeleted{})
+	unfreeze := channelEvent(cid, &bridgev1.ChannelFrozen{Frozen: false})
+	unfreeze.OccurredAtMs = deleted.OccurredAtMs + 1000
+	_, err := s.deliver(deleted)
+	s.Require().NoError(err)
+	_, err = s.deliver(unfreeze)
+	s.Require().NoError(err)
+
+	after, err := s.deliver(messageNew(cid, uuid.NewString()))
+
+	s.Require().NoError(err)
+	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, after)
+	s.Empty(s.queued())
+}
+
 // Catches a message sent although Chat deleted it first: WhatsApp cannot take it back.
 func (s *DeliverSuite) TestAMessageWhoseDeleteCameFirstIsIgnored() {
 	cid, id := s.linked(servedApp), uuid.NewString()
@@ -373,7 +470,10 @@ func (s *DeliverSuite) TestAMessageWhoseDeleteCameFirstIsIgnored() {
 
 	s.Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, deleted)
 	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, message)
-	s.Empty(s.queued(), "a delete needs no worker")
+	s.Require().Len(s.queued(), 1, "only the delete is queued, for the worker to tell staff")
+	queued := &bridgev1.DeliverRequest{}
+	s.Require().NoError(proto.Unmarshal(s.queued()[0].Args.Request, queued))
+	s.NotNil(queued.GetMessageDeleted(), "the message itself is never queued")
 }
 
 // WhatsApp cannot take back a message the router took before its delete, so the delete is only
@@ -391,5 +491,5 @@ func (s *DeliverSuite) TestADeleteAfterItsMessageIsRecorded() {
 	recorded, err := s.Store.DeliveriesSeen.Seen(s.Ctx, store.DeliveryScopeChatBridgeDeleted, "4242:"+id)
 	s.Require().NoError(err)
 	s.True(recorded)
-	s.Len(s.queued(), 1)
+	s.Len(s.queued(), 2, "the message and its delete")
 }

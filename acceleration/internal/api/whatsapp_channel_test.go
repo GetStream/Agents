@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"maps"
 	"math/big"
 	"net/http"
@@ -34,10 +35,12 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/verifiers/hmacheader"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 	getstream "github.com/GetStream/getstream-go/v5"
 )
 
@@ -131,7 +134,7 @@ func (s *WhatsAppChannelSuite) TestTheConnectionsAccountIsItsPhoneNumberID() {
 // The connection SetupTest makes, with phone_number_id alone and its token saved again, is on
 // the latest revision, 7, and has no waba_id: no value for it, not an empty one.
 func (s *WhatsAppChannelSuite) TestAConnectionWithoutAWABAIDIsMadeOnTheLatestRevision() {
-	s.Equal(8, s.connection.DefinitionRevision)
+	s.Equal(11, s.connection.DefinitionRevision)
 	s.Equal(map[string]string{"phone_number_id": s.unit}, s.connection.Inputs)
 	s.Equal(store.ConnectionConnected, string(s.connection.Status))
 }
@@ -143,14 +146,14 @@ func (s *WhatsAppChannelSuite) TestAConnectionWithAWABAIDKeepsIt() {
 	var created Connection
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections",
 		appOwned("whatsapp", "phone_number_id", unit, "waba_id", waba), &created))
-	s.Equal(8, created.DefinitionRevision)
+	s.Equal(11, created.DefinitionRevision)
 	s.Equal(map[string]string{"phone_number_id": unit, "waba_id": waba}, created.Inputs)
 
 	var saved Connection
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+created.ID+"/credentials",
 		map[string]any{"expected_revision": created.Revision, "values": map[string]string{bearer.SuppliedToken: s.token}}, &saved))
 
-	s.Equal(8, saved.DefinitionRevision)
+	s.Equal(11, saved.DefinitionRevision)
 	s.Equal(map[string]string{"phone_number_id": unit, "waba_id": waba}, saved.Inputs)
 	s.Equal(store.ConnectionConnected, string(saved.Status))
 	s.Equal(unit, saved.AccountID)
@@ -201,7 +204,7 @@ func (s *WhatsAppChannelSuite) TestARevision3ConnectionAnswersAndMovesToTheLates
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+s.connection.ID+"/credentials",
 		map[string]any{"expected_revision": pinned.Revision, "values": map[string]string{bearer.SuppliedToken: s.token}}, &saved))
 
-	s.Equal(8, saved.DefinitionRevision)
+	s.Equal(11, saved.DefinitionRevision)
 	s.Equal(map[string]string{"phone_number_id": s.unit}, saved.Inputs)
 	s.Equal(store.ConnectionConnected, string(saved.Status))
 }
@@ -329,6 +332,32 @@ func (s *WhatsAppChannelSuite) TestAHandshakeWhereNoneIsDeclaredAnswersAsOnBase(
 	}
 }
 
+// Chat sends a bridge channel's messages to the Router as staff messages unless they carry
+// skip_bridge. The agent's reply in a bridge channel carries it, so it reaches the person once.
+func (s *WhatsAppChannelSuite) TestAnAgentReplyInABridgeChannelCarriesSkipBridge() {
+	person := s.digits()
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "Does it come in another color?")))
+	channel := s.threadChannel(person)
+	thread, err := s.store.ChannelThreads.Get(context.Background(), channel)
+	s.Require().NoError(err)
+	s.Require().Equal(store.BridgeChannelType, thread.ChannelType())
+	s.took(1)
+
+	var replies []map[string]any
+	s.Require().Eventually(func() bool {
+		replies = nil
+		for _, message := range s.chat.Stored(channel) {
+			if custom, _ := message["custom"].(map[string]any); custom[conversation.SourceField] == conversation.SourceAgent {
+				replies = append(replies, custom)
+			}
+		}
+		return len(replies) > 0
+	}, settleFor, 10*time.Millisecond)
+	for _, custom := range replies {
+		s.Equal(true, custom[channelbridge.SkipBridgeField])
+	}
+}
+
 // The production path end to end: the person's WhatsApp message lands in their thread
 // channel; the inbound worker hands it to the agent; the Router's session answers there; the
 // bridge sends the reply from the business number with its access token (send).
@@ -338,8 +367,8 @@ func (s *WhatsAppChannelSuite) TestAWhatsAppMessageIsAnsweredFromTheBusinessNumb
 	channel := s.threadChannel(person)
 	stored := s.written(channel, 1)
 	s.Equal("Does it come in another color?", stored[0]["text"])
-	s.Equal(map[string]any{channelbridge.BridgedField: true}, stored[0]["custom"],
-		"without source, so the conversation takes it as the person's; bridged, so the hook leaves it to the worker")
+	s.Equal(map[string]any{channelbridge.BridgedField: true, channelbridge.SkipBridgeField: true}, stored[0]["custom"],
+		"without source, so the conversation takes it as the person's; bridged, so the hook leaves it to the worker; skip_bridge, so Chat sends it not back")
 	s.writtenByTheInboundWorker(channel)
 
 	sent := s.took(1)[0]
@@ -364,7 +393,7 @@ func (s *WhatsAppChannelSuite) TestAPersonsMessagesAreOneThreadChannelAndOneWhat
 	s.Never(func() bool { return len(s.chat.Stored(omni)) > 1 }, dropped, 20*time.Millisecond)
 	custom, _ := card["custom"].(map[string]any)
 	s.Equal("whatsapp", custom["source"])
-	s.Equal("agent:"+thread, custom["thread_channel"])
+	s.Equal(store.BridgeChannelType+":"+thread, custom["thread_channel"])
 }
 
 // STOP is answered by the bridge with the one confirmation, recorded as the number's WhatsApp
@@ -380,7 +409,9 @@ func (s *WhatsAppChannelSuite) TestStopKeepsTheAgentAwayUntilStart() {
 	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "Hi, are you there?")))
 
 	s.settled()
-	s.Never(func() bool { return len(s.personal(channel)) > 0 || len(s.meta.sent()) > 1 }, dropped, 20*time.Millisecond)
+	// Staff read the channel, so the keyword and what follows it are written; no agent answers.
+	s.Never(func() bool { return len(s.meta.sent()) > 1 }, dropped, 20*time.Millisecond)
+	s.Equal([]string{"Stop", "Hi, are you there?"}, texts(s.personal(channel)))
 	s.Zero(s.episodes(), "a keyword opens no card")
 
 	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "START")))
@@ -388,7 +419,7 @@ func (s *WhatsAppChannelSuite) TestStopKeepsTheAgentAwayUntilStart() {
 	s.Zero(s.liveOptOuts("+" + person))
 
 	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "Hi again")))
-	s.Equal("Hi again", s.written(channel, 1)[0]["text"], "only the text after START reached the thread channel")
+	s.Equal("Hi again", s.written(channel, 4)[3]["text"], "the agent answers only the text after START")
 }
 
 // A reply the agent was writing when the person sent STOP is not sent: nothing follows the
@@ -426,7 +457,8 @@ func (s *WhatsAppChannelSuite) TestAnOptOutOfTheNumberInE164KeepsTheAgentAway() 
 
 	channel := s.threadChannel(person)
 	s.settled()
-	s.Never(func() bool { return len(s.personal(channel)) > 0 || len(s.meta.sent()) > 0 }, dropped, 20*time.Millisecond)
+	s.Never(func() bool { return len(s.meta.sent()) > 0 }, dropped, 20*time.Millisecond)
+	s.Equal([]string{"Hi"}, texts(s.personal(channel)), "written for staff, answered by no agent")
 }
 
 // A delivery signed with another app's secret is refused before the bridge runs.
@@ -455,7 +487,7 @@ func (s *WhatsAppChannelSuite) TestAPhotoWithACaptionReachesTheModelWithItsCapti
 	s.writtenByTheInboundWorker(channel)
 	uploads := s.chat.Uploads()[uploaded:]
 	s.Require().Len(uploads, 1)
-	s.Equal(chattest.Upload{Type: "agent", Channel: channel, Endpoint: "image", Name: "photo-1.jpeg", User: `{"id":"` + store.ChannelAuthorUserID(s.customerID(), "whatsapp", s.unit, person) + `"}`,
+	s.Equal(chattest.Upload{Type: store.BridgeChannelType, Channel: channel, Endpoint: "image", Name: "photo-1.jpeg", User: `{"id":"` + s.personOf(channel) + `"}`,
 		Data: s.photoBytes(photo)}, uploads[0])
 	s.Equal([]string{"https://cdn.fake/image/photo-1.jpeg"}, photoURLs(stored[0]))
 	sent := s.took(1)[0]
@@ -788,7 +820,7 @@ func (s *WhatsAppChannelSuite) TestAPhotoStreamChatAlreadyHoldsReachesTheModelFr
 	channel := s.threadChannel(person)
 	// The id the worker writes the message under (channelbridge.inboundMessageID): an earlier
 	// attempt wrote it, and its answer was lost.
-	id, author, empty := channel+"-"+photo["id"].(string), store.ChannelAuthorUserID(s.customerID(), "whatsapp", s.unit, person), ""
+	id, author, empty := channel+"-"+photo["id"].(string), s.personOf(channel), ""
 	_, err := s.chat.Client.Chat().SendMessage(context.Background(), "agent", channel, &getstream.SendMessageRequest{
 		Message: getstream.MessageRequest{ID: &id, Text: &empty, UserID: &author},
 	})
@@ -857,7 +889,8 @@ func (s *WhatsAppChannelSuite) TestAPhotoCaptionedStopIsTheKeyword() {
 	s.Equal(1, s.liveOptOuts("+"+person))
 	channel := s.threadChannel(person)
 	s.settled()
-	s.Never(func() bool { return len(s.personal(channel)) > 0 || len(s.meta.sent()) > 1 }, dropped, 20*time.Millisecond)
+	s.Never(func() bool { return len(s.meta.sent()) > 1 }, dropped, 20*time.Millisecond)
+	s.Len(s.personal(channel), 1, "the photo is written for staff, answered by no agent")
 	s.Zero(s.episodes(), "a keyword opens no card")
 }
 
@@ -898,7 +931,8 @@ func (s *WhatsAppChannelSuite) TestATapOnAnUnsubscribeButtonOptsThePersonOut() {
 			s.Equal(1, s.liveOptOuts("+"+person))
 			channel := s.threadChannel(person)
 			s.settled()
-			s.Never(func() bool { return len(s.personal(channel)) > 0 || len(s.meta.sent()) > sent+1 }, dropped, 20*time.Millisecond)
+			s.Never(func() bool { return len(s.meta.sent()) > sent+1 }, dropped, 20*time.Millisecond)
+			s.Equal([]string{label}, texts(s.personal(channel)), "the tap is written for staff, answered by no agent")
 		})
 	}
 	s.Zero(s.episodes(), "a keyword opens no card")
@@ -1383,10 +1417,11 @@ func (s *WhatsAppChannelSuite) wroteADayAgo(unit string) (person, channel string
 }
 
 // Nothing else is read (payload, the webhook reference pages beside image): an image with no
-// file and no caption, a reaction, a sticker, a voice note, a location, a tap with no label,
-// an interactive reply, a video or a document with no caption, an unsupported message, and a
-// delivery report of a message the bridge did not send, in value.statuses, reach no agent and
-// write nothing to Stream Chat. The statuses of a staff message's send are written
+// file and no caption, a reaction to a message the bridge never sent, a tap with no label, an
+// interactive reply, and a delivery report of a message the bridge did not send, in
+// value.statuses, reach no agent and write nothing to Stream Chat. A sticker, a voice note, a
+// location, a video or a document with no caption and an unsupported message are written as a
+// placeholder (revision 10, TestAMessageTheBridgeCannotCarryShowsAsAPlaceholder). The statuses of a staff message's send are written
 // (whatsapp_status_test.go).
 func (s *WhatsAppChannelSuite) TestAPhotoWithoutACaptionAndOtherKindsAreNotWritten() {
 	person := "16505551234"
@@ -1395,25 +1430,12 @@ func (s *WhatsAppChannelSuite) TestAPhotoWithoutACaptionAndOtherKindsAreNotWritt
 		maps.Copy(message, body)
 		return message
 	}
-	media := func(mime string, more map[string]any) map[string]any {
-		file := map[string]any{"mime_type": mime, "sha256": "c3ludGhldGlj", "id": s.digits()}
-		maps.Copy(file, more)
-		return file
-	}
 	others := s.delivery(s.unit,
 		// The fixture this suite started with: an image whose text.body is no caption.
 		kind("image", map[string]any{"text": map[string]any{"body": "x"}}),
 		kind("reaction", map[string]any{"reaction": map[string]any{"message_id": "wamid.out", "emoji": "\U0001F44D"}}),
-		kind("sticker", map[string]any{"sticker": media("image/webp", map[string]any{"animated": false})}),
-		kind("audio", map[string]any{"audio": media("audio/ogg; codecs=opus", map[string]any{"voice": true})}),
-		kind("location", map[string]any{"location": map[string]any{"latitude": 37.48, "longitude": -122.15, "name": "Dental Co"}}),
 		kind("button", map[string]any{"button": map[string]any{"payload": "yes"}}),
 		kind("interactive", map[string]any{"interactive": map[string]any{"type": "button_reply", "button_reply": map[string]any{"id": "yes", "title": "Yes"}}}),
-		kind("video", map[string]any{"video": media("video/mp4", nil)}),
-		kind("video", map[string]any{"video": media("video/mp4", map[string]any{"caption": ""})}),
-		kind("document", map[string]any{"document": media("application/pdf", map[string]any{"filename": "xray.pdf"})}),
-		kind("document", map[string]any{"document": media("application/pdf", map[string]any{"caption": "", "filename": "xray.pdf"})}),
-		kind("unsupported", map[string]any{"errors": []map[string]any{{"code": 131051, "title": "Message type unknown"}}}),
 	)
 	statuses := []byte(`{"object":"whatsapp_business_account","entry":[{"id":"1","changes":[{"field":"messages","value":{` +
 		`"messaging_product":"whatsapp","metadata":{"display_phone_number":"15550783881","phone_number_id":"` + s.unit + `"},` +
@@ -1527,8 +1549,8 @@ func (s *WhatsAppChannelSuite) revision3() []byte {
 	raw, err := fs.ReadFile(providers.FS, "whatsapp.yaml")
 	s.Require().NoError(err)
 	start := strings.Index(string(raw), "  # The WhatsApp Business Account (WABA) that owns")
-	waba := "    pattern: \"[0-9]{1,32}\"\n    optional: true\n"
-	end := strings.Index(string(raw), waba)
+	// Through the inputs added after revision 3: waba_id.
+	end := strings.Index(string(raw), "identity: [phone_number_id]\n")
 	s.Require().True(start >= 0 && end > start)
 	s.Require().Contains(string(raw)[start:end], "  - name: waba_id\n")
 	tapStart := strings.Index(string(raw), "      # [button]: a tap on a quick-reply button")
@@ -1538,11 +1560,17 @@ func (s *WhatsAppChannelSuite) revision3() []byte {
 	tapEnd := strings.Index(string(raw), tap)
 	s.Require().True(tapStart >= 0 && tapEnd > tapStart)
 	check := credentialCheckBlock(s.T(), string(raw))
-	older := strings.NewReplacer("\nrevision: 8\n", "\nrevision: 3\n", string(raw)[start:end+len(waba)], "",
+	// Revision 10's placeholders: the kinds read by one alone, and those of a video and a document.
+	kindsStart, kindsEnd := strings.Index(string(raw), "      # [payload]'s message types"), strings.Index(string(raw), "      # [button]")
+	s.Require().True(kindsStart >= 0 && kindsEnd > kindsStart)
+	older := strings.NewReplacer("\nrevision: 11\n", "\nrevision: 3\n", string(raw)[start:end], "",
+		string(raw)[kindsStart:kindsEnd], "", "        placeholder: \"[video]\"\n", "", "        placeholder: \"[document]\"\n", "",
 		string(raw)[tapStart:tapEnd+len(tap)], "", check, "").Replace(withoutOwners(s.T(), string(raw)))
 	s.Require().NotContains(older, "\n  credential_check: ")
 	s.Require().NotContains(older, "name: waba_id")
+	s.Require().NotContains(older, "name: default_member_ids")
 	s.Require().NotContains(older, "button.text")
+	s.Require().NotContains(older, "placeholder:")
 	return []byte(older)
 }
 
@@ -1737,10 +1765,17 @@ func (s *WhatsAppChannelSuite) threadChannel(person string) string {
 	var channel string
 	s.Require().Eventually(func() bool {
 		return s.store.GlobalDB().QueryRowContext(context.Background(),
-			"SELECT channel_id FROM channel_threads WHERE customer_id = ? AND connector_id = 'whatsapp' AND thread_key = ?",
+			"SELECT channel_id FROM channel_threads WHERE customer_id = ? AND connector_id = 'whatsapp' AND thread_key = ? AND closed_at IS NULL",
 			s.customerID(), person).Scan(&channel) == nil
 	}, settleFor, 10*time.Millisecond, "no thread channel for %s", person)
 	return channel
+}
+
+// personOf is the Chat user the person of a thread channel writes as.
+func (s *WhatsAppChannelSuite) personOf(channel string) string {
+	thread, err := s.store.ChannelThreads.Get(context.Background(), channel)
+	s.Require().NoError(err)
+	return thread.PersonUserID()
 }
 
 // omniChannel is the id of the omni-channel the contact map gives a phone number, for the
@@ -1842,6 +1877,8 @@ type fakeMeta struct {
 	// taken. textRefusal is the same for a text message. readRefusal, when set, is how it answers
 	// a read of the templates.
 	refusal, textRefusal, readRefusal *metaRefusal
+	// textRefusalOf, when set, limits textRefusal to a text whose body contains it.
+	textRefusalOf string
 	// holdReads, when set, keeps each read of the templates waiting until it is closed or the
 	// reader gives up, as a Graph that does not answer.
 	holdReads chan struct{}
@@ -2043,6 +2080,9 @@ func (f *fakeMeta) send(w http.ResponseWriter, r *http.Request) {
 	refusal := f.refusal
 	if sent.Type != "template" {
 		refusal = f.textRefusal
+		if f.textRefusalOf != "" && !strings.Contains(sent.Text.Body, f.textRefusalOf) {
+			refusal = nil
+		}
 	} else if f.refuseOnce != nil {
 		refusal, f.refuseOnce = f.refuseOnce, nil
 	}
@@ -2184,4 +2224,36 @@ func (f *fakeMeta) sent() []metaMessage {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]metaMessage(nil), f.messages...)
+}
+
+// texts are the texts of messages, in order.
+func texts(messages []map[string]any) []string {
+	var found []string
+	for _, message := range messages {
+		text, _ := message["text"].(string)
+		found = append(found, text)
+	}
+	return found
+}
+
+// Catches a new WhatsApp thread written into a bridge channel on a deployment without ChatBridge
+// (chat.bridge_addr): nothing there creates that channel type or sends its staff events, so an
+// app without a safe bridge type would stop being answered. The thread stays in an agent channel.
+func (s *WhatsAppChannelSuite) TestWithoutChatBridgeANewWhatsAppThreadIsAnAgentChannel() {
+	options := s.channelBridgeOptions(slog.New(slog.DiscardHandler))
+	options.ChatBridge = false
+	without, err := channelbridge.New(options)
+	s.Require().NoError(err)
+	without.Start(context.Background(), s.router.AnswerQueued)
+	s.T().Cleanup(without.Close)
+	kept := s.router.channelBridge
+	s.router.channelBridge = without
+	s.T().Cleanup(func() { s.router.channelBridge = kept })
+	person := s.digits()
+
+	s.Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "hello")))
+
+	thread, err := s.store.ChannelThreads.Get(context.Background(), s.threadChannel(person))
+	s.Require().NoError(err)
+	s.Equal(streamapp.AgentChannelType+":"+thread.ChannelID, thread.CID())
 }
