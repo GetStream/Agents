@@ -399,6 +399,29 @@ func (s *DeliverSuite) TestAMessageWrittenWhileFrozenThatArrivesAfterTheUnfreeze
 	s.Len(s.queued(), 1, "only the message after the unfreeze is queued")
 }
 
+// A second freeze while the channel is frozen keeps the first as the window's start, so a message
+// written between the two that arrives after the unfreeze is still IGNORED. Catches a freeze that
+// moves the window's start forward.
+func (s *DeliverSuite) TestASecondFreezeKeepsTheWindowFromTheFirst() {
+	cid := s.linked(servedApp)
+	freeze := channelEvent(cid, &bridgev1.ChannelFrozen{Frozen: true})
+	again := channelEvent(cid, &bridgev1.ChannelFrozen{Frozen: true})
+	again.OccurredAtMs = freeze.OccurredAtMs + 1000
+	unfreeze := channelEvent(cid, &bridgev1.ChannelFrozen{Frozen: false})
+	unfreeze.OccurredAtMs = freeze.OccurredAtMs + 2000
+	between := messageNew(cid, uuid.NewString())
+	between.OccurredAtMs = freeze.OccurredAtMs + 500
+	for _, req := range []*bridgev1.DeliverRequest{freeze, again, unfreeze} {
+		_, err := s.deliver(req)
+		s.Require().NoError(err)
+	}
+
+	answer, err := s.deliver(between)
+
+	s.Require().NoError(err)
+	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, answer)
+}
+
 func (s *DeliverSuite) TestAfterTheChannelIsDeletedEveryEventIsIgnored() {
 	cid := s.linked(servedApp)
 

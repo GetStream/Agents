@@ -337,9 +337,13 @@ func (b *Bridge) Resend(ctx context.Context, resend bridgetasks.Resend) error {
 			files = append(files, url)
 		}
 	}
+	var written time.Time
+	if message.CreatedAt.Time != nil {
+		written = *message.CreatedAt.Time
+	}
 	err = b.SendStaffMessage(ctx, thread, StaffMessage{
 		ID: message.ID, Text: message.Text, Files: files, ReplyTo: firstOf(message.QuotedMessageID),
-		StreamAppPK: thread.StreamAppPK, Send: resend.Send, CallbackData: resend.CallbackData,
+		StreamAppPK: thread.StreamAppPK, Send: resend.Send, WrittenAt: written, CallbackData: resend.CallbackData,
 	})
 	// Staff are told here when the last attempt fails, as chatbridge.Worker does for the first
 	// send. SendStaffMessage already reports the never-retried failures that staff need to know

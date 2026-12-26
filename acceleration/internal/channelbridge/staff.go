@@ -64,8 +64,10 @@ func (b *Bridge) SendStaffMessage(ctx context.Context, thread store.ChannelThrea
 	if thread.ConnectorID != store.WhatsAppConnector {
 		return tasks.SkipRetry(stack.Wrap(ErrNotWhatsApp))
 	}
-	// Chat froze or deleted the channel since the message was written or first sent (a resend).
-	if !thread.ClosedAt.IsZero() && (message.WrittenAt.IsZero() || !message.WrittenAt.Before(thread.ClosedAt.Truncate(time.Millisecond))) {
+	// Chat froze or deleted the channel since the message was first sent (a resend, or a message
+	// with no written time), or wrote the message after a close or while the channel was frozen.
+	if !thread.ClosedAt.IsZero() && (message.WrittenAt.IsZero() || message.Send > 0) ||
+		!message.WrittenAt.IsZero() && thread.Ignores(message.WrittenAt) {
 		return nil
 	}
 	files := make([]sandbox.Attachment, len(message.Files))

@@ -375,9 +375,7 @@ func (r *ChannelThreads) SetState(ctx context.Context, channelID string, state C
 		return stack.Wrap(errors.New("store: a channel id is required"))
 	}
 	at = at.UTC()
-	closedAt := sql.NullTime{Time: at, Valid: state != ChannelOpen}
 	query := r.store.global.NewUpdate().Model((*ChannelThread)(nil)).
-		Set("closed_at = ?", closedAt).
 		Set("state_changed_at = ?", at).
 		Set("deleted = ?", state == ChannelDeleted).
 		Where("ct.channel_id = ?", channelID).
@@ -385,11 +383,17 @@ func (r *ChannelThreads) SetState(ctx context.Context, channelID string, state C
 	if state != ChannelDeleted {
 		query = query.Where("(ct.state_changed_at IS NULL OR ct.state_changed_at < ?)", at)
 	}
+	// A freeze or delete of a channel closed already keeps the earlier close, so a second freeze
+	// does not move the window's start past an event written in it (LEAST skips a NULL).
 	switch state {
 	case ChannelFrozen:
-		query = query.Set("frozen_at = ?", at).Set("unfrozen_at = NULL")
+		query = query.Set("closed_at = LEAST(ct.closed_at, ?)", at).
+			Set("frozen_at = CASE WHEN ct.closed_at IS NULL THEN ? ELSE LEAST(ct.frozen_at, ?) END", at, at).
+			Set("unfrozen_at = NULL")
+	case ChannelDeleted:
+		query = query.Set("closed_at = LEAST(ct.closed_at, ?)", at)
 	case ChannelOpen:
-		query = query.Set("unfrozen_at = ?", at)
+		query = query.Set("closed_at = NULL").Set("unfrozen_at = ?", at)
 	}
 	if state == ChannelOpen {
 		// An unfreeze after the person's next message opened a new thread channel leaves the old

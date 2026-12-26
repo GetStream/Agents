@@ -484,6 +484,27 @@ func (s *WhatsAppChannelSuite) TestAnEditOfAResentMessageIsNoticed() {
 	s.Equal([]string{editNoticeText}, s.noticeTexts(thread.ChannelID))
 }
 
+// A staff message written while the channel was frozen, sent before the freeze reached the
+// Router, is not resent after the unfreeze when Meta reports a temporary failure. Catches a resend
+// that checks only whether the channel is closed now.
+func (s *WhatsAppChannelSuite) TestAMessageWrittenWhileFrozenIsNotResentAfterTheUnfreeze() {
+	bridge, runner := s.queuedBridge()
+	thread, _ := s.staffThread()
+	id := s.staffWritten(thread, "We ship it in blue.")
+	s.Require().NoError(s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: id, Text: "We ship it in blue."})))
+	s.took(2)
+	now := time.Now()
+	s.Require().NoError(s.store.ChannelThreads.SetState(context.Background(), thread.ChannelID, store.ChannelFrozen, now.Add(-time.Minute)))
+	s.Require().NoError(s.store.ChannelThreads.SetState(context.Background(), thread.ChannelID, store.ChannelOpen, now.Add(time.Minute)))
+
+	s.Require().NoError(bridge.Statuses(context.Background(), s.customerID(), s.statusOf(s.meta.sentID(2), "failed", 131056)))
+	s.Require().NoError(runner.Drain(context.Background()))
+	runner.Advance(2 * time.Minute)
+	s.Require().NoError(runner.Drain(context.Background()))
+
+	s.Len(s.meta.sent(), 2, "the person's answer and the first send, not a resend")
+}
+
 // Control for the rows below: an ordinary staff message whose send failed is sent again.
 func (s *WhatsAppChannelSuite) TestAResendOfAnOrdinaryMessageSendsItAgain() {
 	s.resendOf(getstream.MessageRequest{})
