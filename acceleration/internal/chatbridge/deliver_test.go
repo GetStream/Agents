@@ -345,7 +345,9 @@ func (s *DeliverSuite) TestAfterAFreezeAMessageIsIgnoredAndAfterTheUnfreezeAccep
 	unfreeze.OccurredAtMs++
 	unfrozen, err := s.deliver(unfreeze)
 	s.Require().NoError(err)
-	after, err := s.deliver(messageNew(cid, uuid.NewString()))
+	afterUnfreeze := messageNew(cid, uuid.NewString())
+	afterUnfreeze.OccurredAtMs = unfreeze.OccurredAtMs + 1
+	after, err := s.deliver(afterUnfreeze)
 	s.Require().NoError(err)
 
 	s.Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, frozen)
@@ -430,7 +432,9 @@ func (s *DeliverSuite) TestAFreezeRetriedAfterTheUnfreezeIsLeftOut() {
 	retried.IdempotencyKey = uuid.NewString()
 	_, err = s.deliver(retried)
 	s.Require().NoError(err)
-	after, err := s.deliver(messageNew(cid, uuid.NewString()))
+	afterUnfreeze := messageNew(cid, uuid.NewString())
+	afterUnfreeze.OccurredAtMs = unfreeze.OccurredAtMs + 1
+	after, err := s.deliver(afterUnfreeze)
 
 	s.Require().NoError(err)
 	s.Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, after)
