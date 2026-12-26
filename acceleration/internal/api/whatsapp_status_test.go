@@ -334,10 +334,14 @@ func (s *WhatsAppChannelSuite) TestAResendWhoseSendsKeepFailingIsNoticed() {
 	s.meta.textRefusal = &metaRefusal{status: http.StatusInternalServerError, body: `{"error": {"message": "synthetic failure", "code": 1}}`}
 	s.meta.mu.Unlock()
 	s.Require().NoError(bridge.Statuses(context.Background(), s.customerID(), s.statusOf(s.meta.sentID(2), "failed", 131056)))
+	_ = runner.Drain(context.Background())
+	runner.Advance(2 * time.Minute)
+	_ = runner.Drain(context.Background()) // the resend's first attempt fails
+	s.Empty(s.notices(thread.ChannelID), "an attempt that will be retried tells no one")
 
 	for range 10 {
-		_ = runner.Drain(context.Background()) // each failed attempt answers its error
 		runner.Advance(time.Hour)
+		_ = runner.Drain(context.Background()) // each failed attempt answers its error
 	}
 
 	s.Equal([]string{"Not delivered to WhatsApp: the message could not be sent. Send it again to retry."}, s.noticeTexts(thread.ChannelID))
