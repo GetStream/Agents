@@ -48,14 +48,15 @@ id: whatsapp
 # Revision 7: revision 6 with labels and descriptions for the inputs and the provider app, and
 # the setup steps. Only the catalog shows them, so a connection on revision 6 stays current.
 # Revision 8: only the app may own a connection (owners).
-# Revision 9: an optional default_member_ids input, the Chat users (staff) the bridge adds as
-# members of each new thread channel of the number.
-# Revision 10: a placeholder text for a message the bridge cannot carry (audio, sticker,
+# Revision 9: the webhook step says to copy the Events URL the dashboard shows once the provider
+# app is saved, since a new record's URL no longer ends with the App ID.
+# There are no revisions 10 and 11 of this file on main: the channel bridge's branch (CHA-5067)
+# had stored its own 9 to 11 in a shared database before main's 9, and the seeder refuses a
+# revision that is stored with other content.
+# Revision 12: a placeholder text for a message the bridge cannot carry (audio, sticker,
 # location, contacts, unsupported, and a video or document without a caption), so staff see
 # that the person wrote.
-# Revision 11: revision 10 without default_member_ids. The customer adds staff to a thread
-# channel themselves, on Chat's channel.created; the Router keeps no staff list per number.
-revision: 11
+revision: 12
 # Only the app may own a connection: the channel bridge delivers a message only to an app
 # connection, so a user connection would never get one.
 owners: [app]

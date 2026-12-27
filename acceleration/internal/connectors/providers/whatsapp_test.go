@@ -65,7 +65,7 @@ func (s *WhatsAppSuite) TestTextMessagesAndAPhotoWithoutACaptionAreRead() {
 // by it alone, with no file, as on revision 2. Revision 5 reads a tap on a quick-reply button by
 // its label. A video and a document with no caption, a sticker (an image/webp file of another
 // type), a reaction, audio, location, interactive reply, an unsupported message and the
-// statuses are not read. Revision 10 reads a video and a document with no caption, a sticker,
+// statuses are not read. Revision 12 reads a video and a document with no caption, a sticker,
 // audio, location, contacts and an unsupported message by a placeholder text; a reaction and an
 // interactive reply are still not read.
 func (s *WhatsAppSuite) TestAPhotoIsReadWithItsFileAndATapByItsLabel() {
@@ -154,9 +154,9 @@ func (s *WhatsAppSuite) tap(button any) []byte {
 // this rule without kind media and without media_lookup.
 func (s *WhatsAppSuite) TestABuildWithoutKindMediaReadsRevision3AsRevision2() {
 	// Revision 5 added the button kind, the last also entry; without it the channel is revision 3's.
-	// Revisions 6 to 9 and 11 changed no channel rule; revision 10 added placeholders, which this
+	// Revisions 6 to 9 changed no channel rule; revision 12 added placeholders, which this
 	// build-without reading ignores as it ignores media.
-	s.Require().Equal(11, s.manifest.Revision)
+	s.Require().Equal(12, s.manifest.Revision)
 	older := *s.manifest.Channel
 	last := older.Messages.Also[len(older.Messages.Also)-1]
 	s.Require().Equal(map[string]string{"$.entry[*].changes[*].value.messages[*].type": "button"}, last.Match)
@@ -288,42 +288,25 @@ func (s *WhatsAppSuite) TestAWABAIDThatIsNotDigitsIsRefused() {
 	}
 }
 
-// Revision 8 is revision 6 with only the text a form shows and owners added; revision 11 adds
-// revision 10's placeholders to it (revision 9's default_member_ids is gone again). Defects
-// caught: a lost revision-6 field, such as waba_id's optional, or another change.
-func (s *WhatsAppSuite) TestRevision11IsRevision6WithTheFormTextOwnersAndPlaceholders() {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "store", "testdata", "whatsapp-revision-6.yaml"))
-	s.Require().NoError(err)
-	six, err := core.ParseManifest(raw)
-	s.Require().NoError(err)
-	s.Require().Equal(6, six.Revision)
-	s.Require().Equal(11, s.manifest.Revision)
-	s.Equal([]string{core.OwnerApp}, s.manifest.Owners)
+// Revision 8 is revision 6 with only the text a form shows and owners added. Defects caught: a lost
+// revision-6 field, such as waba_id's optional, or a change a connection reads.
+func (s *WhatsAppSuite) TestRevision8IsRevision6WithTheFormTextAndOwners() {
+	six, eight := s.stored(6), s.stored(8)
+	s.Equal([]string{core.OwnerApp}, eight.Owners)
 
 	for _, input := range eight.Inputs {
 		s.NotEmpty(input.Label, input.Name)
 		s.NotEmpty(input.Description, input.Name)
 	}
-	s.NotEmpty(s.manifest.ProviderApp.IDLabel)
-	s.NotEmpty(s.manifest.ProviderApp.IDDescription)
-	s.NotEmpty(s.manifest.ProviderApp.SecretLabel)
-	s.NotEmpty(s.manifest.ProviderApp.SecretDescription)
-	s.Len(s.manifest.Setup.Steps, 6)
-	// The placeholder kinds are part of what a connection reads, so one on revision 6 is not current.
-	s.False(s.manifest.ReadsAsConnection(six))
+	s.NotEmpty(eight.ProviderApp.IDLabel)
+	s.NotEmpty(eight.ProviderApp.IDDescription)
+	s.NotEmpty(eight.ProviderApp.SecretLabel)
+	s.NotEmpty(eight.ProviderApp.SecretDescription)
+	s.Len(eight.Setup.Steps, 6)
+	s.True(eight.ReadsAsConnection(six))
 
 	withoutText := eight
 	withoutText.Revision, withoutText.Setup, withoutText.ProviderApp = six.Revision, six.Setup, six.ProviderApp
-	// Revision 10's placeholder kinds, after the video and document ones it gave a placeholder.
-	channel := *s.manifest.Channel
-	channel.Messages.Also = nil
-	for _, kind := range s.manifest.Channel.Messages.Also {
-		if kind.Text != "" || kind.Placeholder == "" {
-			kind.Placeholder = ""
-			channel.Messages.Also = append(channel.Messages.Also, kind)
-		}
-	}
-	withoutText.Channel = &channel
 	withoutText.Owners = nil
 	withoutText.Inputs = nil
 	for _, input := range eight.Inputs {
@@ -337,16 +320,37 @@ func (s *WhatsAppSuite) TestRevision11IsRevision6WithTheFormTextOwnersAndPlaceho
 // App ID. Only the catalog shows the steps, so a connection on 8 stays current. Defects caught:
 // another change slipped into 9, or the old sentence kept.
 func (s *WhatsAppSuite) TestRevision9OnlyRewordsTheWebhookStepOfRevision8() {
-	s.Require().Equal(9, s.manifest.Revision)
-	eight := s.stored(8)
-	s.True(eight.ReadsAsConnection(s.manifest))
-	s.NotEqual(eight.Setup.Steps[1], s.manifest.Setup.Steps[1])
+	eight, nine := s.stored(8), s.stored(9)
+	s.True(eight.ReadsAsConnection(nine))
+	s.NotEqual(eight.Setup.Steps[1], nine.Setup.Steps[1])
 
-	without := s.manifest
+	without := nine
 	without.Revision = 8
-	without.Setup.Steps = slices.Clone(s.manifest.Setup.Steps)
+	without.Setup.Steps = slices.Clone(nine.Setup.Steps)
 	without.Setup.Steps[1] = eight.Setup.Steps[1]
 	s.Equal(eight, without)
+}
+
+// Revision 12 is revision 9 with placeholders: the kinds the bridge cannot carry, and a placeholder
+// on the video and document kinds. A placeholder is part of what a connection reads, so one on 9
+// is not current. Defects caught: another change slipped into 12, or a placeholder kind lost.
+func (s *WhatsAppSuite) TestRevision12IsRevision9WithPlaceholders() {
+	s.Require().Equal(12, s.manifest.Revision)
+	nine := s.stored(9)
+	s.False(nine.ReadsAsConnection(s.manifest))
+
+	without := s.manifest
+	without.Revision = 9
+	channel := *s.manifest.Channel
+	channel.Messages.Also = nil
+	for _, kind := range s.manifest.Channel.Messages.Also {
+		if kind.Text != "" || kind.Placeholder == "" {
+			kind.Placeholder = ""
+			channel.Messages.Also = append(channel.Messages.Also, kind)
+		}
+	}
+	without.Channel = &channel
+	s.Equal(nine, without)
 }
 
 // stored is whatsapp.yaml at revision as a database holds it (internal/store/testdata).

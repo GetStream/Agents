@@ -139,7 +139,7 @@ func (s *WhatsAppChannelSuite) TestTheConnectionsAccountIsItsPhoneNumberID() {
 // The connection SetupTest makes, with phone_number_id alone and its token saved again, is on
 // the latest revision, 9, and has no waba_id: no value for it, not an empty one.
 func (s *WhatsAppChannelSuite) TestAConnectionWithoutAWABAIDIsMadeOnTheLatestRevision() {
-	s.Equal(11, s.connection.DefinitionRevision)
+	s.Equal(12, s.connection.DefinitionRevision)
 	s.Equal(map[string]string{"phone_number_id": s.unit}, s.connection.Inputs)
 	s.Equal(store.ConnectionConnected, string(s.connection.Status))
 }
@@ -151,14 +151,14 @@ func (s *WhatsAppChannelSuite) TestAConnectionWithAWABAIDKeepsIt() {
 	var created Connection
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections",
 		appOwned("whatsapp", "phone_number_id", unit, "waba_id", waba), &created))
-	s.Equal(11, created.DefinitionRevision)
+	s.Equal(12, created.DefinitionRevision)
 	s.Equal(map[string]string{"phone_number_id": unit, "waba_id": waba}, created.Inputs)
 
 	var saved Connection
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+created.ID+"/credentials",
 		map[string]any{"expected_revision": created.Revision, "values": map[string]string{bearer.SuppliedToken: s.token}}, &saved))
 
-	s.Equal(11, saved.DefinitionRevision)
+	s.Equal(12, saved.DefinitionRevision)
 	s.Equal(map[string]string{"phone_number_id": unit, "waba_id": waba}, saved.Inputs)
 	s.Equal(store.ConnectionConnected, string(saved.Status))
 	s.Equal(unit, saved.AccountID)
@@ -209,7 +209,7 @@ func (s *WhatsAppChannelSuite) TestARevision3ConnectionAnswersAndMovesToTheLates
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+s.connection.ID+"/credentials",
 		map[string]any{"expected_revision": pinned.Revision, "values": map[string]string{bearer.SuppliedToken: s.token}}, &saved))
 
-	s.Equal(11, saved.DefinitionRevision)
+	s.Equal(12, saved.DefinitionRevision)
 	s.Equal(map[string]string{"phone_number_id": s.unit}, saved.Inputs)
 	s.Equal(store.ConnectionConnected, string(saved.Status))
 }
@@ -1428,7 +1428,7 @@ func (s *WhatsAppChannelSuite) wroteADayAgo(unit string) (person, channel string
 // interactive reply, and a delivery report of a message the bridge did not send, in
 // value.statuses, reach no agent and write nothing to Stream Chat. A sticker, a voice note, a
 // location, a video or a document with no caption and an unsupported message are written as a
-// placeholder (revision 10, TestAMessageTheBridgeCannotCarryShowsAsAPlaceholder). The statuses of a staff message's send are written
+// placeholder (revision 12, TestAMessageTheBridgeCannotCarryShowsAsAPlaceholder). The statuses of a staff message's send are written
 // (whatsapp_status_test.go).
 func (s *WhatsAppChannelSuite) TestAPhotoWithoutACaptionAndOtherKindsAreNotWritten() {
 	person := "16505551234"
@@ -1567,10 +1567,10 @@ func (s *WhatsAppChannelSuite) revision3() []byte {
 	tapEnd := strings.Index(string(raw), tap)
 	s.Require().True(tapStart >= 0 && tapEnd > tapStart)
 	check := credentialCheckBlock(s.T(), string(raw))
-	// Revision 10's placeholders: the kinds read by one alone, and those of a video and a document.
+	// Revision 12's placeholders: the kinds read by one alone, and those of a video and a document.
 	kindsStart, kindsEnd := strings.Index(string(raw), "      # [payload]'s message types"), strings.Index(string(raw), "      # [button]")
 	s.Require().True(kindsStart >= 0 && kindsEnd > kindsStart)
-	older := strings.NewReplacer("\nrevision: 11\n", "\nrevision: 3\n", string(raw)[start:end], "",
+	older := strings.NewReplacer("\nrevision: 12\n", "\nrevision: 3\n", string(raw)[start:end], "",
 		string(raw)[kindsStart:kindsEnd], "", "        placeholder: \"[video]\"\n", "", "        placeholder: \"[document]\"\n", "",
 		string(raw)[tapStart:tapEnd+len(tap)], "", check, "").Replace(withoutOwners(s.T(), string(raw)))
 	s.Require().NotContains(older, "\n  credential_check: ")

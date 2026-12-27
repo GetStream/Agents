@@ -799,7 +799,7 @@ func (s *WhatsAppChannelSuite) TestAStopIsRecordedBeforeItsWebhookIsAnswered() {
 
 // Defect: a voice note, a sticker, a location, a contact card, an unsupported message or a video
 // without a caption showed nothing in Chat, so staff never knew the person wrote. Each is written
-// as a placeholder text (whatsapp.yaml revision 10); its content is not carried.
+// as a placeholder text (whatsapp.yaml revision 12); its content is not carried.
 func (s *WhatsAppChannelSuite) TestAMessageTheBridgeCannotCarryShowsAsAPlaceholder() {
 	thread, _ := s.staffThread()
 	for kind, body := range map[string]map[string]any{
