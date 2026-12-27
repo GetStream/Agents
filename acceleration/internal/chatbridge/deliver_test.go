@@ -478,6 +478,27 @@ func (s *DeliverSuite) TestAFreezeRetriedAfterTheUnfreezeIsLeftOut() {
 	s.Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, after)
 }
 
+// An unfreeze that arrives before its freeze (the freeze was retried) still records the unfreeze, so
+// the late freeze does not close the channel for good. Catches an unfreeze of an open channel that
+// changes nothing because the channel counts as its own open one.
+func (s *DeliverSuite) TestAFreezeThatArrivesAfterItsUnfreezeIsLeftOut() {
+	cid := s.linked(servedApp)
+	freeze := channelEvent(cid, &bridgev1.ChannelFrozen{Frozen: true})
+	unfreeze := channelEvent(cid, &bridgev1.ChannelFrozen{Frozen: false})
+	unfreeze.OccurredAtMs = freeze.OccurredAtMs + 1000
+	_, err := s.deliver(unfreeze)
+	s.Require().NoError(err)
+	_, err = s.deliver(freeze)
+	s.Require().NoError(err)
+
+	afterUnfreeze := messageNew(cid, uuid.NewString())
+	afterUnfreeze.OccurredAtMs = unfreeze.OccurredAtMs + 1
+	after, err := s.deliver(afterUnfreeze)
+
+	s.Require().NoError(err)
+	s.Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, after)
+}
+
 // Defect: an unfreeze Chat retried after it deleted the channel reopened the deleted channel.
 // Nothing reopens a deleted one, however late in Chat the unfreeze happened.
 func (s *DeliverSuite) TestAnUnfreezeAfterTheDeleteIsLeftOut() {

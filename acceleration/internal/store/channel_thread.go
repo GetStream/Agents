@@ -397,10 +397,12 @@ func (r *ChannelThreads) SetState(ctx context.Context, channelID string, state C
 	}
 	if state == ChannelOpen {
 		// An unfreeze after the person's next message opened a new thread channel leaves the old
-		// one closed: the external thread has one open channel at a time.
+		// one closed: the external thread has one open channel at a time. An unfreeze of a channel
+		// open already (its freeze comes later) still records the unfreeze, so that freeze is left out.
 		query = query.Where(`NOT EXISTS (SELECT 1 FROM channel_threads open WHERE open.closed_at IS NULL
 			AND open.customer_id = ct.customer_id AND open.connector_id = ct.connector_id
-			AND open.provider_unit_id = ct.provider_unit_id AND open.thread_key = ct.thread_key)`)
+			AND open.provider_unit_id = ct.provider_unit_id AND open.thread_key = ct.thread_key
+			AND open.channel_id <> ct.channel_id)`)
 	}
 	_, err := query.Exec(ctx)
 	if err != nil {
