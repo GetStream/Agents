@@ -116,6 +116,7 @@ type ChannelBridge interface {
 	Reachable(ctx context.Context, thread store.ChannelThread, bindings func(context.Context) ([]store.ConnectorBinding, error)) (templateOnly bool, err error)
 	Hold(commandID string) (<-chan conversation.FinishedReply, func())
 	Send(reply conversation.FinishedReply) error
+	Reply(reply conversation.FinishedReply)
 	// Statuses writes the statuses of a WhatsApp delivery onto the Chat messages they name.
 	Statuses(ctx context.Context, customerID string, body []byte) error
 }
@@ -145,6 +146,8 @@ func (b droppingBridge) Hold(string) (<-chan conversation.FinishedReply, func())
 func (b droppingBridge) Send(conversation.FinishedReply) error {
 	return errors.New("this router has no channel bridge to reply on a thread with")
 }
+
+func (b droppingBridge) Reply(conversation.FinishedReply) {}
 
 func (b droppingBridge) Statuses(context.Context, string, []byte) error {
 	return nil
