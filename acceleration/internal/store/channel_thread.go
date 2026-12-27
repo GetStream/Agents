@@ -393,7 +393,10 @@ func (r *ChannelThreads) SetState(ctx context.Context, channelID string, state C
 	case ChannelDeleted:
 		query = query.Set("closed_at = LEAST(ct.closed_at, ?)", at)
 	case ChannelOpen:
-		query = query.Set("closed_at = NULL").Set("unfrozen_at = ?", at)
+		// An unfreeze of an open channel has its freeze still to come (late): the window starts
+		// unknown until that freeze arrives (lateState).
+		query = query.Set("frozen_at = CASE WHEN ct.closed_at IS NULL THEN NULL ELSE ct.frozen_at END").
+			Set("closed_at = NULL").Set("unfrozen_at = ?", at)
 	}
 	if state == ChannelOpen {
 		// An unfreeze after the person's next message opened a new thread channel leaves the old
@@ -404,9 +407,43 @@ func (r *ChannelThreads) SetState(ctx context.Context, channelID string, state C
 			AND open.provider_unit_id = ct.provider_unit_id AND open.thread_key = ct.thread_key
 			AND open.channel_id <> ct.channel_id)`)
 	}
-	_, err := query.Exec(ctx)
+	result, err := query.Exec(ctx)
 	if err != nil {
 		return stack.Wrap(fmt.Errorf("store: set channel thread state: %w", err))
+	}
+	if n, err := result.RowsAffected(); err != nil || n > 0 || state == ChannelDeleted {
+		return stack.Wrap(err)
+	}
+	return r.lateState(ctx, channelID, state, at)
+}
+
+// lateState fixes the freeze window for a freeze or unfreeze older than the change recorded last
+// (Chat sends each event on its own, and a retried one arrives late), never closing or opening
+// the channel. The window only ever shrinks over a stretch the channel may have been open:
+//   - a late freeze starts the window its unfreeze, recorded first, ends;
+//   - a late unfreeze inside the window means the channel was open in it: the window starts again
+//     at the freeze recorded last, or, once unfrozen, holds nothing.
+//
+// shortcut: a message written while frozen in a window a late unfreeze cut is accepted, not
+// ignored; upgrade to a list of windows if Chat ever refreezes within the 30-minute retry window.
+func (r *ChannelThreads) lateState(ctx context.Context, channelID string, state ChannelState, at time.Time) error {
+	query := r.store.global.NewUpdate().Model((*ChannelThread)(nil)).
+		Where("ct.channel_id = ?", channelID).
+		Where("NOT ct.deleted").
+		Where("ct.state_changed_at > ?", at)
+	switch state {
+	case ChannelFrozen:
+		query = query.Set("frozen_at = ?", at).Where("ct.frozen_at IS NULL AND ct.unfrozen_at > ?", at)
+	case ChannelOpen:
+		query = query.
+			Set("frozen_at = CASE WHEN ct.closed_at IS NULL THEN ct.unfrozen_at ELSE ct.state_changed_at END").
+			Set("closed_at = CASE WHEN ct.closed_at IS NULL THEN NULL ELSE ct.state_changed_at END").
+			Where("ct.frozen_at < ? AND (ct.closed_at IS NOT NULL OR ct.unfrozen_at > ?)", at, at)
+	default:
+		return nil
+	}
+	if _, err := query.Exec(ctx); err != nil {
+		return stack.Wrap(fmt.Errorf("store: set channel thread late state: %w", err))
 	}
 	return nil
 }
@@ -416,7 +453,7 @@ func (r *ChannelThreads) SetState(ctx context.Context, channelID string, state C
 // unfreeze after it), also when it arrives after the unfreeze. One written before the close is
 // still acted on, as Chat sends each event on its own and two can swap. Chat's times are whole
 // milliseconds, so an event of the freeze's own millisecond counts as after it.
-// shortcut: only the latest freeze window is kept; upgrade if Chat ever re-freezes within the 30-minute retry window
+// shortcut: only the latest freeze window is kept, and a late unfreeze inside it cuts it (lateState); upgrade if Chat ever re-freezes within the 30-minute retry window
 func (t ChannelThread) Ignores(at time.Time) bool {
 	if !t.ClosedAt.IsZero() && !at.Before(t.ClosedAt.Truncate(time.Millisecond)) {
 		return true
