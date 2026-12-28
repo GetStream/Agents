@@ -3952,6 +3952,7 @@ func callsExample() map[string]any {
 		"end_call": map[string]any{"enabled": true, "when": "the caller says goodbye"},
 		"press":    map[string]any{"enabled": false},
 		"keypad":   map[string]any{"enabled": true, "end_key": "*", "wait_ms": float64(1500)},
+		"video":    map[string]any{"enabled": true, "frames_per_second": 0.5, "max_frames_per_session": float64(120)},
 		"transfer": map[string]any{"enabled": true, "destinations": []any{
 			map[string]any{"name": "Support", "number": "+15550001111", "when": "billing questions", "warm": true},
 			map[string]any{"name": "Sales", "number": "+442071234567"},
@@ -3973,6 +3974,7 @@ func (s *ConfigsSuite) TestAConfigWithoutCallsReadsTheDefaults() {
 	s.Equal(false, calls["end_call"].(map[string]any)["enabled"])
 	s.Equal(true, calls["press"].(map[string]any)["enabled"])
 	s.Equal(map[string]any{"enabled": false, "end_key": "#", "wait_ms": float64(2000)}, calls["keypad"])
+	s.Equal(map[string]any{"enabled": false, "frames_per_second": float64(1), "max_frames_per_session": float64(600)}, calls["video"])
 	transfer := calls["transfer"].(map[string]any)
 	s.Equal(true, transfer["enabled"])
 	s.Empty(transfer["destinations"])
@@ -4008,6 +4010,14 @@ func (s *ConfigsSuite) TestAKeypadSetWithOnlyEnabledGetsTheDefaults() {
 		"keypad": map[string]any{"enabled": true}}})
 
 	s.Equal(map[string]any{"enabled": true, "end_key": "#", "wait_ms": float64(2000)}, s.readCalls(created.Id)["keypad"])
+}
+
+func (s *ConfigsSuite) TestVideoSetWithOnlyEnabledGetsTheDefaults() {
+	created := s.createConfig(map[string]any{"name": "support", "calls": map[string]any{
+		"video": map[string]any{"enabled": true}}})
+
+	s.Equal(map[string]any{"enabled": true, "frames_per_second": float64(1), "max_frames_per_session": float64(600)},
+		s.readCalls(created.Id)["video"])
 }
 
 func (s *ConfigsSuite) TestAKeypadSentWithoutEnabledIsOff() {

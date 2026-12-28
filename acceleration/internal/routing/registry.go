@@ -45,6 +45,9 @@ type Spec struct {
 	TTS    options.TTS
 	STS    options.STS
 	Search options.Search
+	// Video says a conversation will send the frames of a live video, for a vendor that opens
+	// such a session differently.
+	Video bool
 	// DataPolicy is the request's own policy merged with the floor its customer's policies
 	// set. The policy in an option block above is the caller's alone.
 	DataPolicy options.DataPolicy

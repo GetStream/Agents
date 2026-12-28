@@ -405,6 +405,7 @@ type AgentCalls struct {
 	Press    *PressSettings    `json:"press,omitempty"`
 	Keypad   *KeypadSettings   `json:"keypad,omitempty"`
 	Transfer *TransferSettings `json:"transfer,omitempty"`
+	Video    *VideoSettings    `json:"video,omitempty"`
 }
 
 // EndCallSettings is the end_call tool: off unless a config turns it on.
@@ -431,6 +432,23 @@ type KeypadSettings struct {
 const (
 	DefaultKeypadEndKey = "#"
 	DefaultKeypadWaitMs = 2000
+)
+
+// VideoSettings lets the agent on a call see the cameras and shared screens of the people in it.
+// It is off unless a config turns it on, since every frame is input the model bills for.
+type VideoSettings struct {
+	Enabled bool `json:"enabled"`
+	// FramesPerSecond is the steady rate frames of one camera or screen are taken at.
+	FramesPerSecond float64 `json:"frames_per_second"`
+	// MaxFramesPerSession is the most frames one session hands the model, so a long call costs
+	// no more than this many.
+	MaxFramesPerSession int `json:"max_frames_per_session"`
+}
+
+// Video's settings when a config does not set them.
+const (
+	DefaultVideoFramesPerSecond     = 1.0
+	DefaultVideoMaxFramesPerSession = 600
 )
 
 // TransferSettings is the transfer tool: on unless a config turns it off.
@@ -469,6 +487,9 @@ func (c AgentCalls) PressOn() bool { return c.Press == nil || c.Press.Enabled }
 
 // KeypadOn is whether the agent hears the keys pressed: off when never set.
 func (c AgentCalls) KeypadOn() bool { return c.Keypad != nil && c.Keypad.Enabled }
+
+// VideoOn is whether the agent sees the cameras and shared screens in the call: off when never set.
+func (c AgentCalls) VideoOn() bool { return c.Video != nil && c.Video.Enabled }
 
 // TransferOn is whether transfer is offered: on when never set.
 func (c AgentCalls) TransferOn() bool { return c.Transfer == nil || c.Transfer.Enabled }

@@ -2903,10 +2903,11 @@ type AgentCalls struct {
 	Press    *PressSettings    `json:"press,omitempty" doc:"The tool that lets the agent press keys on the call, for example to use a phone menu. The tool is on by default."`
 	Keypad   *KeypadSettings   `json:"keypad,omitempty" doc:"The settings for the keys that a person on the phone presses. When enabled, the agent gets the keys as a message from that person. The keypad is off by default. The agent gets the keys the way it gets speech. The session and chat logs store them, so do not collect a secret such as a PIN by keypad."`
 	Transfer *TransferSettings `json:"transfer,omitempty" doc:"The tool that lets the agent transfer the call to a person. The tool is on by default."`
+	Video    *VideoSettings    `json:"video,omitempty" doc:"The settings for the cameras and the shared screens that the agent sees on a video call. When enabled, the agent gets still frames of them. Video is off by default. Each frame is input to the model, so it adds to the cost of the session."`
 }
 
 func (*AgentCalls) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Description = "The tools of an agent on a phone call: end the call, press keys, hear keys and transfer. A tool that you set replaces all stored settings of that tool, except that a transfer sent without sip_destinations keeps the stored SIP destinations."
+	schema.Description = "The tools of an agent on a call: end the call, press keys, hear keys, transfer and see video. A tool that you set replaces all stored settings of that tool, except that a transfer sent without sip_destinations keeps the stored SIP destinations."
 	return schema
 }
 
@@ -2927,6 +2928,13 @@ type KeypadSettings struct {
 	Enabled *bool   `json:"enabled,omitempty" doc:"If true, the agent hears the keys that a person on the phone presses. Defaults to false."`
 	EndKey  *string `json:"end_key,omitempty" pattern:"^[#*]?$" patternDescription:"#, * or empty" doc:"The key that sends the keys pressed before it to the agent. Available values: \"#\", \"*\", \"\". The value \"\" means that only wait_ms sends them. Defaults to \"#\"."`
 	WaitMs  *int    `json:"wait_ms,omitempty" minimum:"500" maximum:"10000" doc:"How long to wait, in milliseconds, after the last key. When the time has passed, the agent gets the keys pressed so far. Defaults to 2000."`
+}
+
+// VideoSettings is what the agent sees of the cameras and the shared screens on the call.
+type VideoSettings struct {
+	Enabled             *bool    `json:"enabled,omitempty" doc:"If true, the agent sees the camera and the shared screen of each person on the call. Defaults to false."`
+	FramesPerSecond     *float64 `json:"frames_per_second,omitempty" minimum:"0.1" maximum:"2" doc:"The number of frames each second that the agent gets of one camera or one shared screen. When the picture changes much, the agent gets one more frame before the next one is due. Defaults to 1."`
+	MaxFramesPerSession *int     `json:"max_frames_per_session,omitempty" minimum:"1" maximum:"10000" doc:"The maximum number of frames that the agent gets in one session. After this number, the agent gets no more frames. Defaults to 600."`
 }
 
 // TransferSettings is the transfer tool.
@@ -2986,6 +2994,20 @@ func callsOr(stored store.AgentCalls, calls *AgentCalls) store.AgentCalls {
 		}
 		stored.Keypad = keypad
 	}
+	if calls.Video != nil {
+		video := &store.VideoSettings{
+			Enabled:             calls.Video.Enabled != nil && *calls.Video.Enabled,
+			FramesPerSecond:     store.DefaultVideoFramesPerSecond,
+			MaxFramesPerSession: store.DefaultVideoMaxFramesPerSession,
+		}
+		if calls.Video.FramesPerSecond != nil {
+			video.FramesPerSecond = *calls.Video.FramesPerSecond
+		}
+		if calls.Video.MaxFramesPerSession != nil {
+			video.MaxFramesPerSession = *calls.Video.MaxFramesPerSession
+		}
+		stored.Video = video
+	}
 	if calls.Transfer != nil {
 		transfer := &store.TransferSettings{Enabled: calls.Transfer.Enabled == nil || *calls.Transfer.Enabled}
 		for _, destination := range calls.Transfer.Destinations {
@@ -3022,11 +3044,16 @@ func renderedCalls(stored store.AgentCalls) *AgentCalls {
 	if stored.Keypad != nil {
 		keypad = *stored.Keypad
 	}
+	video := store.VideoSettings{FramesPerSecond: store.DefaultVideoFramesPerSecond, MaxFramesPerSession: store.DefaultVideoMaxFramesPerSession}
+	if stored.Video != nil {
+		video = *stored.Video
+	}
 	rendered := &AgentCalls{
 		EndCall:  &EndCallSettings{Enabled: &endCallOn},
 		Press:    &PressSettings{Enabled: &pressOn},
 		Keypad:   &KeypadSettings{Enabled: &keypad.Enabled, EndKey: &keypad.EndKey, WaitMs: &keypad.WaitMs},
 		Transfer: &TransferSettings{Enabled: &transferOn},
+		Video:    &VideoSettings{Enabled: &video.Enabled, FramesPerSecond: &video.FramesPerSecond, MaxFramesPerSession: &video.MaxFramesPerSession},
 	}
 	if stored.EndCall != nil {
 		rendered.EndCall.When = stored.EndCall.When

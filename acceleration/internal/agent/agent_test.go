@@ -1555,6 +1555,9 @@ func (s *AgentSuite) joinWithVoice(streamingVoice bool, wrapVoice func(*stubTTS)
 	s.ears = newStubSTT()
 	s.opened.Store(0)
 	s.model = newStubLLM()
+	if s.sees {
+		s.model.capabilities = llm.Capabilities{InputModalities: []string{llm.ModalityImage}}
+	}
 	s.flow = newStubLLM()
 	s.voice = newStubTTS(streamingVoice)
 	if s.performing != "" {
