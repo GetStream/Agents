@@ -116,3 +116,35 @@ func (s *ReqCtxSuite) TestOrganizationFromRoundTripsIndependently() {
 	s.True(ok)
 	s.Equal("acme", customer)
 }
+
+func (s *ReqCtxSuite) TestIdentityAuthHelpers() {
+	authed := Identity{AppID: "acme", Caller: routing.Caller{UserID: "u1"}, Kind: auth.KindAuthenticated}
+	s.True(authed.IsEndUser())
+	uid, ukind, ok := authed.VerifiedUser()
+	s.True(ok)
+	s.Equal("u1", uid)
+	s.Equal("authenticated", ukind)
+
+	guest := Identity{AppID: "acme", Caller: routing.Caller{UserID: "g1"}, Kind: auth.KindGuest}
+	s.True(guest.IsEndUser())
+	uid, ukind, ok = guest.VerifiedUser()
+	s.True(ok)
+	s.Equal("g1", uid)
+	s.Equal("guest", ukind)
+
+	server := Identity{AppID: "acme", Caller: routing.Caller{UserID: "u1"}, Kind: auth.KindServer, ServerSide: true}
+	s.False(server.IsEndUser())
+	uid, ukind, ok = server.VerifiedUser()
+	s.True(ok)
+	s.Equal("u1", uid)
+	s.Equal("authenticated", ukind)
+
+	anon := Identity{AppID: "acme", Caller: routing.Caller{UserID: "a1"}, Kind: auth.KindAnonymous}
+	s.False(anon.IsEndUser())
+	_, _, ok = anon.VerifiedUser()
+	s.False(ok)
+
+	emptyUser := Identity{AppID: "acme", Kind: auth.KindAuthenticated}
+	_, _, ok = emptyUser.VerifiedUser()
+	s.False(ok)
+}

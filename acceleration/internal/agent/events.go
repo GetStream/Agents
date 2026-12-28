@@ -5,8 +5,10 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/emit"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
 
@@ -52,6 +54,26 @@ type ParticipantLeft struct {
 
 func (ParticipantLeft) isAgentEvent() {}
 
+// SpeechStarted means a participant began speaking on the call. LineID names the
+// utterance before its first transcript arrives so a watcher can place the speaker's
+// turn ahead of any overlapping reply.
+type SpeechStarted struct {
+	Participant stt.Participant
+	LineID      string
+	At          time.Time
+}
+
+func (SpeechStarted) isAgentEvent() {}
+
+// SpeechStopped means a participant finished speaking on the call.
+type SpeechStopped struct {
+	Participant stt.Participant
+	LineID      string
+	At          time.Time
+}
+
+func (SpeechStopped) isAgentEvent() {}
+
 // Hearing is a transcript revision as it arrives, before anything has been decided about
 // it. It is what the agent is hearing rather than what it has heard: the words are still
 // changing, and most revisions are replaced by the next one.
@@ -66,7 +88,10 @@ type Hearing struct {
 	// LineID names the line these words are, from the first of them until they are heard
 	// or let go. It is what the transcript stores the line under, so a watcher can tell
 	// the words still arriving and the stored line apart from a second one.
-	LineID string
+	LineID           string
+	Revision         int
+	ProviderFinality sts.Finality
+	CaptureStatus    sts.CaptureStatus
 }
 
 func (Hearing) isAgentEvent() {}
@@ -83,7 +108,10 @@ type Heard struct {
 	Language string
 	// LineID is the line the words were heard as while they arrived, which the transcript
 	// stores them under.
-	LineID string
+	LineID           string
+	Revision         int
+	ProviderFinality sts.Finality
+	CaptureStatus    sts.CaptureStatus
 }
 
 func (Heard) isAgentEvent() {}
@@ -152,17 +180,30 @@ type Responding struct {
 	Participant stt.Participant
 	// Prompt is what the agent is replying to.
 	Prompt string
+	// InReplyTo names the caller's LineID that this reply answers, when known, so a client
+	// can order an async user transcript ahead of the reply that already started.
+	InReplyTo string
 	// Continues is the turn whose tools or delegated work this reply delivers, empty on a
 	// reply to something somebody said.
 	Continues string
+	// Client is the device or process a typed turn was sent from (routing.WithClient), and
+	// zero for a turn that was heard or that a webhook or a job started.
+	Client routing.Client
+	// Scheduled says a scheduled task fired the turn, not somebody asking just now.
+	Scheduled bool
+	// Photos is how many photos a typed turn came with, not counting the frames of a video.
+	Photos int
 }
 
 func (Responding) isAgentEvent() {}
 
-// ResponseDelta is a piece of the reply as it streams back.
+// ResponseDelta is a piece of the reply as it streams back. When Replace is true, Text
+// supersedes the reply accumulated so far rather than appending to it.
 type ResponseDelta struct {
-	TurnID string
-	Text   string
+	TurnID   string
+	Text     string
+	Replace  bool
+	Revision int
 }
 
 func (ResponseDelta) isAgentEvent() {}
@@ -210,6 +251,9 @@ type Responded struct {
 	// Purpose is why the agent said it unasked, empty for an answer: PurposeCheckIn or
 	// PurposeUpdate. A watcher tells the caller why the agent spoke up.
 	Purpose string
+	// IncompleteReason says why the model stopped before its reply was finished, such as
+	// llm.ReasonMaxOutputTokens. Empty for a whole reply.
+	IncompleteReason string
 	// TimeToFirstTokenMs is how long the participant waited for the model to start.
 	TimeToFirstTokenMs float64
 }
@@ -240,6 +284,9 @@ type Blocked struct {
 	// what screening in parallel costs a caller. Zero in blocking mode, where the model
 	// was not asked until the verdict was in.
 	HeldMs float64
+	// Kind is how the guardrail that refused it checked the turn: decision_model, llm or
+	// webhook. The model that answered is not reported: it is internal to Stream.
+	Kind string
 }
 
 func (Blocked) isAgentEvent() {}
@@ -410,6 +457,8 @@ type ToolStarted struct {
 	// PreSpeech is what the tool's connector binding asks to be said while it runs
 	// (ToolPolicy.PreSpeech), so a client can show it. Empty for none.
 	PreSpeech string
+	// ParentID is the call to a subagent this call was made inside. Empty for the agent's own.
+	ParentID string
 }
 
 func (ToolStarted) isAgentEvent() {}
@@ -461,21 +510,25 @@ type ToolRan struct {
 	Result string
 	// Files are what code the tool ran handed back, published where the person sees them.
 	Files []sandbox.Attachment
-	Err   error
+	// Refused is set when the code the tool ran was likely refused a connection by its
+	// sandbox's proxy (sandbox.Result.Refused).
+	Refused *sandbox.Refusal
+	Err     error
 	// Asked says the call was answered with its approval question and not run: it runs, if
 	// at all, once the caller says yes (ToolApprovalDecided).
 	Asked bool
+	// ParentID is the call to a subagent this call was made inside. Empty for the agent's own.
+	ParentID string
 }
 
 func (ToolRan) isAgentEvent() {}
 
-// Transferred means a human has been dialled onto the call. The agent leaves once the
-// handover is done, which is immediately for a cold transfer and after the summary has been
-// spoken for a warm one.
+// Transferred means the caller was handed to a human: at the dial if cold, once the human is on
+// the call if warm. The agent leaves at once if cold, and after it speaks the summary if warm.
 type Transferred struct {
 	TurnID string
 	To     string
-	// Summary is what the human is told about the caller. Empty means a cold transfer.
+	// Summary is what the human is told about the caller. Empty means they are told nothing.
 	Summary string
 }
 

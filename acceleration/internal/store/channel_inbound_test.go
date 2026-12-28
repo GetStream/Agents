@@ -136,10 +136,10 @@ func (s *StoreSuite) TestAnInboundMessagesUploadsAreSavedOnlyUnderTheRowsLease()
 	current := s.claimedOne("1759740000.000100")
 	uploaded := []core.Media{{ID: "1003383421387256", MIMEType: "image/png", Uploaded: "https://cdn.example.com/photo-1.png"}}
 
-	saved, err := s.store.ChannelInbounds.SaveMedia(s.ctx, stale, uploaded)
+	saved, err := s.store.ChannelInbounds.SetMedia(s.ctx, stale, uploaded)
 	s.Require().NoError(err)
 	s.False(saved, "the lease is another worker's")
-	saved, err = s.store.ChannelInbounds.SaveMedia(s.ctx, current, uploaded)
+	saved, err = s.store.ChannelInbounds.SetMedia(s.ctx, current, uploaded)
 	s.Require().NoError(err)
 	s.True(saved)
 
@@ -867,7 +867,7 @@ func (s *StoreSuite) TestChannelInboundQueryBudgets() {
 		}), name)
 	}
 	held("MarkKeywordAnswered", func() (bool, error) { return s.store.ChannelInbounds.MarkKeywordAnswered(s.ctx, claimed) })
-	held("SaveMedia", func() (bool, error) { return s.store.ChannelInbounds.SaveMedia(s.ctx, claimed, nil) })
+	held("SetMedia", func() (bool, error) { return s.store.ChannelInbounds.SetMedia(s.ctx, claimed, nil) })
 	held("Retry", func() (bool, error) { return s.store.ChannelInbounds.Retry(s.ctx, claimed, s.base) })
 	held("Finish", func() (bool, error) { return s.store.ChannelInbounds.Finish(s.ctx, claimed, s.base) })
 	next := s.claimedOne("1759740000.000200")

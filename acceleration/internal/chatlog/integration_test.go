@@ -57,8 +57,8 @@ func (s *ChatlogIntegrationSuite) SetupSuite() {
 func (s *ChatlogIntegrationSuite) TestWhatWasSaidEndsUpInTheChannel() {
 	participant := stt.Participant{ID: "session-1", UserID: "caller-1", Name: "Caller"}
 
-	s.log.Record(agent.Heard{Participant: participant, Text: "what time do you open"})
-	s.log.Record(agent.Responded{Text: "we open at nine"})
+	s.log.Publish(agent.Heard{Participant: participant, Text: "what time do you open"})
+	s.log.Publish(agent.Responded{Text: "we open at nine"})
 
 	s.await(said("what time do you open"))
 	s.await(said("we open at nine"))
@@ -67,22 +67,22 @@ func (s *ChatlogIntegrationSuite) TestWhatWasSaidEndsUpInTheChannel() {
 func (s *ChatlogIntegrationSuite) TestEachLineIsAttributedToWhoSaidIt() {
 	participant := stt.Participant{ID: "session-2", UserID: "caller-2", Name: "Other Caller"}
 
-	s.log.Record(agent.Heard{Participant: participant, Text: "is anyone there"})
+	s.log.Publish(agent.Heard{Participant: participant, Text: "is anyone there"})
 
 	stored := s.await(said("is anyone there"))
 	s.Equal("caller-2", stored.User.ID, "the caller's user id, not their per-call session id")
 }
 
 func (s *ChatlogIntegrationSuite) TestAReplyIsVisibleBeforeItIsFinished() {
-	s.log.Record(agent.ResponseDelta{TurnID: "turn-1", Text: "checking the diary "})
+	s.log.Publish(agent.ResponseDelta{TurnID: "turn-1", Text: "checking the diary "})
 
 	writing := s.await(said("checking the diary "))
 	s.Equal(true, writing.Custom[generatingField],
 		"a client showing the reply needs to know more of it is coming")
 
-	s.log.Record(agent.ResponseDelta{TurnID: "turn-1", Text: "now"})
-	s.log.Record(agent.Responded{TurnID: "turn-1", Text: "checking the diary now"})
-	s.log.Record(agent.Spoke{TurnID: "turn-1"})
+	s.log.Publish(agent.ResponseDelta{TurnID: "turn-1", Text: "now"})
+	s.log.Publish(agent.Responded{TurnID: "turn-1", Text: "checking the diary now"})
+	s.log.Publish(agent.Spoke{TurnID: "turn-1"})
 
 	finished := s.await(func(message getstream.MessageResponse) bool {
 		return message.ID == writing.ID && message.Text == "checking the diary now"
@@ -92,11 +92,11 @@ func (s *ChatlogIntegrationSuite) TestAReplyIsVisibleBeforeItIsFinished() {
 }
 
 func (s *ChatlogIntegrationSuite) TestAnInterruptedReplyIsNotStoredAsFullySpoken() {
-	s.log.Record(agent.ResponseDelta{TurnID: "turn-2", Text: "let me check"})
+	s.log.Publish(agent.ResponseDelta{TurnID: "turn-2", Text: "let me check"})
 
 	writing := s.await(said("let me check"))
-	s.log.Record(agent.Responded{TurnID: "turn-2", Text: "let me check the next thirty days in the diary"})
-	s.log.Record(agent.Interrupted{TurnID: "turn-2"})
+	s.log.Publish(agent.Responded{TurnID: "turn-2", Text: "let me check the next thirty days in the diary"})
+	s.log.Publish(agent.Interrupted{TurnID: "turn-2"})
 
 	finished := s.await(func(message getstream.MessageResponse) bool {
 		return message.ID == writing.ID && message.Custom[generatingField] == false

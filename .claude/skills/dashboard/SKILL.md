@@ -47,9 +47,10 @@ refuses the two together. An `.env` that still sets `ROUTER_AUTH_KEK` is refused
 
 - Dev-only. `src/api/agents.ts` throws outside `import.meta.env.DEV`.
 - Browser calls `/__agents/<orgId>/<appId>/v1/...`; `scripts/agents-dev-proxy.ts` (mounted in
-  `vite.config.ts`) strips credentials, sets `X-Customer-Id` = app id, and forwards to
-  `AGENTS_ROUTER_URL`. Configs under `examples` in the router won't show up; they live under
-  the numeric app id.
+  `vite.config.ts`) strips credentials, injects `X-Organization-Id` / `X-Customer-Id`, and
+  forwards to `AGENTS_ROUTER_URL`. Configs under `examples` in the router won't show up; they
+  live under the numeric app id. (Note: once the router auth rebuild ships, `agents-dev-proxy.ts`
+  and `compose.volt.yaml` must be updated to sign HS256 proxy JWTs with `ROUTER_AUTH_SIGNING_KEYS`.)
 - Requests go through `agentRequest` / `agentQueryOptions` (`src/queries/agents/`). Don't
   call `fetch` directly.
 - Types: `src/types/agents.ts` re-exports from `src/gen/agents/` (generated). Never edit `src/gen/`.

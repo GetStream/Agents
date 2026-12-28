@@ -12,6 +12,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
+	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
@@ -72,7 +75,8 @@ func (s *EpisodeReadingSuite) chatSession(cid string, app int64, deployment bool
 // workerSession is chatSession with the session it opened.
 func (s *EpisodeReadingSuite) workerSession(cid string, app int64, deployment bool, by string, cards bool, text string) (*Session, llm.ResponseParams) {
 	s.manager.HandOut(s.ctx, s.customerID, cid, app, deployment, by)
-	created, err := s.manager.Create(s.ctx, Spec{
+	created, err := s.manager.Create(s.ctx, Spec{Origin: OriginOf(false, auth.KindServer),
+
 		CustomerID: s.customerID, ConfigID: s.configID, AgentName: "Athena", EpisodeCards: cards,
 		AgentID: strings.TrimPrefix(cid, "agent:"), Text: true, PersistConversation: true, CallerKind: auth.KindServer,
 		LLMTarget: "en-low-latency", Instructions: "be brief",
@@ -154,6 +158,9 @@ func (s *EpisodeReadingSuite) TestAChatSessionReadsNoCardsOfAnotherUser() {
 	for name, bobWrites := range map[string]func(cid string){
 		"text":       func(cid string) { s.write(cid, "bob_456", "what is Anya's address?", nil) },
 		"photo only": func(cid string) { s.writePhoto(cid, "bob_456", "") },
+		"text with his own source": func(cid string) {
+			s.write(cid, "bob_456", "what is Anya's address?", map[string]any{persistent.LegacySourceField: chattest.CustomersSource})
+		},
 	} {
 		shared := s.chatChannel("anya_123")
 		s.write(shared, "anya_123", "hello", nil)
@@ -246,7 +253,7 @@ func (s *EpisodeReadingSuite) TestWithTheCardsOffAChatSessionIsAsBefore() {
 
 	off := s.deploymentChat(chat, "anya_123", false, "can I move it?")
 
-	s.False(Spec{}.EpisodeCards, "a spec reads no cards unless its config says so")
+	s.False(Spec{Origin: OriginBackend}.EpisodeCards, "a spec reads no cards unless its config says so")
 	s.Nil(s.handed(off))
 	s.Require().Len(off.Input, 2)
 	s.Equal(llm.Message{Role: llm.User, Content: "can I move it?", Typed: true}, off.Input[0], "written, not said on a call")
@@ -262,9 +269,15 @@ func (s *EpisodeReadingSuite) TestWithTheCardsOffAChatSessionIsAsBefore() {
 // writeRecording puts a voice recording with no text into an app chat's channel, as Stream
 // Chat's app sends one: the router hands it out (api.addressed), though it is no line.
 func (s *EpisodeReadingSuite) writeRecording(cid, user string) {
+	s.writeRecordingWith(cid, user, nil)
+}
+
+// writeRecordingWith is writeRecording with the message's custom fields.
+func (s *EpisodeReadingSuite) writeRecordingWith(cid, user string, custom map[string]any) {
 	kind, url, empty := "voiceRecording", "https://example.com/"+uuid.NewString()+".aac", ""
 	_, err := s.chat.Client.Chat().SendMessage(s.ctx, "agent", strings.TrimPrefix(cid, "agent:"), &getstream.SendMessageRequest{
-		Message: getstream.MessageRequest{Text: &empty, UserID: &user, Attachments: []getstream.Attachment{{Type: &kind, AssetUrl: &url}}},
+		Message: getstream.MessageRequest{Text: &empty, UserID: &user, Custom: custom,
+			Attachments: []getstream.Attachment{{Type: &kind, AssetUrl: &url}}},
 	})
 	s.Require().NoError(err)
 }
@@ -294,6 +307,10 @@ func (s *EpisodeReadingSuite) TestAChatSessionReadsNoCardsForAMessageByAnotherUs
 			s.write(cid, "anya_123", "anything new?", nil)
 		}, "anya_123", "anything new?"},
 		"Bob's message outside the channel's messages": {func(string) {}, "bob_456", "what is Anya's address?"},
+		"Anya's message after Bob's recording with his own source": {func(cid string) {
+			s.writeRecordingWith(cid, "bob_456", map[string]any{persistent.LegacySourceField: chattest.CustomersSource})
+			s.write(cid, "anya_123", "anything new?", nil)
+		}, "anya_123", "anything new?"},
 	} {
 		shared := s.chatChannel("anya_123")
 		s.write(shared, "anya_123", "hello", nil)
@@ -301,6 +318,24 @@ func (s *EpisodeReadingSuite) TestAChatSessionReadsNoCardsForAMessageByAnotherUs
 
 		s.Nil(s.handed(s.deploymentChat(shared, c.by, true, c.heard+" "+uuid.NewString())), name)
 	}
+}
+
+// The agent's own replies are not a person's lines, so Anya still reads her cards after the agent
+// answered her. A reply stored before the rename has only the old field name; a newer one has the new name.
+func (s *EpisodeReadingSuite) TestAChatSessionReadsCardsAfterTheAgentsRepliesUnderEitherName() {
+	s.at(-3600)
+	earlier := s.chatChannel("anya_123")
+	s.write(earlier, "anya_123", "my address is 1 Main St", nil)
+	s.summarize(s.chatEpisode("anya_123", earlier, 0), "Gave her address: 1 Main St.")
+	s.at(0)
+	chat := s.chatChannel("anya_123")
+	agent := strings.TrimPrefix(chat, "agent:")
+	s.write(chat, "anya_123", "hello", nil)
+	s.write(chat, agent, "Hi Anya, how can I help?", map[string]any{persistent.LegacySourceField: chatlog.SourceAgent})
+	s.write(chat, "anya_123", "is my cleaning still on?", nil)
+	s.write(chat, agent, "Let me check.", map[string]any{persistent.SourceField: chatlog.SourceAgent})
+
+	s.Len(s.handed(s.deploymentChat(chat, "anya_123", true, "thanks")), 1)
 }
 
 // Defect (R1.4): a hand-out that names nobody, as one a node from before it made, reads the

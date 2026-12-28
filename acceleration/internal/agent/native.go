@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -62,11 +63,20 @@ func (a *Agent) Prompt(ctx context.Context, text string) error {
 		}
 		return stack.Wrap(errors.New("agent: only a speech-to-speech agent takes a prompt; use Say"))
 	}
-	return session.Prompt(text)
+	a.mu.Lock()
+	a.nativeAwaiting = true
+	a.mu.Unlock()
+	if err := session.Prompt(text); err != nil {
+		a.mu.Lock()
+		a.nativeAwaiting = false
+		a.mu.Unlock()
+		return err
+	}
+	return nil
 }
 
 // errNativeTakesNoImages is a typed turn with images for a speech-to-speech agent.
-var errNativeTakesNoImages = invalid(errors.New("agent: a speech-to-speech agent takes no images on a typed turn"))
+var errNativeTakesNoImages = invalid(errors.New("a speech-to-speech agent does not accept images in a text turn"))
 
 // errNotJoined is a typed turn for an agent that has not joined, or has left.
 var errNotJoined = errors.New("agent: not joined")
@@ -75,7 +85,7 @@ var errNotJoined = errors.New("agent: not joined")
 // the reply arrives on the same events. Images are refused: what a native model sees is
 // its own business, and a typed turn is words. Whether a scheduled task fired it is kept
 // for the work the model hands over until the caller is next heard.
-func (a *Agent) respondNative(ctx context.Context, text string, images []llm.ImagePart) error {
+func (a *Agent) respondNative(ctx context.Context, text string, images []llm.ImagePart, caller stt.Participant) error {
 	if len(images) > 0 {
 		return stack.Wrap(errNativeTakesNoImages)
 	}
@@ -83,10 +93,10 @@ func (a *Agent) respondNative(ctx context.Context, text string, images []llm.Ima
 	if session == nil {
 		return stack.Wrap(errNotJoined)
 	}
-	caller := stt.Participant{ID: "caller"}
 	sender, _ := routing.CallerFrom(ctx)
 	scheduled := routing.ScheduledTurn(ctx)
 	drained := !a.waitingForPlayout()
+	lineID := newLine()
 	// A typed turn is not transcribed, so it is written into the history here, where a
 	// spoken one is written when the model reports having heard it.
 	a.mu.Lock()
@@ -94,13 +104,23 @@ func (a *Agent) respondNative(ctx context.Context, text string, images []llm.Ima
 		a.heardLocked(drained)
 	}
 	a.history = append(a.history, llm.Message{Role: llm.User, Content: harness.Defang(text)})
+	// A typed turn is a turn of the caller's, so it starts the count of tool rounds again as respondTurn does.
+	a.toolRounds = 0
 	a.heardText = text
+	a.nativeLastLineID = lineID
 	a.lastParticipant = caller
 	a.lastWriter = writer{}
 	a.scheduled = scheduled
+	a.nativeSender = sender
 	a.mu.Unlock()
 	a.turns.typedTurn()
-	return session.SendText(text, caller)
+	if err := session.SendText(text, caller); err != nil {
+		return err
+	}
+	if !scheduled {
+		sendHeard(a.emitter, a.options.OnHeard, Heard{Participant: caller, Text: text, LineID: lineID})
+	}
+	return nil
 }
 
 // hear feeds one participant's audio to the model.
@@ -163,6 +183,9 @@ func (a *Agent) unbind(participant stt.Participant) {
 	defer a.mu.Unlock()
 	if a.bound.ID == participant.ID {
 		a.bound = stt.Participant{}
+		a.nativeListening = false
+		a.waitingSince = time.Time{}
+		a.heardText = ""
 	}
 	delete(a.arrivals, participant.ID)
 }
@@ -201,21 +224,26 @@ func (a *Agent) receiveSTS(p *pipeline, source <-chan sts.Event, events chan<- s
 			// Any other is admitted here, under the lock a change waits on, and counted
 			// pending, so no change starts until it settles.
 			certain, known := a.nativeResponses[typed.ResponseID]
-			unsure := a.toolsChanging || (known && !certain)
 			var refusal error
-			if unsure {
+			switch {
+			case a.toolsChanging || (known && !certain):
 				refusal = harness.Correctable(fmt.Errorf("agent: the model's tools were changing as it called %s; call it again", call.Name))
+			case a.nativeRoundsOverLocked(typed.Round):
+				refusal = errToolRoundsSpent
 			}
 			a.mu.Unlock()
 			requested := harness.ToolRequested{
 				TurnID: typed.ResponseID,
+				Round:  typed.Round,
 				Call:   call,
 			}
 			// Taken as it arrives, so a change of tools while it runs leaves it its approval.
-			if tool, offered := a.offeredTool(call.Name); offered && !unsure {
-				requested.Tool = tool
-			} else if !unsure {
-				refusal = notOffered(call.Name)
+			if refusal == nil {
+				if tool, offered := a.offeredTool(call.Name); offered {
+					requested.Tool = tool
+				} else {
+					refusal = notOffered(call.Name)
+				}
 			}
 			ctx, cancel := a.prepareTool(requested)
 			goroutine.Go(a.ctx, func() {
@@ -226,6 +254,12 @@ func (a *Agent) receiveSTS(p *pipeline, source <-chan sts.Event, events chan<- s
 		case sts.ToolCancel:
 			a.mu.Lock()
 			for _, id := range typed.CallIDs {
+				// The caller spoke while a warm transfer rang: answer this call, and keep the
+				// transfer going.
+				if hold := a.toolHolds[id]; a.toolsRunning[id] == toolTransfer && hold != nil && !hold.cancels {
+					a.answerLocked(id, hold, toolTransfer)
+					continue
+				}
 				if cancel := a.toolCancels[id]; cancel != nil {
 					cancel()
 				}
@@ -256,7 +290,13 @@ func (a *Agent) receiveSTS(p *pipeline, source <-chan sts.Event, events chan<- s
 			// of the queue. A call already asked keeps the mark it arrived with.
 			a.mu.Lock()
 			a.nativeListening = true
+			// An introduction that has not begun is still owed to the person who joined.
+			a.nativeAwaiting = a.introduction.awaited()
+			// A model that answers a key turn with nothing never starts a reply. The person
+			// speaking is the next turn, so keys stop waiting for a reply.
+			a.nativeKeysAsked = false
 			a.scheduled = false
+			a.nativeSender = routing.Caller{}
 			if a.goodbye != nil {
 				a.goodbye.cancel()
 			}
@@ -272,6 +312,8 @@ func (a *Agent) receiveSTS(p *pipeline, source <-chan sts.Event, events chan<- s
 			a.nativeListening = false
 			a.nativeAnswerDue = !typed.Answered
 			a.heardLocked(drained)
+			// The caller had their turn, so the tool rounds of the reply to it are counted from zero.
+			a.toolRounds = 0
 			a.mu.Unlock()
 		case sts.AudioChunk:
 			a.goodbyeBegan(typed.ResponseID)
@@ -281,10 +323,14 @@ func (a *Agent) receiveSTS(p *pipeline, source <-chan sts.Event, events chan<- s
 			a.mu.Unlock()
 		}
 		if complete, ok := event.(sts.ResponseComplete); ok && complete.Interrupted {
+			now := time.Now()
 			a.mu.Lock()
-			cut := a.cutShortLocked(complete.ResponseID, time.Now())
+			cut := a.cutShortLocked(complete.ResponseID, now)
+			if u := a.heard[complete.ResponseID]; u != nil && u.cutAt.IsZero() {
+				u.cutAt = now
+			}
 			_, abandoned := a.abandoned[complete.ResponseID]
-			a.abandoned[complete.ResponseID] = struct{}{}
+			a.markAbandonedLocked(complete.ResponseID)
 			playing := a.speakingTurn == complete.ResponseID
 			participant := a.lastParticipant
 			a.mu.Unlock()
@@ -337,10 +383,21 @@ func (a *Agent) consumeSTS(p *pipeline, speech *stsrouter.Session, events <-chan
 
 		case sts.SpeechStarted:
 			a.mu.Lock()
-			a.lastParticipant = a.participantOr(typed.Participant)
+			participant := a.participantOr(typed.Participant)
+			a.lastParticipant = participant
 			a.lastWriter = writer{}
 			a.lastHeardAt = typed.At
+			lineID := nativeLineIDFor(typed.ItemID)
+			if lineID == "" {
+				lineID = newLine()
+			}
+			a.nativeLineID = lineID
+			a.nativeLastLineID = lineID
+			// Clear the prior turn's prompt so a reply starting before async transcription
+			// finishes never attributes the previous turn's words to this reply.
+			a.heardText = ""
 			a.mu.Unlock()
+			a.emitter.Send(SpeechStarted{Participant: participant, LineID: lineID, At: typed.At})
 
 		case sts.SpeechStopped:
 			// The moment the caller stopped is when their wait begins. The event's own time
@@ -350,11 +407,14 @@ func (a *Agent) consumeSTS(p *pipeline, speech *stsrouter.Session, events <-chan
 			// provider times: kept here, it would time the next reply from a wait long
 			// over, and hold back the background follow-up until one starts.
 			a.mu.Lock()
+			participant := a.participantOr(typed.Participant)
 			if a.speakingTurn == "" {
 				a.waitingSince = typed.At
 			}
 			a.lastHeardAt = typed.At
+			lineID := cmp.Or(nativeLineIDFor(typed.ItemID), a.nativeLineID, a.nativeLastLineID)
 			a.mu.Unlock()
+			a.emitter.Send(SpeechStopped{Participant: participant, LineID: lineID, At: typed.At})
 
 		case sts.InputTranscript:
 			a.heardNative(typed)
@@ -402,6 +462,10 @@ func (a *Agent) consumeSTS(p *pipeline, speech *stsrouter.Session, events <-chan
 					_ = speech.Close()
 				}
 			} else {
+				// A model that refuses a key turn never starts its reply, so keys must not wait for it.
+				a.mu.Lock()
+				a.nativeKeysAsked = false
+				a.mu.Unlock()
 				a.fail(typed.Err, "sts", "provider", typed.Provider, "model", typed.Model)
 			}
 		}
@@ -453,10 +517,19 @@ func (a *Agent) recoverNative(p *pipeline, retry bool, failure error) {
 
 	a.mu.Lock()
 	partial := strings.TrimSpace(a.hearing.String())
+	partialLine := a.nativeLineID
 	a.hearing.Reset()
+	a.nativeLineID = ""
 	a.mu.Unlock()
 	if partial != "" {
-		a.heardNative(sts.InputTranscript{Mode: stt.ModeFinal, Text: partial})
+		a.heardNative(sts.InputTranscript{
+			Mode:             stt.ModeFinal,
+			Text:             partial,
+			SegmentID:        strings.TrimPrefix(partialLine, linePrefix),
+			ProviderFinality: sts.FinalityUnspecified,
+			GroupClosed:      true,
+			CaptureStatus:    sts.CaptureIncomplete,
+		})
 	}
 
 	if !a.waitNativeTools() {
@@ -469,18 +542,39 @@ func (a *Agent) recoverNative(p *pipeline, retry bool, failure error) {
 	if a.goodbye != nil {
 		a.goodbye.finishLocked()
 	}
+	droppedTurn := a.speakingTurn
+	droppedParticipant := a.lastParticipant
+	_, droppedAlready := a.abandoned[droppedTurn]
+	if droppedTurn != "" {
+		a.markAbandonedLocked(droppedTurn)
+	}
+	failedCandidate := ""
+	if a.sts != nil && a.sts.Provider() != "" && a.sts.Model() != "" {
+		failedCandidate = a.sts.Provider() + "/" + a.sts.Model()
+	}
 	a.generating = false
 	a.utterances = 0
 	a.speakingTurn = ""
 	a.saying = ""
 	a.nativeListening = false
 	a.nativeAwaiting = false
+	a.nativeLastLineID = ""
+	a.nativeKeptLineID = ""
+	clear(a.nativeHearingShown)
+	clear(a.nativeReplyLine)
 	a.waitingSince = time.Time{}
 	a.spoken.Reset()
 	settings := a.settingsLocked()
 	delegating := a.harness != nil
 	a.mu.Unlock()
+	if droppedTurn != "" && !droppedAlready {
+		a.emitter.Send(Interrupted{TurnID: droppedTurn, Participant: droppedParticipant})
+	}
 
+	var failed []string
+	if failedCandidate != "" {
+		failed = append(failed, failedCandidate)
+	}
 	for a.nativeRetries < maxNativeRetries {
 		a.nativeRetries++
 		attempt := a.nativeRetries
@@ -494,7 +588,7 @@ func (a *Agent) recoverNative(p *pipeline, retry bool, failure error) {
 		}
 
 		ctx, cancel := context.WithTimeout(a.ctx, nativeRetrySetupTimeout)
-		next, err := a.openSpeech(ctx, settings, delegating)
+		next, err := a.openSpeech(ctx, settings, delegating, failed...)
 		cancel()
 		if err != nil {
 			failure = err
@@ -553,30 +647,99 @@ func (a *Agent) participantOr(named stt.Participant) stt.Participant {
 	return a.lastParticipant
 }
 
+// nativeLineIDFor turns a provider/assembler segment ID into the "line-..." identifier
+// shared with chatlog and sessionws.
+func nativeLineIDFor(segmentID string) string {
+	if segmentID == "" {
+		return ""
+	}
+	if strings.HasPrefix(segmentID, linePrefix) {
+		return segmentID
+	}
+	return linePrefix + segmentID
+}
+
 // heardNative reports what the model wrote down of the caller. A settled turn goes into
 // the history and is Heard; anything before that is Hearing, the words still changing.
 func (a *Agent) heardNative(transcript sts.InputTranscript) {
 	a.mu.Lock()
 	participant := a.participantOr(transcript.Participant)
-	if transcript.Mode != stt.ModeFinal {
-		if transcript.Mode == stt.ModeReplacement {
-			a.hearing.Reset()
+	lineID := nativeLineIDFor(transcript.SegmentID)
+	if lineID == "" {
+		if a.nativeLineID == "" {
+			a.nativeLineID = newLine()
 		}
-		a.hearing.WriteString(transcript.Text)
+		lineID = a.nativeLineID
+	}
+	if a.nativeHearingShown == nil {
+		a.nativeHearingShown = map[string]bool{}
+	}
+	if transcript.Mode != stt.ModeFinal {
+		if transcript.Snapshot != "" {
+			a.hearing.Reset()
+			a.hearing.WriteString(transcript.Snapshot)
+		} else {
+			if transcript.Mode == stt.ModeReplacement || (a.nativeLineID != "" && a.nativeLineID != lineID) {
+				a.hearing.Reset()
+			}
+			a.hearing.WriteString(transcript.Text)
+		}
 		text := a.hearing.String()
+		if a.nativeLineID != "" && a.nativeLineID != lineID {
+			delete(a.nativeHearingShown, a.nativeLineID)
+		}
+		a.nativeLineID = lineID
+		a.nativeLastLineID = lineID
+		a.nativeHearingShown[lineID] = true
 		a.mu.Unlock()
-		a.emitter.Send(Hearing{Participant: participant, Text: text, Language: transcript.Language})
+		a.emitter.Send(Hearing{
+			Participant:      participant,
+			Text:             text,
+			Language:         transcript.Language,
+			LineID:           lineID,
+			Revision:         transcript.Revision,
+			ProviderFinality: transcript.ProviderFinality,
+			CaptureStatus:    transcript.CaptureStatus,
+		})
 		return
 	}
 
-	text := strings.TrimSpace(transcript.Text)
-	a.hearing.Reset()
+	raw := cmp.Or(transcript.Snapshot, transcript.Text)
+	text := strings.TrimSpace(raw)
+	wasShown := a.nativeHearingShown[lineID]
+	delete(a.nativeHearingShown, lineID)
+	current := a.nativeLineID == "" || a.nativeLineID == lineID
+	if current {
+		a.hearing.Reset()
+		a.nativeLineID = ""
+	}
 	if text == "" {
 		a.mu.Unlock()
+		if wasShown {
+			a.emitter.Send(Decided{
+				At:          time.Now(),
+				Kind:        string(ActIgnore),
+				Reason:      "empty transcript",
+				Participant: participant,
+				LineID:      lineID,
+			})
+		}
 		return
 	}
-	a.history = append(a.history, llm.Message{Role: llm.User, Content: harness.Defang(text)})
-	a.heardText = text
+
+	userMsg := llm.Message{Role: llm.User, Content: harness.Defang(text)}
+	// Async STS transcriptions (e.g. OpenAI Realtime) can finish after the reply to them
+	// already completed and wrote the assistant message. Keep history chronological so
+	// memory recall and recovery replay preserve [User, Assistant] order.
+	if n := len(a.history); n > 0 && a.history[n-1].Role == llm.Assistant && a.nativeKeptLineID == lineID {
+		a.history = slices.Insert(a.history, n-1, userMsg)
+	} else {
+		a.history = append(a.history, userMsg)
+	}
+	if current {
+		a.heardText = text
+		a.nativeLastLineID = lineID
+	}
 	a.lastParticipant = participant
 	a.lastWriter = writer{}
 	a.lastHeardAt = time.Now()
@@ -586,24 +749,46 @@ func (a *Agent) heardNative(transcript sts.InputTranscript) {
 	a.mu.Unlock()
 
 	a.logger.Debug("heard", "participant", participant.ID, "text", text)
-	sendHeard(a.emitter, a.options.OnHeard, Heard{Participant: participant, Text: text, Language: transcript.Language})
+	sendHeard(a.emitter, a.options.OnHeard, Heard{
+		Participant:      participant,
+		Text:             text,
+		Language:         transcript.Language,
+		LineID:           lineID,
+		Revision:         transcript.Revision,
+		ProviderFinality: transcript.ProviderFinality,
+		CaptureStatus:    transcript.CaptureStatus,
+	})
 }
 
 // saidNative reports what the model wrote down of itself. Deltas are what a watcher reads
 // as the reply streams; a settled transcript restates the whole and is kept for the
-// history without being reported again.
+// history without being reported again unless nothing streamed before it.
 func (a *Agent) saidNative(transcript sts.OutputTranscript) {
+	a.mu.Lock()
+	if _, gone := a.abandoned[transcript.ResponseID]; gone {
+		a.mu.Unlock()
+		return
+	}
+	hadText := a.spoken.Len() > 0
+	replace := false
+	emitText := transcript.Text
+	send := true
 	switch transcript.Mode {
-	case stt.ModeFinal, stt.ModeReplacement:
+	case stt.ModeFinal:
+		finalText := cmp.Or(transcript.Snapshot, transcript.Text)
 		a.spoken.Reset()
-		a.spoken.WriteString(transcript.Text)
-		if transcript.Mode == stt.ModeFinal {
-			return
-		}
+		a.spoken.WriteString(finalText)
+		emitText = finalText
+		send = !hadText && finalText != ""
+	case stt.ModeReplacement:
+		full := cmp.Or(transcript.Snapshot, transcript.Text)
+		a.spoken.Reset()
+		a.spoken.WriteString(full)
+		replace = true
+		emitText = full
 	default:
 		a.spoken.WriteString(transcript.Text)
 	}
-	a.mu.Lock()
 	a.saying = a.spoken.String()
 	if heard := a.heard[transcript.ResponseID]; heard != nil {
 		// The message is the transcript, trimmed once the reply settles.
@@ -611,7 +796,9 @@ func (a *Agent) saidNative(transcript sts.OutputTranscript) {
 		heard.message.End = utf8.RuneCountInString(strings.TrimSpace(a.saying))
 	}
 	a.mu.Unlock()
-	a.emitter.Send(ResponseDelta{TurnID: transcript.ResponseID, Text: transcript.Text})
+	if send {
+		a.emitter.Send(ResponseDelta{TurnID: transcript.ResponseID, Text: emitText, Replace: replace, Revision: transcript.Revision})
+	}
 }
 
 // goodbyeBegan notes the reply a native model gives after end_call ran. It is read in
@@ -638,13 +825,27 @@ func (a *Agent) replyStarted(started sts.ResponseStarted) {
 	a.spoken.Reset()
 	a.mu.Lock()
 	a.nativeAwaiting = false
+	a.nativeKeysAsked = false
 	a.speakingTurn = started.ResponseID
+	if a.introduction.awaited() {
+		a.introduction.turn = started.ResponseID
+	}
+	a.clearTailHeardLocked()
 	a.generating = true
 	a.utterances++
 	participant := a.lastParticipant
 	waiting := a.waitingSince
 	a.waitingSince = time.Time{}
 	prompt := a.heardText
+	a.heardText = ""
+	replyTo := a.nativeLastLineID
+	a.nativeLastLineID = ""
+	if replyTo != "" {
+		if a.nativeReplyLine == nil {
+			a.nativeReplyLine = map[string]string{}
+		}
+		a.nativeReplyLine[started.ResponseID] = replyTo
+	}
 	a.mu.Unlock()
 	a.sending(started.ResponseID, started.ResponseID, "", MessageSpan{})
 
@@ -657,7 +858,7 @@ func (a *Agent) replyStarted(started sts.ResponseStarted) {
 		// not say what opened it, so it is recorded as the work that turn handed on.
 		a.turns.answering(started.ResponseID)
 	}
-	a.emitter.Send(Responding{TurnID: started.ResponseID, Participant: participant, Prompt: prompt})
+	a.emitter.Send(Responding{TurnID: started.ResponseID, Participant: participant, Prompt: prompt, InReplyTo: replyTo})
 }
 
 // replyAudio publishes a piece of the model's voice, unless the reply was abandoned.
@@ -672,9 +873,21 @@ func (a *Agent) replyAudio(chunk sts.AudioChunk) {
 	}
 	queued := time.Now()
 	var err error
+	var abandoned func() bool
+	took := true
+	if heard != nil {
+		abandoned = func() bool {
+			gone := heard.abandoned.Load()
+			took = !gone
+			return gone
+		}
+	}
+	playoutMarks := a.carried.marked(withUtterance(a.turns.marksFor(chunk.ResponseID), heard))
 	marked, marks := a.options.Edge.(MarkedPlayout)
-	if marks {
-		err = marked.PublishAudioMarked(chunk.Audio, a.carried.marked(withUtterance(a.turns.marksFor(chunk.ResponseID), heard)))
+	if gated, hasGate := a.options.Edge.(GatedPlayout); hasGate {
+		err = gated.PublishAudioGated(chunk.Audio, playoutMarks, abandoned)
+	} else if marks {
+		err = marked.PublishAudioMarked(chunk.Audio, playoutMarks)
 	} else {
 		err = a.options.Edge.PublishAudio(chunk.Audio)
 	}
@@ -688,12 +901,32 @@ func (a *Agent) replyAudio(chunk sts.AudioChunk) {
 	if err != nil {
 		a.fail(err, "edge")
 	}
-	if a.abandonedTurn(chunk.ResponseID) {
+	a.mu.Lock()
+	_, cut := a.abandoned[chunk.ResponseID]
+	var cutAt time.Time
+	if heard != nil {
+		cutAt = heard.cutAt
+	}
+	a.mu.Unlock()
+	counted := chunk.Audio.DurationMs()
+	if cut {
+		// A chunk the edge took while the caller cut in is counted only as far as it could have
+		// played before the cut, since its publish may have waited a long time for the track.
+		if cutAt.IsZero() {
+			cutAt = time.Now()
+		}
+		counted = max(0, min(counted, float64(cutAt.Sub(queued))/float64(time.Millisecond)))
+	}
+	first := took && (err == nil || !cut) && heard.sent(counted)
+	if first && !marks {
+		// An edge without marks cannot say when the track took the first chunk, so it counts as
+		// heard from when it was queued, and history keeps what played before a cut. That instant
+		// may include up to 400 ms of earlier speech that the edge still held ahead of the chunk.
+		heard.FirstAudiblePulled(queued)
+	}
+	if cut {
 		a.dropSpeech()
 		return
-	}
-	if heard.sent(chunk.Audio.DurationMs()) && !marks {
-		heard.FirstAudiblePulled(time.Now())
 	}
 	a.spoke(queued, time.Now(), chunk.Audio)
 	// The wait ends when the participant can hear something, so this is timed after the
@@ -715,11 +948,12 @@ func (a *Agent) replyComplete(complete sts.ResponseComplete) {
 	_, alreadyAbandoned := a.abandoned[complete.ResponseID]
 	complete.Interrupted = complete.Interrupted || alreadyAbandoned
 	if complete.Interrupted {
-		a.abandoned[complete.ResponseID] = struct{}{}
+		a.markAbandonedLocked(complete.ResponseID)
 	}
 	if a.speakingTurn == complete.ResponseID {
 		a.speakingTurn = ""
 	}
+	a.introduction.sent(complete.ResponseID, !complete.Interrupted)
 	a.generating = false
 	a.reporting = true
 	a.saying = ""
@@ -727,11 +961,40 @@ func (a *Agent) replyComplete(complete sts.ResponseComplete) {
 	// A goodbye cut short is either the caller talking, which SpeechStarted cancels, or a
 	// lost session, which recoverNative finishes: providers report both as interrupted.
 	if bye := a.goodbye; bye != nil && bye.reply == complete.ResponseID && !complete.Interrupted {
+		// Same-turn providers (such as Gemini Live) continue the turn without a second
+		// ResponseStarted, so clear nativeAwaiting here so Finish does not block after bye.done.
+		a.nativeAwaiting = false
 		bye.finishLocked()
 	}
-	if said != "" {
-		a.history = append(a.history, llm.Message{Role: llm.Assistant, Content: said})
+	replyLine := a.nativeReplyLine[complete.ResponseID]
+	delete(a.nativeReplyLine, complete.ResponseID)
+	historySaid := said
+	if complete.Interrupted && said != "" {
+		cutAt := time.Now()
+		if heard != nil && !heard.cutAt.IsZero() {
+			cutAt = heard.cutAt
+		}
+		heardMs, pulled := heard.heardBy(cutAt)
+		var publishedMs float64
+		if heard != nil {
+			publishedMs = float64(heard.publishedUs.Load()) / 1000
+		}
+		switch {
+		case complete.AudioDurationMs <= 0 || !pulled || heardMs <= 0:
+			historySaid = ""
+		case heardMs >= publishedMs && publishedMs+1 >= complete.AudioDurationMs:
+			// All published audio already played out (within integer-microsecond rounding),
+			// so keep the full transcript including its trailing punctuation.
+		case heardMs < complete.AudioDurationMs:
+			runes := []rune(said)
+			end := int(float64(len(runes)) * (heardMs / complete.AudioDurationMs))
+			historySaid = wholeWords(runes, max(0, min(end, len(runes))))
+		}
+	}
+	if historySaid != "" {
+		a.history = append(a.history, llm.Message{Role: llm.Assistant, Content: historySaid})
 		a.keptReply = complete.ResponseID
+		a.nativeKeptLineID = replyLine
 	}
 	exchange := lastExchange(a.history)
 	pending := a.pendingTools
@@ -864,6 +1127,12 @@ func (a *Agent) nativeDelegate(ctx context.Context, call llm.ToolCall) ([]llm.Co
 	return llm.TextParts(string(result)), false, err
 }
 
+// callerHasFloorLocked reports whether a native agent's caller is talking or waits for a reply, so
+// the model must not be prompted to say something else. The caller holds the lock.
+func (a *Agent) callerHasFloorLocked() bool {
+	return a.nativeListening || !a.waitingSince.IsZero()
+}
+
 func (a *Agent) followNative() error {
 	a.following.Lock()
 	defer a.following.Unlock()
@@ -871,18 +1140,18 @@ func (a *Agent) followNative() error {
 		return nil
 	}
 	a.mu.Lock()
-	if a.closed || a.switching.Load() || a.interrupting || a.sts == nil || a.harness == nil || a.generating || a.utterances > 0 || a.pendingTools > 0 || a.nativeAwaiting || a.nativeListening || !a.waitingSince.IsZero() || !a.harness.Pending() {
+	if a.closed || a.switching.Load() || a.interrupting || a.sts == nil || a.harness == nil || a.generating || a.utterances > 0 || a.pendingTools > 0 || a.nativeAwaiting || a.callerHasFloorLocked() || !a.harness.Pending() {
 		a.mu.Unlock()
 		return nil
 	}
-	a.generating = true
+	a.nativeAwaiting = true
 	prompt := a.instructions() + "\n\nThis reply must deliver the following background task update to the caller. " +
 		"The update supersedes the earlier running acknowledgement. Do not delegate again or say you are still waiting.\n" + a.harness.TakeNotes()
 	model := a.sts
 	a.mu.Unlock()
 	if err := model.Prompt(prompt); err != nil {
 		a.mu.Lock()
-		a.generating = false
+		a.nativeAwaiting = false
 		a.mu.Unlock()
 		return err
 	}

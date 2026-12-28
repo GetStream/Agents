@@ -30,6 +30,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 )
@@ -397,7 +398,7 @@ func (t *TTS) synthesize(ctx context.Context, synthesis *tts.Synthesis, text str
 
 	if response.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(response.Body, 2048))
-		t.fail(synthesis, fmt.Errorf("http %d: %s", response.StatusCode, strings.TrimSpace(string(body))), "request")
+		t.fail(synthesis, providerfailure.Wrap(fmt.Errorf("http %d: %s", response.StatusCode, strings.TrimSpace(string(body)))), "request")
 		return
 	}
 
@@ -445,7 +446,7 @@ func (t *TTS) stream(synthesis *tts.Synthesis, body io.Reader) bool {
 				Provider:    ProviderName,
 				Model:       t.options.Model,
 				SynthesisID: synthesis.ID,
-				Err:         fmt.Errorf("gemini: %w", err),
+				Err:         providerfailure.Wrap(fmt.Errorf("gemini: %w", err)),
 				Context:     "audio",
 			})
 			return true
@@ -458,7 +459,7 @@ func (t *TTS) stream(synthesis *tts.Synthesis, body io.Reader) bool {
 // candidate that stopped for any reason but reaching the end, ends the utterance.
 func (t *TTS) handleEvent(synthesis *tts.Synthesis, event streamEvent, carry []byte) ([]byte, error) {
 	if event.Error != nil {
-		return carry, fmt.Errorf("gemini: %s: %s", event.Error.Status, event.Error.Message)
+		return carry, providerfailure.Wrap(fmt.Errorf("gemini: %s: %s", event.Error.Status, event.Error.Message))
 	}
 	for _, candidate := range event.Candidates {
 		if candidate.Content != nil {
@@ -483,7 +484,7 @@ func (t *TTS) handleEvent(synthesis *tts.Synthesis, event streamEvent, carry []b
 			}
 		}
 		if candidate.FinishReason != "" && candidate.FinishReason != "STOP" {
-			return carry, fmt.Errorf("gemini: synthesis stopped: %s", candidate.FinishReason)
+			return carry, providerfailure.Wrap(fmt.Errorf("gemini: synthesis stopped: %s", candidate.FinishReason))
 		}
 	}
 	return carry, nil
@@ -504,7 +505,8 @@ func (t *TTS) post(ctx context.Context, text string, request tts.Request) (*http
 	httpRequest.Header.Set("x-goog-api-key", t.options.APIKey)
 	httpRequest.Header.Set("Content-Type", "application/json")
 
-	return t.client.Do(httpRequest)
+	response, err := t.client.Do(httpRequest)
+	return response, providerfailure.Wrap(err)
 }
 
 // body is one utterance: the transcript, spoken in raw PCM, in the voice and language

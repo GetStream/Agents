@@ -18,10 +18,12 @@ import (
 // soon as the key is deleted, so this is generous rather than expected.
 const settleFor = 2 * time.Second
 
+var freshAppSeq atomic.Uint64
+
 // freshApp is an app id no other test is using: the suite's store keeps its users' LRU
 // between tests, so a fixed id would be held from an earlier one.
 func (s *StoreSuite) freshApp() string {
-	return fmt.Sprintf("app-%d", time.Now().UnixNano())
+	return fmt.Sprintf("app-%d-%d", time.Now().UnixNano(), freshAppSeq.Add(1))
 }
 
 // replicaUsers is the Users of a second replica on the suite's databases and Redis, which
@@ -185,7 +187,7 @@ func (s *StoreSuite) TestAGuestWhoseKeyAnOlderReplicaWroteIsAGuestNoLongerOnAFul
 	app, other := s.freshApp(), s.replicaUsers()
 	s.Require().NoError(s.store.Users.Seen(s.ctx, app, "guest-1", UserKindGuest))
 	client := s.store.sharedRedis()
-	s.Require().NoError(client.Do(s.ctx, client.B().Set().Key(userKey(app, "guest-1")).Value("1").Build()).Error())
+	s.Require().NoError(client.Do(s.ctx, client.B().Set().Key(s.store.redisKey(userKey(app, "guest-1"))).Value("1").Build()).Error())
 
 	s.Require().NoError(other.Seen(s.ctx, app, "guest-1", UserKindAuthenticated))
 
@@ -436,7 +438,7 @@ func (s *StoreSuite) TestAUserIsHeldByTheReplicaThatWroteThemHoweverLateItsOwnIn
 	s.Require().NoError(writer.Users.Seen(s.ctx, app, "u", UserKindGuest))
 	line.slowInvalidations(30 * time.Millisecond)
 	s.Require().NoError(writer.Users.Seen(s.ctx, app, "u", UserKindAuthenticated))
-	s.Require().NoError(writer.sharedRedis().Do(s.ctx, writer.sharedRedis().B().Exists().Key(userKey(app, "u")).Build()).Error())
+	s.Require().NoError(writer.sharedRedis().Do(s.ctx, writer.sharedRedis().B().Exists().Key(writer.redisKey(userKey(app, "u"))).Build()).Error())
 
 	held, found := writer.Users.seen.Value(app, "u")
 

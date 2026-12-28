@@ -46,8 +46,9 @@ func IsForeignKeyViolation(err error) bool {
 
 // Transient reports whether err is a failure that may pass if the same statement is sent
 // again: the connection dropped or was refused, the statement or the context ran out of
-// time, the server is shutting down or full, a write reached a primary a failover demoted
-// (read-only transaction), or Postgres gave up on a serialization or a deadlock. A closed
+// time, the statement waited past lock_timeout on a lock another transaction held, the
+// server is shutting down or full, a write reached a primary a failover demoted (read-only
+// transaction), or Postgres gave up on a serialization or a deadlock. A closed
 // pool, a violated constraint, a bad statement and a local failure such as a missing file
 // are not.
 func Transient(err error) bool {
@@ -56,7 +57,8 @@ func Transient(err error) bool {
 		switch code := refused.Field('C'); code {
 		// 57014 is a statement that statement_timeout or an operator's pg_cancel_backend stopped.
 		// The driver sends no cancel of its own: a context that ran out is a net timeout.
-		case readOnlyTransaction, "40001", "40P01", "53300", "57014", "57P01", "57P02", "57P03":
+		// lockNotAvailable is a statement lock_timeout cancelled before it changed anything.
+		case readOnlyTransaction, lockNotAvailable, "40001", "40P01", "53300", "57014", "57P01", "57P02", "57P03":
 			return true
 		default:
 			return strings.HasPrefix(code, "08")

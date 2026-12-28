@@ -6,14 +6,17 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/voiceid"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/voices"
@@ -114,7 +117,7 @@ func (s *TTSRouterSuite) newStubbedRouterResolving(built *[]routing.Spec, resolv
 		registry.Register(provider.Provider, func(spec routing.Spec) (tts.TTS, error) {
 			*built = append(*built, spec)
 			return newStubTTS(), nil
-		})
+		}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 	}
 
 	router, err := New(Options{Config: config[routing.TTS], Registry: registry, Voices: resolver})
@@ -142,7 +145,7 @@ func (s *TTSRouterSuite) newRouterOverRealElevenLabs(built *[]string) *Router {
 				}
 			}
 			return newStubTTS(), nil
-		})
+		}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 	}
 
 	router, err := New(Options{Config: config[routing.TTS], Registry: registry})
@@ -168,7 +171,7 @@ func (s *TTSRouterSuite) newRouterOverRealCartesia() *Router {
 				}
 			}
 			return newStubTTS(), nil
-		})
+		}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 	}
 
 	router, err := New(Options{Config: config[routing.TTS], Registry: registry, Voices: voices.NewResolver(nil, nil)})
@@ -256,7 +259,7 @@ func (s *TTSRouterSuite) TestLowLatencyAndQualityShortcutsPickDifferentModels() 
 
 func (s *TTSRouterSuite) TestUnservableLanguageIsRejected() {
 	_, err := s.newRouter().Resolve(s.ctx, "en-low-latency", []string{"tlh"})
-	s.ErrorContains(err, "no provider satisfies")
+	s.ErrorContains(err, `the target "en-low-latency" has no model for the languages "tlh"`)
 }
 
 func (s *TTSRouterSuite) TestRegistryKnowsEveryConfiguredProvider() {
@@ -294,7 +297,7 @@ func (s *TTSRouterSuite) TestALiveCartesiaVoiceAskedForAFormatIsRefusedRatherTha
 			})
 
 			s.Require().ErrorIs(err, routing.ErrRequest, "a request error is not counted against the model's health")
-			s.EqualError(err, "cartesia/sonic-preview: a format is taken only when recording, not by a live voice")
+			s.EqualError(err, `for the model "cartesia/sonic-preview", format is available only for a recording`)
 		})
 	}
 }
@@ -312,7 +315,7 @@ func (s *TTSRouterSuite) TestALiveInworldVoiceAskedForAFormatIsRefusedRatherThan
 			})
 
 			s.Require().ErrorIs(err, routing.ErrRequest, "a request error is not counted against the model's health")
-			s.EqualError(err, target+": a format is taken only when recording, not by a live voice")
+			s.EqualError(err, `for the model "`+target+`", format is available only for a recording`)
 		})
 	}
 }
@@ -325,7 +328,7 @@ func (s *TTSRouterSuite) TestALiveShortcutAskedForAFormatIsStillRefusedByCartesi
 		s.Run(target, func() {
 			_, err := s.newRouter().Start(s.ctx, Request{CustomerID: "acme", Target: target, Options: options.TTS{Format: "pcm_16000"}})
 
-			s.EqualError(err, "cartesia/sonic-preview: a format is taken only when recording, not by a live voice")
+			s.EqualError(err, `for the model "cartesia/sonic-preview", format is available only for a recording`)
 		})
 	}
 }
@@ -427,8 +430,8 @@ func (s *TTSRouterSuite) TestAShortcutDoesNotFallBackToAVendorThatCannotKnowAVoi
 	_, err := router.Start(s.ctx, Request{CustomerID: "acme", Target: "tts-quality", Voice: unknownVoice})
 
 	s.Require().ErrorIs(err, routing.ErrRequest)
-	s.ErrorContains(err, `elevenlabs/eleven_v4: voices: elevenlabs has no voice "ZZZZnotARealVoice123"; `+
-		`the closest in its library is "Sarah - Mature, Reassuring, Confident" (EXAVITQu4vr4xnSDxMaL)`)
+	s.ErrorContains(err, `for the model "elevenlabs/eleven_v4", the provider "elevenlabs" has no voice with ID "ZZZZnotARealVoice123": `+
+		`use the voice "Sarah - Mature, Reassuring, Confident" with ID "EXAVITQu4vr4xnSDxMaL"`)
 	s.NotContains(err.Error(), "every candidate")
 	s.Empty(built, "Cartesia and Inworld would start and fail on the first line")
 }
@@ -444,7 +447,7 @@ func (s *TTSRouterSuite) TestAVoiceElevenLabsRefusedIsRefusedWhenAnotherVendorIs
 	})
 
 	s.Require().ErrorIs(err, routing.ErrRequest)
-	s.ErrorContains(err, `elevenlabs has no voice "ZZZZnotARealVoice123"`)
+	s.ErrorContains(err, `the provider "elevenlabs" has no voice with ID "ZZZZnotARealVoice123"`)
 	s.Empty(built)
 }
 
@@ -513,7 +516,7 @@ func (s *TTSRouterSuite) TestAVoiceElevenLabsRefusedIsStillRefusedAfterACartesia
 	_, err = router.Start(s.ctx, Request{CustomerID: "acme", Target: "tts-quality", Voice: unknownVoice})
 
 	s.Require().ErrorIs(err, routing.ErrRequest)
-	s.ErrorContains(err, `elevenlabs has no voice "ZZZZnotARealVoice123"; the closest in its library is`)
+	s.ErrorContains(err, `the provider "elevenlabs" has no voice with ID "ZZZZnotARealVoice123": use the voice`)
 	s.Len(built, 1, "only the Cartesia voice was built")
 }
 
@@ -622,7 +625,7 @@ func (s *TTSRouterSuite) TestAVoiceNoVendorHasIsLookedUpOnceAndRefusedOnceAcross
 
 	s.Require().ErrorIs(err, routing.ErrRequest)
 	s.Equal(1, lookups, "every ElevenLabs model asks about the same voice")
-	s.Equal(1, strings.Count(err.Error(), `has no voice "Sara"`), "the caller reads the refusal once: %s", err)
+	s.Equal(1, strings.Count(err.Error(), `has no voice with ID "Sara"`), "the caller reads the refusal once: %s", err)
 }
 
 func (s *TTSRouterSuite) TestAVoiceAnOverwriteReplacesIsNotCheckedAndTheOverwriteSpeaks() {
@@ -657,7 +660,7 @@ func (s *TTSRouterSuite) TestAVoiceNoVendorHasIsRefusedNamingTheClosest() {
 	})
 
 	s.Require().ErrorIs(err, routing.ErrRequest, "the caller's mistake, not every candidate failing")
-	s.Contains(err.Error(), `"Sarah - Mature, Reassuring, Confident" (EXAVITQu4vr4xnSDxMaL)`)
+	s.Contains(err.Error(), `use the voice "Sarah - Mature, Reassuring, Confident" with ID "EXAVITQu4vr4xnSDxMaL"`)
 	s.Empty(built)
 }
 
@@ -760,7 +763,7 @@ func (s *TTSRouterSuite) TestRegistryRefusesASpeedOutsideTheVendorsRange() {
 		TTS:   options.TTS{Speed: &speed},
 	})
 	s.ErrorIs(err, routing.ErrRequest, "a request error is not counted against the model's health")
-	s.ErrorContains(err, "outside 0.7 to 1.2")
+	s.ErrorContains(err, "0.7 or higher and 1.2 or lower")
 }
 
 func (s *TTSRouterSuite) TestASpeedElevenLabsWillNotTakeIsRefusedAsTheCallersMistake() {
@@ -778,8 +781,7 @@ func (s *TTSRouterSuite) TestASpeedElevenLabsWillNotTakeIsRefusedAsTheCallersMis
 	})
 
 	s.Require().ErrorIs(err, routing.ErrRequest, "a request error is not counted against the model's health")
-	s.ErrorContains(err, "speed 1.5 is outside 0.7 to 1.2")
-	s.NotContains(err.Error(), "every candidate", "the caller's mistake is not an outage")
+	s.EqualError(err, `for the model "elevenlabs/eleven_flash_v2_5", speed must be 0.7 or higher and 1.2 or lower`)
 	s.Equal([]string{"elevenlabs/eleven_flash_v2_5"}, built, "v4 Turbo takes no speed, so only Flash is built")
 }
 
@@ -792,7 +794,7 @@ func (s *TTSRouterSuite) TestASpeedADialogueModelIsHandedIsRefusedAsTheCallersMi
 	_, err := DefaultRegistry().Build("elevenlabs", routing.Spec{Model: "eleven_v4", TTS: options.TTS{Speed: &speed}})
 
 	s.ErrorIs(err, routing.ErrRequest, "a request error is not counted against the model's health")
-	s.ErrorContains(err, "eleven_v4 takes no speed")
+	s.EqualError(err, "speed is not available for this model")
 }
 
 func (s *TTSRouterSuite) TestAnOverwriteReachesTheVendorItNames() {
@@ -866,10 +868,9 @@ func (s *TTSRouterSuite) TestAnOverwriteElevenLabsHasNoFieldForIsRefusedRatherTh
 	})
 
 	s.Require().ErrorIs(err, routing.ErrOverwrite)
-	s.ErrorContains(err, "elevenlabs/eleven_v4")
 	// voice_settings has a style and nothing else: a speed is a shared option, so naming one
 	// here is a field ElevenLabs' block does not have.
-	s.ErrorContains(err, `unknown field "speed"`)
+	s.EqualError(err, `for the model "elevenlabs/eleven_v4", the overwrites have no field "speed"`)
 	s.Equal([]string{"elevenlabs/eleven_v4", "elevenlabs/eleven_v4_turbo"}, built,
 		"cartesia never reads the elevenlabs block, so serving with it would drop the overwrite in silence")
 }
@@ -925,7 +926,7 @@ func (s *TTSRouterSuite) TestASimilarityOnTheQualityShortcutIsRefusedAtRouting()
 	// Refused at routing, as on the commit before this PR (which named the term
 	// stability), since the dialogue socket has no similarity and nothing else on the
 	// shortcut declares one.
-	s.ErrorContains(err, "routing: no provider can express similarity")
+	s.ErrorContains(err, `no model for the request accepts "similarity"`)
 	s.Empty(built, "nothing is built, so nothing is counted against a model")
 }
 
@@ -940,7 +941,7 @@ func (s *TTSRouterSuite) TestASimilarityOnAModelThatTakesNoneIsRefusedNamingTheM
 		Options:    options.TTS{Similarity: &similarity},
 	})
 
-	s.ErrorContains(err, "routing: elevenlabs/eleven_v4 does not take similarity")
+	s.ErrorContains(err, `the model "elevenlabs/eleven_v4" does not accept "similarity"`)
 	s.Empty(built)
 }
 
@@ -973,7 +974,7 @@ func (s *TTSRouterSuite) TestAStabilityElevenLabsWillNotTakeIsRefusedAsTheCaller
 	})
 
 	s.Require().ErrorIs(err, routing.ErrRequest, "a request error is not counted against the model's health")
-	s.ErrorContains(err, "stability 1.5 is outside 0 to 1")
+	s.ErrorContains(err, "stability must be 0 or higher and 1 or lower")
 	s.NotContains(err.Error(), "every candidate", "the caller's mistake is not an outage")
 }
 
@@ -983,9 +984,9 @@ func (s *TTSRouterSuite) TestRegistryHandsTheStabilityAndSimilarityToElevenLabs(
 
 	// Out of range is the one answer the provider gives that shows it was handed the value.
 	_, err := DefaultRegistry().Build("elevenlabs", routing.Spec{Model: "eleven_v4", TTS: options.TTS{Stability: &outside}})
-	s.ErrorContains(err, "stability 1.5 is outside 0 to 1")
+	s.EqualError(err, "stability must be 0 or higher and 1 or lower")
 	_, err = DefaultRegistry().Build("elevenlabs", routing.Spec{Model: "eleven_flash_v2_5", TTS: options.TTS{Similarity: &outside}})
-	s.ErrorContains(err, "similarity 1.5 is outside 0 to 1")
+	s.EqualError(err, "similarity must be 0 or higher and 1 or lower")
 }
 
 func (s *TTSRouterSuite) TestRegistryHandsTheStyleOverwriteToElevenLabs() {
@@ -999,7 +1000,7 @@ func (s *TTSRouterSuite) TestRegistryHandsTheStyleOverwriteToElevenLabs() {
 
 	s.ErrorIs(err, routing.ErrOverwrite, "the style came in the overwrite block, so the block is what was refused")
 	s.ErrorIs(err, routing.ErrRequest, "a request error is not counted against the model's health")
-	s.ErrorContains(err, "style 1.5 is outside 0 to 1")
+	s.EqualError(err, "overwrites.elevenlabs.voice_settings.style must be 0 or higher and 1 or lower")
 }
 
 func (s *TTSRouterSuite) TestAStyleOverwriteIsSpokenByAModelThatTakesOne() {
@@ -1034,7 +1035,7 @@ func (s *TTSRouterSuite) TestAStyleOverwriteOnTheQualityShortcutIsRefusedRatherT
 	})
 
 	s.Require().ErrorIs(err, routing.ErrOverwrite)
-	s.ErrorContains(err, "style is not taken by eleven_v4")
+	s.EqualError(err, `for the model "elevenlabs/eleven_v4", overwrites.elevenlabs.voice_settings.style is not available for this model`)
 	s.Equal([]string{"elevenlabs/eleven_v4", "elevenlabs/eleven_v4_turbo"}, built,
 		"cartesia never reads the elevenlabs block, so serving with it would drop the style in silence")
 }
@@ -1055,7 +1056,7 @@ func (s *TTSRouterSuite) newStubbedRouterWithDownVendor(built *[]routing.Spec, d
 				return nil, errors.New(down + " is down")
 			}
 			return newStubTTS(), nil
-		})
+		}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 	}
 
 	router, err := New(Options{Config: config[routing.TTS], Registry: registry})
@@ -1108,7 +1109,7 @@ func (s *TTSRouterSuite) TestAVoiceAskedOfAVendorTheTargetDoesNotReachIsRefused(
 	})
 
 	s.Require().ErrorIs(err, routing.ErrRequest, "the caller can fix it, and no model's health pays for it")
-	s.ErrorContains(err, "a voice was asked for only in overwrites.cartesia, and no candidate for this request is cartesia")
+	s.ErrorContains(err, "the voice is set only in overwrites.cartesia, and no model for the request is from cartesia: select a model of cartesia")
 	s.Empty(built)
 }
 
@@ -1419,4 +1420,128 @@ func (s *TTSRouterSuite) TestCartesiaRecorderRefusesAnIdThatIsNotItsOwnAsTheCall
 		s.ErrorIs(err, routing.ErrRequest, voice)
 		s.ErrorIs(err, voiceid.ErrInvalid, voice)
 	}
+}
+
+type blockingReserver struct {
+	mu       sync.Mutex
+	in       chan struct{}
+	release  chan struct{}
+	hold     bool
+	reserved map[uuid.UUID]int64
+	released []uuid.UUID
+}
+
+func (r *blockingReserver) Admit(context.Context, routing.Owner) (routing.Admission, error) {
+	return routing.Admission{}, nil
+}
+
+func (r *blockingReserver) Reserve(_ routing.Owner, usageID uuid.UUID, micros int64, _ time.Duration) error {
+	r.mu.Lock()
+	if r.reserved == nil {
+		r.reserved = map[uuid.UUID]int64{}
+	}
+	r.reserved[usageID] = micros
+	hold, in, rel := r.hold, r.in, r.release
+	r.mu.Unlock()
+	if hold {
+		select {
+		case in <- struct{}{}:
+		default:
+		}
+		<-rel
+	}
+	return nil
+}
+
+func (r *blockingReserver) Release(usageID uuid.UUID) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.reserved, usageID)
+	r.released = append(r.released, usageID)
+}
+
+func (s *TTSRouterSuite) TestInterruptDuringReserveAbortsStreamingSynthesisWithoutCallingProvider() {
+	// If Interrupt runs while Synthesize is blocked in reserve(), Synthesize must abort with
+	// ErrInterrupted without calling provider.Synthesize, release the unused reservation, and
+	// for a second chunk on an already-started utterance keep ended=true and roll back to chunk 1.
+	config := routing.ProviderConfig{
+		Provider: "stub",
+		Model:    "stub-model",
+		Price:    routing.Price{PerMillionChars: 1_000_000},
+	}
+	prices, err := routing.Prices(routing.Config{routing.TTS: {Providers: []routing.ProviderConfig{config}}}, slog.New(slog.DiscardHandler))
+	s.Require().NoError(err)
+
+	gate := &blockingReserver{in: make(chan struct{}, 1), release: make(chan struct{}), hold: true}
+	writer := routing.NewWriter(routing.WriterOptions{Store: new(store.Store), Gate: gate, Logger: slog.New(slog.DiscardHandler)})
+	s.T().Cleanup(func() { writer.Close(context.Background()) })
+	recorder := routing.NewRecorderOn(routing.TTS, writer, prices, slog.New(slog.DiscardHandler))
+	provider := newStubTTS()
+	session := newSession(context.Background(), provider, config, routing.Owner{CustomerID: "acme"}, recorder, slog.New(slog.DiscardHandler))
+	s.T().Cleanup(func() { _ = session.Close() })
+
+	// Case 1: first chunk interrupted while in reserve() -> provider never called, pending forgotten.
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- session.Synthesize(tts.Request{ID: "u1", Text: "Hello there."})
+	}()
+	select {
+	case <-gate.in:
+	case <-time.After(2 * time.Second):
+		s.Require().Fail("Synthesize never entered Reserve")
+	}
+	s.Require().NoError(session.Interrupt())
+	close(gate.release)
+
+	select {
+	case synthErr := <-errCh:
+		s.ErrorIs(synthErr, ErrInterrupted)
+	case <-time.After(2 * time.Second):
+		s.Require().Fail("Synthesize did not return")
+	}
+	s.Empty(provider.said, "interrupted first chunk must never be sent to provider")
+	session.mu.Lock()
+	s.Empty(session.sentences["u1"], "interrupted first chunk must be removed from pending sentences")
+	session.mu.Unlock()
+	gate.mu.Lock()
+	s.Empty(gate.reserved, "unused reservation must be released")
+	gate.mu.Unlock()
+
+	// Case 2: chunk 1 already sent, chunk 2 interrupted while in reserve() -> chunk 1 stays ended=true
+	// with only chunk 1's characters reserved, and chunk 2 is never sent.
+	gate.mu.Lock()
+	gate.hold = false
+	gate.in = make(chan struct{}, 2)
+	gate.release = make(chan struct{})
+	gate.mu.Unlock()
+	s.Require().NoError(session.Synthesize(tts.Request{ID: "u2", Text: "First."}))
+	s.Require().Len(provider.said, 1)
+
+	gate.mu.Lock()
+	gate.hold = true
+	gate.mu.Unlock()
+	go func() {
+		errCh <- session.Synthesize(tts.Request{ID: "u2", Text: "Second."})
+	}()
+	select {
+	case <-gate.in:
+	case <-time.After(2 * time.Second):
+		s.Require().Fail("second chunk never entered Reserve")
+	}
+	s.Require().NoError(session.Interrupt())
+	close(gate.release)
+
+	select {
+	case synthErr := <-errCh:
+		s.ErrorIs(synthErr, ErrInterrupted)
+	case <-time.After(2 * time.Second):
+		s.Require().Fail("second chunk did not return")
+	}
+	s.Len(provider.said, 1, "interrupted second chunk must never be sent to provider")
+	session.mu.Lock()
+	queue := session.sentences["u2"]
+	s.Require().Len(queue, 1)
+	s.True(queue[0].ended, "Interrupt must keep chunk 1 marked ended=true")
+	s.Equal(int64(len("First.")), queue[0].characters, "characters must roll back to chunk 1 only")
+	session.mu.Unlock()
 }

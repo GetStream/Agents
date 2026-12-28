@@ -51,7 +51,7 @@ func (s *SessionVerbsSuite) TestSayingNothingIsRefused() {
 		http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/say", SayRequest{Text: ""})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "nothing to say")
+	s.Contains(failure, "must not be empty (body.text")
 }
 
 func (s *SessionVerbsSuite) TestAModelOfTheCustomersOwnThatCannotBeReadIsAnInternalError() {
@@ -95,7 +95,7 @@ func (s *SessionVerbsSuite) TestAModelTheCustomerDoesNotHaveIsRefusedByName() {
 			SessionSettingsRequest{Llm: pointerTo("custom/" + name)})
 
 		s.Equal(http.StatusBadRequest, status, path)
-		s.Contains(failure, "not one of this customer's models", path)
+		s.Contains(failure, `the custom model "custom/`+name+`" does not exist`, path)
 	}
 }
 
@@ -148,8 +148,50 @@ func (s *SessionVerbsSuite) TestACallPinnedToABatchTranscriberIsRefusedWhenItSta
 		CreateSessionRequest{StartVoice: pointerTo(true), Stt: &pinned})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(string(body), `"message":"agent: start stt: routing: `+pinned+
-		` is a batch model for recordings, not live calls; for a live call name en-low-latency"`)
+	s.Contains(string(body), `"message":"the stt model of the session cannot start: the model \"`+pinned+
+		`\" is a batch model for recordings: for a live call, use \"en-low-latency\""`)
+}
+
+func (s *SessionVerbsSuite) TestMovingACallOntoATranscriberThatDoesNotExistIsRefusedAsAFieldOfTheRequest() {
+	// The route answers a 400 `validation_failed` that names the field.
+	opened := s.onACall()
+
+	status, refused := s.serverClient.failureDetail(http.MethodPatch, "/v1/agents/sessions/"+opened.Id,
+		UpdateSessionRequest{Stt: pointerTo(madeUpSTT)})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(unknownModel("stt", sttDoesNotExist), refused)
+}
+
+func (s *SessionVerbsSuite) TestMovingACallOntoATranscriberThatDoesNotExistThroughItsSettingsIsRefusedAsAFieldOfTheRequest() {
+	// The route answers a 400 `validation_failed` that names the field.
+	opened := s.onACall()
+
+	status, refused := s.serverClient.failureDetail(http.MethodPatch, "/v1/agents/sessions/"+opened.Id+"/settings",
+		SessionSettingsRequest{Stt: pointerTo(madeUpSTT)})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(unknownModel("stt", sttDoesNotExist), refused)
+}
+
+func (s *SessionVerbsSuite) TestMovingACallOntoAVoiceThatDoesNotExistIsRefusedAsAFieldOfTheRequest() {
+	opened := s.onACall()
+
+	status, refused := s.serverClient.failureDetail(http.MethodPatch, "/v1/agents/sessions/"+opened.Id,
+		UpdateSessionRequest{Tts: pointerTo(madeUpTTS)})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(unknownModel("tts", ttsDoesNotExist), refused)
+}
+
+func (s *SessionVerbsSuite) TestMovingACallOntoAVoiceThatDoesNotExistThroughItsSettingsIsRefusedAsAFieldOfTheRequest() {
+	opened := s.onACall()
+
+	status, refused := s.serverClient.failureDetail(http.MethodPatch, "/v1/agents/sessions/"+opened.Id+"/settings",
+		SessionSettingsRequest{Tts: pointerTo(madeUpTTS)})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(unknownModel("tts", ttsDoesNotExist), refused)
 }
 
 func (s *SessionVerbsSuite) TestAConversationInWritingHasNoVoiceToChange() {
@@ -254,7 +296,7 @@ func (s *SessionVerbsSuite) TestAReasoningEffortTheModelDoesNotTakeIsRefused() {
 		CreateResponseRequest{Text: "Think hard about this", ReasoningEffort: pointerTo("max")})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "reasoning effort")
+	s.Contains(failure, `reasoning_effort "max" must not be set for a model that does not reason`)
 }
 
 func (s *SessionVerbsSuite) TestAResponseWithNothingToAnswerIsRefused() {
@@ -498,7 +540,7 @@ func (s *SessionVerbsSuite) TestForkingASessionThatRecordsNothingIsRefused() {
 		http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/fork", ForkSessionRequest{})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "nothing to fork from")
+	s.Equal("an incognito session cannot be forked", failure)
 }
 
 func (s *SessionVerbsSuite) TestAForkAtAResponseCannotLeaveTheHistoryBehind() {
@@ -511,7 +553,7 @@ func (s *SessionVerbsSuite) TestAForkAtAResponseCannotLeaveTheHistoryBehind() {
 		ForkSessionRequest{ResponseId: pointerTo("first"), Messages: pointerTo(false)})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "messages false")
+	s.Contains(failure, "response_id must not be set when messages is false")
 }
 
 func (s *SessionVerbsSuite) TestRewindingNeedsAResponseToCarryOnFrom() {

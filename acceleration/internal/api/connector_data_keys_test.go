@@ -49,7 +49,7 @@ category: Testing
 endpoints:
   mcp: https://mcp.datakeys.example/mcp
 schemes: [bearer]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `)}}))
@@ -63,7 +63,7 @@ func (s *ConnectorDataKeysSuite) TestTheServerOpensCredentialsUnderTheAppsDataKe
 	s.Require().NoError(err)
 	sealer, err := auth.NewSealerWithKeyring(1, map[int]string{1: "server data keys test key"})
 	s.Require().NoError(err)
-	server, err := NewServer(Options{Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+	server, err := NewServer(Options{Permissions: testPermissions, Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
 		Store: s.db, ConnectorSecrets: sealer, ConnectorDataKeys: keys})
 	s.Require().NoError(err)
 

@@ -332,7 +332,7 @@ func (r *Calls) Latest(ctx context.Context, customerID string, sessionIDs []stri
 	if len(sessionIDs) == 0 {
 		return latest, nil
 	}
-	lists, err := indexedLists(ctx, r.store, indexedCalls, customerID, func(query *bun.SelectQuery) *bun.SelectQuery {
+	lists, err := indexedLists(ctx, r.store, indexedCalls, func(query *bun.SelectQuery) *bun.SelectQuery {
 		return query.ColumnExpr("?TableColumns").
 			DistinctOn("c.session_id").
 			Where("c.customer_id = ?", customerID).
@@ -393,7 +393,7 @@ func (r *Calls) Select(ctx context.Context, customerID string, filter CallFilter
 		limit = maxCallLimit
 	}
 
-	lists, err := indexedLists(ctx, r.store, indexedCalls, customerID, func(query *bun.SelectQuery) *bun.SelectQuery {
+	lists, err := indexedLists(ctx, r.store, indexedCalls, func(query *bun.SelectQuery) *bun.SelectQuery {
 		query = query.ColumnExpr("?TableColumns").
 			Where("c.customer_id = ?", customerID).
 			Order("c.started_at DESC").

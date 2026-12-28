@@ -32,13 +32,17 @@ VERSION=vX.Y.Z
 mkdir -p /tmp/router-release
 docker run --rm --platform linux/arm64 \
   -v "$PWD":/src:ro -v "$(go env GOMODCACHE)":/go/pkg/mod -v /tmp/router-release:/out \
-  -e GOWORK=off -e GOPROXY=off -e GOTOOLCHAIN=local -e VERSION="$VERSION" \
+  -e GOWORK=off -e GOPROXY=off -e GOTOOLCHAIN=local -e GOEXPERIMENT=simd -e VERSION="$VERSION" \
   -w /src/acceleration golang:1.27-bookworm bash -c '
     apt-get -qq update && apt-get -qq install -y --no-install-recommends \
       pkg-config libopus-dev libopusfile-dev libsoxr-dev >/dev/null
     CGO_ENABLED=1 go build -trimpath -ldflags="-s -w -X main.release=$VERSION" \
       -o /out/router-linux-arm64 ./cmd/router'
 ```
+
+`GOEXPERIMENT=simd` builds the vector kernels of the Opus codec and of the echo canceller,
+as CI and `acceleration/Dockerfile` do; without it phone echo cancellation runs in pure Go at
+about five times the cost.
 
 `GOWORK=off` because `go.work` otherwise puts the module in workspace mode, which the build
 refuses; `GOPROXY=off` builds from the host module cache, so the container uses exactly the
@@ -128,13 +132,12 @@ Verify after an apply, on each shard (AI-2461, AI-2464):
 Every prod region has a public hostname, `https://accelerate-<region>.gcp.stream-io-api.com`: all
 three are behind the global load balancer (`accelerate_prod_regions` in
 `infra/dns/gcp-stream-io-api-com/accelerate_global_lb.tf`). To test a region, call its hostname as
-the app. Prod runs `authMode: proxy` with `proxyDeclaresKind: true`, so send `X-Stream-App-Id:
-<app>` and `Stream-Auth-Type: server` (`acceleration/internal/auth/auth.go`,
-`proxied.Authenticate`). Also send `X-Stream-Api-Key-Id: <the app's public key>` (`APIKeyIDHeader`,
-`auth.go:112-118`) and `X-Stream-Actor-Name: <your name>`. Without the key header, the router
-records the run's usage with no API key and raises the `unattributed` usage alert. This happened on
-prod us-west1 and europe-west4 on 2026-11-03 21:28Z (AI-2464 E2E). The sandbox still reaches the
-shard's proxy on its public address.
+the app with `?api_key=<public key>` and a server HS256 JWT in `Authorization: Bearer <jwt>` (or,
+when talking directly to the router pod in `authMode: proxy`, a short-lived HS256 JWT signed with
+`ROUTER_AUTH_SIGNING_KEYS` containing `kind: "server"`, `app_id`, `organization_id`, and `api_key`).
+Without `api_key` in the proxy JWT claims, the router records the run's usage with no API key and
+raises the `unattributed` usage alert. This happened on prod us-west1 and europe-west4 on
+2026-11-03 21:28Z (AI-2464 E2E). The sandbox still reaches the shard's proxy on its public address.
 
 Datadog (AI-2463, chat #20097, `infra/shards/us-east4-acceleration/datadog/sandbox_egress.tf`):
 
@@ -160,7 +163,7 @@ AI-2461 and AI-2464 apply plan. The chart renders the hold only while `sandboxPr
 Production is three shards, us-east4, us-west1 and europe-west4. Each region has its own hostname,
 `accelerate-<region>.gcp.stream-io-api.com`, that reaches only that shard. All three are published
 (`local.accelerate_prod_regions`); us-east4's is the SDKs' default (`DefaultURL`,
-`sdks/go/stream/backend.go:57`). Any shard serves any app. Each runs the router with its own
+`stream/backend.go` in GetStream/stream-agents-go). Any shard serves any app. Each runs the router with its own
 Postgres and Redis beside the global ones in us-east4 (`acceleration/README.md`, "Shards"). The
 runbook is `infra/docs/accelerate_shards_rollout.md` in the private repo.
 
@@ -217,6 +220,7 @@ wrapped value, set `ROUTER_AUTH_KEK_V1_WRAPPED` back to the previous one and res
   `router migrate` where `postgres.migrate_dsn` is set. Routers of the release before keep
   serving on the new schema until their shard is deployed, so additive is fine; anything else
   wants a plan first.
+- When a release changes how Postgres advisory lock keys are computed, old and new pods hash the same lock to different keys while both run. Run `rocky accelerate migrate` before `launch deploy`, roll the shards back-to-back, and wait for draining pods to exit before running `acceleration/migrations/squash/cleanup.sql`.
 - Never roll back below `accelerate-v0.6.135`, the first tag with f38926d2 (#1182): an older
   router ignores `require_approval` on connector bindings, so their write tools run without
   the person's approval. This floor holds in every environment.

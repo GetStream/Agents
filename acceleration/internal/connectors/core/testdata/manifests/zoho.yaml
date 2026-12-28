@@ -60,6 +60,6 @@ capture:
     from: callback_query
     key: accounts-server
     verify: true
-sources:
+tool_sources:
   - kind: http
     endpoint: api_base

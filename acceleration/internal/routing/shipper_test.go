@@ -519,7 +519,8 @@ func (s *WriterSuite) TestTheUnownedAlertNamesTheAppWhoseRowsWaitUntilItJoinsOne
 	s.swept(sweeper)
 	s.EqualValues(1, unowned.Items(time.Now())[s.customer]["waiting_rows"], "a second sweep counts the same row once")
 
-	s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &store.AppOrganization{AppID: s.customer, OrganizationID: s.organization}))
+	s.Require().NoError(s.store.Organizations.Ensure(s.ctx, s.organization))
+	s.Require().NoError(s.store.Apps.Upsert(s.ctx, &store.App{ID: s.customer, OrganizationID: s.organization, Name: s.customer}))
 	s.swept(sweeper)
 
 	s.NotContains(unowned.Items(time.Now()), s.customer)
@@ -534,10 +535,10 @@ func (s *WriterSuite) TestACountThatFailsKeepsTheAppsTheLastOneFound() {
 	s.Require().NoError(sweeper.count(s.ctx))
 	s.Require().Len(*sweeper.unowned.Load(), 1)
 	// Reading the memberships fails while the table is gone.
-	_, err := s.store.GlobalDB().ExecContext(s.ctx, "ALTER TABLE app_organizations RENAME TO app_organizations_gone")
+	_, err := s.store.GlobalDB().ExecContext(s.ctx, "ALTER TABLE apps RENAME TO apps_gone")
 	s.Require().NoError(err)
 	defer func() {
-		_, err := s.store.GlobalDB().ExecContext(s.ctx, "ALTER TABLE app_organizations_gone RENAME TO app_organizations")
+		_, err := s.store.GlobalDB().ExecContext(s.ctx, "ALTER TABLE apps_gone RENAME TO apps")
 		s.Require().NoError(err)
 	}()
 
@@ -562,7 +563,8 @@ func (s *WriterSuite) TestARowWithNoOrganizationWaitsForOne() {
 	s.Zero(sweeper.unshipped.Load(), "counted by unowned, which warns, and not by the shipping gauges, which page")
 	s.Contains(s.logs.String(), "app="+s.customer)
 
-	s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &store.AppOrganization{AppID: s.customer, OrganizationID: s.organization}))
+	s.Require().NoError(s.store.Organizations.Ensure(s.ctx, s.organization))
+	s.Require().NoError(s.store.Apps.Upsert(s.ctx, &store.App{ID: s.customer, OrganizationID: s.organization, Name: s.customer}))
 	s.swept(sweeper)
 
 	rows := s.shipped(1)

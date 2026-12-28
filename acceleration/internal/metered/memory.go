@@ -18,6 +18,8 @@ const (
 	MemoryAdd = "add"
 	// MemoryForget is a session's, some of its turns' or a user's memories deleted.
 	MemoryForget = "forget"
+	// MemoryList is a page of a user's or a session's memories read.
+	MemoryList = "list"
 )
 
 // memoryFailed is the error code of a memory call that failed.
@@ -86,20 +88,28 @@ func (o OwnedMemory) Remember(ctx context.Context, scope memory.Scope, messages 
 	return err
 }
 
-// Truncate deletes everything known about one user of one app.
-func (o OwnedMemory) Truncate(ctx context.Context, appID, userID string) error {
-	_, err := routing.Call(ctx, o.memory.meter(o.owner, MemoryForget), func(ctx context.Context) (memory.Billed, error) {
-		return o.memory.backend.Truncate(ctx, appID, userID)
+// List reads a page of a user's or a session's memories.
+func (o OwnedMemory) List(ctx context.Context, appID string, of memory.Of, page memory.Page) (memory.Listed, error) {
+	return routing.Call(ctx, o.memory.meter(o.owner, MemoryList), func(ctx context.Context) (memory.Listed, error) {
+		return o.memory.backend.List(ctx, appID, of, page)
 	})
-	return err
 }
 
-// ForgetRun deletes what one session of one app learned.
-func (o OwnedMemory) ForgetRun(ctx context.Context, appID, runID string) error {
-	_, err := routing.Call(ctx, o.memory.meter(o.owner, MemoryForget), func(ctx context.Context) (memory.Billed, error) {
+// Truncate deletes everything known about one user of one app, and says how many memories it
+// deleted.
+func (o OwnedMemory) Truncate(ctx context.Context, appID, userID string) (int, error) {
+	forgot, err := routing.Call(ctx, o.memory.meter(o.owner, MemoryForget), func(ctx context.Context) (memory.Forgot, error) {
+		return o.memory.backend.Truncate(ctx, appID, userID)
+	})
+	return forgot.Deleted, err
+}
+
+// ForgetRun deletes what one session of one app learned, and says how many memories it deleted.
+func (o OwnedMemory) ForgetRun(ctx context.Context, appID, runID string) (int, error) {
+	forgot, err := routing.Call(ctx, o.memory.meter(o.owner, MemoryForget), func(ctx context.Context) (memory.Forgot, error) {
 		return o.memory.backend.ForgetRun(ctx, appID, runID)
 	})
-	return err
+	return forgot.Deleted, err
 }
 
 // ForgetTurns deletes what some turns of one session of one app taught the store.

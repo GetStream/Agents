@@ -17,6 +17,7 @@ import (
 	"github.com/uptrace/bun/dialect/pgdialect"
 	"github.com/uptrace/bun/driver/pgdriver"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
@@ -166,17 +167,21 @@ type InputParts struct {
 // provider answered or by closing the stream it had opened. It is not a success, but it is no
 // failure either, so the rollups count it as a request and for what it cost and leave it out
 // of errors, uptime and latency.
-const ErrorCancelled = "cancelled"
+const ErrorCancelled = errcode.Cancelled
 
 // ErrorRefused is the error code of a response the router's prompt injection screen refused.
 // The provider answered as asked, so like a cancelled request it is no failure of the
 // provider's, and the rollups leave it out of errors, uptime and latency.
-const ErrorRefused = "refused"
+const ErrorRefused = errcode.Refused
 
-// measured is the SQL condition that a request says something about its provider, neither
-// cancelled nor refused, on the request row the prefix names.
+// measured is the SQL condition that selects a request that gives information about its
+// provider. It excludes a cancelled request, a refused request and the silent loser of a hedge.
+// The prefix selects the request row. The other attempt served the caller of a hedge's loser.
+// The rollups count the loser as a request and count its cost. The rollups do not count the
+// loser as an error or as downtime, and do not count its latency.
 func measured(prefix string) string {
-	return "COALESCE(" + prefix + "error_code, '') NOT IN ('" + ErrorCancelled + "', '" + ErrorRefused + "')"
+	return "COALESCE(" + prefix + "error_code, '') NOT IN ('" + ErrorCancelled + "', '" + ErrorRefused + "')" +
+		" AND COALESCE(" + prefix + "attributes->>'" + HedgeLostAttribute + "', '') <> 'true'"
 }
 
 // requestsPrimaryKey is named for the table's first name: the table was renamed and its key
@@ -253,6 +258,12 @@ func (f UsageFilter) where() (string, []any) {
 // VendorCostAttribute is the row attribute a vendor's own figure for what the work cost is
 // kept in, in micros, by the providers whose answers carry one.
 const VendorCostAttribute = "vendor_cost_micros"
+
+// HedgeLostAttribute is "true" on the row of the first of two hedged requests, still silent
+// when the other answered. Its error code is a timeout, for the health of its provider. The
+// other request served the caller. Thus the agent log row of the loser is no error
+// (requestLogEntry), and the stats do not count its row as an error (measured).
+const HedgeLostAttribute = "hedge_lost"
 
 // VendorCostModel is, for one model, how far the cost the price list gave each row is from what
 // the vendor said it charged: each row's gap as a fraction of the vendor's figure, negative
@@ -675,7 +686,7 @@ GROUP BY 1, 2, 3, 4, 5 ORDER BY customer_id, rows DESC, api_key, modality, provi
 		apps = append(apps, group.App)
 	}
 	var memberships []string
-	if err := r.store.global.NewSelect().Model((*AppOrganization)(nil)).Column("app_id").Where("app_id IN (?)", bun.In(apps)).
+	if err := r.store.global.NewSelect().Model((*App)(nil)).Column("id").Where("id IN (?)", bun.In(apps)).
 		Scan(ctx, &memberships); err != nil {
 		return nil, stack.Wrap(fmt.Errorf("store: unowned usage: %w", err))
 	}
@@ -773,12 +784,13 @@ func (r *Requests) RenameUser(ctx context.Context, appID, userID, replacement st
 		return 0, nil
 	}
 	db := r.store.shard
+	limit := r.store.currentWriteBatch()
 	var renamed int64
 	for _, left := range []*bun.SelectQuery{
 		db.NewSelect().Model((*Request)(nil)).Column("id").
-			Where("customer_id = ?", appID).Where("user_id = ?", userID).Limit(writeBatch),
+			Where("customer_id = ?", appID).Where("user_id = ?", userID).Limit(limit),
 		db.NewSelect().Model((*dataChange)(nil)).ColumnExpr("(payload->>'id')::bigint").
-			Where("customer_id = ? AND table_name = 'requests' AND payload->>'user_id' = ?", appID, userID).Limit(writeBatch),
+			Where("customer_id = ? AND table_name = 'requests' AND payload->>'user_id' = ?", appID, userID).Limit(limit),
 	} {
 		for {
 			// Read first and sent as literals: the planner expects few values of a subquery's
@@ -809,7 +821,7 @@ func (r *Requests) RenameUser(ctx context.Context, appID, userID, replacement st
 			if err != nil {
 				return renamed, stack.Wrap(fmt.Errorf("store: rename user requests: %w", err))
 			}
-			if len(ids) < writeBatch {
+			if len(ids) < limit {
 				break
 			}
 		}
@@ -972,10 +984,6 @@ func (r *Requests) TagKeys(
 	// Coverage is measured against every request in the window, labelled or not, because a
 	// key on half the traffic breaks down half the bill and reading it as the whole of it
 	// is the mistake this number exists to prevent. Runtime is spend and not requests.
-	type shardTags struct {
-		rows, total int64
-		values      []tagValueRow
-	}
 	source := r.store.spendRows()
 	var rows, total int64
 	err = source.db.NewSelect().
@@ -1195,6 +1203,19 @@ func vendorCostGaps(ctx context.Context, db bun.IDB, since time.Time, widest int
 	return models, nil
 }
 
+// RequestLogModality is the modality of the request a provider_request log row records, read
+// from the message requestLogEntry writes, and empty for any other row.
+func RequestLogModality(row AgentLog) string {
+	if row.EventType != "provider_request" {
+		return ""
+	}
+	modality, _, found := strings.Cut(row.Message, " request ")
+	if !found {
+		return ""
+	}
+	return modality
+}
+
 // requestLogEntry is the provider_request agent log row of a written request in call, as the
 // trigger this replaced wrote it.
 func requestLogEntry(request Request, call requestCall) AgentLog {
@@ -1204,6 +1225,9 @@ func requestLogEntry(request Request, call requestCall) AgentLog {
 		// A caller closing its own request is routine, a superseded flow decision or a
 		// barge-in, and no failure, as the rollups count it.
 		outcome = "cancelled"
+	case request.Attributes[HedgeLostAttribute] == "true":
+		// The caller got the other attempt's answer: nothing failed for the customer.
+		outcome = "superseded"
 	case !request.Success:
 		outcome, severity = "failed", "error"
 	}

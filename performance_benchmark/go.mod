@@ -3,16 +3,17 @@ module github.com/GetStream/Vision-Agents/performance_benchmark
 go 1.27.4
 
 require (
-	github.com/GetStream/Vision-Agents/sdks/go v0.0.0
 	github.com/GetStream/getstream-go-webrtc v0.0.0-20261015135610-e1adb0e63b09
 	github.com/GetStream/protocol v1.49.0
 	github.com/google/uuid v1.6.0
 	github.com/pion/webrtc/v4 v4.2.20
 	github.com/stretchr/testify v1.12.1
+	gopkg.in/yaml.v3 v3.0.1
 )
 
 require (
 	github.com/GetStream/getstream-go/v5 v5.2.0 // indirect
+	github.com/GetStream/stream-agents-go v0.9.0
 	github.com/apapsch/go-jsonmerge/v2 v2.0.0 // indirect
 	github.com/dlclark/regexp2 v1.11.4 // indirect
 	github.com/gammazero/deque v1.2.1 // indirect
@@ -53,7 +54,4 @@ require (
 	golang.org/x/time v0.15.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 	gopkg.in/check.v1 v1.0.0-20201130134442-10cb98267c6c // indirect
-	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
-
-replace github.com/GetStream/Vision-Agents/sdks/go => ../sdks/go

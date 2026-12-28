@@ -11,11 +11,35 @@ The models and repositories in `internal/store`, tested against a real Postgres 
 
 ## The store suite
 
-`SetupSuite` opens a database of the suite's own (`testenv.Database`), because dropping the schema and truncating tables is not something to do to a database another package's suite is reading while `go test` runs them side by side. It refuses any database whose name does not end in `_test`, drops the schema and runs both embedded migration sets, so the migrations are what the tests exercise. `SetupTest` truncates the tables and flushes the suite's Redis database, so each test starts empty and fixed ids such as `"app"` and `"one"` are safe here, unlike in controller tests.
+`SetupSuite` clones a pre-migrated, dirty-tracked database template (`storetest.DirtyTrackedDatabase` / `storetest.FreshShardedDatabases`) in ~15ms instead of dropping schemas and re-running migrations on every suite. Template creation runs once per schema hash under a Postgres advisory lock, refuses any database name that does not end in `_test`, and caps connection pools (`MaxOpenConns`, `MaxLockConns`) with `MaxIdleConns == MaxOpenConns` so parallel packages stay within Postgres's `max_connections` without TCP socket churn.
 
-The truncate list is read from the catalogue, so a new table needs nothing there.
+`SetupTest` calls `storetest.Clean` (which deletes only tables recorded in `_test_meta.dirty` since the previous test) and unlinks only keys under the suite's unique Redis DB 0 `KeyPrefix` (`store.Redis.KeyPrefix`). Never use `FLUSHDB`/`FLUSHALL` or non-zero Redis DB numbers.
 
 `ShardedStoreSuite` runs every test again with the shared tables in one database, this shard's (`here`) in another and a second shard's router beside it (`s.other`, shard `there`). Neither opens the other's database. A row written through `s.other` is not read through `s.store`: a test of a cross-region page ships it first (`ShipIndex`, `ShipStats`) and reads the global copy, or runs the shard job, and one about the shard itself asserts the other's row is absent.
+
+## Reusable suites & immutable seed data (`storetest`)
+
+Store-backed integration tests outside `internal/store` (and new suites inside it) should embed one of the reusable suites in `internal/store/storetest` and launch it with `storetest.RunParallel`:
+
+- `storetest.Suite`: isolated dirty-tracked Postgres DB, capped pools (`MaxOpenConns: 5`, `MaxLockConns: 4`), and prefix-isolated Redis on DB 0 with automatic `SetupTest` cleanup.
+- `storetest.SeededSuite`: same as `Suite`, cloned from a pre-seeded template (`storetest.SeededDatabase`) containing immutable baseline records (`Org`, `OtherOrg`, `App`, `OtherApp`, `VoiceAgent`, `TextAgent`, `User`, `OtherUser`) accessed via `s.Seed()`. Postgres `BEFORE UPDATE/DELETE/TRUNCATE` triggers reject any attempt to mutate or delete a seed row; tests attach their own child rows to `s.Seed().App` or read the seed rows directly (read-only tests leave `_test_meta.dirty` empty so cleanup executes zero deletes).
+- `storetest.ShardedSuite`: isolated dirty-tracked global + `"here"` + `"there"` (`s.Other`) databases with capped pools and prefix-isolated Redis.
+
+```go
+type MySuite struct {
+	storetest.SeededSuite
+}
+
+func TestMySuite(t *testing.T) {
+	storetest.RunParallel(t, "my_suite", 4, func() *MySuite { return new(MySuite) })
+}
+
+func (s *MySuite) TestReadsSeededAppAndCleansChildRows() {
+	seed := s.Seed()
+	// Read seed.App / seed.VoiceAgent directly, or attach test-owned rows to seed.App.ID.
+	// Never UPDATE or DELETE seed rows — Postgres triggers refuse it.
+}
+```
 
 ## Helpers
 

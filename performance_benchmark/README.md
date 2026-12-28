@@ -27,8 +27,9 @@ point the measurement is the laptop's.
 
 `compose.shards.yaml` runs shard us on :8080 and shard eu on :8081, with Toxiproxy on every
 link that crosses a region in production: the EU router's global Postgres and Redis, and
-each router's reads of the other shard. Put `ROUTER_MOCK_PROVIDERS=true` and
-`ROUTER_AUTH_MODE=noauth` in the root `.env`, then, from the repo root:
+each router's reads of the other shard. Put `ROUTER_MOCK_PROVIDERS=true`,
+`ROUTER_AUTH_MODE=noauth` and `DEVELOPMENT=true` in the root `.env` (the router refuses `noauth`
+without `DEVELOPMENT=true`), then, from the repo root:
 
 ```bash
 acceleration/dev/shards.sh up            # builds the router and starts both

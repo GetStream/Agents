@@ -142,7 +142,7 @@ func (s *StoreSuite) TestAKeysCachedOwnerExpiresWithinAMinute() {
 	s.Require().NoError(err)
 
 	redis := s.store.sharedRedis()
-	ttl, err := redis.Do(s.ctx, redis.B().Pttl().Key(cacheKey("key", key.ID)).Build()).AsInt64()
+	ttl, err := redis.Do(s.ctx, redis.B().Pttl().Key(s.store.redisKey(cacheKey("key", key.ID))).Build()).AsInt64()
 	s.Require().NoError(err)
 	s.Positive(ttl, "the owner is cached")
 	s.LessOrEqual(ttl, time.Minute.Milliseconds(), "a key revoked without telling the cache keeps working for as long as its owner is cached")

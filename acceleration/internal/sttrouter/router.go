@@ -153,6 +153,9 @@ func (r *Router) Start(ctx context.Context, request Request) (_ *Session, err er
 // A list with one live entry passes, and Realtime keeps it to that half. Start checks it,
 // and so can a caller that opens sessions later, to refuse once rather than on each.
 func (r *Router) Live(request Request) error {
+	if err := routing.CheckPriorityList(request.Options.Providers); err != nil {
+		return err
+	}
 	pinned := request.Options.Providers
 	if len(pinned) == 0 {
 		pinned = []string{request.Target}

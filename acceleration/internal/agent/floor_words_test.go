@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"bytes"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -52,6 +54,10 @@ type callerLine struct {
 }
 
 func (l *callerLine) say(ms int, voiced bool) {
+	l.sayPaced(ms, voiced, 5*time.Millisecond)
+}
+
+func (l *callerLine) sayPaced(ms int, voiced bool, pace time.Duration) {
 	const rate = 16000
 	for range ms / 20 {
 		frame := make([]int16, rate/50)
@@ -72,7 +78,7 @@ func (l *callerLine) say(ms int, voiced bool) {
 			}
 		}
 		l.s.edge.inbound <- InboundAudio{Participant: l.participant, Audio: audio.PcmData{Samples: frame, SampleRate: rate, Channels: 1}}
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(pace)
 	}
 }
 
@@ -149,14 +155,18 @@ func (s *AgentSuite) TestActingWithAnotherTranscriberARunItEndsMidSentenceIsNoTu
 // answered after chorus-asr rules on the caller's pause, on the words as they stood when no
 // final came in finalWait.
 func (s *AgentSuite) TestActingWithAnotherTranscriberWordsHoldingStillAreNoPause() {
-	s.floorRules(endsAtOnce)
+	decided := s.floorRules(endsAtOnce)
 	s.join(true)
 	caller := stt.Participant{ID: "alice"}
 	line := &callerLine{s: s, participant: caller}
 	line.say(300, false)
 	line.say(600, true)
 	s.transcriberWrites(caller, 1, stt.ModeReplacement, "I'd like to book a table")
-	line.say(2400, true)
+	// 800 ms of voiced audio stays below audiofloor's noisy-room held-still bound (1100 ms),
+	// while real-time pacing (800 ms wall clock) exceeds cadence's gap (350 ms), proving cadence
+	// does not end the turn on words holding still while the caller is still talking.
+	line.sayPaced(800, true, 20*time.Millisecond)
+	s.Zero(decided.Load(), "chorus-asr was asked while the caller was talking")
 	s.Empty(s.model.turns(), "answered while the caller was talking")
 	line.say(600, false)
 
@@ -353,5 +363,265 @@ func (s *AgentSuite) TestWithoutChorusASRTheTranscribersWordsHoldingStillAreATur
 		s.eventually(func() bool { return len(s.model.turns()) == 1 }, "the words that held still were never answered")
 		s.Nil(s.agent.audioFloor)
 		s.False(s.agent.actsOnChorusASR())
+	})
+}
+
+// Session test-ebb97f0e: when the transcriber writing a participant's words disconnects
+// mid-utterance while chorus-asr rules on the floor (e.g. right after shortening a reply),
+// any open or settled words buffered on the floor must be flushed as a final before the floor
+// closes, rather than silently dropped while the caller waits and gets an idle check-in.
+func (s *AgentSuite) TestActingOnChorusASRFlushesOpenWordsWhenTranscriberDropsMidUtterance() {
+	s.floorRules(endsAtOnce)
+	s.join(true)
+	participant := stt.Participant{ID: "alice"}
+
+	// Turn 1: caller asks a question and agent starts replying.
+	s.asksOverTheFloor(participant, "Can you tell me something in Japanese?")
+	s.eventually(func() bool { return len(s.model.turns()) == 1 }, "the first turn was never answered")
+	s.replyWentOut()
+	s.edge.holdSpeech(true)
+	turnID := s.agent.floor().Speaking
+	s.Require().NotEmpty(turnID)
+
+	// Caller interrupts (shorten) and starts a follow-up that only reaches an interim before
+	// the STT session disconnects.
+	line := &callerLine{s: s, participant: participant}
+	line.say(400, true)
+	s.transcriberWrites(participant, 2, stt.ModeReplacement, "And now in Spanish")
+	s.agent.perform(Action{Kind: ActShorten, Participant: participant, TurnID: turnID,
+		Interruption: interruption{cause: causeShortened, words: "And now in Spanish"}})
+	s.eventually(func() bool { return countOf[Interrupted](s.reported()) == 1 }, "the shortened reply was never cut")
+	s.edge.holdSpeech(false)
+
+	// STT disconnects mid-utterance without emitting a final; the next audio opens a new one.
+	cut := s.ears
+	s.ears = newStubSTT()
+	cut.emitter.Send(stt.Disconnected{Provider: "stub", Model: "stub-model", Reason: "eof", Clean: false})
+
+	// The buffered partial must be flushed and answered rather than lost.
+	s.eventually(func() bool {
+		return slices.Contains(s.heardLines(), "And now in Spanish")
+	}, "the open words were lost when the transcriber dropped")
+	s.eventually(func() bool { return len(s.model.turns()) == 2 }, "the flushed utterance was never answered")
+	second := harness.WithoutNotes(s.model.turns()[1].Input)
+	s.Equal("And now in Spanish", second[len(second)-1].Content)
+
+	// A subsequent turn after STT reopens on the next audio frame works normally.
+	s.asksOverTheFloor(participant, "Thanks, that helps.")
+	s.eventually(func() bool { return len(s.model.turns()) == 3 }, "the turn after STT reopened was never answered")
+	third := harness.WithoutNotes(s.model.turns()[2].Input)
+	s.Equal("Thanks, that helps.", third[len(third)-1].Content)
+}
+
+// Echo must be stripped in consumeSTT before audiofloor.Heard can slice a long run with
+// pastWords; otherwise an echo run whose prefix timed out leaves a short tail under
+// echoWords (e.g. "step rundown.") that droppingEcho in consumeFloor cannot recognize.
+func (s *AgentSuite) TestEchoRunIsDroppedInConsumeSTTBeforeFloorCanSliceIt() {
+	s.floorRules(ignoresAtOnce)
+	s.join(true)
+	// Unified second opinion agrees with Chorus's ignore on the first partial, leaving
+	// the agent's in-flight line ("Here's the five-step rundown...") intact.
+	s.model.reply = []string{"[ignore]"}
+	participant := stt.Participant{ID: "alice"}
+
+	// Put the agent in the middle of speaking the echoed sentence (as in a real reply).
+	s.agent.mu.Lock()
+	s.agent.saying = "Here's the five-step rundown of how a commercial jet engine works."
+	s.agent.voiceOut = voiceOut{from: time.Now().Add(-3 * time.Second), to: time.Now().Add(5 * time.Second)}
+	s.agent.mu.Unlock()
+
+	// Run 3 begins with a misheard 2-word fragment ("Here's the -- I've") that times out on
+	// finalWait (setting spentText), then finishes with the full 5-word echo.
+	line := &callerLine{s: s, participant: participant}
+	line.say(400, true)
+	s.transcriberWrites(participant, 3, stt.ModeReplacement, "Here's the -- I've")
+	line.say(260, false)
+	s.eventually(func() bool {
+		return slices.Contains(s.heardLines(), "Here's the -- I've")
+	}, "first timed-out partial never settled")
+
+	line.say(400, true)
+	s.transcriberWrites(participant, 3, stt.ModeFinal, "Here's the -- five step rundown.")
+	line.say(260, false)
+
+	// Without consumeSTT echo stripping before floor.Heard, pastWords slices the full echo
+	// down to "step rundown." (2 words < echoWords) and delivers it as a new Heard turn.
+	s.never(func() bool {
+		return slices.ContainsFunc(s.heardLines(), func(line string) bool {
+			return strings.Contains(strings.ToLower(line), "step rundown")
+		})
+	}, "sliced echo tail leaked past consumeSTT into Heard")
+}
+
+// A server-initiated Clean: true WebSocket close (RFC 6455 1000/1001) must still drop the
+// dead listener and flush buffered floor words so the participant is not left deaf.
+func (s *AgentSuite) TestCleanServerDisconnectDropsListenerAndReopensOnNextAudio() {
+	s.floorRules(endsAtOnce)
+	s.join(true)
+	participant := stt.Participant{ID: "alice"}
+
+	s.asksOverTheFloor(participant, "First turn")
+	s.eventually(func() bool { return len(s.model.turns()) == 1 }, "first turn never answered")
+
+	// Start a second utterance, then server closes the STT socket cleanly (1000/1001).
+	line := &callerLine{s: s, participant: participant}
+	line.say(300, true)
+	s.transcriberWrites(participant, 2, stt.ModeReplacement, "Buffered before clean close")
+
+	cut := s.ears
+	s.ears = newStubSTT()
+	cut.emitter.Send(stt.Disconnected{Provider: "stub", Model: "stub-model", Reason: "normal closure", Clean: true})
+
+	s.eventually(func() bool {
+		return slices.Contains(s.heardLines(), "Buffered before clean close")
+	}, "buffered words were not flushed on server-initiated clean close")
+
+	// Next audio must open the replacement STT session and answer normally.
+	s.asksOverTheFloor(participant, "Still listening")
+	s.eventually(func() bool { return len(s.model.turns()) == 3 }, "participant stayed deaf after clean disconnect")
+}
+
+// When chorus-asr's floor has stepped aside and the external transcriber fails over to a backup
+// model that restarts utterance numbering at 1, consumeSTT must renumber converse/cadence so
+// the backup model's first final is not dropped as a restatement of the previous utterance 1.
+func (s *AgentSuite) TestSTTFailoverWhileFloorSteppedAsideRenumberedNextTurn() {
+	s.onFakeClock(func() {
+		s.floor = audiofloor.New("http://chorus.test", audiofloor.PCM, &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				switch r.URL.Path {
+				case "/v1/info":
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(floorInfo)),
+					}, nil
+				case "/v1/agents":
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"agent":"a"}`)),
+					}, nil
+				default:
+					return &http.Response{
+						StatusCode: http.StatusNotImplemented,
+						Header:     http.Header{"Content-Type": []string{"text/plain"}},
+						Body:       io.NopCloser(strings.NewReader("unsupported")),
+					}, nil
+				}
+			}),
+		})
+		s.floorMode = audiofloor.Act
+		s.join(true)
+
+		participant := stt.Participant{ID: "alice"}
+		line := &callerLine{s: s, participant: participant}
+		line.sayPaced(240, false, time.Millisecond)
+		s.eventually(s.agent.actsOnChorusASR, "chorus-asr never started for participant")
+		line.sayPaced(200, true, time.Millisecond)
+		line.sayPaced(300, false, time.Millisecond)
+		s.eventually(func() bool { return !s.agent.actsOnChorusASR() }, "floor never stepped aside on 501")
+
+		// Turn 1 on primary external STT (utterance 1).
+		s.transcriberWrites(participant, 1, stt.ModeFinal, "Hello")
+		s.eventually(func() bool { return len(s.model.turns()) == 1 }, "first turn after step-aside never answered")
+		s.eventually(func() bool { return countOf[Responded](s.reported()) == 1 }, "first reply never finished")
+
+		// Primary external STT fails over to a backup model that restarts utterance numbering at 1.
+		s.ears.emitter.Send(stt.Failover{From: "stub", Provider: "backup", Model: "backup-model"})
+		s.transcriberWrites(participant, 1, stt.ModeFinal, "What is my balance?")
+		s.eventually(func() bool {
+			return len(s.model.turns()) == 2 && slices.Contains(s.heardLines(), "What is my balance?")
+		}, "turn after STT failover while floor stepped aside was dropped as a restatement")
+	})
+}
+
+// A pause-check ruling left unconsumed in audioFloor.checked by an afterStop turn must not
+// hijack a later utterance that happens to end with the same word when v.floors[participant]
+// is active.
+func (s *AgentSuite) TestStaleStoppedOnRulingDoesNotHijackLaterUtterance() {
+	s.onFakeClock(func() {
+		const stopRuling = `{"answer":"stop","answer_probability":0.96,"options":[{"name":"stop","p":0.96},{"name":"shorten","p":0.02},{"name":"continue","p":0.02},{"name":"ignore","p":0}],"ruling":{"disposition":"respond","floor":"stop"}}`
+		var edge *pausableTestEdge
+		s.edgeFactory = func(base *loopbackEdge) Edge {
+			edge = &pausableTestEdge{loopbackEdge: base}
+			return edge
+		}
+		var freeChecks atomic.Int32
+		s.floor = audiofloor.New("http://chorus.test", audiofloor.PCM, &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				var body string
+				switch r.URL.Path {
+				case "/v1/info":
+					body = floorInfo
+				case "/v1/agents":
+					body = `{"agent":"a"}`
+				case "/v1/decide":
+					raw, _ := io.ReadAll(r.Body)
+					if bytes.Contains(raw, []byte(`"speaking":true`)) {
+						body = stopRuling
+					} else {
+						switch freeChecks.Add(1) {
+						case 1:
+							body = endsAtOnce
+						case 2:
+							return &http.Response{
+								StatusCode: http.StatusInternalServerError,
+								Header:     http.Header{"Content-Type": []string{"text/plain"}},
+								Body:       io.NopCloser(strings.NewReader("transient error")),
+							}, nil
+						default:
+							body = ignoresAtOnce
+						}
+					}
+				default:
+					return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(""))}, nil
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(body)),
+				}, nil
+			}),
+		})
+		s.floorMode = audiofloor.Act
+		s.join(true)
+
+		alice := stt.Participant{ID: "alice"}
+		edge.holdSpeech(true)
+		s.Require().NoError(s.agent.Say(s.ctx, "Here is the full weather forecast for Lisbon tomorrow."))
+		s.eventually(func() bool { return countOf[Said](s.reported()) == 1 }, "the line was never said")
+		s.replyWentOut()
+
+		// Utterance 1: caller says "Stop." over the agent. checkOver interrupts the reply and
+		// records stoppedOn{utterance: 1, words: "Stop."}; the free-floor pause check returns
+		// Ignore and stores utterance 1's ruling in audioFloor.checked, which Agent.ask leaves
+		// unconsumed because ready.Stopped takes the afterStop path.
+		s.model.reply = []string{"[ignore]"}
+		line := &callerLine{s: s, participant: alice}
+		line.sayPaced(240, false, time.Millisecond)
+		line.sayPaced(400, true, time.Millisecond)
+		s.transcriberWrites(alice, 1, stt.ModeReplacement, "Stop.")
+		s.eventually(func() bool { return countOf[Interrupted](s.reported()) == 1 }, "stop never interrupted reply")
+		s.transcriberWrites(alice, 1, stt.ModeFinal, "Stop.")
+		line.sayPaced(300, false, time.Millisecond)
+		s.eventually(func() bool { return freeChecks.Load() >= 1 && slices.Contains(s.heardLines(), "Stop.") }, "utterance 1 never settled")
+
+		// Utterance 2 (within ruledFor = 5 s): ends with the same word "stop", and its own
+		// pause check hits a transient 500 -> pauseFailedFallback -> endOnWords. ruledFirst.Hear
+		// must ask chorus-asr (freeChecks == 3 -> Ignore) instead of reusing utterance 1's stale
+		// Respond ruling. With Ignore, the reply model is only asked as a second opinion carrying
+		// HeardIgnoredNote rather than answering directly as a Respond turn.
+		s.model.reply = []string{"[ignore]"}
+		reqsBefore := len(s.model.requests())
+		line.sayPaced(300, true, time.Millisecond)
+		s.transcriberWrites(alice, 2, stt.ModeFinal, "Next bus stop.")
+		line.sayPaced(400, false, time.Millisecond)
+		s.eventually(func() bool { return freeChecks.Load() >= 3 }, "utterance 2 was hijacked by utterance 1's stale Respond ruling instead of asking chorus-asr")
+		s.eventually(func() bool { return len(s.model.requests()) > reqsBefore }, "second-opinion request for ignored utterance 2 never ran")
+		reqs := s.model.requests()
+		told := slices.ContainsFunc(reqs[len(reqs)-1].Input, func(message llm.Message) bool {
+			return strings.Contains(message.Content, harness.HeardIgnoredNote)
+		})
+		s.True(told, "utterance 2 was answered directly as Respond instead of ruled Ignore by chorus-asr")
 	})
 }

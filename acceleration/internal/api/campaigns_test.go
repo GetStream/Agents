@@ -10,8 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
-
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -73,7 +71,7 @@ func (s *CampaignsSuite) TestAStandardCampaignStillNeedsContactsToLaunch() {
 		map[string]any{"consent": true})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(string(payload), "a campaign needs contacts to ring before it can launch")
+	s.Contains(string(payload), "has no contacts: add contacts first")
 }
 
 func (s *CampaignsSuite) TestADuplicateOfAnAutoEnrollCampaignIsAutoEnroll() {
@@ -412,8 +410,17 @@ func (s *CampaignsSuite) TestLaunchCapturesWhoLaunched() {
 	created := s.ready()
 	launcher, key := s.backendWithAnotherKey()
 	owner := s.data.createUser()
-	launcher = launcher.actingFor(owner)
-	launcher.header.Set(auth.UsageCategoriesHeader, "project:outreach")
+	token, err := auth.SignTokenHS256("", launcher.secret, auth.TokenClaims{
+		Kind:            auth.KindServer,
+		UserID:          owner.userID,
+		UsageCategories: []string{"project:outreach"},
+		IssuedAt:        time.Now(),
+		ExpiresAt:       time.Now().Add(time.Hour),
+	})
+	s.Require().NoError(err)
+	launcher.header = http.Header{"Authorization": {"Bearer " + token}}
+	launcher.token = token
+	launcher.userID = owner.userID
 
 	s.Require().Equal(http.StatusOK, launcher.do(http.MethodPost, "/v1/agents/campaigns/"+created.Id+"/launch",
 		map[string]any{"consent": true}, nil))
@@ -659,15 +666,14 @@ func (s *CampaignsSuite) heldNumber() string {
 // that key.
 func (s *CampaignsSuite) backendWithAnotherKey() (*testClient, string) {
 	other := s.data.keyed(s.app.organization, s.app.app)
-	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
-		"server": true, "exp": time.Now().Add(time.Hour).Unix(),
-	}).SignedString([]byte(other.secret))
+	token, err := auth.SignTokenHS256("", other.secret, auth.TokenClaims{
+		Kind:      auth.KindServer,
+		IssuedAt:  time.Now(),
+		ExpiresAt: time.Now().Add(time.Hour),
+	})
 	s.Require().NoError(err)
-	header := http.Header{}
-	header.Set(auth.APIKeyHeader, other.key)
-	header.Set("Authorization", "Bearer "+token)
-	header.Set(auth.AuthTypeHeader, auth.AuthTypeServer)
-	return &testClient{suite: &s.RouterSuite, header: header, kind: server, token: token}, other.key
+	header := http.Header{"Authorization": {"Bearer " + token}}
+	return &testClient{suite: &s.RouterSuite, header: header, apiKey: other.key, secret: other.secret, kind: server, token: token}, other.key
 }
 
 // add puts people on a campaign's list.
@@ -776,6 +782,6 @@ func (s *CampaignsSuite) TestADelayOverThirtyDaysIsRefused() {
 		map[string]any{"sequence": sequence})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "43200 minutes")
+	s.Contains(failure, "43200 or lower")
 	s.Len(s.get(created.Id).Sequence.Steps[0].Attempts, 4, "the sequence stored is unchanged")
 }

@@ -9,6 +9,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt/deepgram"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stt/gemini"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stt/microsoft"
 )
 
 // Transcribers is the set of batch transcription providers a build can construct.
@@ -37,9 +39,25 @@ func DefaultTranscriberRegistry() *Transcribers {
 
 	registry.Register(deepgram.ProviderName, func(spec routing.Spec) (stt.Transcriber, error) {
 		return deepgram.NewPrerecorded(deepgram.PrerecordedOptions{
+			APIKey:    spec.APIKey,
+			BaseURL:   spec.BaseURL,
 			Model:     spec.Model,
 			MipOptOut: optsOut(spec),
 			Logger:    spec.Logger,
+		})
+	}, routing.OverrideAPIKey, routing.OverrideBaseURL)
+
+	registry.Register(gemini.ProviderName, func(spec routing.Spec) (stt.Transcriber, error) {
+		return gemini.NewPrerecorded(gemini.PrerecordedOptions{
+			Model:  spec.Model,
+			Logger: spec.Logger,
+		})
+	})
+
+	registry.Register(microsoft.ProviderName, func(spec routing.Spec) (stt.Transcriber, error) {
+		return microsoft.NewPrerecorded(microsoft.PrerecordedOptions{
+			Model:  spec.Model,
+			Logger: spec.Logger,
 		})
 	})
 
@@ -89,6 +107,24 @@ type Recording struct {
 	Source stt.Recording
 }
 
+// Check returns an error when a recording goes to a live-call model, or to a live-call shortcut
+// that has no recorded shortcut for its languages.
+func (r *Recordings) Check(recording Recording) error {
+	_, err := r.resolveTarget(recording)
+	return err
+}
+
+// resolveTarget returns the model or shortcut that the router uses for a recording. It changes a
+// live-call shortcut to the recorded shortcut for the same languages. It returns an error for a
+// live-call model, or for a live-call shortcut that has no recorded shortcut.
+func (r *Recordings) resolveTarget(recording Recording) (string, error) {
+	// In Transcribe, Realtime limits a priority list to the batch half. It does not limit a single target.
+	if len(recording.Options.Providers) > 0 {
+		return recording.Options.Target, nil
+	}
+	return r.Config().Recorded(recording.Options.Target, recording.Options.Languages)
+}
+
 // Transcribe selects a provider and transcribes the whole recording, falling back to the
 // next candidate when one fails to start.
 //
@@ -98,13 +134,9 @@ func (r *Recordings) Transcribe(
 	ctx context.Context,
 	recording Recording,
 ) (stt.Transcription, routing.ProviderConfig, error) {
-	// A priority list is held to the batch half by Realtime below; a single target is not.
-	target := recording.Options.Target
-	if len(recording.Options.Providers) == 0 {
-		var err error
-		if target, err = r.Config().Recorded(target, recording.Options.Languages); err != nil {
-			return stt.Transcription{}, routing.ProviderConfig{}, err
-		}
+	target, err := r.resolveTarget(recording)
+	if err != nil {
+		return stt.Transcription{}, routing.ProviderConfig{}, err
 	}
 	request := routing.Request{
 		CustomerID:    recording.CustomerID,

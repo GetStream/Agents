@@ -286,6 +286,21 @@ func (s *AgentSuite) TestAConnectorCallItsRunnerReportsFailedIsLoggedAsFailed() 
 	s.NotContains(back, "error", "the runner said no words of the failure")
 }
 
+// A connector call the router answered itself, such as one whose tool was left out, was never
+// sent. The line says it was refused and failed, and gives the reason the router reported.
+func (s *AgentSuite) TestAConnectorCallTheRouterRefusedIsLoggedAsRefused() {
+	back := s.reportedBy(&reportingTool{
+		report: ToolReport{Connector: "github", ErrorCode: "denied", Error: "github's lookup_order cannot be used", Refused: true},
+		result: `{"status":"unavailable_tool"}`,
+	})
+
+	s.Equal("refused", back["outcome"])
+	s.Equal("github", back["connector"])
+	s.Equal(false, back["success"])
+	s.Equal("denied", back["error_code"])
+	s.Equal("github's lookup_order cannot be used", back["error"])
+}
+
 func (s *AgentSuite) TestAConnectorCallThatAnsweredNamesItsConnector() {
 	back := s.reportedBy(&reportingTool{report: ToolReport{Connector: "github"}, result: "order 12 ships tomorrow"})
 
@@ -554,9 +569,9 @@ func (s *AgentSuite) TestTheIntroductionOfAWarmTransferIsRecordedAsAHandoffToThe
 	s.onFakeClock(func() {
 		s.onACall()
 		s.join(false)
-		s.agent.prompt = "Hand callers who want a person to +15550001111."
+		s.agent.prompt = "Hand callers who want a person to " + salesNumber + "."
 		s.model.reply = []string{"One moment."}
-		s.asksFor("transfer", `{"to":"+15550001111","summary":"Alice needs a refund on order 12."}`)
+		s.asksFor("transfer", `{"to":"`+salesNumber+`","summary":"`+aliceSummary+`"}`)
 		participant := stt.Participant{ID: "alice"}
 		s.speak(participant)
 
@@ -564,8 +579,8 @@ func (s *AgentSuite) TestTheIntroductionOfAWarmTransferIsRecordedAsAHandoffToThe
 		s.eventually(func() bool { return len(s.line.handedOver()) == 1 }, "nobody was dialled")
 		s.speak(stt.Participant{ID: "human"})
 
-		s.eventually(func() bool { return s.spokenText("Alice needs a refund on order 12.") }, "the human was never introduced")
-		s.Equal(origin{kind: kindHandoff, parent: s.callerTurn(), pipeline: pipelineCascade}, s.originOfSpoken("Alice needs a refund on order 12."))
+		s.eventually(func() bool { return s.spokenText(aliceSummary) }, "the human was never introduced")
+		s.Equal(origin{kind: kindHandoff, parent: s.callerTurn(), pipeline: pipelineCascade}, s.originOfSpoken(aliceSummary))
 	})
 }
 

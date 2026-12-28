@@ -230,8 +230,12 @@ func (s *OpenAICompatSuite) TestAServerThatSaysNothingAfterItsHeadersTimesOut() 
 func (s *OpenAICompatSuite) TestTheFirstTokenDeadlineDoesNotCutALongAnswerShort() {
 	s.frames = []string{textFrame("Hel")}
 	s.hold = make(chan struct{})
-	provider := s.provider(Options{FirstTokenTimeout: 50 * time.Millisecond})
+	// The first token has to beat the deadline for this test to say anything, and on a loaded
+	// runner the local server's headers alone have taken longer than 50ms.
+	const deadline = time.Second
+	provider := s.provider(Options{FirstTokenTimeout: deadline})
 
+	sent := time.Now()
 	stream, err := provider.Create(context.Background(), hello())
 	s.Require().NoError(err)
 	for stream.Next() {
@@ -239,12 +243,59 @@ func (s *OpenAICompatSuite) TestTheFirstTokenDeadlineDoesNotCutALongAnswerShort(
 			break
 		}
 	}
-	time.Sleep(200 * time.Millisecond)
+	// The rest of the answer is held until the deadline has passed, when it would have cut a
+	// stream whose first token did not stop it.
+	time.Sleep(time.Until(sent.Add(deadline)) + 200*time.Millisecond)
 	close(s.hold)
 	response := drain(stream)
 
 	s.Equal(llm.StatusCompleted, response.Status)
 	s.NoError(stream.Err())
+}
+
+func (s *OpenAICompatSuite) TestALongerRequestStillFailsAtTheFirstTokenDeadline() {
+	s.frames = []string{roleOnlyFrame()}
+	s.hold = make(chan struct{})
+	s.T().Cleanup(func() { close(s.hold) })
+	params := hello()
+	params.Timeout = time.Minute
+
+	started := time.Now()
+	stream, err := s.provider(Options{FirstTokenTimeout: 100 * time.Millisecond}).Create(context.Background(), params)
+	s.Require().NoError(err)
+	response := drain(stream)
+
+	s.Less(time.Since(started), 5*time.Second)
+	s.True(response.TimedOut)
+	s.ErrorIs(stream.Err(), errNoFirstToken)
+}
+
+func (s *OpenAICompatSuite) TestALongerRequestThatStartedThinkingOutlastsBothLimitsOfTheProvider() {
+	s.frames = []string{reasoningFrame("Hmm"), textFrame("Hello"), usageFrame(5, 0, 1, 0, "stop")}
+	s.hold = make(chan struct{})
+	const limit = time.Second
+	params := hello()
+	params.Timeout = time.Minute
+
+	sent := time.Now()
+	stream, err := s.provider(Options{Timeout: limit, FirstTokenTimeout: limit}).Create(context.Background(), params)
+	s.Require().NoError(err)
+	for stream.Next() {
+		if _, thought := stream.Current().(llm.ReasoningTextDelta); thought {
+			break
+		}
+	}
+	time.Sleep(time.Until(sent.Add(limit)) + 200*time.Millisecond)
+	close(s.hold)
+	response := drain(stream)
+
+	s.NoError(stream.Err())
+	s.Equal(llm.StatusCompleted, response.Status)
+	s.Equal("Hello", response.OutputText)
+}
+
+func (s *OpenAICompatSuite) TestAProviderThatSetsNoFirstTokenDeadlineHasOne() {
+	s.Equal(3*time.Minute, s.provider(Options{}).options.FirstTokenTimeout)
 }
 
 func (s *OpenAICompatSuite) TestTimeToFirstTokenCountsTheWaitForHeaders() {

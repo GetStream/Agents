@@ -36,17 +36,6 @@ const (
 	TypeUnknown TypeState = "unknown"
 )
 
-// standing is why the router may not act in an app Stream describes so, empty when it may.
-func (r Readiness) standing() string {
-	switch {
-	case r.Suspended:
-		return "Stream suspended the app"
-	case r.AuthChecksOff:
-		return "the app does not check the tokens it is sent"
-	}
-	return ""
-}
-
 // Readiness is what an app holds of what the router needs to act in it.
 type Readiness struct {
 	// App is the app's id as Stream reports it.
@@ -65,16 +54,10 @@ type Readiness struct {
 	AuthChecksOff bool
 }
 
-// ReadReadiness asks Stream what the app a client acts in holds, of the agent channel type.
-// Nothing it reads leaves here but the app's id and the two states: an app's settings carry
-// secrets of its own.
-func ReadReadiness(ctx context.Context, client *getstream.Stream, now time.Time) (Readiness, error) {
-	return readReadiness(ctx, client, now, AgentChannelType)
-}
-
-// readReadiness is ReadReadiness of the channel type named: the same grants are checked on a
-// channel type an agent config answers in as on the agent channel type, since a conversation is
-// held on a channel of it too.
+// readReadiness asks Stream what the app a client acts in holds, of the channel type named: the
+// same grants are checked on a channel type an agent config answers in as on the agent channel
+// type, since a conversation is held on a channel of it too. Nothing it reads leaves here but the
+// app's id and the two states: an app's settings carry secrets of its own.
 func readReadiness(ctx context.Context, client *getstream.Stream, now time.Time, name string) (Readiness, error) {
 	app, err := client.GetApp(ctx, &getstream.GetAppRequest{})
 	if err != nil {

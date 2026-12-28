@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net/http"
 	"strconv"
@@ -43,6 +44,15 @@ func (s *DispatchSuite) TestAWorkerWithoutACredentialCannotWaitForCalls() {
 	_, status := s.unauthenticatedClient.watch("/v1/dispatch")
 
 	s.Equal(http.StatusUnauthorized, status)
+}
+
+func (s *DispatchSuite) TestARouterWithNoDispatchIsNotConfigured() {
+	node, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler))
+
+	status, body := s.serverClient.on(node).call(http.MethodGet, "/v1/dispatch", nil)
+
+	s.Equal(http.StatusBadRequest, status, string(body))
+	s.Contains(string(body), `"code":"not_configured"`)
 }
 
 func (s *DispatchSuite) TestACapacityThatIsNotANumberOfCallsIsRefused() {
@@ -275,7 +285,7 @@ func (s *DispatchSuite) TestAFrameThatIsNotJSONEndsTheWorkerWithPolicyViolation(
 	s.Require().Len(read, 1)
 	s.Equal(frame{
 		"type": "error", "error": errUnreadableFrame.Message,
-		"code": errUnreadableFrame.Code, "error_type": string(errUnreadableFrame.Type),
+		"code": errUnreadableFrame.Code, "error_type": string(errUnreadableFrame.Type), "doc_url": "https://getstream.io/agents/docs/api/errors/#invalid_request",
 	}, read[0])
 	s.Equal(errUnreadableFrame.Message, s.closedWith(ended, websocket.ClosePolicyViolation).Text)
 	s.Require().Eventually(func() bool {
@@ -407,6 +417,7 @@ func (s *DispatchSuite) failsItsCall(opening, closing string) {
 	s.Equal(frame{
 		"type": "error", "error": "a frame on this socket is at most 5 MiB",
 		"code": "payload_too_large", "error_type": "payload_too_large",
+		"doc_url": "https://getstream.io/agents/docs/api/errors/#payload_too_large",
 	}, s.next(worker))
 	s.Require().NoError(worker.WriteJSON(frame{"type": "tool_result", "id": "call-2", "output": "done"}))
 	got := s.hostedAnswer(other)
@@ -590,7 +601,7 @@ func (s *DispatchSuite) TestHostedToolsForAnAgentTheAppDoesNotHaveAreRefused() {
 	refused := s.next(worker)
 	s.Equal("hosting_refused", refused["type"])
 	s.Equal("stream-suport", refused["agent_id"])
-	s.Contains(refused["reason"], "there is no agent called stream-suport")
+	s.Contains(refused["reason"], `the agent config "stream-suport" does not exist`)
 	tools, _ := s.dispatch.HostedTools(s.customerID(), "stream-suport")
 	s.Empty(tools, "a misspelled agent hosts nothing")
 }
@@ -827,8 +838,17 @@ func (s *DispatchSuite) TestAWorkerThatPingsAsTheRouterClosesHasItsAnswerRead() 
 // agentNamed is an agent config the client's app holds under name, which a worker needs
 // before it can host tools for the agent. One the app holds already is kept.
 func (c *testClient) agentNamed(name string) {
-	status := c.do(http.MethodPost, "/v1/agents/configs",
-		AgentConfigRequest{Name: name, Instructions: pointerTo("be brief")}, nil)
+	c.agentNamedIn(name, "")
+}
+
+// agentNamedIn is agentNamed with the agent in region, for an app that keeps its agents in one region.
+// An empty region is left out.
+func (c *testClient) agentNamedIn(name, region string) {
+	request := AgentConfigRequest{Name: name, Instructions: pointerTo("be brief")}
+	if region != "" {
+		request.Region = &region
+	}
+	status := c.do(http.MethodPost, "/v1/agents/configs", request, nil)
 	c.suite.Require().Contains([]int{http.StatusCreated, http.StatusConflict}, status, "creating agent %s", name)
 }
 

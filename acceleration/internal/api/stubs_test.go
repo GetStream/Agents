@@ -34,6 +34,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/memory"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/search"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/searchrouter"
@@ -138,7 +139,7 @@ var everyTerm = []options.Term{
 	options.MaxSpeakers, options.Keyterms, options.Format, options.Redact, options.Events,
 	options.Channels, options.Words, options.Summary, options.Entities, options.Verbatim,
 	options.ProfanityFilter, options.Speed, options.Volume, options.Emotion,
-	options.Stability, options.Similarity, options.Pronunciations, options.ChunkSchedule, options.Domains,
+	options.Stability, options.Similarity, options.Pronunciations, options.Domains,
 	options.Category, options.Recency, options.Location, options.Contents,
 	options.OutputSchema, options.SemanticTurns, options.ManualTurns, options.Tools,
 	options.TextInput, options.InputTranscript, options.OutputTranscript,
@@ -156,10 +157,12 @@ func reasoningConfig() routing.ModalityConfig {
 	// Reached by name only: no shortcut asks for Latin.
 	config.Providers = append(config.Providers,
 		routing.ProviderConfig{Provider: "echo", Model: "echo-model", Languages: []string{"la"}},
+		routing.ProviderConfig{Provider: "streamed", Model: "streamed-model", Languages: []string{"la"}},
 		// Run by the deployment itself with no price, so it costs nothing.
 		routing.ProviderConfig{Provider: "echo", Model: "local-model", Languages: []string{"la"}, Local: true},
 		routing.ProviderConfig{Provider: "noted", Model: "noted-model", Languages: []string{"la"}},
 		routing.ProviderConfig{Provider: "tooling", Model: "tool-model", Languages: []string{"la"}},
+		routing.ProviderConfig{Provider: "delegating", Model: "delegating-model", Languages: []string{"la"}},
 		routing.ProviderConfig{Provider: "long-tooling", Model: "long-tool-model", Languages: []string{"la"}},
 		routing.ProviderConfig{Provider: "hanging-up", Model: "hanging-up-model", Languages: []string{"la"}},
 		routing.ProviderConfig{Provider: "scheduling", Model: "scheduling-model", Languages: []string{"la"}},
@@ -174,6 +177,7 @@ func reasoningConfig() routing.ModalityConfig {
 			Price: routing.Price{PerMillionInputTokens: 1, PerMillionCachedInputTokens: 0.5, PerMillionOutputTokens: 10}},
 		routing.ProviderConfig{Provider: "failing", Model: "failing-model", Languages: []string{"la"}},
 		routing.ProviderConfig{Provider: "screened", Model: "screened-model", Languages: []string{"la"}},
+		routing.ProviderConfig{Provider: "capped", Model: "capped-model", Languages: []string{"la"}},
 		routing.ProviderConfig{Provider: "unchecked", Model: "unchecked-model", Languages: []string{"la"}},
 		routing.ProviderConfig{Provider: "unreadable", Model: "unreadable-model", Languages: []string{"la"}},
 		routing.ProviderConfig{Provider: "guarded", Model: "guarded-model", Languages: []string{"la"}},
@@ -248,6 +252,10 @@ type scriptedLLM struct {
 	refusesQuoting string
 	// thinks is the signed thinking the first turn writes, each block where it says it stood.
 	thinks []llm.ReasoningBlock
+	// chunks, when set, are emitted as separate output text deltas in order.
+	chunks []string
+	// cuts, when set, is why every reply stops before it is finished.
+	cuts string
 }
 
 func (s *scriptedLLM) Start(context.Context) error { return nil }
@@ -339,7 +347,13 @@ func (s *scriptedLLM) Create(ctx context.Context, params llm.ResponseParams) (*l
 			script.ReasoningBlock(block)
 		}
 	}
-	script.OutputText(reply[written:])
+	if len(s.chunks) > 0 {
+		for _, chunk := range s.chunks {
+			script.OutputText(chunk)
+		}
+	} else {
+		script.OutputText(reply[written:])
+	}
 	if s.usage != (llm.Usage{}) {
 		script.Usage(s.usage)
 	}
@@ -350,6 +364,9 @@ func (s *scriptedLLM) Create(ctx context.Context, params llm.ResponseParams) (*l
 		if block.AfterToolCalls > 0 {
 			script.ReasoningBlock(block)
 		}
+	}
+	if s.cuts != "" {
+		script.Incomplete(s.cuts)
 	}
 	script.Done()
 	return script.Stream(), nil
@@ -623,7 +640,7 @@ func (t *recordedTranscriber) Transcribe(_ context.Context, recording stt.Record
 		case refuseForMoney:
 			return stt.Transcription{}, fmt.Errorf("stub: %w", policy.ErrBudgetSpent)
 		case failToTranscribe:
-			return stt.Transcription{}, errors.New("stub: the provider answered 500")
+			return stt.Transcription{}, providerfailure.Wrap(errors.New("stub: the provider answered 500"))
 		}
 		transcription.Text = string(said)
 	}
@@ -1335,20 +1352,35 @@ func (m *keptMemories) Remember(_ context.Context, scope memory.Scope, _ []llm.M
 	return memory.Billed{Requests: 1}, nil
 }
 
-func (m *keptMemories) Truncate(_ context.Context, appID, userID string) (memory.Billed, error) {
+func (m *keptMemories) Truncate(_ context.Context, appID, userID string) (memory.Forgot, error) {
 	m.mu.Lock()
 	fails := m.truncateFails
 	m.mu.Unlock()
 	if fails {
-		return memory.Billed{}, errors.New("kept: usage quota exceeded")
+		return memory.Forgot{}, errors.New("kept: usage quota exceeded")
 	}
-	m.forget(func(kept memory.Scope) bool { return kept.AppID == appID && kept.UserID == userID })
-	return memory.Billed{Requests: 1}, nil
+	deleted := m.forget(func(kept memory.Scope) bool { return kept.AppID == appID && kept.UserID == userID })
+	return memory.Forgot{Billed: memory.Billed{Requests: 1}, Deleted: deleted}, nil
 }
 
-func (m *keptMemories) ForgetRun(_ context.Context, appID, runID string) (memory.Billed, error) {
-	m.forget(func(kept memory.Scope) bool { return kept.AppID == appID && kept.RunID == runID })
-	return memory.Billed{Requests: 1}, nil
+func (m *keptMemories) ForgetRun(_ context.Context, appID, runID string) (memory.Forgot, error) {
+	deleted := m.forget(func(kept memory.Scope) bool { return kept.AppID == appID && kept.RunID == runID })
+	return memory.Forgot{Billed: memory.Billed{Requests: 1}, Deleted: deleted}, nil
+}
+
+// List pages through the memories of one app that of names, in the order they were kept.
+func (m *keptMemories) List(_ context.Context, appID string, of memory.Of, page memory.Page) (memory.Listed, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var matching []memory.Kept
+	for _, kept := range m.kept {
+		if kept.AppID == appID && (of.UserID == "" || kept.UserID == of.UserID) && (of.RunID == "" || kept.RunID == of.RunID) {
+			matching = append(matching, memory.Kept{ID: kept.Extra["id"], UserID: kept.UserID, RunID: kept.RunID, AgentID: kept.AgentID})
+		}
+	}
+	from := min((page.Number-1)*page.Size, len(matching))
+	to := min(from+page.Size, len(matching))
+	return memory.Listed{Memories: matching[from:to], More: to < len(matching), Billed: memory.Billed{Requests: 1}}, nil
 }
 
 // MoveUser copies what is kept under fromUserID to toUserID, then deletes the originals, as
@@ -1442,7 +1474,8 @@ func (m *keptMemories) ForgetTurns(_ context.Context, appID, runID string, turnI
 func (m *keptMemories) Provider() string { return "kept" }
 func (m *keptMemories) Close() error     { return nil }
 
-func (m *keptMemories) forget(matches func(memory.Scope) bool) {
+// forget deletes the memories that match, and says how many.
+func (m *keptMemories) forget(matches func(memory.Scope) bool) int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	left := m.kept[:0]
@@ -1451,7 +1484,9 @@ func (m *keptMemories) forget(matches func(memory.Scope) bool) {
 			left = append(left, kept)
 		}
 	}
+	deleted := len(m.kept) - len(left)
 	m.kept = left
+	return deleted
 }
 
 // remaining is every memory still held.

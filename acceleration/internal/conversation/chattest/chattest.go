@@ -23,6 +23,10 @@ import (
 	getstream "github.com/GetStream/getstream-go/v5"
 )
 
+// CustomersSource is a "source" a customer's app writes on its own messages, which the router
+// never writes there.
+const CustomersSource = "web"
+
 type store struct {
 	mu       sync.Mutex
 	channels map[string]map[string]any
@@ -98,12 +102,13 @@ type held struct {
 }
 
 // Request is one request the server was sent, and the api key it was made with. Text is the
-// text a message write carries, and SkipEnrich whether it asked Chat not to build a URL preview
-// (skip_enrich_url).
+// text a message write carries, SkipEnrich whether it asked Chat not to build a URL preview
+// (skip_enrich_url), and Set the fields a partial or ephemeral update of a message sets.
 type Request struct {
 	Method, Path, APIKey string
 	Text                 string
 	SkipEnrich           bool
+	Set                  map[string]any
 }
 
 // Writes reports whether a request changes anything in Stream, rather than reading it: a
@@ -831,6 +836,7 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 	asked := &db.asked[len(db.asked)-1]
 	asked.SkipEnrich, _ = body["skip_enrich_url"].(bool)
 	asked.Text = writtenText(body)
+	asked.Set, _ = body["set"].(map[string]any)
 	parts := strings.Split(r.URL.Path, "/")
 	result := map[string]any{}
 	switch {
@@ -980,7 +986,11 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 		maps.Copy(custom, sent)
 		result["call"] = map[string]any{"type": parts[len(parts)-2], "id": parts[len(parts)-1], "custom": custom}
 	case strings.HasSuffix(r.URL.Path, "/sip/inbound_trunks") && r.Method == http.MethodGet:
-		result["sip_trunks"] = listed(db.trunks)
+		trunks := listed(db.trunks)
+		for _, trunk := range trunks {
+			trunk["password"] = ""
+		}
+		result["sip_trunks"] = trunks
 	case strings.HasSuffix(r.URL.Path, "/sip/inbound_routing_rules") && r.Method == http.MethodGet:
 		result["sip_inbound_routing_rules"] = listed(db.rules)
 	case strings.HasSuffix(r.URL.Path, "/sip/inbound_trunks") && r.Method == http.MethodPost:
@@ -996,9 +1006,8 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 		id := "trunk-" + unique()
 		db.trunks[id] = body
 		// Stream stores the password it was sent and makes none of its own, so a trunk
-		// created without one has none.
-		password, _ := body["password"].(string)
-		result["sip_trunk"] = map[string]any{"id": id, "uri": "sip:" + id + "@sip.example.test", "username": id, "password": password}
+		// created without one has none. The password is write-only: no answer has it.
+		result["sip_trunk"] = map[string]any{"id": id, "uri": "sip:" + id + "@sip.example.test", "username": id, "password": ""}
 	case strings.Contains(r.URL.Path, "/sip/inbound_trunks/") && r.Method == http.MethodPut:
 		id := parts[len(parts)-1]
 		if _, ok := db.trunks[id]; !ok {
@@ -1015,8 +1024,7 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		db.trunks[id] = body
-		password, _ := body["password"].(string)
-		result["sip_trunk"] = map[string]any{"id": id, "uri": "sip:" + id + "@sip.example.test", "username": id, "password": password}
+		result["sip_trunk"] = map[string]any{"id": id, "uri": "sip:" + id + "@sip.example.test", "username": id, "password": ""}
 	case strings.Contains(r.URL.Path, "/sip/inbound_routing_rules/") && r.Method == http.MethodPut:
 		id := parts[len(parts)-1]
 		if _, ok := db.rules[id]; !ok {

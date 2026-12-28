@@ -28,7 +28,7 @@ func (s *TimelineSuite) SetupTest() {
 }
 
 func (s *TimelineSuite) TestSeveralThingsTheCallerSaidBeforeOneAnswerAreHeardTogether() {
-	timeline := timelineOf(s.turns(11_940), []chatlog.Spoken{
+	timeline := buildCallTimeline(s.turns(11_940), []chatlog.Spoken{
 		s.caller(9_000, "I need a table."),
 		s.caller(10_608, "For two, at eight."),
 		s.agent(12_500, "Booked for two at eight."),
@@ -41,7 +41,7 @@ func (s *TimelineSuite) TestSeveralThingsTheCallerSaidBeforeOneAnswerAreHeardTog
 
 func (s *TimelineSuite) TestATurnCutOffBeforeTheAgentSaidAnythingHasNoAnswer() {
 	// An interrupted reply nobody heard is stored empty, which a transcript leaves out.
-	timeline := timelineOf(s.turns(11_940, 15_000), []chatlog.Spoken{
+	timeline := buildCallTimeline(s.turns(11_940, 15_000), []chatlog.Spoken{
 		s.caller(10_608, "What time is it?"),
 		s.caller(14_200, "Never mind, what day is it?"),
 		s.agent(15_800, "It is Monday."),
@@ -55,7 +55,7 @@ func (s *TimelineSuite) TestATurnCutOffBeforeTheAgentSaidAnythingHasNoAnswer() {
 }
 
 func (s *TimelineSuite) TestWhatTheCallerSaysOverAnAnswerIsHeardByTheNextTurn() {
-	timeline := timelineOf(s.turns(11_940, 15_000), []chatlog.Spoken{
+	timeline := buildCallTimeline(s.turns(11_940, 15_000), []chatlog.Spoken{
 		s.caller(10_608, "Tell me about Rome."),
 		s.agent(12_500, "Rome was founded"),
 		s.caller(13_900, "Actually, Paris."),
@@ -72,7 +72,7 @@ func (s *TimelineSuite) TestWhatTheCallerSaysOverAnAnswerIsHeardByTheNextTurn() 
 func (s *TimelineSuite) TestALineStoredOnlyOnceHeardStillBelongsToItsTurn() {
 	// A line nobody saw being spoken is stored when the turn is decided, which is after the
 	// transcript settled and the turn started, and still before the agent answers.
-	timeline := timelineOf(s.turns(11_940), []chatlog.Spoken{
+	timeline := buildCallTimeline(s.turns(11_940), []chatlog.Spoken{
 		s.caller(12_100, "Hi."),
 		s.agent(12_900, "Hello there."),
 	}, nil, nil)
@@ -83,7 +83,7 @@ func (s *TimelineSuite) TestALineStoredOnlyOnceHeardStillBelongsToItsTurn() {
 }
 
 func (s *TimelineSuite) TestALineStoredAfterItsTurnStartedIsNotHeardAgainByTheNextTurn() {
-	timeline := timelineOf(s.turns(11_940, 20_000), []chatlog.Spoken{
+	timeline := buildCallTimeline(s.turns(11_940, 20_000), []chatlog.Spoken{
 		s.caller(12_100, "Hi."),
 		s.agent(12_900, "Hello there."),
 		s.caller(19_000, "Bye."),
@@ -96,7 +96,7 @@ func (s *TimelineSuite) TestALineStoredAfterItsTurnStartedIsNotHeardAgainByTheNe
 }
 
 func (s *TimelineSuite) TestSeveralAgentLinesInOneTurnAreSaidTogether() {
-	timeline := timelineOf(s.turns(11_940, 15_000), []chatlog.Spoken{
+	timeline := buildCallTimeline(s.turns(11_940, 15_000), []chatlog.Spoken{
 		s.caller(10_608, "Book a table."),
 		s.agent(12_500, "One moment."),
 		s.caller(13_000, "For two."),
@@ -111,7 +111,7 @@ func (s *TimelineSuite) TestSeveralAgentLinesInOneTurnAreSaidTogether() {
 
 func (s *TimelineSuite) TestATurnTheAgentStartedHeardNothing() {
 	// A greeting, or the answer after a tool ran, is a turn nobody asked for in words.
-	timeline := timelineOf(s.turns(1_000, 11_940), []chatlog.Spoken{
+	timeline := buildCallTimeline(s.turns(1_000, 11_940), []chatlog.Spoken{
 		s.agent(1_500, "Hi, how can I help?"),
 		s.caller(10_608, "What is the weather?"),
 		s.agent(12_500, "Sunny."),

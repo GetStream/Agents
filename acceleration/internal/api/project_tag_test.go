@@ -75,7 +75,7 @@ func (s *ProjectTagSuite) TestADevicesProjectIsAsShortAsATag() {
 	status, message := s.client.failure(http.MethodPost, "/v1/agents/sessions", request)
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(message, `"project" is longer than`)
+	s.Contains(message, `the value of the tag "project" must have 256 bytes or fewer`)
 }
 
 func (s *ProjectTagSuite) TestABackendsProjectTagsItsUsage() {
@@ -235,7 +235,7 @@ func (s *ProjectTagSuite) TestALongProjectOnAForkIsRefused() {
 				ForkSessionRequest{ProjectId: pointerTo(strings.Repeat("a", 8000)), Messages: pointerTo(false)})
 
 			s.Equal(http.StatusBadRequest, status)
-			s.Contains(message, `"project" is longer than`)
+			s.Contains(message, `the value of the tag "project" must have 256 bytes or fewer`)
 		})
 	}
 }
@@ -316,6 +316,58 @@ func (s *ProjectTagSuite) TestACarriedOnSessionIsTaggedAsItWasOpened() {
 			s.Equal([]string{"alpha"}, carry(backend, backends.Id))
 			s.Equal([]string{""}, carry(backend, devices.Id), "a backend carries on its user's session")
 			s.Equal([]string{""}, carry(owner, devices.Id))
+		})
+	}
+}
+
+func (s *ProjectTagSuite) TestACarriedOnSessionKeepsTheTagsItWasOpenedWith() {
+	config := s.taggedConfig(map[string]string{"agent": "support", "pass": "config"})
+	for name, carry := range map[string]func(*testClient, string) []string{
+		"ended here": func(client *testClient, id string) []string {
+			s.endHere(id)
+			return s.costTags(client, id)
+		},
+		"from its row": func(client *testClient, id string) []string {
+			s.stop(id)
+			return s.costTags(client, id)
+		},
+		"on another router": func(client *testClient, id string) []string {
+			s.stop(id)
+			other, server := s.otherRouter(nil)
+			tags := s.costTags(client.on(other), id)
+			s.closeOn(server.sessions, id)
+			return tags
+		},
+	} {
+		s.Run(name, func() {
+			owner := s.data.createUser()
+			backend := s.serverClient.actingFor(owner)
+			request := textSession(nil)
+			request.ConfigId = &config
+			request.Tags = &map[string]string{"pass": "second", "cost_project": "beta"}
+			opened := backend.createSession(request)
+			s.Equal([]string{"support,second,beta"}, s.costTags(backend, opened.Id), "as opened")
+
+			s.Equal([]string{"support,second,beta"}, carry(backend, opened.Id), "carried on by its backend")
+			s.Equal([]string{"support,second,beta"}, carry(owner, opened.Id), "carried on by its user's device")
+		})
+	}
+}
+
+func (s *ProjectTagSuite) TestAForkKeepsItsParentsTags() {
+	config := s.taggedConfig(map[string]string{"agent": "support", "pass": "config"})
+	for name, bring := range s.parents() {
+		s.Run(name, func() {
+			backend := s.serverClient.actingFor(s.data.createUser())
+			request := textSession(nil)
+			request.ConfigId = &config
+			request.Tags = &map[string]string{"pass": "second", "cost_project": "beta"}
+			parent := backend.createSession(request)
+			bring(parent.Id)
+
+			forked := s.fork(backend, parent.Id, ForkSessionRequest{})
+
+			s.Equal([]string{"support,second,beta"}, s.costTags(backend, forked.Id))
 		})
 	}
 }
@@ -477,6 +529,22 @@ func (s *ProjectTagSuite) tags(query string, args ...any) []string {
 	return projects
 }
 
+// costTags asks a session a question and returns the agent, pass and cost_project tags its
+// usage since carries, comma-joined, each combination once.
+func (s *ProjectTagSuite) costTags(client *testClient, id string) []string {
+	since := time.Now()
+	respondIn(&s.RouterSuite, client, id, "hello")
+	var tags []string
+	s.Require().Eventually(func() bool {
+		err := s.store.ShardDB().NewSelect().Model((*store.Request)(nil)).
+			ColumnExpr("DISTINCT concat_ws(',', tags->>'agent', tags->>'pass', tags->>'cost_project')").
+			Where("session_id = ? AND modality = 'llm' AND started_at >= ?", id, since).
+			Scan(context.Background(), &tags)
+		return err == nil && len(tags) > 0
+	}, 10*time.Second, 50*time.Millisecond, "nothing was recorded")
+	return tags
+}
+
 // stop ends a session, which this router then no longer holds, once its row is written.
 func (s *ProjectTagSuite) stop(id string) {
 	s.Require().Eventually(func() bool { return s.stored(id) }, settleFor, 20*time.Millisecond)
@@ -487,11 +555,6 @@ func (s *ProjectTagSuite) stop(id string) {
 func (s *ProjectTagSuite) closeOn(sessions *session.Manager, id string) {
 	_, _ = sessions.Close(id, session.Owner{CustomerID: s.customerID(), Kind: auth.KindServer})
 	s.Require().NoError(sessions.FlushRecords(context.Background()))
-}
-
-func (s *ProjectTagSuite) stored(id string) bool {
-	_, err := s.store.Sessions.Get(context.Background(), s.customerID(), id)
-	return err == nil
 }
 
 // fromBefore makes a session's row one written before it kept its project tag.

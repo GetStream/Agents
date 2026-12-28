@@ -67,7 +67,7 @@ func (s *ConnectorRegistrySuite) TestWithConnectorsOnEveryVerifierIsRegisteredBy
 	s.Len(registry.Verifiers, 3)
 }
 
-// AI-3674: a manifest's sources[].kind names mcp or http, and validate and a session find each
+// AI-3674: a manifest's tool_sources[].kind names mcp or http, and validate and a session find each
 // source by it (sourceKinds, internal/api/connection_tools.go and internal/session).
 func (s *ConnectorRegistrySuite) TestWithConnectorsOnBothToolSourcesAreRegisteredByKind() {
 	s.settings.Connectors.Enabled = true
@@ -128,6 +128,16 @@ func (s *ConnectorRegistrySuite) TestAPlainHTTPPublicURLStartsWithCIMDOff() {
 	_, err := s.beginWithCIMDOnly()
 
 	s.ErrorIs(err, oauth2code.ErrNoClient, "an http client_id URL is not CIMD's (section 3), so none is passed")
+}
+
+func (s *ConnectorRegistrySuite) TestAnInvalidHTTPSPublicURLStartsWithCIMDOff() {
+	for _, bad := range []string{"https://user:pass@router.example", "https://router.example?a=1"} {
+		s.settings.PublicURL = bad
+
+		_, err := s.beginWithCIMDOnly()
+
+		s.ErrorIs(err, oauth2code.ErrNoClient, bad)
+	}
 }
 
 // beginWithCIMDOnly starts a consent with the scheme the router builds from s.settings,

@@ -27,6 +27,7 @@ type ConcurrencySuite struct {
 }
 
 func TestConcurrencySuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(ConcurrencySuite))
 }
 
@@ -88,7 +89,7 @@ func (s *ConcurrencySuite) TestACallStillWaitingAtItsTimeoutIsNotSent() {
 	s.Equal(1, s.provider.calls("primary"), "the held call was not sent")
 	row := s.rowOf(primary, "quick")
 	s.Equal(store.InvocationDenied, row.ErrorType)
-	s.Equal("held by the router: in-flight limit 1 reached on the connection", row.ErrorMessage)
+	s.Equal("the number of calls in progress on the connection is at the maximum of 1", row.ErrorMessage)
 }
 
 // TestTheWaitForASlotCountsAgainstTheBindingsTimeout: a call that waited for a slot is not
@@ -253,7 +254,7 @@ func (s *ConcurrencySuite) TestTheCapIsPerConnection() {
 }
 
 // TestTwoSessionsOfOneRouterShareTheCapOfAConnection: the cap is the router's, not a
-// session's, so sessions on one fixed connection (an app's, or Nessy's per user) share it.
+// session's, so sessions on one fixed connection (an app's, or a user's) share it.
 func (s *ConcurrencySuite) TestTwoSessionsOfOneRouterShareTheCapOfAConnection() {
 	s.capAt(1)
 	primary := s.connection("", "primary")

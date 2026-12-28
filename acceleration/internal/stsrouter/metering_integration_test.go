@@ -25,11 +25,14 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/live"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing/pricingtest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/sts/geminilive"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/sts/muse"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts/openailive"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts/openairealtime"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
@@ -89,12 +92,17 @@ func (s *MeteringSuite) health(modality routing.Modality, provider, model string
 	return health.Requests
 }
 
+// pricedWith is priced for an item carrying selector attributes (such as video=true).
+func (s *MeteringSuite) pricedWith(modality routing.Modality, name string, attributes map[string]string, used pricing.Quantities) int64 {
+	provider, model, _ := strings.Cut(name, "/")
+	return pricingtest.Micros(s.T(), s.prices, pricing.Item{Modality: string(modality), Provider: provider, Model: model,
+		Region: pricing.RegionUS, Attributes: attributes}, used)
+}
+
 // priced is what used costs at the suite's prices for the model of that modality, read from
 // vendor.json so a price change there leaves the tests passing.
 func (s *MeteringSuite) priced(modality routing.Modality, name string, used pricing.Quantities) int64 {
-	provider, model, _ := strings.Cut(name, "/")
-	return pricingtest.Micros(s.T(), s.prices, pricing.Item{Modality: string(modality), Provider: provider, Model: model,
-		Region: pricing.RegionUS}, used)
+	return s.pricedWith(modality, name, nil, used)
 }
 
 // spent is what the customer has spent on the modality, as the live counters have it.
@@ -149,10 +157,15 @@ func (s *MeteringSuite) vendorSocket(hello string, replies map[string]string) *v
 				return
 			}
 			var frame struct {
-				Type string `json:"type"`
+				Type      string `json:"type"`
+				EventType string `json:"event_type"`
 			}
 			_ = json.Unmarshal(raw, &frame)
-			if reply, ok := socket.replies[frame.Type]; ok {
+			kind := frame.Type
+			if kind == "" {
+				kind = frame.EventType
+			}
+			if reply, ok := socket.replies[kind]; ok {
 				socket.send(reply)
 			}
 		}
@@ -172,9 +185,45 @@ func (v *vendorSocket) send(frame string) {
 
 // rows is what the customer's session stored, in the order it was written.
 func (s *MeteringSuite) rows(customer string) []store.Request {
-	var rows []store.Request
-	s.Require().NoError(s.store.GlobalDB().NewSelect().Model(&rows).Where("customer_id = ?", customer).Order("id").Scan(s.ctx))
+	rows, err := s.storedRows(customer)
+	s.Require().NoError(err)
 	return rows
+}
+
+func (s *MeteringSuite) storedRows(customer string) ([]store.Request, error) {
+	var rows []store.Request
+	err := s.store.GlobalDB().NewSelect().Model(&rows).Where("customer_id = ?", customer).Order("id").Scan(s.ctx)
+	return rows, err
+}
+
+// healthIs reports whether the provider's live health has counted want requests.
+func (s *MeteringSuite) healthIs(modality routing.Modality, provider, model string, want int64) func() bool {
+	return func() bool {
+		health, err := s.live.Health(s.ctx, string(modality), provider, model)
+		return err == nil && health.Requests == want
+	}
+}
+
+// spentAsStored reports whether the customer has stored rows, and the live counters hold what
+// each modality's rows cost.
+func (s *MeteringSuite) spentAsStored(customer string, rows int) func() bool {
+	return func() bool {
+		stored, err := s.storedRows(customer)
+		if err != nil || len(stored) != rows {
+			return false
+		}
+		cost := map[string]int64{}
+		for _, row := range stored {
+			cost[row.Modality] += row.CostMicros
+		}
+		for modality, want := range cost {
+			usage, err := s.live.Usage(s.ctx, modality, customer)
+			if err != nil || usage.CostMicros != want {
+				return false
+			}
+		}
+		return true
+	}
 }
 
 // session opens a session of the built-in model name over the started provider.
@@ -202,10 +251,21 @@ func (s *MeteringSuite) requireAttributed(row store.Request) {
 	s.Equal(attributed.UserID, row.UserID)
 }
 
-// closed closes the session and waits for every row it wrote.
-func (s *MeteringSuite) closed(session *Session, recorder *routing.Recorder) {
+// closed closes the session and waits for every row it wrote. Closing the recorder skips the live
+// rows still queued, so a test that reads the live counters afterwards passes what it waits for first.
+func (s *MeteringSuite) closed(session *Session, recorder *routing.Recorder, counted ...func() bool) {
 	s.Require().NoError(session.Close())
 	for range session.Events() {
+	}
+	if len(counted) > 0 {
+		s.Require().Eventually(func() bool {
+			for _, reached := range counted {
+				if !reached() {
+					return false
+				}
+			}
+			return true
+		}, 5*time.Second, 10*time.Millisecond, "the live counters take the rows before the recorder closes")
 	}
 	recorder.Close()
 }
@@ -241,7 +301,7 @@ func (s *MeteringSuite) TestGPTLiveBillsSessionSecondsAndTheBackend() {
 		"session.close": `{"type":"session.closed","reason":"close_requested","usage":{"seconds":29.0}}`,
 	})
 	provider, err := openailive.New(openailive.Options{
-		APIKey: "k", URL: socket.url(), Backend: "gpt-5.6-luna", HandshakeTimeout: 5 * time.Second,
+		APIKey: "k", Model: "gpt-live-1", URL: socket.url(), Backend: "gpt-5.6-luna", HandshakeTimeout: 5 * time.Second,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	s.Require().NoError(err)
@@ -256,7 +316,7 @@ func (s *MeteringSuite) TestGPTLiveBillsSessionSecondsAndTheBackend() {
 	socket.send(backend("resp_2", 946, 15, 0))
 	socket.send(backend("resp_1", 890, 31, 10))
 	socket.send(`{"type":"session.usage.updated","usage":{"seconds":28.0}}`)
-	s.closed(session, recorder)
+	s.closed(session, recorder, s.spentAsStored(customer, 6), s.healthIs(routing.STS, "openai", "gpt-live-1", voiceHealth+1))
 
 	var seconds, backends, replies []store.Request
 	for _, row := range s.rows(customer) {
@@ -319,7 +379,7 @@ func (s *MeteringSuite) TestGPTLiveBillsOnlyItsSecondsWhenTheCallerSpeaksAfterTh
 		"session.close": `{"type":"session.closed","reason":"close_requested","usage":{"seconds":10.0}}`,
 	})
 	provider, err := openailive.New(openailive.Options{
-		APIKey: "k", URL: socket.url(), HandshakeTimeout: 5 * time.Second, ReplyGap: 50 * time.Millisecond,
+		APIKey: "k", Model: "gpt-live-1", URL: socket.url(), HandshakeTimeout: 5 * time.Second, ReplyGap: 50 * time.Millisecond,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	s.Require().NoError(err)
@@ -338,7 +398,7 @@ func (s *MeteringSuite) TestGPTLiveBillsOnlyItsSecondsWhenTheCallerSpeaksAfterTh
 		}
 	}
 	s.Require().NoError(session.ProcessAudio(caller(2_000), sts.Participant{}))
-	s.closed(session, recorder)
+	s.closed(session, recorder, s.spentAsStored(customer, 2))
 
 	rows := s.rows(customer)
 	s.Require().Len(rows, 2, "the reply and the seconds, and no row of the audio after the reply")
@@ -375,7 +435,7 @@ func (s *MeteringSuite) TestAGPTLiveCallHungUpBeforeItsLastReportIsBilledItsSeco
 		"session.start": `{"type":"session.started","session":{"id":"sess_1","model":"gpt-live-1"}}`,
 	})
 	provider, err := openailive.New(openailive.Options{
-		APIKey: "k", URL: socket.url(), HandshakeTimeout: 5 * time.Second,
+		APIKey: "k", Model: "gpt-live-1", URL: socket.url(), HandshakeTimeout: 5 * time.Second,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	s.Require().NoError(err)
@@ -411,7 +471,7 @@ func (s *MeteringSuite) TestAGPTLiveReportAheadOfTheClockLeavesNothingUnreported
 		"session.start": `{"type":"session.started","session":{"id":"sess_1","model":"gpt-live-1"}}`,
 	})
 	provider, err := openailive.New(openailive.Options{
-		APIKey: "k", URL: socket.url(), HandshakeTimeout: 5 * time.Second,
+		APIKey: "k", Model: "gpt-live-1", URL: socket.url(), HandshakeTimeout: 5 * time.Second,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	s.Require().NoError(err)
@@ -434,6 +494,198 @@ func (s *MeteringSuite) TestAGPTLiveReportAheadOfTheClockLeavesNothingUnreported
 		}
 	}
 	s.Equal([]int64{13}, billed)
+}
+
+// TestFishRealtimeBillsTheSecondsItsSessionWasOpenAndNotItsTokens: Fish reports the tokens of
+// a reply (the usage here is realtime-1-mini's own, 2026-12-14) and bills none of them, and
+// reports no seconds, which are the bill. The provider counts them from the session's opening
+// to its close, the last one rounded up, so nothing is left for the router's clock to estimate.
+func (s *MeteringSuite) TestFishRealtimeBillsTheSecondsItsSessionWasOpenAndNotItsTokens() {
+	socket := s.vendorSocket(`{"type":"session.created","session":{"id":"sess_1"}}`, map[string]string{
+		"session.update": `{"type":"session.updated","session":{"id":"sess_1"}}`,
+	})
+	provider, err := openairealtime.New(openairealtime.Options{
+		Vendor: openairealtime.Fish, APIKey: "k", URL: socket.url(), HandshakeTimeout: 5 * time.Second,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	s.Require().NoError(err)
+	session, recorder, customer := s.session(provider, "fish/realtime-1-mini")
+	<-socket.open
+
+	socket.send(`{"type":"response.created","response":{"id":"resp_1"}}`)
+	socket.send(`{"type":"response.done","response":{"id":"resp_1","status":"completed",` +
+		`"usage":{"total_tokens":223,"input_tokens":137,"output_tokens":86}}}`)
+	for event := range session.Events() {
+		if _, ok := event.(sts.ResponseComplete); ok {
+			break
+		}
+	}
+	time.Sleep(1100 * time.Millisecond)
+	opened := time.Since(session.openedAt)
+	s.closed(session, recorder, s.spentAsStored(customer, 2))
+	open := time.Since(session.openedAt)
+
+	var billed, total int64
+	for _, row := range s.rows(customer) {
+		billed += row.Meters[pricing.SessionSeconds]
+		total += row.CostMicros
+		s.Empty(row.Attributes[routing.AttributeUsageEstimated], "the provider's count, not the router's clock")
+		s.requireAttributed(row)
+	}
+	s.GreaterOrEqual(billed, int64(math.Ceil(opened.Seconds())), "every second begun before the close")
+	s.LessOrEqual(billed, int64(math.Ceil(open.Seconds())))
+	s.Equal(s.priced(routing.STS, "fish/realtime-1-mini", pricing.Quantities{pricing.SessionSeconds: billed}), total,
+		"the seconds at $1.20 an hour, and nothing for the reply's tokens")
+	s.Positive(total)
+	s.Equal(total, s.spent(routing.STS, customer))
+}
+
+// TestMuseBillsItsSecondsAndEachStepOfItsBackendAsMetas: Meta's voice is billed by the
+// second it is open, and the Muse text model it hands a tool call to by the tokens of each
+// step, as a row of the meta provider's model rather than one under the voice's own name,
+// which nothing prices.
+func (s *MeteringSuite) TestMuseBillsItsSecondsAndEachStepOfItsBackendAsMetas() {
+	step := func(input, cached, output, reasoning int) string {
+		raw, _ := json.Marshal(map[string]any{"type": "delegation.response.done", "event_id": "e", "message": map[string]any{
+			"type": "delegation.response.done", "delegation_id": "dlg_1", "status": "completed",
+			"usage": map[string]any{
+				"input_tokens": input, "input_tokens_details": map[string]any{"cached_tokens": cached, "cache_write_tokens": 0},
+				"output_tokens": output, "output_tokens_details": map[string]any{"reasoning_tokens": reasoning},
+				"total_tokens": input + output,
+			},
+		}})
+		return string(raw)
+	}
+	socket := s.vendorSocket(`{"type":"session.created","event_id":"e","message":{"type":"session.created",`+
+		`"session":{"audio":{"output":{"voice":"jade"}}}}}`, nil)
+	provider, err := muse.New(muse.Options{
+		APIKey: "k", URL: socket.url(), Tools: []llm.Tool{{Name: "get_weather"}}, HandshakeTimeout: 5 * time.Second,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	s.Require().NoError(err)
+	session, recorder, customer := s.session(provider, "muse/muse-realtime-voice-1.0")
+	<-socket.open
+
+	socket.send(step(781, 628, 119, 55))
+	socket.send(step(980, 756, 58, 0))
+	time.Sleep(1100 * time.Millisecond)
+	opened := time.Since(session.openedAt)
+	s.closed(session, recorder, s.spentAsStored(customer, 3))
+	open := time.Since(session.openedAt)
+
+	var seconds, backends []store.Request
+	for _, row := range s.rows(customer) {
+		s.requireAttributed(row)
+		if row.Modality == string(routing.LLM) {
+			backends = append(backends, row)
+			continue
+		}
+		seconds = append(seconds, row)
+	}
+
+	s.Require().Len(seconds, 1)
+	billed := seconds[0].Meters[pricing.SessionSeconds]
+	s.GreaterOrEqual(billed, int64(math.Ceil(opened.Seconds())), "every second begun before the close")
+	s.LessOrEqual(billed, int64(math.Ceil(open.Seconds())))
+	s.Equal(s.priced(routing.STS, "muse/muse-realtime-voice-1.0", pricing.Quantities{pricing.SessionSeconds: billed}), seconds[0].CostMicros,
+		"$1.20 an hour")
+
+	s.Require().Len(backends, 2, "one row a step")
+	for _, row := range backends {
+		s.Equal(muse.BackendProvider, row.Provider)
+		s.Equal(muse.DefaultBackend, row.Model)
+		s.Equal(session.id, row.Attributes[parentSession])
+	}
+	first := s.priced(routing.LLM, "meta/muse-spark-1.3", pricing.Quantities{
+		pricing.InputTokens: 781 - 628, pricing.CachedInputTokens: 628, pricing.OutputTokens: 119,
+	})
+	s.Positive(first)
+	s.Equal(first, backends[0].CostMicros, "priced as meta's muse-spark-1.3")
+	s.EqualValues(980, backends[1].InputTokens)
+	s.Equal(first+backends[1].CostMicros, s.spent(routing.LLM, customer))
+}
+
+// TestGeminiLiveDuplexBillsAudioAndVideoSecondsPlusThinkingTokens exercises the real
+// geminilive adapter through stsrouter.Session: audio-only seconds bill at $0.09/min,
+// sending a video frame transitions subsequent seconds to $0.105/min, and thinking tokens
+// bill once via TokenUsage ($1.50/$0.075/$7.50 per 1M) while ResponseComplete stays free.
+func (s *MeteringSuite) TestGeminiLiveDuplexBillsAudioAndVideoSecondsPlusThinkingTokens() {
+	socket := s.vendorSocket("", map[string]string{
+		"interaction.create":   `{"event_type":"interaction.created","interaction_id":"int_1"}`,
+		"interaction.complete": `{"event_type":"interaction.completed","usage":{"total_input_tokens":2000,"total_cached_tokens":1000,"total_output_tokens":300,"total_thought_tokens":200}}`,
+	})
+	provider, err := geminilive.New(geminilive.Options{
+		APIKey:           "k",
+		URL:              socket.url(),
+		HandshakeTimeout: 5 * time.Second,
+		ReplyGap:         40 * time.Millisecond,
+		Logger:           slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	s.Require().NoError(err)
+	session, recorder, customer := s.session(provider, "gemini/gemini-live-duplex-1")
+	<-socket.open
+
+	// One spoken reply with thinking tokens during the audio-only phase.
+	pcm := make([]byte, 960)
+	for i := 0; i < len(pcm); i += 2 {
+		binary.LittleEndian.PutUint16(pcm[i:], 2000)
+	}
+	socket.send(`{"event_type":"output.audio.append","data":"` + base64.StdEncoding.EncodeToString(pcm) + `"}`)
+	socket.send(`{"event_type":"usage_update","total_input_tokens":1000,"total_cached_tokens":400,"total_output_tokens":150,"total_thought_tokens":50}`)
+	socket.send(`{"event_type":"interaction.status_update","status":"idle"}`)
+	for event := range session.Events() {
+		if _, ok := event.(sts.ResponseComplete); ok {
+			break
+		}
+	}
+
+	// Stay audio-only past 1 second so the pre-video audio seconds flush distinctly, then
+	// send a video frame and stay open past another second so video seconds bill distinctly.
+	time.Sleep(1100 * time.Millisecond)
+	s.Require().NoError(session.SendFrame(llm.ImagePart{Data: []byte{0xff, 0xd8, 0xff}, MIME: "image/jpeg"}))
+	time.Sleep(1100 * time.Millisecond)
+	s.closed(session, recorder, s.spentAsStored(customer, 5))
+
+	var audioSecs, videoSecs, tokenRows, total int64
+	var freshIn, cachedIn, outTokens int64
+	for _, row := range s.rows(customer) {
+		total += row.CostMicros
+		s.requireAttributed(row)
+		if secs := row.Meters[pricing.SessionSeconds]; secs > 0 {
+			if row.Attributes["video"] == "true" {
+				videoSecs += secs
+			} else {
+				audioSecs += secs
+			}
+			continue
+		}
+		if row.Attributes[parentSession] == session.id {
+			tokenRows++
+			freshIn += row.InputTokens - row.CachedInputTokens
+			cachedIn += row.CachedInputTokens
+			outTokens += row.OutputTokens
+			continue
+		}
+		// Reply rows carry timing only and must never double-bill.
+		s.Zero(row.CostMicros, "ResponseComplete row must remain free for session-billed duplex")
+	}
+
+	s.Positive(audioSecs, "audio-only seconds before the first video frame must bill at the audio rate")
+	s.Positive(videoSecs, "seconds after SendFrame must bill at the audio+video rate")
+	s.EqualValues(2, tokenRows, "one row for usage_update and one row for the interaction.completed delta")
+	s.EqualValues(1000, freshIn)
+	s.EqualValues(1000, cachedIn)
+	s.EqualValues(500, outTokens)
+
+	want := s.priced(routing.STS, "gemini/gemini-live-duplex-1", pricing.Quantities{pricing.SessionSeconds: audioSecs}) +
+		s.pricedWith(routing.STS, "gemini/gemini-live-duplex-1", map[string]string{"video": "true"}, pricing.Quantities{pricing.SessionSeconds: videoSecs}) +
+		s.priced(routing.STS, "gemini/gemini-live-duplex-1", pricing.Quantities{
+			pricing.InputTokens:       freshIn,
+			pricing.CachedInputTokens: cachedIn,
+			pricing.OutputTokens:      outTokens,
+		})
+	s.InDelta(want, total, 2, "sum of audio seconds, video seconds, and thinking tokens")
+	s.Equal(total, s.spent(routing.STS, customer))
 }
 
 // TestXAIVoiceBillsTheAudioXAICountsAndTypedTurns plays back a recorded push-to-talk session
@@ -479,7 +731,7 @@ func (s *MeteringSuite) TestXAIVoiceBillsTheAudioXAICountsAndTypedTurns() {
 	s.Require().NoError(session.SendText("Thanks.", sts.Participant{}))
 	reply("resp_5", 13)
 	s.Require().NoError(session.ProcessAudio(sts.PcmData{Samples: make([]int16, sts.InputSampleRate*3/2), SampleRate: sts.InputSampleRate, Channels: 1}, sts.Participant{}))
-	s.closed(session, recorder)
+	s.closed(session, recorder, s.spentAsStored(customer, 6), s.healthIs(routing.STS, "xai", "grok-voice-3.0", health+5))
 
 	rows := s.rows(customer)
 	s.Require().Len(rows, 6)

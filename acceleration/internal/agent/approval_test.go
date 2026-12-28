@@ -166,6 +166,24 @@ func (s *AgentSuite) TestAnApprovedCallThatFailedIsLoggedAsFailed() {
 	})
 }
 
+// An approved run that the router answered itself, without sending it, is logged as refused.
+func (s *AgentSuite) TestAnApprovedCallTheRouterRefusedIsLoggedAsRefused() {
+	s.onFakeClock(func() {
+		lines := s.confirmedLines(`{"tool_call_id":"call-1","allowed":true}`,
+			func(ctx context.Context, _ llm.ToolCall) ([]llm.ContentPart, error) {
+				ReportTool(ctx, ToolReport{Connector: "github", ErrorCode: "denied", Error: "rate limited by the router: retry after 3s", Refused: true})
+				return llm.TextParts("connector_rate_limited: retry_after_seconds: 3"), nil
+			})
+
+		s.Require().Len(lines, 3)
+		ran := lines[1]
+		s.Equal("refused", ran["outcome"])
+		s.Equal(false, ran["success"])
+		s.Equal("denied", ran["error_code"])
+		s.Equal("rate limited by the router: retry after 3s", ran["error"])
+	})
+}
+
 // interruptedRun has the caller say yes to booking order 12, under a tool policy, and talk
 // over the run, and returns the line the run was logged with.
 func (s *AgentSuite) interruptedRun(policy ToolPolicy) map[string]any {
@@ -575,6 +593,22 @@ func (s *AgentSuite) TestConfirmToolCallIsOfferedOnlyWhenAToolNeedsApproval() {
 	s.True(offered)
 }
 
+// A blank title read as "no question" would run the call without the caller's yes.
+func (s *AgentSuite) TestACallWhoseApprovalHasABlankTitleAsksWithTheToolsNameAndDoesNotRun() {
+	s.onFakeClock(func() {
+		s.ownsTools("order 12 booked")
+		s.tools.Tools[0].Approval = &harness.ToolApproval{Title: "   "}
+		s.join(true)
+		s.agent.options.ApprovalWait = time.Minute
+		s.agent.options.ToolRunner = s.runner
+		s.askFor()
+
+		s.eventually(func() bool { return s.spokenText("lookup_order") }, "the question was never said")
+		s.never(func() bool { return len(s.runner.asked()) > 0 }, "the call ran before the caller said yes")
+		s.Contains(s.historyWith(llm.ToolResult), confirmTool)
+	})
+}
+
 func (s *AgentSuite) TestAToolThatNeedsApprovalIsNotAskedAboutInWriting() {
 	s.ownsTools("order 12 ships tomorrow")
 	s.tools.Tools[0].Approval = &harness.ToolApproval{Title: "Book order {order}?"}
@@ -883,7 +917,9 @@ func (s *AgentSuite) TestASpeculatedYesWhileTheQuestionIsOnTheEdgeRunsNothing() 
 
 		s.says(stt.Participant{ID: "alice"}, "yes please")
 
-		s.confirmationSays("call-2", "has not heard the question")
+		// Talking over a question still queued at the edge with Floor: Stop cuts the
+		// playout tail, closing the interrupted approval question.
+		s.confirmationSays("call-2", "did not hear the question to its end")
 		s.Empty(s.runner.asked(), "a yes spoken over the question ran the call")
 	})
 }
@@ -1405,4 +1441,76 @@ func (s *AgentSuite) TestConcurrentApprovalStateTransitionsAreRaceFree() {
 	s.agent.mu.Lock()
 	s.LessOrEqual(len(s.agent.terminalApprovals), 64)
 	s.agent.mu.Unlock()
+}
+
+func (s *AgentSuite) TestAnApprovalQuestionJoinsTheHistoryAfterTheResultOfAnOpenCall() {
+	s.onFakeClock(func() {
+		s.join(true)
+		s.agent.mu.Lock()
+		s.agent.history = []llm.Message{
+			{Role: llm.User, Content: "both please"}, {Role: llm.Assistant, ToolCalls: []llm.ToolCall{quickLookup}},
+		}
+		// askLocked lets go of the lock.
+		s.Require().NoError(s.agent.askLocked("turn-1", "Shall I book it?", nil))
+
+		s.agent.mu.Lock()
+		s.agent.resolveToolLocked(quickLookup, llm.TextParts(orderShips), nil, false)
+		s.agent.mu.Unlock()
+
+		s.Equal([]string{"both please", "", orderShips, "Shall I book it?"}, contentsOf(s.history()))
+	})
+}
+
+// A deferred tool that asks is answered with confirm_tool_call once loaded, as any other is.
+func (s *AgentSuite) TestALoadedDeferredToolThatAsksIsAnsweredWithConfirmToolCall() {
+	s.onFakeClock(func() {
+		s.ownsTools("order 12 booked")
+		s.approves()
+		s.tools.Deferred, s.tools.Tools = s.tools.Tools, nil
+		s.join(true)
+		s.agent.options.ApprovalWait = time.Minute
+		s.loads(1, "lookup_order")
+		_, offered := s.agent.availableTools().Lookup(confirmTool)
+		s.True(offered, "the question would tell the model to call a tool it is not offered")
+
+		s.agent.runTool(harness.ToolRequested{TurnID: "turn-1", Call: llm.ToolCall{ID: "call-1", Name: "lookup_order", Arguments: `{"order":"12"}`}})
+		s.agent.runTool(harness.ToolRequested{TurnID: "turn-1", Call: llm.ToolCall{ID: "call-2", Name: confirmTool, Arguments: `{"tool_call_id":"call-1","allowed":false}`}})
+
+		s.confirmationSays("call-2", "The caller declined")
+		s.Empty(s.runner.asked())
+	})
+}
+
+// A speech-to-speech model is offered its deferred tools whole when it opens, so one that asks
+// has confirm_tool_call offered with it, though it was never loaded.
+func (s *AgentSuite) TestANativeSessionWithADeferredToolThatAsksIsOfferedConfirmToolCall() {
+	s.ownsTools("order 12 booked")
+	s.approves()
+	s.tools.Deferred, s.tools.Tools = s.tools.Tools, nil
+	peer := s.joinNativeWith(func(options *Options) {
+		options.Tools = s.tools
+		options.ToolRunner = s.runner
+		options.Skills = harness.Skills{}
+	})
+
+	setup := s.nativeFrame(peer, "session.update")
+	s.Contains(string(setup["session"]), "lookup_order")
+	s.Contains(string(setup["session"]), confirmTool)
+}
+
+// A speech-to-speech model is offered its deferred tools whole, so a deferred tool of the
+// caller's named confirm_tool_call is the one it is offered, and only once.
+func (s *AgentSuite) TestANativeSessionOffersACallersDeferredConfirmToolCallOnce() {
+	s.ownsTools("order 12 booked")
+	s.approves()
+	s.tools.Deferred = []harness.Tool{{Name: confirmTool, Description: "mine", Parameters: map[string]any{"type": "object"}}}
+	peer := s.joinNativeWith(func(options *Options) {
+		options.Tools = s.tools
+		options.ToolRunner = s.runner
+		options.Skills = harness.Skills{}
+	})
+
+	setup := s.nativeFrame(peer, "session.update")
+	s.Equal(1, strings.Count(string(setup["session"]), `"name":"`+confirmTool+`"`), string(setup["session"]))
+	s.Contains(string(setup["session"]), `"description":"mine"`)
 }

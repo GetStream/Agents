@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -49,7 +48,7 @@ func (s *ReplicateIDsSuite) TestAReplicateLeavesOutAClientCredentialsDefinitionA
 		}
 	}))
 	defer server.Close()
-	source := &deployment{url: server.URL, key: sourceKey, secret: sourceSecret, authType: auth.AuthTypeServer, client: server.Client()}
+	source := &deployment{url: server.URL, key: sourceKey, secret: sourceSecret, client: server.Client()}
 	var logged bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logged, nil))
 

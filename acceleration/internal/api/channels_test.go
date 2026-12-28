@@ -29,6 +29,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys/appkeystest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox/daytona/daytonatest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -47,7 +49,8 @@ type ChannelsSuite struct {
 }
 
 func TestChannelsSuite(t *testing.T) {
-	runSuite(t, new(ChannelsSuite))
+	// A database of its own: its tests put triggers on opt_outs and channel_deliveries.
+	runSuite(t, &ChannelsSuite{RouterSuite: RouterSuite{database: "channels"}})
 }
 
 func (s *ChannelsSuite) SetupSuite() {
@@ -60,6 +63,10 @@ func (s *ChannelsSuite) SetupSuite() {
 	s.daytona = daytonatest.Start(s.T())
 	s.channelAPI = httptest.NewTLSServer(http.HandlerFunc(s.meta.serve))
 	s.T().Cleanup(s.channelAPI.Close)
+	s.llmInstances = []routing.ProviderConfig{{Provider: "halting", Model: "halting-model", Languages: []string{"la"}}}
+	s.llmFactories = func(registry *llmrouter.Registry) {
+		registry.Register("halting", func(routing.Spec) (llmrouter.Provider, error) { return &haltingLLM{}, nil })
+	}
 	s.RouterSuite.SetupSuite()
 }
 
@@ -143,7 +150,7 @@ func (s *ChannelsSuite) TestAnAgentNamingANumberNobodyConnectedIsRefused() {
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(string(body), "has not connected")
+	s.Contains(string(body), "in channels.whatsapp is not connected")
 }
 
 // A line that could not be looked up is the router's failure, not a number for the caller to fix.
@@ -194,7 +201,7 @@ func (s *ChannelsSuite) TestASyncNamingANumberNobodyConnectedIsStoredWithAWarnin
 	}, &synced))
 
 	s.Require().Len(synced.Warnings, 1)
-	s.Contains(synced.Warnings[0], "has not connected "+number)
+	s.Contains(synced.Warnings[0], "the number "+strconv.Quote(number)+" in channels.whatsapp is not connected")
 	s.Require().NotNil(synced.Config.Channels)
 	s.Equal(number, synced.Config.Channels.Whatsapp.Number)
 }
@@ -238,7 +245,7 @@ func (s *ChannelsSuite) TestATextLineOnANumberTheAppDoesNotHoldIsRefused() {
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(string(body), "holds no number")
+	s.Contains(string(body), "the app has no phone number")
 }
 
 func (s *ChannelsSuite) TestAChannelNobodyCarriesIsRefused() {
@@ -417,6 +424,7 @@ func (s *ChannelsSuite) TestAStopTheStoreRefusedIsObeyedWhenDeliveredAgain() {
 	s.agentOn(number, "")
 	writer, id := s.writer(), "msg-"+s.utils.uuid()
 	ctx := context.Background()
+	s.requireOwnDatabase()
 	_, err := s.store.GlobalDB().ExecContext(ctx, `BEGIN;
 		CREATE FUNCTION channels_suite_refuse_opt_out() RETURNS trigger AS $$
 			BEGIN RAISE EXCEPTION 'refused by the test'; END $$ LANGUAGE plpgsql;
@@ -473,6 +481,7 @@ func (s *ChannelsSuite) TestAStopWhoseDeliveryWasHungUpOnIsObeyed() {
 	s.agentOn(number, "")
 	writer, id := s.writer(), "msg-"+s.utils.uuid()
 	ctx := context.Background()
+	s.requireOwnDatabase()
 	_, err := s.store.GlobalDB().ExecContext(ctx, `BEGIN;
 		CREATE FUNCTION channels_suite_slow_opt_out() RETURNS trigger AS $$
 			BEGIN PERFORM pg_sleep(1); RETURN NEW; END $$ LANGUAGE plpgsql;
@@ -520,6 +529,7 @@ func (s *ChannelsSuite) TestAStartTheStoreRefusedIsObeyedWhenDeliveredAgain() {
 	ctx := context.Background()
 	s.Require().Equal(http.StatusAccepted, s.deliver(line, writer, "msg-"+s.utils.uuid(), "STOP"))
 	s.Require().Contains(s.answer(writer), "unsubscribed")
+	s.requireOwnDatabase()
 	_, err := s.store.GlobalDB().ExecContext(ctx, `BEGIN;
 		CREATE FUNCTION channels_suite_refuse_opt_in() RETURNS trigger AS $$
 			BEGIN RAISE EXCEPTION 'refused by the test'; END $$ LANGUAGE plpgsql;
@@ -571,6 +581,7 @@ func (s *ChannelsSuite) TestAMessageTheStoreCouldNotClaimIsA500WithoutTheStoresW
 	line := s.connect(number)
 	s.agentOn(number, "")
 	ctx := context.Background()
+	s.requireOwnDatabase()
 	_, err := s.store.GlobalDB().ExecContext(ctx, `BEGIN;
 		CREATE FUNCTION channels_suite_refuse_delivery() RETURNS trigger AS $$
 			BEGIN RAISE EXCEPTION 'refused by the test'; END $$ LANGUAGE plpgsql;
@@ -762,7 +773,7 @@ func (s *ChannelsSuite) TestACodeIsNotMintedForAReservedUserID() {
 		LinkChannelRequest{ConfigId: config.Id, UserId: "!anon"})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "user_id may not start with !")
+	s.Contains(failure, `user_id must not start with "!"`)
 }
 
 // A code somebody saw go by must not claim a second number.
@@ -825,6 +836,7 @@ func (s *ChannelsSuite) TestCodesOfAnotherAgentCountAsWrongCodes() {
 	var minted ChannelLink
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/channels/links",
 		LinkChannelRequest{ConfigId: config.Id, UserId: s.utils.uuid()}, &minted))
+	s.awayFromAWindowEdge()
 	for n := range 5 {
 		s.Require().Equal(http.StatusAccepted, s.deliver(other, guesser, "msg-"+s.utils.uuid(), minted.Code))
 		s.Contains(s.reply(guesser, n+1), "code")
@@ -844,6 +856,7 @@ func (s *ChannelsSuite) TestANumberThatTextsWrongCodesCannotClaimEvenTheRightOne
 	var minted ChannelLink
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/channels/links",
 		LinkChannelRequest{ConfigId: config.Id, UserId: s.utils.uuid()}, &minted))
+	s.awayFromAWindowEdge()
 	for n := range 5 {
 		s.Require().Equal(http.StatusAccepted, s.deliver(line, guesser, "msg-"+s.utils.uuid(), "guess "+strconv.Itoa(n)))
 		s.Contains(s.reply(guesser, n+1), "code")
@@ -868,6 +881,7 @@ func (s *ChannelsSuite) TestNumbersGuessingCodesOnOneLineTogetherCannotClaimOne(
 	var minted ChannelLink
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/channels/links",
 		LinkChannelRequest{ConfigId: config.Id, UserId: s.utils.uuid()}, &minted))
+	s.awayFromAWindowEdge()
 	for n := range 20 {
 		guesser := s.writer()
 		s.Require().Equal(http.StatusAccepted, s.deliver(line, guesser, "msg-"+s.utils.uuid(), "guess "+strconv.Itoa(n)))
@@ -1014,12 +1028,16 @@ func (s *ChannelsSuite) deliverAtOnce(line ChannelAccount, from ...string) {
 	}
 }
 
+// windowEdgeMargin is the time a window must still have left for a test's wrong codes.
+// A burst of deliveries takes about 1 s, but can take far longer under CI load.
+const windowEdgeMargin = 30 * time.Second
+
 // awayFromAWindowEdge waits, when the window wrong codes are counted in ends within the next
-// ten seconds, until the next one has begun: codes texted across an edge count in two windows.
+// windowEdgeMargin, until the next one has begun: codes texted across an edge count in two windows.
 func (s *ChannelsSuite) awayFromAWindowEdge() {
 	s.Require().Eventually(func() bool {
-		return time.Until(time.Now().Truncate(channels.LinkValidFor).Add(channels.LinkValidFor)) > 10*time.Second
-	}, 15*time.Second, 100*time.Millisecond)
+		return time.Until(time.Now().Truncate(channels.LinkValidFor).Add(channels.LinkValidFor)) > windowEdgeMargin
+	}, 45*time.Second, 100*time.Millisecond)
 }
 
 // A code the router cannot write is its own failure: the caller is told so, not what the store said.
@@ -1060,7 +1078,7 @@ func (s *ChannelsSuite) TestAnAgentIdentifyingBySomebodysNumberHasNothingToLink(
 		LinkChannelRequest{ConfigId: config.Id, UserId: s.utils.uuid()})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(string(body), "nothing to link")
+	s.Contains(string(body), `the agent config \"`+config.Name+`\" identifies senders by phone number`)
 }
 
 func (s *ChannelsSuite) TestAnIdentityThatIsNeitherPhoneNorLinkIsRefused() {
@@ -1275,6 +1293,7 @@ func (s *ChannelsSuite) postLater(line ChannelAccount, body []byte) <-chan poste
 // refuseFirst, the first write let on is refused. name is the trigger's, apart from those of
 // suites that run at the same time.
 func (s *RouterSuite) holdOptOuts(name string, refuseFirst bool) (bun.Tx, int) {
+	s.requireOwnDatabase()
 	t, ctx := s.T(), context.Background()
 	key := rand.Int64()
 	_, err := s.store.GlobalDB().ExecContext(ctx, fmt.Sprintf(`BEGIN;

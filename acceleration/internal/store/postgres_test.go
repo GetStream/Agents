@@ -44,6 +44,31 @@ func (s *StoreSuite) TestAStatementCutOffByStatementTimeoutIsTransient() {
 	s.True(Transient(err), "a statement the server timed out is not retried: %v", err)
 }
 
+func (s *StoreSuite) TestAWriteCutOffByLockTimeoutIsTransient() {
+	table := "transient_" + strings.ToLower(rand.Text())
+	_, err := s.store.GlobalDB().ExecContext(s.ctx, "CREATE TABLE "+table+" (x int); INSERT INTO "+table+" VALUES (1)")
+	s.Require().NoError(err)
+	defer func() {
+		_, err := s.store.GlobalDB().ExecContext(s.ctx, "DROP TABLE "+table)
+		s.NoError(err)
+	}()
+	holder, err := s.store.GlobalDB().BeginTx(s.ctx, nil)
+	s.Require().NoError(err)
+	defer holder.Rollback() //nolint:errcheck // only ever holds the lock
+	_, err = holder.ExecContext(s.ctx, "SELECT 1 FROM "+table+" FOR UPDATE")
+	s.Require().NoError(err)
+
+	conn, err := s.store.GlobalDB().Conn(s.ctx)
+	s.Require().NoError(err)
+	defer discard(conn)
+	_, err = conn.ExecContext(s.ctx, "SET lock_timeout = 50")
+	s.Require().NoError(err)
+	_, err = conn.ExecContext(s.ctx, "UPDATE "+table+" SET x = 2")
+
+	s.Require().Equal(lockNotAvailable, postgresCode(err), "the write was not cut off by lock_timeout: %v", err)
+	s.True(Transient(err), "a write lock_timeout cancelled is not retried: %v", err)
+}
+
 func (s *StoreSuite) TestAWriteRefusedAsReadOnlyIsTriedAgainOnAFreshConnection() {
 	db, table := s.demotedPool()
 	_, err := db.ExecContext(s.ctx, "INSERT INTO "+table+" VALUES (1)")

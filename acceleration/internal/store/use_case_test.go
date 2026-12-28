@@ -6,6 +6,8 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"github.com/uptrace/bun"
 )
 
 // useCase creates a draft use case for a customer.
@@ -202,19 +204,30 @@ func (s *ShardedStoreSuite) TestACampaignOneShardSettlesIsNotSettledByAnotherAtO
 	useCase := UseCase{ID: newID(), CustomerID: newID()}
 	ran := false
 	s.Require().NoError(s.store.UseCases.WithSettleLock(s.ctx, useCase, func() error {
+		expectedKey := credentialLockKey(settleLockNamespace, useCase.CustomerID, useCase.ID)
+		s.Equal(1, s.credentialLocks(true, expectedKey), "settle lock is held under settleLockNamespace")
 		s.Require().NoError(s.other.UseCases.WithSettleLock(s.ctx, useCase, func() error {
 			ran = true
 			return nil
 		}))
+		credCtx, cancel := context.WithTimeout(s.ctx, time.Second)
+		defer cancel()
+		s.Require().NoError(s.other.withCredentialLock(credCtx, useCase.CustomerID, useCase.ID, func(bun.Conn) error { return nil }),
+			"a settle lock does not block the credential lock for the same ids")
 		return nil
 	}))
 	s.False(ran, "the other shard settled it too")
 
+	open := s.other.locks.Stats().OpenConnections
+	s.Require().Positive(open, "the missed settle returned its connection to locks")
+	s.Require().Zero(s.other.locks.Stats().InUse, "and holds none of the pool's connections")
 	s.Require().NoError(s.other.UseCases.WithSettleLock(s.ctx, useCase, func() error {
 		ran = true
 		return nil
 	}))
 	s.True(ran, "the lock was kept once the settle ended")
+	s.Zero(s.other.locks.Stats().InUse, "unlocking the settle lock returns its connection to locks")
+	s.Equal(open, s.other.locks.Stats().Idle, "and keeps it idle in the pool")
 }
 
 // Two use cases of one customer settle at once. Catches a lock keyed on the customer alone,

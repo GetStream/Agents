@@ -3,10 +3,12 @@ package session
 import (
 	"cmp"
 	"context"
+	"errors"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
 // Usage is what a run's model calls spent, summed over every request.
@@ -38,6 +40,9 @@ type ChildRan struct {
 type RunOutcome struct {
 	SessionID string
 	FinalText string
+	// IncompleteReason is why the model stopped before FinalText was finished
+	// (agent.Responded), empty for a whole reply.
+	IncompleteReason string
 	// Failed is a model failure no later reply made up for.
 	Failed error
 	// Usage is what the run spent, its children's runs included.
@@ -55,7 +60,7 @@ func (r *RunOutcome) see(event Event) bool {
 	switch typed := event.(type) {
 	case agent.Responded:
 		if typed.Text != "" {
-			r.FinalText, r.Failed = typed.Text, nil
+			r.FinalText, r.IncompleteReason, r.Failed = typed.Text, typed.IncompleteReason, nil
 		}
 		return typed.Text != "" && !typed.PendingWork && typed.Purpose == ""
 	case agent.Error:
@@ -88,6 +93,9 @@ type NotStarted struct{ Err error }
 func (n NotStarted) Error() string { return n.Err.Error() }
 func (n NotStarted) Unwrap() error { return n.Err }
 
+// ErrCostLimit ends a run whose model calls cost as much as it may spend.
+var ErrCostLimit = errors.New("session: the run reached its cost limit")
+
 // Run answers input on a headless, incognito text session made from spec, waits until the
 // agent has nothing left to do or ctx ends, and ends the session. A session that could not be
 // created is a NotStarted. ctx's deadline is the run's: nothing the session hands work to
@@ -98,7 +106,7 @@ func (m *Manager) Run(ctx context.Context, spec Spec, input string, images []llm
 	spec.STSTarget = ""
 	spec.Greeting = ""
 	// Nothing about a run is kept, so one run's input never reaches the next one's.
-	spec.Incognito = true
+	spec.Incognito, spec.runIncognito = true, true
 	if deadline, ok := ctx.Deadline(); ok {
 		spec.RunDeadline = deadline
 	}
@@ -126,7 +134,23 @@ func (m *Manager) Run(ctx context.Context, spec Spec, input string, images []llm
 	if _, err := created.Respond(ctx, input, images, options.LLM{}); err != nil {
 		return run, err
 	}
-	created.Settle(ctx, events, run.see)
+	overspent := false
+	created.Settle(ctx, events, func(event Event) bool {
+		answered := run.see(event)
+		if !overspent && spec.maxCostMicros > 0 && run.Usage.CostMicros >= spec.maxCostMicros {
+			// The reply that reached the limit is paid for, so its answer stands. Only a run
+			// that goes on to a tool, and so to another reply, is ended.
+			switch event.(type) {
+			case agent.ToolStarted, agent.ToolRan:
+				overspent = true
+				created.Interrupt()
+			}
+		}
+		return answered || overspent
+	})
+	if overspent {
+		return run, stack.Wrap(ErrCostLimit)
+	}
 	_, model, _, _ := created.Resolved()
 	run.AnsweredBy = cmp.Or(run.AnsweredBy, model)
 	return run, nil

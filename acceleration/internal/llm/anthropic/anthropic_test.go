@@ -153,6 +153,80 @@ func (s *AnthropicSuite) TestNoEffortSendsNoOutputConfig() {
 	s.NotContains(s.sent()[0].body, "output_config")
 }
 
+// ruling is a schema of the kind the simulation judge holds Claude to.
+var ruling = &llm.JSONSchema{Name: "ruling", Schema: map[string]any{
+	"type":                 "object",
+	"properties":           map[string]any{"passed": map[string]any{"type": "boolean"}},
+	"required":             []any{"passed"},
+	"additionalProperties": false,
+}}
+
+func (s *AnthropicSuite) TestASchemaGoesOutAsOutputConfigFormatBesideTheEffort() {
+	_, err := s.collect(s.provider(Options{Model: "claude-sonnet-5-5"}), llm.ResponseParams{
+		Input:     []llm.Message{{Role: llm.User, Content: "did it pass"}},
+		Reasoning: llm.ReasoningParams{Effort: "low"},
+		Text:      llm.TextParams{Format: llm.FormatJSONSchema, Schema: ruling},
+	})
+	s.Require().NoError(err)
+
+	s.Equal(map[string]any{
+		"effort": "low",
+		"format": map[string]any{"type": "json_schema", "schema": ruling.Schema},
+	}, s.sent()[0].body["output_config"])
+}
+
+func (s *AnthropicSuite) TestAJSONObjectWithoutASchemaSendsNoFormat() {
+	_, err := s.collect(s.provider(Options{Model: "claude-sonnet-5-5"}), llm.ResponseParams{
+		Input: []llm.Message{{Role: llm.User, Content: "did it pass"}},
+		Text:  llm.TextParams{Format: llm.FormatJSONObject},
+	})
+	s.Require().NoError(err)
+
+	s.NotContains(s.sent()[0].body, "output_config")
+}
+
+// TestAModelWithoutStructuredOutputsIsSentNoSchema uses Sonnet 4.5: every model the API still
+// serves takes a schema, so only a retired one, left off the structured outputs page, lacks it.
+func (s *AnthropicSuite) TestAModelWithoutStructuredOutputsIsSentNoSchema() {
+	_, err := s.collect(s.provider(Options{Model: "claude-sonnet-4-5"}), llm.ResponseParams{
+		Input: []llm.Message{{Role: llm.User, Content: "did it pass"}},
+		Text:  llm.TextParams{Format: llm.FormatJSONSchema, Schema: ruling},
+	})
+	s.Require().NoError(err)
+
+	s.NotContains(s.sent()[0].body, "output_config")
+}
+
+// structuredOutputModels is the supported models list of the structured outputs page
+// (platform.claude.com/docs/en/build-with-claude/structured-outputs), as it was on 7 December
+// 2026.
+var structuredOutputModels = []string{
+	"claude-fable-5-2", "claude-mythos-5-2", "claude-fable-5-1", "claude-mythos-5-1",
+	"claude-fable-5", "claude-mythos-5", "claude-mythos-preview",
+	"claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-sonnet-5", "claude-haiku-5-5",
+	"claude-haiku-4-5-20251001", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6",
+	"claude-sonnet-4-6", "claude-opus-4-5-20251101",
+}
+
+func (s *AnthropicSuite) TestEveryModelTheStructuredOutputsPageListsIsSentTheSchema() {
+	for _, model := range structuredOutputModels {
+		s.Run(model, func() {
+			s.Require().True(s.provider(Options{Model: model}).Capabilities().JSONSchema, "reports no JSON Schema support")
+
+			_, err := s.collect(s.provider(Options{Model: model}), llm.ResponseParams{
+				Input: []llm.Message{{Role: llm.User, Content: "did it pass"}},
+				Text:  llm.TextParams{Format: llm.FormatJSONSchema, Schema: ruling},
+			})
+			s.Require().NoError(err)
+
+			sent := s.sent()
+			s.Equal(map[string]any{
+				"format": map[string]any{"type": "json_schema", "schema": ruling.Schema},
+			}, sent[len(sent)-1].body["output_config"])
+		})
+	}
+}
+
 func (s *AnthropicSuite) TestHaikuTakesAnEffortToo() {
 	_, err := s.collect(s.provider(Options{Model: "claude-haiku-5-5"}), llm.ResponseParams{
 		Input:     []llm.Message{{Role: llm.User, Content: "think less"}},
@@ -185,7 +259,7 @@ func (s *AnthropicSuite) TestEffortLevelsFollowTheModel() {
 
 // The models Anthropic answers tool_choice any or tool with a 400, checked live, dated or not.
 func (s *AnthropicSuite) TestForcedToolUseIsRefusedBeforeItGoesOut() {
-	for _, model := range []string{"claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-sonnet-5-5-20261001"} {
+	for _, model := range []string{"claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-sonnet-5-5-20261001", "claude-opus-5-6", "claude-sonnet-5-6"} {
 		s.Run(model, func() {
 			_, err := s.collect(s.provider(Options{Model: model}), llm.ResponseParams{
 				Input:      []llm.Message{{Role: llm.User, Content: "weather in Paris?"}},
@@ -193,7 +267,7 @@ func (s *AnthropicSuite) TestForcedToolUseIsRefusedBeforeItGoesOut() {
 				ToolChoice: "required",
 			})
 
-			s.ErrorContains(err, `tool choice "required" is not one of auto, none`)
+			s.ErrorContains(err, `tool_choice "required" must be one of ["auto" "none"]`)
 			s.Empty(s.sent())
 		})
 	}
@@ -217,7 +291,7 @@ func (s *AnthropicSuite) TestAnEffortTheModelLacksIsRefused() {
 		Reasoning: llm.ReasoningParams{Effort: "xhigh"},
 	})
 
-	s.ErrorContains(err, "is not one of")
+	s.ErrorContains(err, "must be one of")
 	s.Empty(s.sent())
 }
 
@@ -357,7 +431,6 @@ func (s *AnthropicSuite) TestUsageCountsTheWholePromptWithItsCachedAndWrittenPar
 		InputTokensDetails:  llm.InputTokensDetails{CachedTokens: 30000, CacheWriteTokens: 2000},
 		OutputTokens:        120,
 		OutputTokensDetails: llm.OutputTokensDetails{ReasoningTokens: 80},
-		TotalTokens:         32160,
 	}, response.Usage)
 }
 
@@ -372,14 +445,38 @@ func (s *AnthropicSuite) TestAnOutputCountFromTheOpeningAloneIsMarkedUnfinished(
 	s.True(response.Usage.OutputUnfinished, "message_start counts output before any was generated")
 }
 
-func (s *AnthropicSuite) TestADeadlineMidStreamIsATimeoutNotAFailure() {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+// halfASentence is a server that streams the opening of an answer and then nothing.
+func halfASentence() *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		opening := strings.TrimSuffix(stream(textBlock(0, "half a sen")), "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
 		fmt.Fprint(w, opening)
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
 	}))
+}
+
+func (s *AnthropicSuite) TestARequestsOwnTimeoutReplacesTheProvidersLimit() {
+	server := halfASentence()
+	defer server.Close()
+	provider, err := New(Options{APIKey: "test", BaseURL: server.URL, Model: "claude-opus-5-5"})
+	s.Require().NoError(err)
+	ctx, cancel := context.WithTimeout(s.T().Context(), 10*time.Second)
+	defer cancel()
+	params := toolRound(1)
+	params.Timeout = 200 * time.Millisecond
+
+	created, err := provider.Create(ctx, params)
+	s.Require().NoError(err)
+	response, err := llm.Collect(created)
+
+	s.Require().Error(err)
+	s.True(response.TimedOut)
+	s.NoError(ctx.Err(), "the request's own limit ended it, not its caller's")
+}
+
+func (s *AnthropicSuite) TestADeadlineMidStreamIsATimeoutNotAFailure() {
+	server := halfASentence()
 	defer server.Close()
 	provider, err := New(Options{APIKey: "test", BaseURL: server.URL, Model: "claude-opus-5-5"})
 	s.Require().NoError(err)
@@ -393,6 +490,40 @@ func (s *AnthropicSuite) TestADeadlineMidStreamIsATimeoutNotAFailure() {
 	s.Require().Error(err)
 	s.True(response.TimedOut, "what was generated until the deadline is billed")
 	s.Equal("half a sen", response.OutputText)
+}
+
+// An account with no credit left refuses every request on its key with a 400, so the key rests
+// and the request, and the next one, go out on another key.
+func (s *AnthropicSuite) TestAKeyWhoseAccountIsOutOfCreditRestsAndTheNextKeyAnswers() {
+	var mu sync.Mutex
+	var keys []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := r.Header.Get("X-Api-Key")
+		mu.Lock()
+		keys = append(keys, key)
+		mu.Unlock()
+		if key == "spent-key" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, stream(textBlock(0, "hi"), stop("end_turn", 1)))
+	}))
+	defer server.Close()
+	provider, err := New(Options{APIKey: "spent-key,funded-key", BaseURL: server.URL, Model: "claude-opus-5-5"})
+	s.Require().NoError(err)
+
+	for range 2 {
+		response, err := s.collect(provider, toolRound(1))
+		s.Require().NoError(err)
+		s.Equal("hi", response.OutputText)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	s.Equal([]string{"spent-key", "funded-key", "funded-key"}, keys)
 }
 
 func (s *AnthropicSuite) TestAToolCallStreamsWholeBesideTheText() {
@@ -491,6 +622,8 @@ func (s *AnthropicSuite) TestReplayedThinkingGoesBackInPlaceBeforeTheTextAndBetw
 				{Redacted: "enc-1"},
 				{Signature: "sig-2", AfterToolCalls: 1},
 				{Text: "unsigned", AfterToolCalls: 1},
+				{Text: "another model's", Signature: llm.PlainSignature, AfterToolCalls: 1},
+				{Signature: llm.OpenAISignaturePrefix + "rs_1:enc", AfterToolCalls: 1},
 				{Signature: "sig-3", AfterToolCalls: 5},
 			},
 		},
@@ -702,6 +835,16 @@ func (s *AnthropicSuite) TestARefusalEndsTheResponseAsFiltered() {
 	s.Equal(llm.ReasonContentFilter, response.IncompleteReason)
 }
 
+func (s *AnthropicSuite) TestAnAnswerThatMissedItsSchemaEndsTheResponseIncomplete() {
+	s.answerWith(http.StatusOK, stream(textBlock(0, `{"city": "Par`), stop("schema_enforcement_failed", 8)))
+
+	response, err := s.collect(s.provider(Options{Model: "claude-sonnet-5-6"}), llm.ResponseParams{Input: []llm.Message{{Role: llm.User, Content: "weather in Paris as JSON"}}})
+	s.Require().NoError(err)
+
+	s.Equal(llm.StatusIncomplete, response.Status)
+	s.Equal(llm.ReasonSchemaFailed, response.IncompleteReason)
+}
+
 func (s *AnthropicSuite) TestARejectedRequestFailsCreateWithAnthropicsReason() {
 	s.answerWith(http.StatusBadRequest, `{"type":"error","error":{"type":"invalid_request_error","message":"tool_choice any is not supported for this model"}}`)
 
@@ -747,6 +890,7 @@ func (s *AnthropicSuite) TestARateLimitMidStreamIsCountedOnTheKeyItWasSentOn() {
 
 		s.ErrorContains(err, "busy", tc.errorType)
 		s.True(llm.Transient(err), tc.errorType)
+		s.NotEmpty(llm.FailureReason(err), "%s: the error's type says why, not the stream's 200", tc.errorType)
 		s.Equal(tc.counted, keypooltest.Refused(s.T(), keyVar, "429"), tc.errorType)
 		s.Equal(tc.counted, keypooltest.RateLimited(s.T(), keyVar, "0"), tc.errorType)
 	}

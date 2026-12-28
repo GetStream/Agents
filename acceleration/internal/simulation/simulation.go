@@ -24,7 +24,9 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/simulation/tasks"
@@ -226,7 +228,7 @@ func (r *Runner) Start(ctx context.Context, customerID, id string) (store.Simula
 		}, tasks.WithTaskID("simulation:run:"+run.ID)); err != nil &&
 			!errors.Is(err, tasks.ErrTaskIDConflict) && !errors.Is(err, tasks.ErrDuplicateTask) {
 			run.State = store.SimulationErrored
-			run.Error = "could not queue simulation run"
+			run.Error, run.ErrorCode = "the router failed to start the run: run the simulation again", errcode.InternalError
 			_ = r.store.SimulationRuns.Finish(context.WithoutCancel(ctx), run)
 			return store.SimulationRun{}, stack.Wrap(err)
 		}
@@ -451,7 +453,7 @@ func (r *Runner) play(
 		Target:     simulation.CallerTarget,
 	}, kase.Scenario)
 	if err != nil {
-		return r.errored(kase, "start the caller", err)
+		return r.errored(kase, "start the simulated caller", err)
 	}
 	defer persona.Close()
 
@@ -469,18 +471,9 @@ func (r *Runner) play(
 	defer r.hang(over)
 
 	so, why, err := exchange(ctx, persona, over, turnsOf(simulation))
-	kase.Transcript = so
-	kase.Turns = so.turns()
-	kase.Ended = why
-	if err != nil {
-		// The conversation is still judged on what was said before it stopped. A run that
-		// ran out of turns is a failure with evidence, and only a run with no evidence at
-		// all is an error.
-		kase.Error = r.failed(kase, "finish the conversation", err)
-		if len(so) == 0 {
-			kase.State = store.SimulationErrored
-			return kase
-		}
+	kase, judge := r.heard(kase, so, why, err)
+	if !judge {
+		return kase
 	}
 
 	ruled, err := rule(ctx, r.llm, llmrouter.Request{
@@ -491,7 +484,7 @@ func (r *Runner) play(
 		Target:     simulation.JudgeTarget,
 	}, "judge-"+kase.ID, simulation.Assertion, over.Session().Tools(), so)
 	if err != nil {
-		return r.errored(kase, "get a ruling", err)
+		return r.unjudged(kase, err)
 	}
 
 	kase.State = store.SimulationFailed
@@ -515,7 +508,7 @@ func (r *Runner) hold(
 ) (transport, error) {
 	spec := r.spec(simulation, config, kase)
 	if simulation.Mode == store.SimulationAudio {
-		return r.converse(ctx, spec, simulation, kase)
+		return r.converse(ctx, spec, simulation)
 	}
 	return r.speak(ctx, spec)
 }
@@ -645,27 +638,79 @@ func ended(ctx context.Context, run store.SimulationRun) string {
 // that was ruled against.
 func (r *Runner) errored(kase store.SimulationCase, step string, err error) store.SimulationCase {
 	kase.State = store.SimulationErrored
-	kase.Error = r.failed(kase, step, err)
+	kase.Error, kase.ErrorCode = r.failed(kase, step, err)
 	return kase
 }
 
-// told is a failure this package words for whoever reads the case.
-type told struct{ reason string }
+// unjudged is a conversation the judge could not rule on. One that had already failed keeps
+// its own reason, because the judge's says the agent is not to blame, and it may be.
+func (r *Runner) unjudged(kase store.SimulationCase, err error) store.SimulationCase {
+	stopped := kase.Error != ""
+	judged := r.errored(kase, "get a ruling from the judge", err)
+	if stopped {
+		judged.Error, judged.ErrorCode = kase.Error, kase.ErrorCode
+	}
+	return judged
+}
+
+// told is a failure with a reason and a code. This package writes the reason for the reader of
+// the case.
+type told struct{ reason, code string }
 
 func (t *told) Error() string { return t.reason }
 
+// heard records how a conversation went and says whether there is anything in it to judge.
+//
+// The conversation is still judged on what was said before it stopped. A run that ran out of
+// turns is a failure with evidence, and only a run with no evidence is an error. A greeting
+// alone is no evidence: it takes the caller having said something, because without it the
+// agent was never asked, and a ruling would fail the agent for a silence that was the
+// caller's.
+func (r *Runner) heard(kase store.SimulationCase, so said, why string, err error) (store.SimulationCase, bool) {
+	kase.Transcript = so
+	kase.Turns = so.turns()
+	kase.Ended = why
+	if err != nil {
+		kase.Error, kase.ErrorCode = r.failed(kase, "finish the conversation", err)
+	}
+	if !judgeable(so) {
+		kase.State = store.SimulationErrored
+		return kase, false
+	}
+	return kase, true
+}
+
+// judgeable is whether a conversation has anything to rule on: the caller said something.
+func judgeable(so said) bool {
+	return so.turns() > 0
+}
+
+// errCallerSilent is the simulated caller ending the conversation before it said anything.
+// It is the caller's failure, not the agent's: a scenario that gives the caller nothing to
+// say, or one the caller model will not act out, leaves it with nothing to ask.
+var errCallerSilent = &told{
+	reason: "the simulated caller sent no message, so the agent was not tested: give the caller something to say, or a role to play",
+	code:   errcode.ModelFailed,
+}
+
 // errNoAnswer is an agent that said nothing in time. What its turn failed with, if anything,
 // is wrapped after it for the log.
-var errNoAnswer = &told{"simulation: the agent did not answer"}
+var errNoAnswer = &told{reason: "the agent did not answer", code: errcode.ModelFailed}
 
-// failed logs why a conversation stopped and returns what its case says. Only a told reason
-// is kept: any other error can carry a model vendor's answer, a host or a query.
-func (r *Runner) failed(kase store.SimulationCase, step string, err error) string {
+// failed logs why a conversation stopped. It returns the reason and the code for the case. It
+// returns only the reason of a told error, because any other error can contain the answer of a
+// model vendor, a host or a query. A refusal for money gives its own code, so the customer can
+// add credit. Any other error that is not told has the code of its error frame.
+func (r *Runner) failed(kase store.SimulationCase, step string, err error) (reason, code string) {
 	r.logger.Warn("a simulated conversation stopped", "case", kase.ID, "step", step, "error", store.SafeLogText(err.Error()))
-	if reason, ok := errors.AsType[*told](err); ok {
-		return reason.reason
+	reason, code = "the router failed to "+step, session.FailureCode(err)
+	if told, ok := errors.AsType[*told](err); ok {
+		reason, code = told.reason, told.code
 	}
-	return "simulation: could not " + step
+	if money := policy.Code(err); money != "" {
+		code = money
+	}
+	return reason, code
 }
 
 // turnsOf is how many times the caller may speak.

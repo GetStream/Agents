@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"log/slog"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
@@ -120,8 +123,18 @@ func (s *OpenAILiveSuite) TestNewRequiresAnAPIKey() {
 func (s *OpenAILiveSuite) TestNewRefusesARealtimeModel() {
 	_, err := New(Options{APIKey: "test-key", Model: "gpt-realtime-2"})
 	s.ErrorContains(err, "not a GPT-Live model")
+	s.True(Serves("gpt-live-1.2"))
 	s.True(Serves("gpt-live-1"))
 	s.False(Serves("gpt-realtime-2"))
+}
+
+func (s *OpenAILiveSuite) TestNewRefusesUnknownSpeechEagerness() {
+	for _, valid := range []string{"", "low", "medium", "high"} {
+		_, err := New(Options{APIKey: "test-key", SpeechEagerness: valid})
+		s.NoError(err, "speech_eagerness %q should be accepted", valid)
+	}
+	_, err := New(Options{APIKey: "test-key", SpeechEagerness: "auto"})
+	s.ErrorContains(err, "speech_eagerness must be low, medium, or high")
 }
 
 func (s *OpenAILiveSuite) TestWhatTheModelCannotDoItRefuses() {
@@ -461,6 +474,28 @@ func startedReplies(events []sts.Event) []string {
 	return found
 }
 
+func (s *OpenAILiveSuite) TestTheCallsOfOneBackendResponseAreOneRound() {
+	// All the calls of one delegation belong to the reply that handed it over, however many
+	// backend responses the delegation chains, so a round is one backend response.
+	provider := s.newProvider()
+
+	provider.handleMessage(s.frame(backendCall("d1", "call_0")))
+	provider.handleMessage(s.frame(`{"type":"response.event","delegation_id":"d1","event":{"type":"response.created","response":{"id":"b1"}}}`))
+	provider.handleMessage(s.frame(backendCall("d1", "call_1")))
+	provider.handleMessage(s.frame(backendCall("d1", "call_2")))
+	provider.handleMessage(s.frame(`{"type":"response.event","delegation_id":"d1","event":{"type":"response.completed","response":{"id":"b1"}}}`))
+	provider.handleMessage(s.frame(`{"type":"response.event","delegation_id":"d1","event":{"type":"response.created","response":{"id":"b2"}}}`))
+	provider.handleMessage(s.frame(backendCall("d1", "call_3")))
+	provider.handleMessage(s.frame(backendCall("d2", "call_4")))
+
+	var rounds []string
+	for _, call := range toolCalls(s.drain(provider)) {
+		rounds = append(rounds, call.Round)
+	}
+	s.Equal([]string{"", "b1", "b1", "b2", ""}, rounds,
+		"a call is the round of the backend response it came in, and of none when no response was announced")
+}
+
 func toolCalls(events []sts.Event) []sts.ToolCall {
 	var found []sts.ToolCall
 	for _, event := range events {
@@ -509,6 +544,37 @@ func (s *OpenAILiveSuite) TestWorkHandedOverBeforeTheModelSpeaksOpensItsReply() 
 	calls := toolCalls(s.drain(provider))
 	s.Require().Len(calls, 1)
 	s.Equal(startedReplies(first)[0], calls[0].ResponseID)
+}
+
+func (s *OpenAILiveSuite) TestBackendProgressKeepsAPendingDelegatedReplyFromSettlingEmpty() {
+	// A delegation that finishes close to ReplyGap must not settle empty before the live
+	// model speaks its first chunk.
+	synctest.Test(s.T(), func(t *testing.T) {
+		const gap = 800 * time.Millisecond
+		provider, err := New(Options{APIKey: "test-key", ReplyGap: gap, Logger: slog.New(slog.DiscardHandler)})
+		require.NoError(t, err)
+		defer func() { _ = provider.Close() }()
+
+		provider.handleMessage(s.frame(delegated))
+		time.Sleep(500 * time.Millisecond)
+		provider.handleMessage(s.frame(`{"type":"response.event","delegation_id":"d1","event":{"type":"response.completed","response":{"id":"b1"}}}`))
+		time.Sleep(500 * time.Millisecond)
+		provider.handleMessage(s.frame(spoke(240)))
+
+		time.Sleep(gap)
+		synctest.Wait()
+
+		events := s.drain(provider)
+		assert.Len(t, startedReplies(events), 1, "backend progress keeps the same reply open until audio arrives")
+		assert.Len(t, completes(events), 1, "the reply settles once after audio stops")
+		var chunks int
+		for _, event := range events {
+			if _, ok := event.(sts.AudioChunk); ok {
+				chunks++
+			}
+		}
+		assert.Equal(t, 1, chunks, "the settled reply carries the audio spoken after backend completion")
+	})
 }
 
 func (s *OpenAILiveSuite) TestACallOfWorkHandedOverUnseenTakesTheReplyInFlight() {
@@ -857,3 +923,24 @@ func (s *OpenAILiveSuite) TestMuteEndsAfterInterruptEvenWithNoTrailingAudio() {
 	s.Require().Len(completes(next), 1)
 	s.Equal(2, completes(next)[0].Generation)
 }
+
+func (s *OpenAILiveSuite) TestCloseFlushesBufferedInputTranscriptAsIncomplete() {
+	provider := s.newProvider()
+	provider.participant = sts.Participant{ID: "alice"}
+
+	provider.handleMessage(s.frame(heard("unfinished question")))
+	s.Require().NoError(provider.Close())
+
+	var final *sts.InputTranscript
+	for ev := range provider.Events() {
+		if typed, ok := ev.(sts.InputTranscript); ok && typed.Mode == stt.ModeFinal {
+			copy := typed
+			final = &copy
+		}
+	}
+	s.Require().NotNil(final)
+	s.Equal("unfinished question", final.Text)
+	s.Equal(sts.CaptureIncomplete, final.CaptureStatus)
+	s.True(final.GroupClosed)
+}
+

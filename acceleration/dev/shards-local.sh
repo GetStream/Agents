@@ -53,7 +53,7 @@ EOF
 
   # Only the mock models and the Stream keys: no vendor key reaches a router, so a run bills nothing.
   shared=(-i PATH="$PATH" HOME="$HOME" STREAM_API_KEY="${STREAM_API_KEY:-}" STREAM_API_SECRET="${STREAM_API_SECRET:-}"
-    ROUTER_MOCK_PROVIDERS=true ROUTER_AUTH_MODE=noauth ROUTER_LIMITS_MODE=off
+    ROUTER_MOCK_PROVIDERS=true ROUTER_AUTH_MODE=noauth DEVELOPMENT=true ROUTER_LIMITS_MODE=off
     # Peers forward to each other only with a key encryption key, the same on both.
     ROUTER_DEV_KEK=6c6f63616c2d7368617264732d6b656b6c6f63616c2d7368617264732d6b656b
     ROUTER_USAGE_URL=http://127.0.0.1:8070 ROUTER_USAGE_TOKEN=local-usage-token ROUTER_SHARDS=us,eu)

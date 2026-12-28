@@ -3,6 +3,7 @@ package agent
 import (
 	"log/slog"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/suite"
@@ -628,6 +629,74 @@ func (s *CadenceSuite) TestAFinalEndingOnDigitsStillWaitsForThemToGrow() {
 	}
 }
 
+// Live call 01a23c60: when an earlier utterance is waiting on a cadence retry (e.g. a stray
+// backchannel that got "wait") and the caller starts speaking a newer utterance whose words
+// arrive via Glimpsed, the stale retry timer is deferred rather than repeatedly asking the
+// flow controller about the old utterance while the caller is talking.
+func (s *CadenceSuite) TestGlimpsedNewerUtteranceDefersStaleRetry() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		patient := newCadence(400*time.Millisecond, 120*time.Millisecond, time.Second, slog.New(slog.DiscardHandler))
+		defer patient.Close()
+		alice := stt.Participant{ID: "alice"}
+
+		patient.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 2, Text: "mm. Yeah.", Floor: true})
+		first := <-patient.Ready()
+		s.Equal("mm. Yeah.", first.Text)
+		s.True(patient.Retry(first.ID, 120*time.Millisecond))
+
+		// Caller begins speaking utterance 3: interims arrive every 50ms for 250ms (> retry).
+		for range 5 {
+			time.Sleep(50 * time.Millisecond)
+			synctest.Wait()
+			patient.Speaking(alice, 3)
+			select {
+			case stale := <-patient.Ready():
+				t.Fatalf("stale retry fired while caller was speaking utterance 3: %+v", stale)
+			default:
+			}
+		}
+
+		// Once utterance 3's final arrives, cadence delivers it cleanly.
+		patient.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 3, Text: "Okay. Stop. Tell me about octopuses.", Floor: true})
+		select {
+		case next := <-patient.Ready():
+			s.Contains(next.Text, "Tell me about octopuses.")
+		case <-time.After(time.Second):
+			t.Fatal("utterance 3 was never delivered")
+		}
+	})
+}
+
+// Under audiofloor, in-progress words arrive via Glimpsed -> cadence.Speaking rather than
+// Observe. Active() must report the participant as speaking so Listening()/Undecided() do
+// not let queued or unsolicited turns talk over them, and Observe must clear glimpsedAt.
+func (s *CadenceSuite) TestSpeakingMarksParticipantActiveForListeningAndClearsOnObserve() {
+	alice := stt.Participant{ID: "alice"}
+	_, _, active := s.cadence.Active()
+	s.False(active)
+
+	s.cadence.Speaking(alice, 1)
+	who, when, active := s.cadence.Active()
+	s.True(active)
+	s.Equal(alice.ID, who.ID)
+	s.False(when.IsZero())
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "Hello there.", Floor: true})
+	ready := s.ready()
+	s.True(s.cadence.Resolve(ready.ID, false))
+	_, _, active = s.cadence.Active()
+	s.False(active, "glimpsedAt must be cleared once the utterance is observed and resolved")
+
+	// A brief noise (Hearing/Glimpsed) that never produces an Observe transcript must expire
+	// after callerHold so Tick does not treat a silent line as active speech forever.
+	s.cadence.Speaking(alice, 0)
+	s.cadence.mu.Lock()
+	s.cadence.speakers[alice.ID].glimpsedAt = time.Now().Add(-callerHold - time.Millisecond)
+	s.cadence.mu.Unlock()
+	_, _, active = s.cadence.Active()
+	s.False(active, "expired glimpsedAt must not keep Active() true indefinitely")
+}
+
 func (s *CadenceSuite) TestWaitingRetriesUnchangedWords() {
 	alice := stt.Participant{ID: "alice"}
 	s.cadence.Observe(stt.Transcript{
@@ -1080,4 +1149,182 @@ func (s *CadenceSuite) TestADroppedLateFinalLeavesTheNewWordsDecision() {
 
 	s.Empty(superseded)
 	s.True(s.cadence.Resolve(asked.ID, false))
+}
+
+func (s *CadenceSuite) TestRevisesTranscriptAndCarriedPrefixAreCaseInsensitive() {
+	s.True(revisesTranscript("wait make it", "Wait, make it seven"), "capitalization change must stay the same revision")
+
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "what about"})
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 2, Text: "What about tomorrow?"})
+	s.Equal("What about tomorrow?", s.ready().Text, "case-only prefix change must not duplicate carried words")
+}
+
+func (s *CadenceSuite) TestCommitHeldRecordsOwnWordsWithoutCarriedPrefix() {
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "is this all working"})
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 2, Text: "wow okay"})
+	held := s.ready()
+	s.Equal("is this all working wow okay", held.Text)
+	s.Require().True(s.cadence.Hold(&held))
+	s.Require().True(s.cadence.CommitHeld(held.ID))
+
+	// A late restatement of utterance 2's own words must be recognized as restating.
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 2, Text: "Wow. Okay."})
+	select {
+	case dup := <-s.cadence.Ready():
+		s.Require().Failf("restated held utterance was emitted a second time", "text=%q", dup.Text)
+	case <-time.After(4 * testGap):
+	}
+}
+
+// Put lets go of the words ruled on so far. Words answered later from behind a reply are not among them, so a
+// corrected text of those is judged as usual.
+func (s *CadenceSuite) TestWordsAnsweredFromBehindAReplyEndTheRuleForSetAsideWords() {
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: inAMeeting})
+	s.Require().True(s.cadence.Resolve(s.ready().ID, false))
+	s.cadence.Put(nil)
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 2, Text: "is the table free"})
+	held := s.ready()
+	s.Require().True(s.cadence.Hold(&held))
+	s.Require().True(s.cadence.CommitHeld(held.ID))
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 2, Text: "was the table free"})
+
+	s.Equal("was the table free", s.ready().Text)
+}
+
+func (s *CadenceSuite) TestSameWordsNewUtteranceDoesNotOverwriteInFlightCandidateUtterance() {
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "No."})
+	first := s.ready()
+
+	// Utterance 2 opens with the same word while utterance 1 is still in flight.
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 2, Text: "No"})
+	s.Require().True(s.cadence.Resolve(first.ID, false))
+
+	// When utterance 2 continues, "No" must NOT be stripped as already-answered prefix of utterance 2.
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 2, Text: "No, actually Tuesday"})
+	second := s.ready()
+	s.Equal("No, actually Tuesday", second.Said())
+}
+
+func (s *CadenceSuite) TestRestatementDoesNotClearGlimpsedAt() {
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "book Friday"})
+	s.Require().True(s.cadence.Resolve(s.ready().ID, false))
+
+	s.cadence.Speaking(alice, 2)
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "Book Friday."})
+
+	_, _, active := s.cadence.Active()
+	s.True(active, "late restatement of utterance 1 must not clear glimpsedAt while caller speaks utterance 2")
+}
+
+func (s *CadenceSuite) TestNewUtteranceCarriesSamePrefixAndRepeatedDigits() {
+	alice := stt.Participant{ID: "alice"}
+
+	// Utterance 2 starts with the same word ("I") as utterance 1 ("I need to reschedule...").
+	// That prefix must carry rather than erasing utterance 1.
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "I need to reschedule my appointment"})
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 2, Text: "I"})
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 2, Text: "I'm free Thursday"})
+	first := s.ready()
+	s.Equal("I need to reschedule my appointment I'm free Thursday", first.Said())
+	s.Require().True(s.cadence.Resolve(first.ID, false))
+
+	// Utterance 4 repeats a leading digit ("4") from utterance 3 ("4 1").
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 3, Text: "4 1"})
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 4, Text: "4"})
+	second := s.ready()
+	s.Equal("4 1 4", second.Said())
+	s.Require().True(s.cadence.Resolve(second.ID, false))
+
+	// Consecutive finalized numbered utterances with the same digit ("5." then "5.") must both carry.
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 5, Text: "5."})
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 6, Text: "5."})
+	third := s.ready()
+	s.Equal("5. 5.", third.Said())
+	s.Require().True(s.cadence.Resolve(third.ID, false))
+
+	// Whole-word and finalized-utterance carry must preserve partial-word overlaps ("No."+"Nothing",
+	// "5."+"5 2", "5."+"50", "A."+"As in apple") rather than erasing the first utterance.
+	for i, tc := range []struct{ a, b, want string }{
+		{"No.", "Nothing else", "No. Nothing else"},
+		{"5.", "5 2", "5. 5 2"},
+		{"5.", "50", "5. 50"},
+		{"A.", "As in apple", "A. As in apple"},
+	} {
+		base := int64(10 + i*2)
+		s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: base, Text: tc.a})
+		s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: base + 1, Text: tc.b})
+		got := s.ready()
+		s.Equal(tc.want, got.Said())
+		s.Require().True(s.cadence.Resolve(got.ID, false))
+	}
+}
+
+func (s *CadenceSuite) TestQuietClearsPhantomGlimpsedAt() {
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Speaking(alice, 1)
+	_, _, active := s.cadence.Active()
+	s.Require().True(active)
+
+	// A newer numbered utterance's glimpse (even followed by an unnumbered audio-floor glimpse)
+	// must survive a late echo-only final for utterance 1.
+	s.cadence.Speaking(alice, 2)
+	s.cadence.Speaking(alice, 0)
+	s.cadence.Quiet(alice.ID, 1)
+	_, _, active = s.cadence.Active()
+	s.True(active, "Quiet for an older echo utterance must preserve a newer real glimpse")
+
+	s.cadence.Quiet(alice.ID, 2)
+	_, _, active = s.cadence.Active()
+	s.False(active, "Quiet must clear phantom glimpsedAt for the matching echo-only final transcript")
+}
+
+func (s *CadenceSuite) TestHoldUpdatesFloorAfterTranscriberRenumbering() {
+	alice := stt.Participant{ID: "alice"}
+
+	// Floor interims carry Floor:true on the wire but are not floor-ended turns.
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: "Hello there", Floor: true})
+	interim := s.ready()
+	s.False(interim.Floor, "an interim floor transcript must not be marked Floor")
+	s.Require().True(s.cadence.Resolve(interim.ID, false))
+
+	// A floor-ended final marks ready.Floor = true. If the floor then steps aside (Renumbered)
+	// and an external transcriber restates the same words under its own utterance number before
+	// Hold runs, Hold must update ready.Utterance and clear ready.Floor.
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 2, Text: "Check my order", Floor: true})
+	ready := s.ready()
+	s.Require().True(ready.Floor)
+	s.Require().Equal(int64(2), ready.Utterance)
+
+	s.cadence.Renumbered(alice.ID)
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "Check my order", Floor: false})
+	s.Require().True(s.cadence.Hold(&ready))
+	s.Equal(int64(1), ready.Utterance)
+	s.False(ready.Floor, "Hold must clear ready.Floor when an external transcriber replaced the utterance")
+}
+
+func TestWhatIsAnotherReadingOfTheSameWords(t *testing.T) {
+	for _, c := range []struct {
+		text, said string
+		again      bool
+	}{
+		{"I'm in a meeting", "I am in a meeting", true},
+		{"I am in a meeting", "I'm in a meeting", true},
+		{"No, I said no", "No", false},
+		{"Meeting", "I am in a meeting", true},
+		{"I'm in a meeting call me later", "I am in a meeting", false},
+		{"I am in a meeting", "I am in a meet", false},
+		{"Hello", "...", false},
+		{"いま会議中です", "今は会議中です", true},
+		{"いま会議中です。でも同僚が電話に出ます", "今は会議中です", false},
+	} {
+		if got := readAgain(c.text, c.said); got != c.again {
+			t.Errorf("readAgain(%q, %q) = %v, want %v", c.text, c.said, got, c.again)
+		}
+	}
 }

@@ -135,7 +135,7 @@ func (s *StoreSuite) TestAnAnswerThatAGuestIsNotMintedIsKeptForAMinuteAtMost() {
 	s.False(s.mintedBy(s.store.Users, app, "nobody"))
 	ttl := func(user string) time.Duration {
 		client := s.store.sharedRedis()
-		left, err := client.Do(s.ctx, client.B().Pttl().Key("appcfg:minted-guest:"+app+":"+user).Build()).AsInt64()
+		left, err := client.Do(s.ctx, client.B().Pttl().Key(s.store.redisKey("appcfg:minted-guest:"+app+":"+user)).Build()).AsInt64()
 		s.Require().NoError(err)
 		return time.Duration(left) * time.Millisecond
 	}
@@ -298,7 +298,7 @@ func (s *StoreSuite) TestWhetherAnAppTakesGuestsIsItsOwnAndReadOnce() {
 		s.False(allowed(s.store.Apps, closed.ID))
 		for _, id := range []string{closed.ID, open.ID} {
 			client := s.store.sharedRedis()
-			left, err := client.Do(s.ctx, client.B().Pttl().Key("appcfg:app-guests:"+id).Build()).AsInt64()
+			left, err := client.Do(s.ctx, client.B().Pttl().Key(s.store.redisKey("appcfg:app-guests:"+id)).Build()).AsInt64()
 			s.Require().NoError(err)
 			s.InDelta(60_000, left, 5_000)
 		}

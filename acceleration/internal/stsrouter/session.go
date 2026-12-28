@@ -2,6 +2,7 @@ package stsrouter
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"math"
 	"strconv"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
@@ -47,7 +49,10 @@ type Session struct {
 	quota *quota.Limiter
 	ctx   context.Context
 
-	events chan sts.Event
+	events         chan sts.Event
+	assembler      *sts.TranscriptAssembler
+	suppressInput  bool
+	suppressOutput bool
 
 	mu sync.Mutex
 	// inFlight tracks replies that have not been settled into a stat row yet.
@@ -70,6 +75,7 @@ type Session struct {
 	// the session was opened, which the seconds are counted from without one.
 	reportedSeconds, billedSeconds int64
 	finalSeconds                   bool
+	sawVideo                       bool
 	openedAt                       time.Time
 	// current is the generation of the reply in flight, and staleBelow the highest one
 	// whose audio is no longer wanted.
@@ -96,6 +102,16 @@ const stsTokensPerMinute = 2_000
 var leaseMinute = pricing.Quantities{
 	pricing.SessionSeconds: 60, pricing.AudioMs: 60_000,
 	pricing.InputTokens: stsTokensPerMinute / 2, pricing.OutputTokens: stsTokensPerMinute / 2,
+}
+
+// leaseFor returns one minute's reservation for a session. Session-billed models (such as
+// GPT-Live) bill only SessionSeconds even when vendor.json still carries an AudioMs rate for
+// rolling upgrades, so reserving both would hold twice the real cost.
+func leaseFor(capabilities sts.Capabilities) pricing.Quantities {
+	if capabilities.SessionBilled {
+		return pricing.Quantities{pricing.SessionSeconds: 60}
+	}
+	return leaseMinute
 }
 
 // timing is what a session has taken and answered so far, for its timing line.
@@ -130,25 +146,40 @@ func newSession(
 	recorder, backend *routing.Recorder,
 	limiter *quota.Limiter,
 ) *Session {
+	return newSessionWithSuppression(ctx, provider, config, owner, recorder, backend, limiter, false, false)
+}
+
+func newSessionWithSuppression(
+	ctx context.Context,
+	provider sts.STS,
+	config routing.ProviderConfig,
+	owner routing.Owner,
+	recorder, backend *routing.Recorder,
+	limiter *quota.Limiter,
+	suppressInput, suppressOutput bool,
+) *Session {
 	// The session's rows, its side rows included, add up on a Spent of its own for its timing
 	// line, and still to what the socket that opened it spent.
 	owner.Spent = owner.Spent.Part()
 	session := &Session{
-		provider: provider,
-		config:   config,
-		owner:    owner,
-		recorder: recorder,
-		backend:  backend,
-		id:       uuid.NewString(),
-		quota:    limiter,
-		ctx:      context.WithoutCancel(ctx),
-		events:   make(chan sts.Event, sts.EmitterBuffer),
-		inFlight: map[string]*reply{},
-		settled:  map[string]struct{}{},
-		billed:   map[string]struct{}{},
-		openedAt: time.Now(),
+		provider:       provider,
+		config:         config,
+		owner:          owner,
+		recorder:       recorder,
+		backend:        backend,
+		id:             uuid.NewString(),
+		quota:          limiter,
+		ctx:            context.WithoutCancel(ctx),
+		events:         make(chan sts.Event, sts.EmitterBuffer),
+		assembler:      sts.NewTranscriptAssembler(),
+		suppressInput:  suppressInput,
+		suppressOutput: suppressOutput,
+		inFlight:       map[string]*reply{},
+		settled:        map[string]struct{}{},
+		billed:         map[string]struct{}{},
+		openedAt:       time.Now(),
 	}
-	session.lease = routing.StartLeaseEvery(recorder, config, owner, "sts", session.id, leaseMinute, leaseRenew, 3*leaseRenew, nil)
+	session.lease = routing.StartLeaseEvery(recorder, config, owner, "sts", session.id, leaseFor(provider.Capabilities()), leaseRenew, 3*leaseRenew, nil)
 	goroutine.Go(ctx, session.forward)
 	return session
 }
@@ -185,7 +216,15 @@ func (s *Session) SendText(text string, participant sts.Participant) error {
 }
 
 // SendFrame offers the model a still image.
-func (s *Session) SendFrame(frame llm.ImagePart) error { return s.provider.SendFrame(frame) }
+func (s *Session) SendFrame(frame llm.ImagePart) error {
+	if err := s.provider.SendFrame(frame); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.sawVideo = true
+	s.mu.Unlock()
+	return nil
+}
 
 // SetInstructions changes the system prompt, where the model allows it.
 func (s *Session) SetInstructions(text string) error { return s.provider.SetInstructions(text) }
@@ -199,6 +238,26 @@ func (s *Session) Answer(callID string, output string, err error) error {
 		return refused
 	}
 	return s.provider.Answer(callID, output, err)
+}
+
+// AnswersWithoutTools reports whether the model's reply to a tool result can be asked to call
+// no tool.
+func (s *Session) AnswersWithoutTools() bool {
+	answerer, ok := s.provider.(sts.ToolFreeAnswerer)
+	return ok && answerer.AnswersWithoutTools()
+}
+
+// AnswerWithoutTools returns what a tool produced and asks for a reply that calls no tool,
+// where the model can be asked that (AnswersWithoutTools).
+func (s *Session) AnswerWithoutTools(callID string, output string, err error) error {
+	answerer, ok := s.provider.(sts.ToolFreeAnswerer)
+	if !ok {
+		return stack.Wrap(sts.ErrNoToolChoice)
+	}
+	if refused := s.unpaid(); refused != nil {
+		return refused
+	}
+	return answerer.AnswerWithoutTools(callID, output, err)
 }
 
 // Prompt asks the model to speak, guided by the text.
@@ -303,18 +362,71 @@ func (s *Session) Close() error {
 	return err
 }
 
-// forward relays provider events, recording statistics and dropping stale audio as they
-// pass.
+// forward relays provider events, recording statistics, assembling standardized transcripts,
+// and dropping stale audio and output transcripts as they pass.
 func (s *Session) forward() {
 	defer close(s.events)
 
 	for event := range s.provider.Events() {
+		s.relay(event)
+	}
+	s.recordTrailing()
+	s.logTiming()
+}
+
+// relay enriches, filters, meters, and emits one provider event without slice allocations
+// on the hot audio path.
+func (s *Session) relay(event sts.Event) {
+	switch typed := event.(type) {
+	case sts.Disconnected:
+		if typed.Reason == "resuming" || !typed.Clean {
+			s.assembler.MarkGap()
+		}
+		s.events <- typed
+
+	case sts.SpeechStarted:
+		s.events <- s.assembler.ObserveSpeechStarted(typed)
+
+	case sts.SpeechStopped:
+		s.events <- s.assembler.ObserveSpeechStopped(typed)
+
+	case sts.InputTranscript:
+		if s.suppressInput {
+			return
+		}
+		if enriched, ok := s.assembler.ObserveInput(typed); ok {
+			s.events <- enriched
+		}
+
+	case sts.OutputTranscript:
+		if s.suppressOutput {
+			return
+		}
+		s.mu.Lock()
+		stale := typed.Generation > 0 && typed.Generation <= s.staleBelow
+		s.mu.Unlock()
+		if stale {
+			return
+		}
+		if enriched, ok := s.assembler.ObserveOutput(typed); ok {
+			s.events <- enriched
+		}
+
+	case sts.ResponseComplete:
+		if !s.observe(typed) {
+			return
+		}
+		closing, updated := s.assembler.CompleteResponse(typed)
+		if closing != nil && !s.suppressOutput {
+			s.events <- *closing
+		}
+		s.events <- updated
+
+	default:
 		if s.observe(event) {
 			s.events <- event
 		}
 	}
-	s.recordTrailing()
-	s.logTiming()
 }
 
 // logTiming writes the session's one "speech-to-speech timing" line once its last row is
@@ -487,7 +599,13 @@ func (s *Session) observe(event sts.Event) bool {
 			stat.Estimated()
 		}
 		s.recorder.Record(s.config, stat)
-		s.count(typed.Usage)
+		if stat.Free {
+			// A session-billed model settles its tokens separately via TokenUsage or
+			// BackendUsage, so the reply counts the turn itself without double-counting tokens.
+			s.debit(0)
+		} else {
+			s.count(typed.Usage)
+		}
 
 	case sts.Error:
 		s.failed(typed)
@@ -501,11 +619,16 @@ func (s *Session) observe(event sts.Event) bool {
 			StartedAt:   time.Now().UTC(),
 			OperationID: s.id,
 			Success:     false,
+			Fatal:       typed.Fatal && !transportDrop(typed),
 			ErrorCode:   errorCode(typed),
 		})
 
 	case sts.SessionUsage:
-		s.billSeconds(typed.Seconds, typed.Final)
+		s.billSeconds(typed.Seconds, typed.Video, typed.Final)
+		return false
+
+	case sts.TokenUsage:
+		s.billTokens(typed)
 		return false
 
 	case sts.BackendUsage:
@@ -522,7 +645,11 @@ func (s *Session) observe(event sts.Event) bool {
 // count charges a reply to the caller's day, the way a text model's response is, and asks
 // whether the day is spent now, so the session takes no turn the day has nothing left for.
 func (s *Session) count(usage sts.Usage) {
-	s.quota.Debit(s.ctx, s.owner.CustomerID, s.owner.Caller, usage.InputTokens+usage.OutputTokens)
+	s.debit(usage.InputTokens + usage.OutputTokens)
+}
+
+func (s *Session) debit(tokens int64) {
+	s.quota.Debit(s.ctx, s.owner.CustomerID, s.owner.Caller, tokens)
 	if _, err := s.quota.Allow(s.ctx, s.owner.CustomerID, s.owner.Caller); err != nil {
 		s.mu.Lock()
 		s.spent = stack.Wrap(err)
@@ -535,7 +662,7 @@ func (s *Session) count(usage sts.Usage) {
 // usage id is the session and the seconds billed by the end of it, so a report repeated bills
 // nothing more. A total lower than the last is a vendor session started over, counted from
 // zero.
-func (s *Session) billSeconds(reported int64, final bool) {
+func (s *Session) billSeconds(reported int64, video, final bool) {
 	s.mu.Lock()
 	grown := reported - s.reportedSeconds
 	if grown < 0 {
@@ -543,11 +670,16 @@ func (s *Session) billSeconds(reported int64, final bool) {
 	}
 	s.reportedSeconds = reported
 	s.finalSeconds = s.finalSeconds || final
+	s.sawVideo = s.sawVideo || video
 	s.billedSeconds += max(grown, 0)
 	billed := s.billedSeconds
 	s.mu.Unlock()
 	if grown <= 0 {
 		return
+	}
+	var attributes map[string]string
+	if video {
+		attributes = map[string]string{"video": "true"}
 	}
 	// Settle refuses only work with no usage id, and every row here has one.
 	_ = routing.Settle(routing.Meter{
@@ -556,6 +688,7 @@ func (s *Session) billSeconds(reported int64, final bool) {
 		Owner:       s.owner,
 		UsageID:     routing.UsageID("sts_session_seconds", s.id, strconv.FormatInt(billed, 10)),
 		OperationID: s.id,
+		Attributes:  attributes,
 		Unmeasured:  true,
 	}, pricing.Quantities{pricing.SessionSeconds: grown})
 }
@@ -569,6 +702,7 @@ func (s *Session) billUnreported() {
 	open := int64(math.Round(time.Since(s.openedAt).Seconds()))
 	grown := open - s.billedSeconds
 	unreported := !s.finalSeconds && grown > 0
+	video := s.sawVideo
 	if unreported {
 		s.billedSeconds = open
 	}
@@ -576,11 +710,16 @@ func (s *Session) billUnreported() {
 	if !unreported {
 		return
 	}
+	var attributes map[string]string
+	if video {
+		attributes = map[string]string{"video": "true"}
+	}
 	stat := routing.Stat{
 		Owner:       s.owner,
 		StartedAt:   time.Now().UTC(),
 		UsageID:     routing.UsageID("sts_session_seconds", s.id, strconv.FormatInt(open, 10)),
 		OperationID: s.id,
+		Attributes:  attributes,
 		Success:     true,
 		Interrupted: true,
 		Unmeasured:  true,
@@ -588,6 +727,34 @@ func (s *Session) billUnreported() {
 	stat.Use(pricing.Quantities{pricing.SessionSeconds: grown})
 	stat.Estimated()
 	s.recorder.Record(s.config, stat)
+}
+
+// billTokens records token usage a session-billed vendor charges on top of its session time
+// (such as Gemini Live Duplex 1's thinking tokens), billed once per sequence on this model.
+func (s *Session) billTokens(used sts.TokenUsage) {
+	if !used.Usage.Counted() || !s.first("tokens:"+strconv.FormatInt(used.Sequence, 10)) {
+		return
+	}
+	fresh := max(used.Usage.InputTokens-used.Usage.CachedInputTokens, 0)
+	quantities := pricing.Quantities{
+		pricing.InputTokens:       fresh,
+		pricing.CachedInputTokens: used.Usage.CachedInputTokens,
+		pricing.OutputTokens:      used.Usage.OutputTokens,
+	}
+	attributes := map[string]string{parentSession: s.id}
+	if used.Usage.ReasoningTokens > 0 {
+		attributes["reasoning_tokens"] = strconv.FormatInt(used.Usage.ReasoningTokens, 10)
+	}
+	_ = routing.Settle(routing.Meter{
+		Recorder:    s.recorder,
+		Config:      s.config,
+		Owner:       s.owner,
+		UsageID:     routing.UsageID("sts_tokens", s.id, strconv.FormatInt(used.Sequence, 10)),
+		OperationID: s.id,
+		Attributes:  attributes,
+		Unmeasured:  true,
+	}, quantities)
+	s.countTokens(used.Usage.InputTokens + used.Usage.OutputTokens)
 }
 
 // billBackend records a response of the text model the voice handed its reasoning to, as an
@@ -604,15 +771,20 @@ func (s *Session) billBackend(used sts.BackendUsage) {
 	if reasoning := used.Usage.OutputTokensDetails.ReasoningTokens; reasoning > 0 {
 		attributes["reasoning_tokens"] = strconv.FormatInt(reasoning, 10)
 	}
+	provider := s.config.Provider
+	if used.Provider != "" {
+		provider = used.Provider
+	}
 	_ = routing.Settle(routing.Meter{
 		Recorder:   s.backend,
-		Config:     routing.ProviderConfig{Provider: s.config.Provider, Model: used.Model, Region: s.config.Region, BYOK: s.config.BYOK},
+		Config:     routing.ProviderConfig{Provider: provider, Model: used.Model, Region: s.config.Region, BYOK: s.config.BYOK},
 		Owner:      s.owner,
 		UsageID:    routing.UsageID("sts_backend", s.id, used.ResponseID),
 		Attributes: attributes,
 		// The voice relays the backend's responses without timing them.
 		Unmeasured: true,
 	}, llm.Response{ID: used.ResponseID, Usage: used.Usage, UsageReported: true})
+	s.countTokens(used.Usage.InputTokens + used.Usage.OutputTokens)
 }
 
 // billTranscription records writing down a caller turn as a row of the transcriber, on this
@@ -639,6 +811,14 @@ func (s *Session) billTranscription(used sts.TranscriptionUsage) {
 		Attributes: map[string]string{parentSession: s.id},
 		Unmeasured: true,
 	}, quantities)
+	s.countTokens(used.Usage.InputTokens + used.Usage.OutputTokens)
+}
+
+func (s *Session) countTokens(tokens int64) {
+	if tokens <= 0 {
+		return
+	}
+	s.debit(tokens)
 }
 
 // first reports whether this is the first time the session bills the work key names.
@@ -735,6 +915,26 @@ func usageAttributes(usage sts.Usage) map[string]string {
 		return nil
 	}
 	return attributes
+}
+
+// transportDrop reports a read or write failure without a vendor refusal close code,
+// matching sttrouter's policy so one dropped socket does not mark a model unavailable
+// globally for the whole health window.
+func transportDrop(failure sts.Error) bool {
+	if failure.Context != "read" && failure.Context != "write" {
+		return false
+	}
+	var closed *websocket.CloseError
+	if !errors.As(failure.Err, &closed) {
+		return true
+	}
+	switch code := closed.Code; {
+	case code == websocket.CloseProtocolError, code == websocket.CloseUnsupportedData,
+		code >= websocket.CloseInvalidFramePayloadData && code <= websocket.CloseMandatoryExtension,
+		code >= 4000 && code <= 4999:
+		return false
+	}
+	return true
 }
 
 func errorCode(failure sts.Error) string {

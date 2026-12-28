@@ -3,6 +3,7 @@
 package store
 
 import (
+	"context"
 	"strconv"
 	"time"
 
@@ -60,6 +61,22 @@ func (s *StoreSuite) TestAgentLogRedactsBeforeStorage() {
 	s.NotContains(row.Message, "private-token")
 	s.NotContains(row.Message, "secret-value")
 	s.Equal(map[string]any{"tool": "lookup"}, row.Details)
+}
+
+// TestARefusedRunsDetailsAreStored: the agent log keeps only the details it allows, so a
+// refused run's would be dropped on the way in, leaving a bare warning.
+func (s *StoreSuite) TestARefusedRunsDetailsAreStored() {
+	entry := AgentLog{CustomerID: "refused-test", Source: "tool", Severity: "warn", EventType: "tool_finished",
+		Message: "run_code completed, but its output suggests the sandbox refused a connection",
+		Details: map[string]any{"tool": "run_code", "egress_refused": true, "reachable_hosts": "example.com, api.github.com",
+			"hint": "Code in this sandbox reaches only the hosts in sandbox_options.allowed_domains and its connectors' hosts."}}
+	s.Require().NoError(s.store.AgentLogs.Insert(s.ctx, &entry))
+
+	row, err := s.store.AgentLogs.Get(s.ctx, "refused-test", entry.ID)
+
+	s.Require().NoError(err)
+	s.Equal(map[string]any{"tool": "run_code", "egress_refused": "true", "reachable_hosts": "example.com, api.github.com",
+		"hint": "Code in this sandbox reaches only the hosts in sandbox_options.allowed_domains and its connectors' hosts."}, row.Details)
 }
 
 func (s *StoreSuite) TestAgentLogProviderFailureDetails() {
@@ -251,4 +268,44 @@ func (s *ShardedStoreSuite) TestMigratingAgainKeepsDrawingLogIdsWhereTheShardLef
 	second := s.logged(s.store, "app", "second")
 	s.Greater(second.ID, first.ID)
 	s.Equal(logRange(first.ID), logRange(second.ID))
+}
+
+func (s *StoreSuite) TestLogRequestsWaitsForTheCustomersAgentLogLock() {
+	first, second := "acme", "beta"
+	firstKey, secondKey := AdvisoryLockKey(agentLogLockSeed, first), AdvisoryLockKey(agentLogLockSeed, second)
+	if firstKey > secondKey {
+		first, second = second, first
+		firstKey, secondKey = secondKey, firstKey
+	}
+	holder, err := s.store.ShardDB().BeginTx(s.ctx, nil)
+	s.Require().NoError(err)
+	defer func() { _ = holder.Rollback() }()
+	s.Require().NoError(lockKeyUntilCommit(s.ctx, holder, firstKey))
+
+	req := func(customer string) Request {
+		return Request{
+			Modality:   "llm",
+			CustomerID: customer,
+			AgentID:    "agent",
+			Provider:   "openai",
+			Model:      "gpt",
+			StartedAt:  s.base,
+			Success:    true,
+		}
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- s.store.ShardDB().RunInTx(s.ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+			return s.store.AgentLogs.logRequests(ctx, tx, []Request{req(second), req(first)})
+		})
+	}()
+
+	s.waitForAdvisoryLock(s.store.ShardDB(), firstKey)
+
+	var secondFree bool
+	s.Require().NoError(s.store.ShardDB().QueryRowContext(s.ctx, advisoryTryXactLockSQL, secondKey).Scan(&secondFree))
+	s.True(secondFree, "logRequests acquires smaller hashed key before larger")
+
+	s.Require().NoError(holder.Rollback())
+	s.Require().NoError(<-done)
 }

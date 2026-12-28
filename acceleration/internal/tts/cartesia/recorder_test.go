@@ -2,6 +2,7 @@ package cartesia
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/voiceid"
 )
@@ -198,10 +200,20 @@ func (s *RecorderSuite) TestCartesiasRefusalIsPassedOnInItsOwnWords() {
 	s.EqualError(err, `cartesia: record: 402 Payment Required: {"error":"insufficient credits"}`)
 }
 
+// Defect: a failed recording job says that the router failed when Cartesia refused the text.
+func (s *RecorderSuite) TestCartesiasRefusalIsAFailureOfTheVendor() {
+	s.status, s.answer = http.StatusInternalServerError, `{"error":"internal"}`
+
+	_, err := s.newRecorder(RecorderOptions{}).Record(context.Background(), tts.Recording{Text: "hello"})
+
+	_, vendor := errors.AsType[*providerfailure.Error](err)
+	s.True(vendor, "the error is %v", err)
+}
+
 func (s *RecorderSuite) TestNothingToSayIsRefusedBeforeTheCall() {
 	_, err := s.newRecorder(RecorderOptions{}).Record(context.Background(), tts.Recording{Text: "  "})
 
-	s.ErrorContains(err, "there is nothing to say")
+	s.EqualError(err, "text must not be empty")
 	s.False(s.arrived(), "nothing is sent")
 }
 

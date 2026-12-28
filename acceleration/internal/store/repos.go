@@ -10,7 +10,6 @@ type repos struct {
 	AgentConfigs                   *AgentConfigs
 	AgentLogs                      *AgentLogs
 	AppDataKeys                    *AppDataKeys
-	AppOrganizations               *AppOrganizations
 	Apps                           *Apps
 	AuditEntries                   *AuditEntries
 	BranchMessages                 *BranchMessages
@@ -45,6 +44,7 @@ type repos struct {
 	ConnectorDefinitions           *ConnectorDefinitions
 	ConnectorInvocations           *ConnectorInvocations
 	ConnectorOAuthClients          *ConnectorOAuthClients
+	ConnectorScopeSubsets          *ConnectorScopeSubsets
 	ConnectorToolPins              *ConnectorToolPins
 	ContactMapEntries              *ContactMapEntries
 	ConversationDocuments          *ConversationDocuments
@@ -62,7 +62,6 @@ type repos struct {
 	MoveCursors                    *MoveCursors
 	Notices                        *Notices
 	OptOuts                        *OptOuts
-	OrganizationTiers              *OrganizationTiers
 	Organizations                  *Organizations
 	PhoneNumberOrders              *PhoneNumberOrders
 	GuestMemoryMoves               *GuestMemoryMoves
@@ -83,7 +82,9 @@ type repos struct {
 	ScheduledTaskRuns              *ScheduledTaskRuns
 	ScheduledTasks                 *ScheduledTasks
 	SessionHomes                   *SessionHomes
+	SessionHeartbeats              *SessionHeartbeats
 	CallHomes                      *CallHomes
+	MemoryExtractions              *MemoryExtractions
 	OpenLegs                       *OpenLegs
 	SessionTools                   *SessionTools
 	Sessions                       *Sessions
@@ -120,7 +121,6 @@ func (s *Store) wire() {
 		AgentConfigs:                   &AgentConfigs{store: s},
 		AgentLogs:                      &AgentLogs{store: s},
 		AppDataKeys:                    &AppDataKeys{store: s},
-		AppOrganizations:               &AppOrganizations{store: s},
 		Apps:                           &Apps{store: s, guests: newSeen(seenCapacity)},
 		AuditEntries:                   &AuditEntries{store: s},
 		BranchMessages:                 &BranchMessages{store: s},
@@ -155,6 +155,7 @@ func (s *Store) wire() {
 		ConnectorDefinitions:           &ConnectorDefinitions{store: s},
 		ConnectorInvocations:           &ConnectorInvocations{store: s},
 		ConnectorOAuthClients:          &ConnectorOAuthClients{store: s},
+		ConnectorScopeSubsets:          &ConnectorScopeSubsets{store: s},
 		ConnectorToolPins:              &ConnectorToolPins{store: s},
 		ContactMapEntries:              &ContactMapEntries{store: s},
 		ConversationDocuments:          &ConversationDocuments{store: s},
@@ -172,8 +173,7 @@ func (s *Store) wire() {
 		MoveCursors:                    &MoveCursors{store: s},
 		Notices:                        &Notices{store: s},
 		OptOuts:                        &OptOuts{store: s},
-		OrganizationTiers:              &OrganizationTiers{store: s},
-		Organizations:                  &Organizations{store: s},
+		Organizations:                  newOrganizations(s),
 		PhoneNumberOrders:              &PhoneNumberOrders{store: s},
 		GuestMemoryMoves:               &GuestMemoryMoves{store: s},
 		PhoneNumbers:                   &PhoneNumbers{store: s},
@@ -193,7 +193,9 @@ func (s *Store) wire() {
 		ScheduledTaskRuns:              &ScheduledTaskRuns{store: s},
 		ScheduledTasks:                 &ScheduledTasks{store: s},
 		SessionHomes:                   &SessionHomes{store: s},
+		SessionHeartbeats:              &SessionHeartbeats{store: s},
 		CallHomes:                      &CallHomes{store: s},
+		MemoryExtractions:              &MemoryExtractions{store: s},
 		OpenLegs:                       &OpenLegs{store: s},
 		SessionTools:                   &SessionTools{store: s},
 		Sessions:                       &Sessions{store: s},

@@ -74,7 +74,8 @@ type Options struct {
 	// another candidate of its target as well, and whichever says something first is kept.
 	// Zero hedges nothing.
 	ReplyHedge time.Duration
-	// FlowHedge is the same for the flow controller's decisions. Zero hedges none.
+	// FlowHedge is the same for the flow controller's decisions, and for the question whether a
+	// person refuses a warm transfer when the flow controller's model answers it. Zero hedges none.
 	FlowHedge time.Duration
 	Writer    *routing.Writer
 	// SafetyKey is the secret the router hashes end-user ids with before sending them to a vendor; see routing.Options.SafetyKey.
@@ -226,10 +227,15 @@ func (r *Router) Start(ctx context.Context, request Request) (*Session, error) {
 				failed = append(failed, candidate.Config)
 				continue
 			}
-			stream, err := child.create(ctx, params)
+			fitted, room := child.fittedChild(params, admissionOf(ctx))
+			if !room {
+				session.releaseChild(child)
+				continue
+			}
+			stream, err := child.create(ctx, fitted)
 			if err != nil {
 				session.releaseChild(child)
-				failures = append(failures, err)
+				failures = append(failures, fmt.Errorf("for the model %q, %w", candidate.Config.Name(), err))
 				failed = append(failed, candidate.Config)
 				continue
 			}
@@ -242,9 +248,12 @@ func (r *Router) Start(ctx context.Context, request Request) (*Session, error) {
 				}
 			}), nil
 		}
-		// The last line is no candidate's error, so it stays out of the join that decides
+		// This error is no candidate's error, so it stays out of the join that decides
 		// whether the candidates refused the request or failed it.
-		return nil, stack.Wrap(errors.Join(routing.Join(failures...), errors.New("llmrouter: no fallback provider available")))
+		if len(failures) == 0 {
+			return nil, stack.Wrap(llm.ErrNoOtherModel)
+		}
+		return nil, stack.Wrap(routing.Join(failures...))
 	}
 	return session, nil
 }
@@ -276,6 +285,10 @@ func (r *Router) child(ctx context.Context, core routing.Request, parent *Sessio
 	provider, selected, err := r.Select(ctx, alternative)
 	if err != nil {
 		return nil, err
+	}
+	// Selected by name, it would see what only a caller naming it may send it.
+	if selected.SeesOnlyWhenNamed {
+		selected.InputModalities = candidate.InputModalities
 	}
 	child := newSession(provider, selected, core.Owner(), r.Recorder(), r.quota)
 	if !parent.addChild(child) {

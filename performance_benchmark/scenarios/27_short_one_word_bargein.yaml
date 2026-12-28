@@ -1,0 +1,42 @@
+name: short-one-word-bargein
+description: "Single crisp stop word ('Stop.') over an actively speaking agent must cut playout promptly even when Chorus rules Stop before external STT finishes writing words, then cleanly answer a follow-up question."
+agent:
+  instructions: "You are a concise assistant. Never delegate or pause to look anything up. When the caller says stop, stop talking immediately and briefly confirm you are listening. Answer follow-up questions in one short sentence."
+  greeting: "Hey! Ready whenever you are."
+  stt: "en-high-accuracy"
+  llm: "deepseek/DeepSeek-V4.1-Flash"
+  tts: "en-low-latency"
+steps:
+  - id: start_long_recitation
+    speak: "Count slowly from one to twenty-five out loud, naming a different fruit after each number."
+    voice: caller_male
+    wait_response_after: true
+    expect:
+      heard_any_of: ["twenty-five", "twenty five", "count", "fruit"]
+      responded: true
+
+  - id: single_word_stop_bargein
+    after_agent_speech_ms: 1200
+    speak: "Stop."
+    voice: caller_male
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      must_interrupt: true
+      max_interrupt_ms: 2000
+      max_audio_cut_ms: 2500
+      heard_contains: ["stop"]
+      responded: true
+      floor_active: true
+
+  - id: crisp_followup_after_stop
+    delay_ms: 400
+    speak: "What is the capital of Japan?"
+    voice: caller_male
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      heard_contains: ["japan"]
+      responded: true
+      response_contains: ["tokyo"]
+      floor_active: true

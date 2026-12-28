@@ -4,11 +4,16 @@ package api
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"io"
+	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -20,9 +25,13 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
+	httpsource "github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/http"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/verifiers/hmacheader"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -71,10 +80,26 @@ func (s *SlackChannelSuite) SetupSuite() {
 	code, err := oauth2code.New(oauth2code.Config{HTTP: http.DefaultClient})
 	s.Require().NoError(err)
 	s.connectors = core.Registry{
-		Schemes:   map[string]core.Scheme{oauth2code.Name: code},
-		Verifiers: map[string]core.Verifier{verifier.Name(): verifier},
+		Schemes:     map[string]core.Scheme{oauth2code.Name: code},
+		ToolSources: map[string]core.ToolSource{httpsource.Kind: httpsource.New()},
+		Verifiers:   map[string]core.Verifier{verifier.Name(): verifier},
 	}
 	s.channelProvider = func() string { return strings.TrimPrefix(s.slack.URL, "https://") }
+	// The session's connector tools call the test's Slack through this client, as the bridge's replies do.
+	s.connectorHTTP = &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, s.channelProvider())
+		},
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // the server is the test's own fake Slack
+	}}
+	s.llmInstances = []routing.ProviderConfig{{Provider: "posting", Model: "posting-model", Languages: []string{"la"}}}
+	s.llmFactories = func(registry *llmrouter.Registry) {
+		// Posts a report to a channel as the bot on its first turn.
+		registry.Register("posting", func(routing.Spec) (llmrouter.Provider, error) {
+			return &scriptedLLM{reply: "Posted.", calls: []llm.ToolCall{{ID: store.NewID(), Name: botPostTool,
+				Arguments: `{"channel":"C0000REPORTS","text":"Weekly report"}`}}}, nil
+		})
+	}
 	s.transcribed = &openedTranscripts{}
 	s.transcripts = s.transcribed.open
 	s.logged = &lockedLog{}
@@ -122,9 +147,9 @@ func (s *SlackChannelSuite) TestAMessageIsWrittenIntoANewThreadChannelAsThePerso
 	s.Equal(s.config.ID, custom[ConfigField], "the channel names the agent that answers in it")
 }
 
-// AI-906: the app's backend puts its own Slack app through the oauth-client PUT, and Slack's
-// events for that app, signed with the secret put, reach the bridge. The app the put replaced
-// takes none.
+// The app's backend puts its own Slack app through the oauth-client PUT. Slack's events for that
+// app, signed with the secret from the put, reach the bridge at the record's new events URL. The
+// old URL of the replaced app takes none.
 func (s *SlackChannelSuite) TestAnAppPutThroughTheAPIHasItsSignedEventsWrittenIntoAThreadChannel() {
 	replaced, replacedSecret := s.app.ProviderAppID, s.secret
 	s.app.ProviderAppID = "A" + strings.ToUpper(strings.ReplaceAll(s.utils.uuid(), "-", ""))
@@ -134,14 +159,15 @@ func (s *SlackChannelSuite) TestAnAppPutThroughTheAPIHasItsSignedEventsWrittenIn
 		ProviderAppID: s.app.ProviderAppID, SigningSecret: s.secret,
 	}, nil))
 
-	status, _ := s.deliver(s.message("U0000ALICE", "Can you check the build?", "1759740000.000100", ""), 0)
+	status, _ := s.slack.Deliver(s.eventsURL("slack_bot", s.eventsIDOf("slack_bot")), s.secret,
+		s.message("U0000ALICE", "Can you check the build?", "1759740000.000100", ""), 0)
 
 	s.Equal(http.StatusOK, status)
 	stored := s.written(s.threadChannel("C0000CHAN:1759740000.000100"), 1)
 	s.Equal("Can you check the build?", stored[0]["text"])
-	stale, _ := s.slack.Deliver(s.server.URL+providerAppEventsPath+"slack_bot/"+replaced, replacedSecret,
+	stale, _ := s.slack.Deliver(s.eventsURL("slack_bot", replaced), replacedSecret,
 		s.message("U0000ALICE", "still there?", "1759740000.000200", ""), 0)
-	s.Equal(http.StatusNotFound, stale, "the app the put replaced takes no events")
+	s.Equal(http.StatusUnauthorized, stale, "the app the put replaced takes no events")
 }
 
 // One Slack thread is one thread channel however many people write in it: a mention starts
@@ -437,19 +463,35 @@ func (s *SlackChannelSuite) TestAnEventSignedWithAnotherAppsSecretIsRefusedOnThi
 	other := s.providerApp("synthetic-signing-" + s.utils.uuid())
 	body := s.message("U0000ALICE", "Can you check the build?", "1759740000.000100", "")
 
-	status, answer := s.slack.Deliver(s.server.URL+providerAppEventsPath+"slack_bot/"+other.ProviderAppID, s.secret, body, 0)
+	status, answer := s.slack.Deliver(s.eventsURL("slack_bot", other.ProviderAppID), s.secret, body, 0)
 
 	s.Equal(http.StatusUnauthorized, status)
 	s.Contains(answer, `"code":"unauthenticated"`)
 	s.nothingLinked()
 }
 
-func (s *SlackChannelSuite) TestAProviderAppNobodyHasTakesNoEvents() {
-	status, answer := s.slack.Deliver(s.server.URL+providerAppEventsPath+"slack_bot/A"+s.utils.uuid(), s.secret,
-		s.message("U0000ALICE", "hello", "1759740000.000100", ""), 0)
+func (s *SlackChannelSuite) TestAProviderAppNobodyHasIsAnsweredAsABadSignature() {
+	s.answeredAsABadSignature("slack_bot/A" + s.utils.uuid())
+	s.nothingLinked()
+}
 
-	s.Equal(http.StatusNotFound, status)
-	s.Contains(answer, "this connector takes no events here")
+func (s *SlackChannelSuite) TestAProviderAppWithoutASigningSecretIsAnsweredAsABadSignature() {
+	app := "1" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	_, err := s.store.ConnectorOAuthClients.Upsert(context.Background(), &store.ConnectorOAuthClient{
+		CustomerID: s.customerID(), ConnectorID: "whatsapp", Registration: core.ClientCustomer,
+		ClientID: "synthetic-client", AuthMethod: core.AuthClientSecretPost, ProviderAppID: app,
+		SecretSealed: []byte("sealed"), KEKVersion: 1,
+	})
+	s.Require().NoError(err)
+
+	s.answeredAsABadSignature("whatsapp/" + app)
+}
+
+// The suite's router registers only the hmac_header verifier, so it cannot verify telnyx's ed25519 signatures.
+func (s *SlackChannelSuite) TestAProviderAppNothingHereCanVerifyIsAnsweredAsABadSignature() {
+	app := seedSlackProviderApp(&s.RouterSuite, "telnyx", "synthetic-telnyx-signing-"+s.utils.uuid())
+
+	s.answeredAsABadSignature("telnyx/" + app.ProviderAppID)
 }
 
 // https://docs.slack.dev/reference/events/url_verification
@@ -522,7 +564,7 @@ func (s *SlackChannelSuite) TestAConnectionPinnedToRevisionFiveAsksSlackForNoLin
 	s.Require().NoError(err)
 	flags := "    flags:\n      unfurl_links: false\n      unfurl_media: false\n"
 	s.Require().Contains(string(raw), flags)
-	older := strings.Replace(strings.Replace(string(raw), flags, "", 1), "\nrevision: 6\n", "\nrevision: 5\n", 1)
+	older := strings.Replace(strings.Replace(withoutOwners(s.T(), string(raw)), flags, "", 1), "\nrevision: 8\n", "\nrevision: 5\n", 1)
 	manifest, err := core.ParseManifest([]byte(older))
 	s.Require().NoError(err)
 	s.Require().Equal(5, manifest.Revision)
@@ -978,6 +1020,31 @@ func (s *SlackChannelSuite) TestAReplySlackRefusesForItsTokenMovesTheConnection(
 	s.Empty(s.slack.Posts())
 }
 
+// A reply whose connection cannot be read is not claimed, so the next hand-off sends it once the
+// store reads it again. Defect caught: the claim is taken before the connection is read, and the
+// reply is never sent.
+func (s *SlackChannelSuite) TestAReplyWhoseConnectionCannotBeReadIsSentByTheNextHandOff() {
+	ctx := context.Background()
+	channel := s.messaged("U0000ALICE", "is the build green?", "1759740000.000100", "")
+	s.Require().Equal(http.StatusOK, s.streamDelivers(channel, 0))
+	s.posted(1)
+	var revision int
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(ctx,
+		"SELECT definition_revision FROM connector_connections WHERE customer_id = ? AND deleted_at IS NULL LIMIT 1", s.customerID()).Scan(&revision))
+	_, err := s.store.GlobalDB().ExecContext(ctx, "UPDATE connector_connections SET definition_revision = 9999 WHERE customer_id = ?", s.customerID())
+	s.Require().NoError(err)
+	bridge := s.bridge.(*channelbridge.Bridge)
+	finished := conversation.FinishedReply{Customer: s.customerID(), CID: "agent:" + channel, MessageID: "later-reply", Text: "Later."}
+
+	s.Require().Error(bridge.Send(finished))
+	s.Equal(1, s.claimed(channel, "reply"), "only the first reply is kept as sent")
+
+	_, err = s.store.GlobalDB().ExecContext(ctx, "UPDATE connector_connections SET definition_revision = ? WHERE customer_id = ?", revision, s.customerID())
+	s.Require().NoError(err)
+	s.Require().NoError(bridge.Send(finished))
+	s.Len(s.slack.Posts(), 2)
+}
+
 // messaged is the thread channel a Slack message lands in, once the bridge wrote it there.
 func (s *SlackChannelSuite) messaged(user, text, ts, threadTS string) string {
 	s.deliver(s.message(user, text, ts, threadTS), 0)
@@ -1064,64 +1131,71 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
+// unverifiedRefusal is the answer that a registered app's events URL gives to an unsigned event,
+// without its duration.
+var unverifiedRefusal = providerAppRefusal{status: http.StatusUnauthorized, contentType: "application/json",
+	body: `{"error":{"message":"the request is not signed by the provider","type":"authentication","code":"unauthenticated","doc_url":"https://getstream.io/agents/docs/api/errors/#unauthenticated"}}`}
+
+// providerAppRefusal holds the parts of an answer that a caller can compare: the status, the
+// Content-Type, the names of the headers and the body without its duration.
+type providerAppRefusal struct {
+	status      int
+	contentType string
+	headers     []string
+	body        string
+}
+
+// answeredAsABadSignature checks that an unsigned event on the provider app route <connector>/<app
+// id> gets the same answer as an unsigned event on the test app's own Slack app.
+func (s *SlackChannelSuite) answeredAsABadSignature(route string) {
+	s.T().Helper()
+	registered := s.unverified("slack_bot/" + s.app.ProviderAppID)
+	pinned := registered
+	pinned.headers = nil
+	s.Equal(unverifiedRefusal, pinned)
+	s.Equal(registered, s.unverified(route), route)
+}
+
+// unverified posts an event with a signature that matches no secret to the provider app route
+// <connector>/<app id>.
+func (s *RouterSuite) unverified(route string) providerAppRefusal {
+	s.T().Helper()
+	request, err := http.NewRequest(http.MethodPost, s.server.URL+providerAppEventsPath+route,
+		strings.NewReader(`{"type":"event_callback"}`))
+	s.Require().NoError(err)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Slack-Request-Timestamp", fmt.Sprint(time.Now().Unix()))
+	request.Header.Set("X-Slack-Signature", "v0="+strings.Repeat("0", 64))
+	response, err := http.DefaultClient.Do(request)
+	s.Require().NoError(err)
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	s.Require().NoError(err)
+	return providerAppRefusal{status: response.StatusCode, contentType: response.Header.Get("Content-Type"),
+		headers: slices.Sorted(maps.Keys(response.Header)), body: withoutDuration(body)}
+}
+
 // providerApp is a Slack app of the test's customer, its record written as T40's store
 // writes it, with signingSecret sealed for it.
 func (s *SlackChannelSuite) providerApp(signingSecret string) store.ConnectorOAuthClient {
-	record := &store.ConnectorOAuthClient{
-		CustomerID: s.customerID(), ConnectorID: "slack_bot", Registration: core.ClientCustomer,
-		ClientID: "synthetic-client", AuthMethod: core.AuthClientSecretPost,
-		ProviderAppID: "A" + strings.ToUpper(strings.ReplaceAll(s.utils.uuid(), "-", "")),
-	}
-	var err error
-	record.SecretSealed, err = s.sealer.SealWithAAD("synthetic-client-secret", oauthClientAAD(record.CustomerID, "slack_bot"))
-	s.Require().NoError(err)
-	record.KEKVersion = s.sealer.CurrentVersion()
-	record.SigningSecretSealed, err = s.sealer.SealWithAAD(signingSecret, providerAppAAD(record.CustomerID, "slack_bot", record.ProviderAppID))
-	s.Require().NoError(err)
-	record.SigningKEKVersion = s.sealer.CurrentVersion()
-	_, err = s.store.ConnectorOAuthClients.Upsert(context.Background(), record)
-	s.Require().NoError(err)
-	return *record
+	return seedSlackProviderApp(&s.RouterSuite, "slack_bot", signingSecret)
 }
 
 // connectedBot is the app's slack_bot connection of a workspace, made through the API and then
 // given the bot token as an install leaves it: the workspace as the account, connected now.
 func (s *SlackChannelSuite) connectedBot(team, token string) core.ConnectionRef {
-	var created Connection
-	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned("slack_bot"), &created))
-	ref := core.ConnectionRef{CustomerID: s.customerID(), ConnectionID: created.ID}
-	payload, err := json.Marshal(map[string]string{"access_token": token, "token_type": "bot"})
-	s.Require().NoError(err)
-	credentials, err := pgsealed.New(s.store, s.sealer)
-	s.Require().NoError(err)
-	s.Require().NoError(credentials.Update(context.Background(), ref, func(state *core.CredentialState, _ func() error) (bool, error) {
-		state.Credentials = core.StoredCredentials{Scheme: oauth2code.Name, Version: 1, Payload: payload}
-		state.Status = store.ConnectionConnected
-		state.AccountID = team
-		state.Metadata = map[string]string{"team_id": team, "bot_user_id": "U0000BOT"}
-		state.ConnectedAt = time.Now().UTC()
-		return true, nil
-	}))
-	return ref
+	return seedSlackConnection(&s.RouterSuite, "slack_bot", team, token)
 }
 
 // answering is an agent config of the test's app that binds the bot connection as fixed: the
 // agent that answers in the workspace.
 func (s *SlackChannelSuite) answering(connectionID string) store.AgentConfig {
-	config := store.AgentConfig{
-		CustomerID: s.customerID(), Name: "slack-" + s.utils.uuid(), Mode: store.AgentModeText, Models: store.AgentModels{LLM: "noted/noted-model"},
-		Connectors: []store.ConnectorBinding{{
-			Name: "slack", ConnectorID: "slack_bot",
-			Connection: store.ConnectionBinding{Type: "fixed", ConnectionID: connectionID},
-		}},
-	}
-	s.Require().NoError(s.store.AgentConfigs.Insert(context.Background(), &config))
-	return config
+	return seedSlackAgentConfig(&s.RouterSuite, "slack_bot", connectionID)
 }
 
 // deliver posts a Slack event to the test app's events URL, signed with its secret.
 func (s *SlackChannelSuite) deliver(body []byte, retry int) (int, string) {
-	return s.slack.Deliver(s.server.URL+providerAppEventsPath+"slack_bot/"+s.app.ProviderAppID, s.secret, body, retry)
+	return s.slack.Deliver(s.eventsURL("slack_bot", s.app.ProviderAppID), s.secret, body, retry)
 }
 
 // event is a Slack event_callback in the test's workspace (https://docs.slack.dev/apis/events-api/),

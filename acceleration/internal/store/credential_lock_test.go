@@ -6,9 +6,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/uptrace/bun"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 )
 
 // router is another router's store: a pool of its own on the suite's database, connected
@@ -21,16 +26,24 @@ func (s *StoreSuite) router() *Store {
 	return router
 }
 
-// credentialLocks counts the advisory locks in this database under the credential namespace, held
-// (granted) or waited for, as pg_locks shows a two-integer key: classid the first key and
-// objsubid 2 (https://www.postgresql.org/docs/current/view-pg-locks.html).
-func (s *StoreSuite) credentialLocks(granted bool) int {
+// credentialLocks counts granted or waited-for two-integer advisory locks in this database.
+// The query checks pg_locks (objsubid = 2) and filters by keys when provided.
+func (s *StoreSuite) credentialLocks(granted bool, keys ...advisoryLockKey) int {
 	var count int
-	s.Require().NoError(s.store.GlobalDB().QueryRowContext(s.ctx, `
+	query := `
 SELECT count(*) FROM pg_locks
-WHERE locktype = 'advisory' AND classid = ? AND objsubid = 2 AND granted = ?
-  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`,
-		credentialLockNamespace, granted).Scan(&count))
+WHERE locktype = 'advisory' AND objsubid = 2 AND granted = ?
+  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`
+	args := []any{granted}
+	if len(keys) > 0 {
+		packed := make([]int64, len(keys))
+		for i, key := range keys {
+			packed[i] = int64(uint32(key.classID))<<32 | int64(uint32(key.objID))
+		}
+		query += ` AND ((classid::bigint << 32) | objid::bigint) IN (?)`
+		args = append(args, bun.In(packed))
+	}
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(s.ctx, query, args...).Scan(&count))
 	return count
 }
 
@@ -67,7 +80,7 @@ func (s *StoreSuite) TestASaveAtTheStoredRevisionAdvancesIt() {
 	connection.AccountID = "acct-1"
 	connection.GrantedScopes = []string{"read"}
 	connection.Metadata = map[string]string{"instance": "https://eu.acme.example"}
-	s.Require().NoError(s.store.ConnectorConnections.SaveAtRevision(s.ctx, &connection, 1))
+	s.Require().NoError(s.store.ConnectorConnections.UpdateAtRevision(s.ctx, &connection, 1))
 
 	stored, err := s.store.ConnectorConnections.Get(s.ctx, "acme-app", connection.ID)
 	s.Require().NoError(err)
@@ -88,11 +101,11 @@ func (s *StoreSuite) TestASaveAtAStaleRevisionIsRefused() {
 
 	connection.Revision = 2
 	connection.LastError = "the first writer"
-	s.Require().NoError(s.store.ConnectorConnections.SaveAtRevision(s.ctx, &connection, 1))
+	s.Require().NoError(s.store.ConnectorConnections.UpdateAtRevision(s.ctx, &connection, 1))
 
 	stale.Revision = 2
 	stale.LastError = "a writer that read revision 1 too"
-	err := s.store.ConnectorConnections.SaveAtRevision(s.ctx, &stale, 1)
+	err := s.store.ConnectorConnections.UpdateAtRevision(s.ctx, &stale, 1)
 	s.ErrorIs(err, ErrConnectorConnectionChanged)
 
 	stored, err := s.store.ConnectorConnections.Get(s.ctx, "acme-app", connection.ID)
@@ -104,9 +117,9 @@ func (s *StoreSuite) TestASaveIsNewCredentialsAtTheNextRevision() {
 	connection := s.connection("acme-app", nil)
 
 	connection.Revision = 1
-	s.ErrorContains(s.store.ConnectorConnections.SaveAtRevision(s.ctx, &connection, 1), "new credentials at revision 2")
+	s.ErrorContains(s.store.ConnectorConnections.UpdateAtRevision(s.ctx, &connection, 1), "new credentials at revision 2")
 	connection.Revision = 3
-	s.ErrorContains(s.store.ConnectorConnections.SaveAtRevision(s.ctx, &connection, 1), "new credentials at revision 2")
+	s.ErrorContains(s.store.ConnectorConnections.UpdateAtRevision(s.ctx, &connection, 1), "new credentials at revision 2")
 	s.Equal(1, s.storedConnection(connection.ID).Revision)
 }
 
@@ -127,7 +140,7 @@ func (s *StoreSuite) TestASaveCannotPutBackCredentialsACheckpointRetired() {
 
 	// A save from a snapshot read before it, putting the old credentials back as connected.
 	snapshot.Status = ConnectionConnected
-	s.Error(s.store.ConnectorConnections.SaveAtRevision(s.ctx, &snapshot, 1))
+	s.Error(s.store.ConnectorConnections.UpdateAtRevision(s.ctx, &snapshot, 1))
 
 	stored := s.storedConnection(connection.ID)
 	s.Equal(ConnectionNeedsReauthorization, stored.Status)
@@ -211,7 +224,7 @@ func (s *StoreSuite) TestASaveOntoADeletedConnectionIsRefused() {
 
 	connection.Revision = 2
 	connection.CredentialsSealed = []byte("sealed after the delete")
-	s.ErrorIs(s.store.ConnectorConnections.SaveAtRevision(s.ctx, &connection, 1), ErrConnectorConnectionChanged)
+	s.ErrorIs(s.store.ConnectorConnections.UpdateAtRevision(s.ctx, &connection, 1), ErrConnectorConnectionChanged)
 }
 
 func (s *StoreSuite) TestASaveIsOnlyItsOwnCustomers() {
@@ -219,7 +232,7 @@ func (s *StoreSuite) TestASaveIsOnlyItsOwnCustomers() {
 	theirs.CustomerID = "acme-app"
 	theirs.Revision = 2
 
-	s.ErrorIs(s.store.ConnectorConnections.SaveAtRevision(s.ctx, &theirs, 1), ErrConnectorConnectionChanged)
+	s.ErrorIs(s.store.ConnectorConnections.UpdateAtRevision(s.ctx, &theirs, 1), ErrConnectorConnectionChanged)
 	_, err := s.store.ConnectorConnections.Get(s.ctx, "acme-app", theirs.ID)
 	s.ErrorIs(err, ErrNoConnectorConnection)
 }
@@ -286,7 +299,7 @@ func (s *StoreSuite) TestLockedCallbacksOnOneConnectionNeverOverlapAcrossRouters
 	stored, err := s.store.ConnectorConnections.Get(s.ctx, "acme-app", connection.ID)
 	s.Require().NoError(err)
 	s.Equal(1+routers, stored.Revision, "every router saw the revision the one before it committed")
-	s.Zero(s.credentialLocks(true), "every lock is released")
+	s.Zero(s.credentialLocks(true, credentialLockKey(credentialLockNamespace, "acme-app", connection.ID)), "every lock is released")
 }
 
 func (s *StoreSuite) TestACheckpointIsCommittedWhileTheLockIsStillHeld() {
@@ -302,7 +315,7 @@ func (s *StoreSuite) TestACheckpointIsCommittedWhileTheLockIsStillHeld() {
 			seen, err := other.ConnectorConnections.Get(s.ctx, "acme-app", connection.ID)
 			s.Require().NoError(err)
 			s.Equal(ConnectionNeedsReauthorization, seen.Status, "another router reads the checkpoint at once")
-			s.Equal(1, s.credentialLocks(true), "and the lock is still held")
+			s.Equal(1, s.credentialLocks(true, credentialLockKey(credentialLockNamespace, "acme-app", connection.ID)), "and the lock is still held")
 
 			locked.Revision++
 			locked.Status = ConnectionConnected
@@ -351,6 +364,146 @@ func (s *StoreSuite) TestAWriteThatSkippedTheLockCannotBeOverwrittenByTheLockedC
 	s.ErrorIs(err, ErrConnectorConnectionChanged)
 }
 
+// math.MinInt32 keys need SQL parentheses on both halves because Postgres parses -2147483648::integer
+// as -(2147483648::integer) and rejects that value as out of range.
+func (s *StoreSuite) TestALockKeyWithMinInt32ObjIDIsLockedAndUnlocked() {
+	router := s.router()
+	keys := []advisoryLockKey{
+		{classID: int32(advisoryLockClassBase), objID: math.MinInt32},
+		{classID: math.MinInt32, objID: math.MinInt32},
+	}
+	for _, key := range keys {
+		for _, shared := range []bool{false, true} {
+			conn, err := router.locks.Conn(s.ctx)
+			s.Require().NoError(err)
+			locked, err := tryAdvisoryLock(s.ctx, conn, key, shared)
+			s.Require().NoError(err)
+			s.Require().True(locked)
+			s.Equal(1, s.credentialLocks(true, key), "pg_locks shows MinInt32 key at objsubid 2")
+			releaseCredentialLock(s.ctx, conn, key, shared)
+			s.Zero(s.credentialLocks(true, key), "the MinInt32 lock is released")
+			s.Equal(1, router.locks.Stats().OpenConnections, "the unlock returned the connection to the pool")
+			s.Zero(router.locks.Stats().InUse)
+		}
+	}
+}
+
+func (s *StoreSuite) TestTwoTenantsThatCollidedIn32BitsLockIndependently() {
+	first := s.connection("tenant-0", nil)
+	second := s.connection("tenant-1", nil)
+	const idA, idB = "conn-13586", "conn-18767"
+	_, err := s.store.GlobalDB().ExecContext(s.ctx, "UPDATE connector_connections SET id = ? WHERE id = ?", idA, first.ID)
+	s.Require().NoError(err)
+	_, err = s.store.GlobalDB().ExecContext(s.ctx, "UPDATE connector_connections SET id = ? WHERE id = ?", idB, second.ID)
+	s.Require().NoError(err)
+	first.ID, second.ID = idA, idB
+	release := s.holding(first)
+	defer release()
+
+	ctx, cancel := context.WithTimeout(s.ctx, time.Second)
+	defer cancel()
+	keyA := credentialLockKey(credentialLockNamespace, first.CustomerID, first.ID)
+	keyB := credentialLockKey(credentialLockNamespace, second.CustomerID, second.ID)
+	err = s.router().ConnectorConnections.WithLocked(ctx, second.CustomerID, second.ID,
+		func(*ConnectorConnection, func() error) (bool, error) {
+			s.Equal(2, s.credentialLocks(true, keyA, keyB), "both 62-bit locks are held at once")
+			return false, nil
+		})
+	s.Require().NoError(err)
+}
+
+func (s *StoreSuite) TestTwoIntegerCredentialLocksStayApartFromChangeFeedAndSingleBigintLocks() {
+	var seqLast int64
+	var seqCalled bool
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(s.ctx,
+		"SELECT last_value, is_called FROM data_changes_seq_seq").Scan(&seqLast, &seqCalled))
+	s.T().Cleanup(func() {
+		_, err := s.store.GlobalDB().ExecContext(context.WithoutCancel(s.ctx),
+			"SELECT setval('data_changes_seq_seq', ?, ?)", seqLast, seqCalled)
+		s.Require().NoError(err)
+	})
+	setSeq := func(val int64) {
+		_, err := s.store.GlobalDB().ExecContext(s.ctx, "SELECT setval('data_changes_seq_seq', ?, true)", val)
+		s.Require().NoError(err)
+	}
+	setSeq(100)
+
+	router := s.router()
+	credKey := credentialLockKey(credentialLockNamespace, "acme-app", "conn-watermark")
+	conn, err := router.locks.Conn(s.ctx)
+	s.Require().NoError(err)
+	locked, err := tryAdvisoryLock(s.ctx, conn, credKey, false)
+	s.Require().NoError(err)
+	s.Require().True(locked)
+	defer releaseCredentialLock(s.ctx, conn, credKey, false)
+
+	// Hold an objsubid = 2 lock with classid = -1 (0xffffffff >= advisoryLockClassBase) so
+	// dropping the classid::bigint < advisoryLockClassBase filter returns -1.
+	auxConn, err := router.GlobalDB().Conn(s.ctx)
+	s.Require().NoError(err)
+	defer func() { _ = auxConn.Close() }()
+	holdAdvisory := func(classID, objID int32) func() {
+		_, err := auxConn.ExecContext(s.ctx, "SELECT pg_advisory_lock((?)::integer, (?)::integer)", classID, objID)
+		s.Require().NoError(err)
+		return sync.OnceFunc(func() {
+			_, _ = auxConn.ExecContext(context.WithoutCancel(s.ctx),
+				"SELECT pg_advisory_unlock((?)::integer, (?)::integer)", classID, objID)
+		})
+	}
+	defer holdAdvisory(-1, -1)()
+
+	watermark, err := s.store.changeWatermark(s.ctx)
+	s.Require().NoError(err)
+	s.Equal(int64(100), watermark, "changeWatermark ignores credential locks and high-classid locks")
+
+	// Check the exact classid::bigint < advisoryLockClassBase boundary with a matching sequence value.
+	setSeq(4611686018427387914)
+	releaseBase := holdAdvisory(int32(advisoryLockClassBase), 1)
+	defer releaseBase()
+	watermark, err = s.store.changeWatermark(s.ctx)
+	s.Require().NoError(err)
+	s.Equal(int64(4611686018427387914), watermark, "changeWatermark excludes classid equal to advisoryLockClassBase")
+
+	releaseBelow := holdAdvisory(int32(advisoryLockClassBase-1), 5)
+	defer releaseBelow()
+	watermark, err = s.store.changeWatermark(s.ctx)
+	s.Require().NoError(err)
+	s.Equal(int64(4611686014132420613), watermark, "changeWatermark includes classid one below advisoryLockClassBase")
+
+	releaseBelow()
+	releaseBase()
+	setSeq(100)
+
+	// Hold a low-classid objsubid = 2 lock like record_data_change takes.
+	defer holdAdvisory(0, 42)()
+	watermark, err = s.store.changeWatermark(s.ctx)
+	s.Require().NoError(err)
+	s.Equal(int64(42), watermark, "changeWatermark still honors low-classid objsubid 2 locks")
+
+	// Hold an objsubid = 1 lock with the exact (classid, objid) bit pattern of OAuthClientLockKey
+	// and a single-bigint SHA-256 lock; neither blocks or appears under objsubid = 2.
+	oauthKey := credentialLockKey(oauthClientLockNamespace, "acme-app", "slack")
+	packedOAuth := int64(uint32(oauthKey.classID))<<32 | int64(uint32(oauthKey.objID))
+	_, err = auxConn.ExecContext(s.ctx, "SELECT pg_advisory_lock((?)::bigint)", packedOAuth)
+	s.Require().NoError(err)
+	defer func() {
+		_, _ = auxConn.ExecContext(s.ctx, "SELECT pg_advisory_unlock((?)::bigint)", packedOAuth)
+	}()
+	tx, err := auxConn.BeginTx(s.ctx, nil)
+	s.Require().NoError(err)
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.ExecContext(s.ctx, "SELECT pg_advisory_xact_lock((?)::bigint)", AdvisoryLockKey(0, "acme-app", "slack"))
+	s.Require().NoError(err)
+
+	s.Zero(s.credentialLocks(true, oauthKey), "objsubid 1 locks do not appear under objsubid 2")
+	shortCtx, cancel := context.WithTimeout(s.ctx, time.Second)
+	defer cancel()
+	s.Require().NoError(s.router().ConnectorOAuthClients.WithOAuthClientLock(shortCtx, "acme-app", "slack", func() error { return nil }),
+		"objsubid 1 locks do not block WithOAuthClientLock")
+	s.Require().NoError(s.router().withCredentialLock(shortCtx, "acme-app", "slack", func(bun.Conn) error { return nil }),
+		"objsubid 1 locks do not block withCredentialLock")
+}
+
 func (s *StoreSuite) TestAnotherConnectionsLockDoesNotWait() {
 	held := s.connection("acme-app", nil)
 	free := s.connection("acme-app", nil)
@@ -380,6 +533,7 @@ func (s *StoreSuite) TestAWaiterPastItsDeadlineReturnsAndLeavesNoLockOrConnectio
 		})
 
 	s.ErrorIs(err, context.DeadlineExceeded)
+	s.ErrorContains(err, "wait for credential lock")
 	s.Less(time.Since(began), time.Second, "the waiter returns at its deadline, not when the lock frees")
 	s.assertTheWaitEnded(waiter)
 	release()
@@ -483,10 +637,13 @@ func (s *StoreSuite) TestClosingTheStoreClosesItsLockPool() {
 	s.Require().NoError(router.ConnectorConnections.WithLocked(s.ctx, "acme-app", connection.ID,
 		func(*ConnectorConnection, func() error) (bool, error) { return false, nil }))
 	s.Require().Equal(1, router.locks.Stats().OpenConnections, "the lock's connection stays open in the lock pool")
+	s.Require().NoError(router.ConnectorOAuthClients.WithOAuthClientLock(s.ctx, "acme-app", "github", func() error { return nil }))
+	s.Require().Equal(1, router.clientLocks.Stats().OpenConnections, "the OAuth client lock's connection stays open in clientLocks")
 
 	s.Require().NoError(router.Close())
 
 	s.Zero(router.locks.Stats().OpenConnections)
+	s.Zero(router.clientLocks.Stats().OpenConnections)
 }
 
 func (s *StoreSuite) TestAProviderAppLockIsHeldOnTheLockPool() {
@@ -596,6 +753,7 @@ func (s *StoreSuite) TestACustomersLockSlotIsGivenBackHoweverItsLockEnds() {
 	err := router.ConnectorConnections.WithLocked(ctx, "acme-app", connection.ID,
 		func(*ConnectorConnection, func() error) (bool, error) { return false, nil })
 	s.ErrorIs(err, context.DeadlineExceeded)
+	s.ErrorContains(err, "credential lock slot")
 	release()
 	s.Zero(router.lockSlots.callersOf("acme-app"), "a lock that gave up waiting for a slot leaves none counted")
 	s.Zero(router.lockSlots.customersLocking(), "a customer whose locks all ended leaves no entry in the map")
@@ -734,4 +892,366 @@ func (s *StoreSuite) TestALockCutByItsDeadlineBeforeTheContextSaysSoFailsWithThe
 	s.Require().Equal(1, warm.locks.Stats().Idle, "the next lock reuses this connection")
 	s.ErrorIs(locked(warm), context.DeadlineExceeded, "a pg_try_advisory_lock cut by the deadline")
 	s.assertNothingIsHeld(warm)
+}
+
+func (s *StoreSuite) TestFourOAuthClientLocksAcquiringCredentialLocksDoNotDeadlock() {
+	router := s.router()
+	ready := make(chan struct{}, lockConnsPerCustomer)
+	release := make(chan struct{})
+	done := make(chan error, lockConnsPerCustomer)
+	for i := range lockConnsPerCustomer {
+		conn := s.connection("acme-app", nil)
+		connector := "conn-" + string(rune('a'+i))
+		go func() {
+			done <- router.ConnectorOAuthClients.WithOAuthClientLock(s.ctx, "acme-app", connector, func() error {
+				ready <- struct{}{}
+				<-release
+				return router.ConnectorConnections.WithLocked(s.ctx, "acme-app", conn.ID,
+					func(*ConnectorConnection, func() error) (bool, error) { return false, nil })
+			})
+		}()
+	}
+	for range lockConnsPerCustomer {
+		select {
+		case <-ready:
+		case <-time.After(5 * time.Second):
+			s.FailNow("four OAuth client locks did not enter concurrently")
+		}
+	}
+	s.Equal(lockConnsPerCustomer, router.clientLocks.Stats().InUse)
+	s.Zero(router.locks.Stats().InUse)
+	close(release)
+	for range lockConnsPerCustomer {
+		select {
+		case err := <-done:
+			s.Require().NoError(err)
+		case <-time.After(5 * time.Second):
+			s.FailNow("OAuth client locks deadlocked acquiring credential locks")
+		}
+	}
+	s.Zero(router.clientLockSlots.callersOf("acme-app"))
+	s.Zero(router.lockSlots.callersOf("acme-app"))
+	s.Zero(router.clientLocks.Stats().InUse)
+	s.Zero(router.locks.Stats().InUse)
+}
+
+func (s *StoreSuite) TestOAuthClientLockRequiresCustomerAndConnector() {
+	s.ErrorIs(s.store.ConnectorOAuthClients.WithOAuthClientLock(s.ctx, "", "github", func() error { return nil }), errNoOAuthClientKey)
+	s.ErrorIs(s.store.ConnectorOAuthClients.WithOAuthClientLock(s.ctx, "acme-app", "", func() error { return nil }), errNoOAuthClientKey)
+	s.ErrorIs(s.store.ConnectorOAuthClients.WithOAuthClientSharedLock(s.ctx, "", "github", func() error { return nil }), errNoOAuthClientKey)
+	s.ErrorIs(s.store.ConnectorOAuthClients.WithOAuthClientSharedLock(s.ctx, "acme-app", "", func() error { return nil }), errNoOAuthClientKey)
+	_, err := s.store.ConnectorOAuthClients.Get(s.ctx, "", "github")
+	s.ErrorIs(err, errNoOAuthClientKey)
+	s.ErrorIs(s.store.ConnectorOAuthClients.Delete(s.ctx, "acme-app", "", core.ClientCustomer), errNoOAuthClientKey)
+}
+
+func (s *StoreSuite) TestOpenShardsCapsBothLockPoolsToMaxLockConns() {
+	router, err := OpenShards(Options{DSN: s.dsn, ShardDSN: s.shardDSN, MaxLockConns: 2})
+	s.Require().NoError(err)
+	defer func() { s.NoError(router.Close()) }()
+
+	s.Equal(2, router.locks.Stats().MaxOpenConnections)
+	s.Equal(2, router.clientLocks.Stats().MaxOpenConnections)
+}
+
+const (
+	oauthClientLockWaitMsg = "wait for oauth client lock"
+	oauthClientLockConnMsg = "oauth client lock connection"
+)
+
+func (s *StoreSuite) TestOAuthClientLockErrorsNameOAuthClientLock() {
+	router := s.router()
+	c1, err := router.clientLocks.DB.Conn(s.ctx)
+	s.Require().NoError(err)
+	c2, err := router.clientLocks.DB.Conn(s.ctx)
+	s.Require().NoError(err)
+	s.Require().NoError(c1.Close())
+	s.Require().NoError(c2.Close())
+	held, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	done := make(chan error, 1)
+	go func() {
+		done <- router.ConnectorOAuthClients.WithOAuthClientLock(s.ctx, "acme-app", "github", func() error {
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	select {
+	case <-held:
+	case <-time.After(5 * time.Second):
+		s.FailNow("holder did not acquire OAuth client lock")
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, 300*time.Millisecond)
+	defer cancel()
+	err = router.ConnectorOAuthClients.WithOAuthClientLock(ctx, "acme-app", "github", func() error { return nil })
+	unblock()
+	select {
+	case holdErr := <-done:
+		s.Require().NoError(holdErr)
+	case <-time.After(5 * time.Second):
+		s.FailNow("holder did not exit after release")
+	}
+	s.ErrorIs(err, context.DeadlineExceeded)
+	s.ErrorContains(err, oauthClientLockWaitMsg)
+
+	closed, err := s.openRouter()
+	s.Require().NoError(err)
+	s.Require().NoError(closed.Close())
+	err = closed.ConnectorOAuthClients.WithOAuthClientLock(s.ctx, "acme-app", "github", func() error { return nil })
+	s.ErrorContains(err, oauthClientLockConnMsg)
+}
+
+func (s *StoreSuite) TestOAuthClientLockEndedContextAtConnReturnsLockWaitError() {
+	router, err := OpenShards(Options{DSN: s.dsn, ShardDSN: s.shardDSN, MaxLockConns: 1})
+	s.Require().NoError(err)
+	defer func() { s.NoError(router.Close()) }()
+
+	// An un-warmed pool fails locks.Conn(ctx) before dialing when the deadline has already passed.
+	err = router.ConnectorOAuthClients.WithOAuthClientLock(deadlinePassedUnsaid{s.ctx}, "acme-app", "github", func() error {
+		s.Fail("an expired context never acquires the OAuth client lock")
+		return nil
+	})
+	s.ErrorIs(err, context.DeadlineExceeded)
+	s.ErrorContains(err, oauthClientLockWaitMsg)
+	s.NotContains(err.Error(), oauthClientLockConnMsg)
+
+	// Hold the pool's single connection so locks.Conn(ctx) blocks until canceled.
+	held, err := router.clientLocks.DB.Conn(s.ctx)
+	s.Require().NoError(err)
+	defer func() { _ = held.Close() }()
+
+	cause := errors.New("caller gone")
+	ctx, cancel := context.WithCancelCause(s.ctx)
+	defer cancel(nil)
+	done := make(chan error, 1)
+	go func() {
+		done <- router.ConnectorOAuthClients.WithOAuthClientLock(ctx, "acme-app", "github", func() error {
+			s.Fail("a canceled context never acquires the OAuth client lock")
+			return nil
+		})
+	}()
+	s.Require().Eventually(func() bool {
+		return router.clientLocks.Stats().WaitCount == 1
+	}, 5*time.Second, time.Millisecond)
+	cancel(cause)
+
+	select {
+	case err = <-done:
+	case <-time.After(5 * time.Second):
+		s.FailNow("WithOAuthClientLock did not exit after cancel")
+	}
+	s.ErrorIs(err, cause)
+	s.ErrorContains(err, oauthClientLockWaitMsg)
+	s.NotContains(err.Error(), oauthClientLockConnMsg)
+	s.Zero(router.clientLockSlots.callersOf("acme-app"))
+
+	shortCtx, stop := context.WithTimeout(s.ctx, 20*time.Millisecond)
+	defer stop()
+	err = router.ConnectorOAuthClients.WithOAuthClientLock(shortCtx, "acme-app", "github", func() error {
+		s.Fail("a timed-out context never acquires the OAuth client lock")
+		return nil
+	})
+	s.ErrorIs(err, context.DeadlineExceeded)
+	s.ErrorContains(err, oauthClientLockWaitMsg)
+	s.NotContains(err.Error(), oauthClientLockConnMsg)
+	s.Zero(router.clientLockSlots.callersOf("acme-app"))
+}
+
+func (s *StoreSuite) TestOAuthClientSharedLocksRunConcurrently() {
+	router := s.router()
+	entered := make(chan struct{}, 2)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+
+	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
+	defer cancel()
+	done := make(chan error, 2)
+	for range 2 {
+		go func() {
+			done <- router.ConnectorOAuthClients.WithOAuthClientSharedLock(ctx, "acme-app", "github", func() error {
+				entered <- struct{}{}
+				<-release
+				return nil
+			})
+		}()
+	}
+	for range 2 {
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			s.FailNow("concurrent shared OAuth client locks blocked each other")
+		}
+	}
+	s.Equal(2, router.clientLocks.Stats().InUse)
+	s.Equal(2, s.credentialLocks(true, credentialLockKey(oauthClientLockNamespace, "acme-app", "github")),
+		"both shared OAuth client locks are held under oauthClientLockNamespace")
+	credCtx, credCancel := context.WithTimeout(ctx, time.Second)
+	defer credCancel()
+	s.Require().NoError(s.router().withCredentialLock(credCtx, "acme-app", "github", func(bun.Conn) error { return nil }),
+		"an OAuth client lock does not block the credential lock for the same ids")
+	unblock()
+	for range 2 {
+		s.Require().NoError(<-done)
+	}
+	s.Equal(2, router.clientLocks.Stats().OpenConnections, "pg_advisory_unlock_shared returns connections to clientLocks")
+	s.Zero(router.clientLocks.Stats().InUse)
+	s.Zero(router.clientLockSlots.callersOf("acme-app"))
+	s.Require().NoError(router.ConnectorOAuthClients.WithOAuthClientLock(ctx, "acme-app", "github", func() error { return nil }))
+}
+
+func (s *StoreSuite) holdOAuthClientLock(router *Store, shared bool, connector string) func() {
+	held, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	fn := router.ConnectorOAuthClients.WithOAuthClientLock
+	if shared {
+		fn = router.ConnectorOAuthClients.WithOAuthClientSharedLock
+	}
+	go func() {
+		done <- fn(s.ctx, "acme-app", connector, func() error {
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	select {
+	case <-held:
+	case <-time.After(5 * time.Second):
+		s.FailNow("holder did not acquire OAuth client lock")
+	}
+	var releaseOnce sync.Once
+	return func() {
+		releaseOnce.Do(func() {
+			close(release)
+			select {
+			case err := <-done:
+				s.Require().NoError(err)
+			case <-time.After(5 * time.Second):
+				s.FailNow("holder did not exit after release")
+			}
+		})
+	}
+}
+
+func (s *StoreSuite) TestOAuthClientSharedAndExclusiveLocksBlockEachOther() {
+	router := s.router()
+	waiter := s.router()
+
+	// Exclusive lock blocks while a shared lock is held, then succeeds after release.
+	releaseShared := s.holdOAuthClientLock(router, true, "github")
+	defer releaseShared()
+	ctx1, cancel1 := context.WithTimeout(s.ctx, 200*time.Millisecond)
+	defer cancel1()
+	err := waiter.ConnectorOAuthClients.WithOAuthClientLock(ctx1, "acme-app", "github", func() error {
+		s.Fail("exclusive lock ran while shared lock was held")
+		return nil
+	})
+	s.ErrorIs(err, context.DeadlineExceeded)
+	s.ErrorContains(err, oauthClientLockWaitMsg)
+	releaseShared()
+	s.Require().NoError(waiter.ConnectorOAuthClients.WithOAuthClientLock(s.ctx, "acme-app", "github", func() error { return nil }))
+
+	// Shared lock blocks while an exclusive lock is held, then succeeds after release.
+	releaseExclusive := s.holdOAuthClientLock(router, false, "github")
+	defer releaseExclusive()
+	s.Equal(1, s.credentialLocks(true, credentialLockKey(oauthClientLockNamespace, "acme-app", "github")),
+		"exclusive OAuth client lock is held under oauthClientLockNamespace")
+	ctx2, cancel2 := context.WithTimeout(s.ctx, 200*time.Millisecond)
+	defer cancel2()
+	err = waiter.ConnectorOAuthClients.WithOAuthClientSharedLock(ctx2, "acme-app", "github", func() error {
+		s.Fail("shared lock ran while exclusive lock was held")
+		return nil
+	})
+	s.ErrorIs(err, context.DeadlineExceeded)
+	s.ErrorContains(err, oauthClientLockWaitMsg)
+	releaseExclusive()
+	s.Require().NoError(waiter.ConnectorOAuthClients.WithOAuthClientSharedLock(s.ctx, "acme-app", "github", func() error { return nil }))
+}
+
+func (s *StoreSuite) TestOAuthClientSharedLockErrorsNameOAuthClientLock() {
+	router := s.router()
+	release := s.holdOAuthClientLock(router, false, "github")
+	defer release()
+	waiter := s.router()
+
+	ctx, cancel := context.WithTimeout(s.ctx, 200*time.Millisecond)
+	defer cancel()
+	err := waiter.ConnectorOAuthClients.WithOAuthClientSharedLock(ctx, "acme-app", "github", func() error { return nil })
+	release()
+	s.ErrorIs(err, context.DeadlineExceeded)
+	s.ErrorContains(err, oauthClientLockWaitMsg)
+
+	closed, err := s.openRouter()
+	s.Require().NoError(err)
+	s.Require().NoError(closed.Close())
+	err = closed.ConnectorOAuthClients.WithOAuthClientSharedLock(s.ctx, "acme-app", "github", func() error { return nil })
+	s.ErrorContains(err, oauthClientLockConnMsg)
+}
+
+// A locked write that names a new client stores it in the same statement as the credentials, with
+// the time it was recorded.
+func (s *StoreSuite) TestALockedWriteStoresTheClientItNames() {
+	connection := s.connection("acme-app", nil)
+	client := ConnectorConnectionClient{Registration: core.ClientCustomer, ClientID: "the-apps-client"}
+
+	s.Require().NoError(s.store.ConnectorConnections.WithLocked(s.ctx, connection.CustomerID, connection.ID,
+		func(locked *ConnectorConnection, _ func() error) (bool, error) {
+			locked.Status = ConnectionConnected
+			locked.Client.Registration, locked.Client.ClientID = client.Registration, client.ClientID
+			return true, nil
+		}))
+
+	stored, err := s.store.ConnectorConnections.Get(s.ctx, connection.CustomerID, connection.ID)
+	s.Require().NoError(err)
+	s.Equal(ConnectionConnected, stored.Status)
+	s.Equal(client.Registration, stored.Client.Registration)
+	s.Equal(client.ClientID, stored.Client.ClientID)
+	s.WithinDuration(time.Now(), stored.Client.UpdatedAt, time.Minute)
+}
+
+// A client committed at a checkpoint is not written again by the final commit, so it keeps the
+// time of the write that recorded it.
+func (s *StoreSuite) TestAClientCommittedAtACheckpointKeepsItsTime() {
+	connection := s.connection("acme-app", nil)
+	var recorded time.Time
+
+	s.Require().NoError(s.store.ConnectorConnections.WithLocked(s.ctx, connection.CustomerID, connection.ID,
+		func(locked *ConnectorConnection, checkpoint func() error) (bool, error) {
+			locked.Client.Registration, locked.Client.ClientID = core.ClientCustomer, "the-apps-client"
+			if err := checkpoint(); err != nil {
+				return false, err
+			}
+			recorded = locked.Client.UpdatedAt
+			locked.Status = ConnectionConnected
+			return true, nil
+		}))
+
+	stored, err := s.store.ConnectorConnections.Get(s.ctx, connection.CustomerID, connection.ID)
+	s.Require().NoError(err)
+	s.Equal(ConnectionConnected, stored.Status)
+	s.Require().False(recorded.IsZero())
+	s.True(recorded.Equal(stored.Client.UpdatedAt), "recorded %s, stored %s", recorded, stored.Client.UpdatedAt)
+}
+
+// A locked write that leaves the client as it loaded it does not write the client columns, so a
+// client another writer recorded meanwhile stays.
+func (s *StoreSuite) TestALockedWriteThatKeepsTheClientLeavesTheOneWrittenMeanwhile() {
+	connection := s.connection("acme-app", nil)
+	meanwhile := ConnectorConnectionClient{Registration: core.ClientCustomer, ClientID: "recorded-meanwhile"}
+
+	s.Require().NoError(s.store.ConnectorConnections.WithLocked(s.ctx, connection.CustomerID, connection.ID,
+		func(locked *ConnectorConnection, _ func() error) (bool, error) {
+			s.Require().NoError(s.router().ConnectorConnections.SetClient(s.ctx, connection.CustomerID, connection.ID, meanwhile))
+			locked.Status = ConnectionConnected
+			return true, nil
+		}))
+
+	stored, err := s.store.ConnectorConnections.Get(s.ctx, connection.CustomerID, connection.ID)
+	s.Require().NoError(err)
+	s.Equal(ConnectionConnected, stored.Status)
+	s.Equal(meanwhile.Registration, stored.Client.Registration)
+	s.Equal(meanwhile.ClientID, stored.Client.ClientID)
 }

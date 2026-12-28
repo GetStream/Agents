@@ -2,14 +2,17 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pressly/goose/v3"
@@ -57,6 +60,16 @@ func (s *Store) Migrate(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// MigrateGlobal applies only the shared-database migration set to this store's global DSN.
+func (s *Store) MigrateGlobal(ctx context.Context) error {
+	return s.migrate(ctx, s.globalDSN, globalSet)
+}
+
+// MigrateShard applies only the shard-database migration set to this store's shard DSN.
+func (s *Store) MigrateShard(ctx context.Context) error {
+	return s.migrate(ctx, s.shardDSN, shardSet)
 }
 
 // CheckMigrated refuses a schema Migrate would still change in a way this release needs: a
@@ -188,7 +201,7 @@ func (s *Store) migrate(ctx context.Context, dsn string, set migrationSet) error
 		}
 		// Released by hand: closing hands the connection back to the pool, session and lock
 		// intact. A failed unlock ends the session instead, which releases it.
-		if _, err := conn.ExecContext(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock(hashtextextended('router.migrate', 0))"); err != nil {
+		if _, err := conn.ExecContext(context.WithoutCancel(ctx), AdvisoryUnlockSQL, routerMigrateLockKey); err != nil {
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		}
 		_ = conn.Close()
@@ -283,6 +296,9 @@ const (
 	migrateLockMost  = 500 * time.Millisecond
 )
 
+// routerMigrateLockKey serializes schema migrations across starting routers.
+var routerMigrateLockKey = AdvisoryLockKey(0, "router.migrate")
+
 // lockMigrations takes the migrate lock on conn, trying it until it is free. A router waiting
 // in a blocking pg_advisory_lock holds a snapshot all the while, and CREATE INDEX CONCURRENTLY
 // in the migration the holder runs waits for every older snapshot to end, so the two would
@@ -291,7 +307,7 @@ func lockMigrations(ctx context.Context, conn *sql.Conn) error {
 	pause := migrateLockFirst
 	for {
 		var locked bool
-		if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock(hashtextextended('router.migrate', 0))").Scan(&locked); err != nil {
+		if err := conn.QueryRowContext(ctx, AdvisoryTryLockSQL, routerMigrateLockKey).Scan(&locked); err != nil {
 			// The lock may have been granted with the answer lost; dropping the connection
 			// ends the session, which releases it.
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
@@ -485,3 +501,26 @@ func setTables(set migrationSet) ([]string, error) {
 	slices.Sort(tables)
 	return tables, nil
 }
+
+// MigrationHash is a short content digest of the embedded migration files, used by test
+// harnesses to key pre-migrated Postgres template databases.
+var MigrationHash = sync.OnceValue(func() string {
+	h := sha256.New()
+	for _, set := range []migrationSet{globalSet, shardSet} {
+		files, err := fs.Glob(set.files, "*.sql")
+		if err != nil {
+			panic(err)
+		}
+		slices.Sort(files)
+		for _, name := range files {
+			raw, err := fs.ReadFile(set.files, name)
+			if err != nil {
+				panic(err)
+			}
+			_, _ = h.Write([]byte(set.name + "/" + name + "\x00"))
+			_, _ = h.Write(raw)
+			_, _ = h.Write([]byte{0})
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))[:8]
+})

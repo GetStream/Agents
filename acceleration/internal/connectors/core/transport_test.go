@@ -157,6 +157,66 @@ func (s *TransportsSuite) TestAnExchangeRecordsARequestThatLeftAndItsStatus() {
 	s.False(exchange.TimedOut())
 }
 
+// canceledText is what net/http's transport reports when Request.Cancel stops a request.
+const canceledText = "net/http: request canceled"
+
+// transportsOver is Transports with timeout whose client sends every request through fake.
+func (s *TransportsSuite) transportsOver(timeout time.Duration, fake roundTripperFunc) *core.Transports {
+	transports, err := core.NewTransports(core.TransportsConfig{Resolver: s.resolver, Timeout: timeout,
+		NewClient: func(timeout time.Duration, wrap func(http.RoundTripper) http.RoundTripper) *http.Client {
+			return &http.Client{Timeout: timeout, Transport: wrap(fake)}
+		}})
+	s.Require().NoError(err)
+	return transports
+}
+
+// The client's Timeout cancels a request by its context and by Request.Cancel. The transport
+// below may report "request canceled" instead of the deadline.
+func (s *TransportsSuite) TestAnExchangeRecordsARequestTheClientsTimeoutCutAsTimedOut() {
+	transports := s.transportsOver(50*time.Millisecond, func(request *http.Request) (*http.Response, error) {
+		select {
+		case <-request.Cancel:
+			return nil, errors.New(canceledText)
+		case <-time.After(requestTimeout):
+			return nil, errors.New("the client's timeout never cut the request")
+		}
+	})
+	ctx, exchange := core.WithExchange(context.Background())
+
+	_, err := s.postWith(ctx, transports.Client(s.ref, s.scheme), s.provider.URL+"/mcp")
+
+	s.Require().Error(err)
+	s.True(exchange.TimedOut())
+}
+
+func (s *TransportsSuite) TestAnExchangeDoesNotRecordAFailureBeforeTheDeadlineAsTimedOut() {
+	transports := s.transportsOver(requestTimeout, func(*http.Request) (*http.Response, error) {
+		return nil, errors.New(canceledText)
+	})
+	ctx, exchange := core.WithExchange(context.Background())
+
+	_, err := s.postWith(ctx, transports.Client(s.ref, s.scheme), s.provider.URL+"/mcp")
+
+	s.Require().Error(err)
+	s.False(exchange.TimedOut())
+}
+
+// A caller that hangs up before the deadline cancels the request; that is not a timeout.
+func (s *TransportsSuite) TestAnExchangeDoesNotRecordARequestItsCallerCanceledAsTimedOut() {
+	transports := s.transportsOver(requestTimeout, func(request *http.Request) (*http.Response, error) {
+		<-request.Context().Done()
+		return nil, request.Context().Err()
+	})
+	ctx, hangUp := context.WithCancel(context.Background())
+	ctx, exchange := core.WithExchange(ctx)
+	time.AfterFunc(10*time.Millisecond, hangUp)
+
+	_, err := s.postWith(ctx, transports.Client(s.ref, s.scheme), s.provider.URL+"/mcp")
+
+	s.Require().Error(err)
+	s.False(exchange.TimedOut())
+}
+
 func (s *TransportsSuite) TestAnExchangeRecordsTheResolversRefusalAndNothingSent() {
 	s.resolver.disconnect()
 	ctx, exchange := core.WithExchange(context.Background())
@@ -573,6 +633,8 @@ func (s *TransportsSuite) TestAnExchangeKeepsNoPathQueryOrTokenTheProviderEchoes
 			"unknown parameters [redacted]"},
 		{"escaped path", "/a%20b/mcp?x=1", "Cannot POST /a%20b/mcp, that is /a b/mcp",
 			"Cannot POST [redacted], that is [redacted]"},
+		{"lowercase escaped uri", "/a%2Fb/mcp?k=v%3D1%26z", "Cannot POST /a%2fb/mcp?k=v%3d1%26z, query k=v%3d1%26z",
+			"Cannot POST [redacted], query [redacted]"},
 		{"root path", "/", "see a/b", "see a/b"},
 	}
 	for _, c := range cases {
@@ -589,6 +651,122 @@ func (s *TransportsSuite) TestAnExchangeKeepsNoPathQueryOrTokenTheProviderEchoes
 	}
 }
 
+func (s *TransportsSuite) TestAnExchangeRedactStripsLowercasePercentEscapedURI() {
+	s.provider.answer(http.StatusBadRequest, nil, "")
+	ctx, exchange := core.WithExchange(context.Background())
+
+	response, err := s.postWith(ctx, s.client(), s.provider.URL+"/a%2Fb/mcp?k=v%3D1%26z")
+
+	s.Require().NoError(err)
+	s.read(response)
+	s.Equal("echo [redacted]", exchange.Redact("echo /a%2fb/mcp?k=v%3d1%26z"))
+	s.Equal("keep %2F [redacted] %2B [redacted]", exchange.Redact("keep %2F /a%2fb/mcp?k=v%3D1%26z %2B /a%2Fb/mcp?k=v%3d1%26z"))
+}
+
+func (s *TransportsSuite) TestAnExchangeRedactAndErrorBodyStripDoubleEncodedAndPathJSONSecrets() {
+	secret := "a b/c&d"
+	s.resolver.renew(secret)
+	s.provider.accept(secret)
+	body := `qq a%2Bb%252Fc%2526d qql a%2bb%252fc%2526d pq a+b%252Fc%2526d pql a+b%252fc%2526d qp a%2520b%252Fc%26d qpl a%2520b%252fc%26d pp a%2520b%252Fc&d ppl a%2520b%252fc&d pj a%20b%2fc\u0026d ppj a%2520b%252Fc\u0026d ppjl a%2520b%252fc\u0026d`
+	s.provider.answer(http.StatusBadRequest, nil, body)
+	ctx, exchange := core.WithExchange(context.Background())
+
+	response, err := s.postWith(ctx, s.client(), s.provider.URL+"/mcp")
+
+	s.Require().NoError(err)
+	s.read(response)
+	want := "qq [redacted] qql [redacted] pq [redacted] pql [redacted] qp [redacted] qpl [redacted] pp [redacted] ppl [redacted] pj [redacted] ppj [redacted] ppjl [redacted]"
+	s.Equal(want, exchange.ErrorBody())
+	s.Equal(want, exchange.Redact(body))
+	s.Equal(want, exchange.RedactCredential(body))
+}
+
+func (s *TransportsSuite) TestAnExchangeRedactsRFC3986EncodeURIComponentHTMLAndMixedEscapes() {
+	secret := "a b!c/d&e<f\"g'h"
+	s.resolver.renew(secret)
+	s.provider.accept(secret)
+	body := strings.Join([]string{
+		"rfc a%20b%21c%2Fd%26e%3Cf%22g%27h",
+		"rfc2 a%2520b%2521c%252fd%2526e%253Cf%2522g%2527h",
+		"ec a%20b!c%2Fd%26e%3Cf%22g'h",
+		"ec2 a%2520b!c%252fd%2526e%253Cf%2522g'h",
+		"qec a%2520b%21c%252fd%2526e%253Cf%2522g%27h",
+		"h4 a b!c/d&amp;e&lt;f&quot;g'h",
+		"goh a b!c/d&amp;e&lt;f&#34;g&#39;h",
+		"ph a%20b%21c%2Fd&amp;e%3Cf%22g%27h",
+		"pph a%2520b%2521c%252fd&amp;e%253Cf%2522g%2527h",
+		`ju a b!c/d\u0026e\u003Cf\"g'h`,
+	}, " ")
+	s.provider.answer(http.StatusBadRequest, nil, body)
+	ctx, exchange := core.WithExchange(context.Background())
+
+	response, err := s.postWith(ctx, s.client(), s.provider.URL+"/mcp")
+
+	s.Require().NoError(err)
+	s.read(response)
+	want := "rfc [redacted] rfc2 [redacted] ec [redacted] ec2 [redacted] qec [redacted] h4 [redacted] goh [redacted] ph [redacted] pph [redacted] ju [redacted]"
+	s.Equal(want, exchange.ErrorBody())
+	s.Equal(want, exchange.Redact(body))
+	s.Equal(want, exchange.RedactCredential(body))
+}
+
+func (s *TransportsSuite) TestAnExchangeKeepsNoStartOfUppercaseJSONOrMixedDoubleEscapeItsKiBEndsInside() {
+	s.resolver.renew("a/b<c")
+	s.provider.accept("a/b<c")
+	before := strings.Repeat("b", 1012)
+	s.provider.answer(http.StatusBadRequest, nil, before+"a%252fb%253Cc tail")
+	ctx, exchange := core.WithExchange(context.Background())
+	response, err := s.postWith(ctx, s.client(), s.provider.URL+"/mcp")
+	s.Require().NoError(err)
+	s.read(response)
+	s.Equal(before, exchange.ErrorBody())
+
+	s.resolver.renew("a<b")
+	s.provider.accept("a<b")
+	beforeJSON := strings.Repeat("b", 1017)
+	s.provider.answer(http.StatusBadRequest, nil, beforeJSON+`a\u003Cb tail`)
+	ctxJSON, exchangeJSON := core.WithExchange(context.Background())
+	responseJSON, err := s.postWith(ctxJSON, s.client(), s.provider.URL+"/mcp")
+	s.Require().NoError(err)
+	s.read(responseJSON)
+	s.Equal(beforeJSON, exchangeJSON.ErrorBody())
+}
+
+func (s *TransportsSuite) TestAnExchangeKeepsLiteralBackslashJSONAndSinglePercentCase() {
+	s.resolver.renew(`a\u003cb`)
+	s.provider.accept(`a\u003cb`)
+	s.provider.answer(http.StatusBadRequest, nil, "ok")
+	ctx, exchange := core.WithExchange(context.Background())
+	response, err := s.postWith(ctx, s.client(), s.provider.URL+"/mcp")
+	s.Require().NoError(err)
+	s.read(response)
+	s.Equal(`a\\u003Cb [redacted]`, exchange.Redact(`a\\u003Cb a\\u003cb`))
+
+	s.resolver.renew("%ab")
+	s.provider.accept("%ab")
+	s.provider.answer(http.StatusBadRequest, nil, "ok")
+	ctxPct, exchangePct := core.WithExchange(context.Background())
+	responsePct, err := s.postWith(ctxPct, s.client(), s.provider.URL+"/mcp")
+	s.Require().NoError(err)
+	s.read(responsePct)
+	s.Equal("%25AB %2525AB [redacted]", exchangePct.Redact("%25AB %2525AB %25ab"))
+}
+
+func (s *TransportsSuite) TestAnExchangeKeepsNoStartOfADoubleEncodedPathJSONSecretItsKiBEndsInside() {
+	secret := "a b/c&d"
+	s.resolver.renew(secret)
+	s.provider.accept(secret)
+	before := strings.Repeat("b", 1009)
+	s.provider.answer(http.StatusBadRequest, nil, before+`a%2520b%252fc\u0026d tail`)
+	ctx, exchange := core.WithExchange(context.Background())
+
+	response, err := s.postWith(ctx, s.client(), s.provider.URL+"/mcp")
+
+	s.Require().NoError(err)
+	s.read(response)
+	s.Equal(before, exchange.ErrorBody())
+}
+
 // TestAnExchangeKeepsNoStartOfATokenItsKiBEndsInside: the KiB ends on the first 4 bytes of
 // the token the provider repeats, which are cut off with it.
 func (s *TransportsSuite) TestAnExchangeKeepsNoStartOfATokenItsKiBEndsInside() {
@@ -601,6 +779,140 @@ func (s *TransportsSuite) TestAnExchangeKeepsNoStartOfATokenItsKiBEndsInside() {
 	s.Require().NoError(err)
 	s.read(response)
 	s.Equal(before, exchange.ErrorBody())
+}
+
+func (s *TransportsSuite) TestAnExchangeKeepsNoStartOfAMixedCaseEscapedPathItsKiBEndsInside() {
+	for _, prefixLen := range []int{1019, 1015, 1023} {
+		before := strings.Repeat("b", prefixLen)
+		s.provider.answer(http.StatusBadRequest, nil, before+"/c%2Fd/mcp is not found")
+		ctx, exchange := core.WithExchange(context.Background())
+
+		response, err := s.postWith(ctx, s.client(), s.provider.URL+"/c%2fd/mcp")
+
+		s.Require().NoError(err)
+		s.read(response)
+		s.Equal(before, exchange.ErrorBody(), "prefix length %d", prefixLen)
+	}
+}
+
+func (s *TransportsSuite) TestAnExchangeKeepsNoHexLeadingSecretPrefixAfterPercentItsKiBEndsInside() {
+	s.resolver.renew("AB1234")
+	s.provider.accept("AB1234")
+	before := strings.Repeat("b", 1019) + "50%"
+	s.provider.answer(http.StatusBadRequest, nil, before+"AB1234 tail")
+	ctx, exchange := core.WithExchange(context.Background())
+
+	response, err := s.postWith(ctx, s.client(), s.provider.URL+"/mcp")
+
+	s.Require().NoError(err)
+	s.read(response)
+	s.Equal(before, exchange.ErrorBody())
+}
+
+func (s *TransportsSuite) TestAnExchangeKeepsNoPrefixSplitBetweenPercentHexAndSecondDigitItsKiBEndsInside() {
+	before := strings.Repeat("b", 1020)
+	s.provider.answer(http.StatusBadRequest, nil, before+"/c%Ab/mcp is not found")
+	ctx, exchange := core.WithExchange(context.Background())
+
+	response, err := s.postWith(ctx, s.client(), s.provider.URL+"/c%ab/mcp")
+
+	s.Require().NoError(err)
+	s.read(response)
+	s.Equal(before, exchange.ErrorBody())
+}
+
+func (s *TransportsSuite) TestAnExchangeRedactOnNonMatchingLargeBodyWithPercentAllocatesNothing() {
+	largeBody := strings.Repeat("x", 64<<10) + "%2F" + strings.Repeat("y", 64<<10)
+
+	s.Run("no redaction forms", func() {
+		s.resolver.renew("")
+		s.provider.accept("")
+		s.provider.answer(http.StatusBadRequest, nil, "ok")
+		ctx, exchange := core.WithExchange(context.Background())
+		response, err := s.postWith(ctx, s.client(), s.provider.URL+"/")
+		s.Require().NoError(err)
+		s.read(response)
+
+		allocs := testing.AllocsPerRun(10, func() {
+			if got := exchange.Redact(largeBody); got != largeBody {
+				s.Fail("unexpected change")
+			}
+		})
+		s.Zero(allocs)
+	})
+
+	s.Run("non-matching forms without percent escapes", func() {
+		s.resolver.renew("secret-no-percent")
+		s.provider.accept("secret-no-percent")
+		s.provider.answer(http.StatusBadRequest, nil, "ok")
+		ctx, exchange := core.WithExchange(context.Background())
+		response, err := s.postWith(ctx, s.client(), s.provider.URL+"/mcp")
+		s.Require().NoError(err)
+		s.read(response)
+
+		allocs := testing.AllocsPerRun(10, func() {
+			if got := exchange.RedactCredential(largeBody); got != largeBody {
+				s.Fail("unexpected change")
+			}
+		})
+		s.Zero(allocs)
+	})
+
+	s.Run("non-matching forms with percent escapes", func() {
+		s.resolver.renew("secret%2Fwith%2Bpercent")
+		s.provider.accept("secret%2Fwith%2Bpercent")
+		s.provider.answer(http.StatusBadRequest, nil, "ok")
+		ctx, exchange := core.WithExchange(context.Background())
+		response, err := s.postWith(ctx, s.client(), s.provider.URL+"/a%2Fb/mcp")
+		s.Require().NoError(err)
+		s.read(response)
+
+		allocs := testing.AllocsPerRun(10, func() {
+			if got := exchange.Redact(largeBody); got != largeBody {
+				s.Fail("unexpected change")
+			}
+		})
+		s.Zero(allocs)
+	})
+
+	s.Run("non-matching double-encoded and path-json forms", func() {
+		s.resolver.renew("a b/c&d")
+		s.provider.accept("a b/c&d")
+		s.provider.answer(http.StatusBadRequest, nil, "ok")
+		ctx, exchange := core.WithExchange(context.Background())
+		response, err := s.postWith(ctx, s.client(), s.provider.URL+"/mcp")
+		s.Require().NoError(err)
+		s.read(response)
+		htmlBody := largeBody + `\u0026\u003C&amp;`
+
+		allocs := testing.AllocsPerRun(10, func() {
+			if got := exchange.Redact(htmlBody); got != htmlBody {
+				s.Fail("unexpected change")
+			}
+		})
+		s.Zero(allocs)
+	})
+}
+
+func (s *TransportsSuite) TestAnExchangeRedactsTruncatedEchoOfLargeTokenAndAllocatesNothingWhenAbsent() {
+	largeToken := "tok-" + strings.Repeat("a1b2c3d4/", 1000)
+	s.resolver.renew(largeToken)
+	s.provider.accept(largeToken)
+	s.provider.answer(http.StatusBadRequest, nil, "ok")
+	ctx, exchange := core.WithExchange(context.Background())
+	response, err := s.postWith(ctx, s.client(), s.provider.URL+"/mcp")
+	s.Require().NoError(err)
+	s.read(response)
+
+	s.Equal("err [redacted] end", exchange.Redact("err "+largeToken[:196]+" end"))
+	s.Equal("err [redacted] end", exchange.Redact("err "+largeToken+" end"))
+	nonMatching := strings.Repeat("z", 64<<10)
+	allocs := testing.AllocsPerRun(10, func() {
+		if got := exchange.Redact(nonMatching); got != nonMatching {
+			s.Fail("unexpected change")
+		}
+	})
+	s.Zero(allocs)
 }
 
 func (s *TransportsSuite) TestACorrelationIsWhatTheContextCarries() {
@@ -742,6 +1054,146 @@ func (s *TransportsSuite) TestA401TheSchemeFindsNothingInLeavesTheConnectionAlon
 	s.Equal(http.StatusUnauthorized, response.StatusCode)
 	s.True(s.resolver.isConnected())
 	s.Len(s.provider.received(), 1)
+}
+
+// TestA2xxTheSchemeReadsAsRefusedEndsTheGrantForARequestThatAsks: an API that refuses a credential
+// with a 2xx, as Slack does, is read only for a request that asks (JudgeAnswer). The caller still
+// reads the whole answer, and nothing is sent again.
+func (s *TransportsSuite) TestA2xxTheSchemeReadsAsRefusedEndsTheGrantForARequestThatAsks() {
+	const refusal = `{"ok":false,"error":"invalid_auth"}`
+	s.provider.answer(http.StatusOK, nil, refusal)
+
+	asking, err := s.postWith(core.JudgeAnswer(context.Background()), s.client(), s.provider.URL+"/mcp")
+
+	s.Require().NoError(err)
+	s.Equal(refusal, s.read(asking), "the caller reads the whole answer")
+	s.False(s.resolver.isConnected(), "the resolver was told which credential the provider refused")
+	s.Len(s.provider.received(), 1)
+}
+
+func (s *TransportsSuite) TestA2xxIsNotReadForARequestThatDoesNotAsk() {
+	const refusal = `{"ok":false,"error":"invalid_auth"}`
+	s.provider.answer(http.StatusOK, nil, refusal)
+
+	response, err := s.post(s.client(), s.provider.URL+"/mcp")
+
+	s.Require().NoError(err)
+	s.Equal(refusal, s.read(response))
+	s.True(s.resolver.isConnected())
+}
+
+func (s *TransportsSuite) TestA2xxTheSchemeFindsNothingInLeavesTheConnectionAlone() {
+	s.provider.answer(http.StatusOK, nil, `{"ok":false,"error":"not_in_channel"}`)
+
+	response, err := s.postWith(core.JudgeAnswer(context.Background()), s.client(), s.provider.URL+"/mcp")
+
+	s.Require().NoError(err)
+	s.Equal(`{"ok":false,"error":"not_in_channel"}`, s.read(response))
+	s.True(s.resolver.isConnected())
+}
+
+// Only a 2xx is read for a refused credential: a 404 or a 500 with the same body is the caller's
+// answer, as any non-2xx without a 401 is. Any 2xx counts, not only a 200.
+func (s *TransportsSuite) TestOnlyA2xxIsReadForARefusedCredential() {
+	for status, ended := range map[int]bool{
+		http.StatusOK: true, http.StatusCreated: true, 299: true,
+		http.StatusNotFound: false, http.StatusInternalServerError: false, http.StatusFound: false,
+	} {
+		s.resolver = &memoryResolver{token: "token-1", revision: 1, connected: true}
+		s.provider.answer(status, nil, `{"ok":false,"error":"invalid_auth"}`)
+
+		response, err := s.postWith(core.JudgeAnswer(context.Background()), s.client(), s.provider.URL+"/mcp")
+
+		s.Require().NoError(err, status)
+		s.Equal(`{"ok":false,"error":"invalid_auth"}`, s.read(response), status)
+		s.Equal(!ended, s.resolver.isConnected(), status)
+	}
+}
+
+// A judged request that gets no answer fails as any request does.
+func (s *TransportsSuite) TestAJudgedRequestThatGetsNoAnswerFails() {
+	s.provider.Close()
+
+	_, err := s.postWith(core.JudgeAnswer(context.Background()), s.client(), s.provider.URL+"/mcp")
+
+	s.Require().Error(err)
+	s.True(s.resolver.isConnected())
+}
+
+// When the provider refuses the credential in a 2xx and telling the Resolver fails, the
+// request still fails and the Exchange still says the credential was refused, so the log tells
+// the user to connect again.
+func (s *TransportsSuite) TestAJudgedRefusalThatTheResolverCannotRecordIsStillARefusedCredential() {
+	s.resolver.invalidateFault = errors.New("the store is down")
+	s.provider.answer(http.StatusOK, nil, `{"ok":false,"error":"invalid_auth"}`)
+	ctx, exchange := core.WithExchange(core.JudgeAnswer(context.Background()))
+
+	_, err := s.postWith(ctx, s.client(), s.provider.URL+"/mcp")
+
+	s.Require().ErrorContains(err, "the store is down")
+	s.True(exchange.CredentialRefused())
+	s.True(s.resolver.isConnected(), "the resolver recorded nothing")
+	s.Len(s.provider.received(), 1)
+}
+
+// refusedUntilRenewed answers a 401 to token-1 and then, to the renewed token, what next writes.
+func (s *TransportsSuite) refusedUntilRenewed(next http.HandlerFunc) {
+	s.resolver.refresh = "token-2"
+	s.provider.respondWith(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.Header.Get("Authorization"), "token-1") {
+			w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		next(w, r)
+	})
+}
+
+// credentialRefused sends one request that carries an Exchange and returns what the Exchange says
+// about the credential: the answer the invocation log reads to tell a refused token from a failure.
+func (s *TransportsSuite) credentialRefused(ctx context.Context) bool {
+	ctx, exchange := core.WithExchange(ctx)
+	response, err := s.postWith(ctx, s.client(), s.provider.URL+"/mcp")
+	s.Require().NoError(err)
+	_ = s.read(response)
+	return exchange.CredentialRefused()
+}
+
+// A 401 that a renewal fixes does not make the credential refused, whatever the next answer is:
+// the log must not tell the user to connect again for a provider failure.
+func (s *TransportsSuite) TestARenewedCredentialThenA5xxIsNotARefusedCredential() {
+	s.refusedUntilRenewed(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) })
+
+	s.False(s.credentialRefused(context.Background()))
+	s.Len(s.provider.received(), 2)
+}
+
+func (s *TransportsSuite) TestARenewedCredentialThenAJudgedRefusalOfSomethingElseIsNotARefusedCredential() {
+	s.refusedUntilRenewed(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"ok":false,"error":"not_in_channel"}`))
+	})
+
+	s.False(s.credentialRefused(core.JudgeAnswer(context.Background())))
+	s.Len(s.provider.received(), 2)
+}
+
+func (s *TransportsSuite) TestARenewedCredentialThatIsRefusedToIsARefusedCredential() {
+	s.resolver.refresh = "token-2"
+	s.provider.answer(http.StatusUnauthorized, http.Header{"Www-Authenticate": {`Bearer error="invalid_token"`}}, "no")
+
+	s.True(s.credentialRefused(context.Background()))
+}
+
+func (s *TransportsSuite) TestACredentialNothingRenewsIsARefusedCredential() {
+	s.provider.refuse("token-1")
+
+	s.True(s.credentialRefused(context.Background()))
+}
+
+func (s *TransportsSuite) TestA403IsNotARefusedCredential() {
+	s.provider.answer(http.StatusForbidden, nil, "no")
+
+	s.False(s.credentialRefused(context.Background()))
 }
 
 // TestAScopeChallengeIsRecordedAndLeavesTheGrantAlone: a 403 insufficient_scope (RFC 6750
@@ -1004,6 +1456,8 @@ type memoryResolver struct {
 	refreshRefused bool
 	// fault, when set, is what every Resolve fails with.
 	fault error
+	// invalidateFault, when set, is what every Invalidate fails with.
+	invalidateFault error
 }
 
 func (r *memoryResolver) Resolve(_ context.Context, _ core.ConnectionRef, req core.CredentialRequest) (core.AccessCredential, error) {
@@ -1034,6 +1488,9 @@ func (r *memoryResolver) Resolve(_ context.Context, _ core.ConnectionRef, req co
 }
 
 func (r *memoryResolver) Invalidate(_ context.Context, _ core.ConnectionRef, rejected core.AccessCredential, why core.Outcome) error {
+	if r.invalidateFault != nil {
+		return r.invalidateFault
+	}
 	if why.Kind != core.OutcomeInvalidGrant && why.Kind != core.OutcomeScopeRequired {
 		return errors.New("only invalid_grant and scope_required invalidate")
 	}
@@ -1055,6 +1512,10 @@ func (r *memoryResolver) Revoke(context.Context, core.ConnectionRef, core.Signal
 	defer r.mu.Unlock()
 	r.connected = false
 	return nil
+}
+
+func (r *memoryResolver) RevokeOfClient(ctx context.Context, ref core.ConnectionRef, why core.SignalKind, _ core.ClientRegistrationMethod, _ string) error {
+	return r.Revoke(ctx, ref, why, time.Time{})
 }
 
 func (r *memoryResolver) renew(token string) {
@@ -1150,8 +1611,9 @@ func (s *signingScheme) Wrap(base http.RoundTripper, c core.AccessCredential) ht
 // with error="invalid_token". A 429 is RateLimited (RFC 6585 section 4) with its Retry-After in
 // delay-seconds (RFC 9110 section 10.2.3), the only form the provider sends. It reads an ask for
 // more access as oauth2code does, from the test's own fixed challenges: insufficient_scope with
-// files:read and files:write, and insufficient_claims with the claims request {}.
-func (*signingScheme) Classify(resp *http.Response, _ []byte, _ error) core.Outcome {
+// files:read and files:write, and insufficient_claims with the claims request {}. A body with
+// "error":"invalid_auth" is a refused credential, as Slack answers one.
+func (*signingScheme) Classify(resp *http.Response, body []byte, _ error) core.Outcome {
 	if resp == nil {
 		return core.Outcome{Kind: core.OutcomeOK}
 	}
@@ -1161,6 +1623,8 @@ func (*signingScheme) Classify(resp *http.Response, _ []byte, _ error) core.Outc
 	}
 	challenge := resp.Header.Get("WWW-Authenticate")
 	switch {
+	case strings.Contains(string(body), `"error":"invalid_auth"`):
+		return core.Outcome{Kind: core.OutcomeInvalidGrant}
 	case strings.Contains(challenge, `error="invalid_token"`):
 		return core.Outcome{Kind: core.OutcomeInvalidGrant}
 	case strings.Contains(challenge, `error="insufficient_scope"`):

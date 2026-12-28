@@ -32,9 +32,9 @@ func (c AgentConfig) TestCopy() bool {
 // notTestCopy is the WHERE clause that leaves test copies out of a select of agent_configs.
 const notTestCopy = "coalesce(tags->>'" + DraftOfTag + "', '') = ''"
 
-// channelOwnerLockSeed is the second argument to hashtextextended for the lock a channel
-// connection's owner is decided under. Any value other than the 731 AgentLogs.Insert uses and
-// definitionLockSeed (833) would do; 1049 is this rule's issue, AI-1049.
+// channelOwnerLockSeed seeds the advisory lock a channel connection's owner is decided under.
+// Any value other than the 731 AgentLogs.Insert uses and definitionLockSeed (833) would do;
+// 1049 is this rule's issue, AI-1049.
 const channelOwnerLockSeed = 1049
 
 // ChannelConnectionTakenError is a write that would have a second live agent config bind a
@@ -75,11 +75,11 @@ func refuseSecondChannelAgent(ctx context.Context, tx bun.Tx, config *AgentConfi
 	named := map[string]string{}
 	for _, binding := range config.Connectors {
 		id := binding.Connection.ConnectionID
-		if _, seen := named[id]; binding.Connection.Type != "fixed" || seen {
+		if _, seen := named[id]; binding.Connection.Type != ConnectionFixed || seen {
 			continue
 		}
 		if !keptCopy && slices.ContainsFunc(kept, func(b ConnectorBinding) bool {
-			return b.Connection.Type == "fixed" && b.Connection.ConnectionID == id
+			return b.Connection.Type == ConnectionFixed && b.Connection.ConnectionID == id
 		}) {
 			continue
 		}
@@ -128,18 +128,13 @@ func refuseSecondChannelAgent(ctx context.Context, tx bun.Tx, config *AgentConfi
 // before this lock (AgentConfigs.save), and Insert locks no stored row, so two writes never
 // wait on each other in a cycle.
 func lockChannelOwner(ctx context.Context, tx bun.Tx, customerID, id string) (string, bool, error) {
-	var connection ConnectorConnection
-	err := tx.NewSelect().Model(&connection).Column("id", "connector_id", "definition_revision").
-		Where("customer_id = ?", customerID).
-		Where("id = ?", id).
-		Where("deleted_at IS NULL").
-		Scan(ctx)
-	if errors.Is(err, sql.ErrNoRows) {
-		// refuseUnbindable answers a connection that is not live.
-		return "", false, nil
-	}
+	connection, live, err := liveConnection(ctx, tx, customerID, id)
 	if err != nil {
 		return "", false, fmt.Errorf("store: channel connection owner: %w", err)
+	}
+	if !live {
+		// refuseUnbindable answers a connection that is not live.
+		return "", false, nil
 	}
 	definition, err := connectorDefinition(ctx, tx, customerID, connection.ConnectorID, connection.DefinitionRevision)
 	if errors.Is(err, ErrNoConnectorDefinition) {
@@ -151,7 +146,7 @@ func lockChannelOwner(ctx context.Context, tx bun.Tx, customerID, id string) (st
 	if definition.Manifest.Channel == nil || definition.Manifest.Channel.Messages.IsZero() {
 		return "", false, nil
 	}
-	if err := lockUntilCommit(ctx, tx, customerID+"/"+id, channelOwnerLockSeed); err != nil {
+	if err := lockUntilCommit(ctx, tx, channelOwnerLockSeed, customerID, id); err != nil {
 		return "", false, fmt.Errorf("store: channel connection owner: %w", err)
 	}
 	return connection.ConnectorID, true, nil
@@ -239,8 +234,8 @@ func (e *ChannelLineTakenError) Error() string {
 	return fmt.Sprintf("store: the %s line %s is named by agent config %s already", e.Kind, e.Number, e.OwnerID)
 }
 
-// channelLineLockSeed is the second argument to hashtextextended for the lock a channel line's
-// agent is decided under, apart from channelOwnerLockSeed's connections.
+// channelLineLockSeed seeds the advisory lock a channel line's agent is decided under, apart from
+// channelOwnerLockSeed's connections.
 const channelLineLockSeed = 3512
 
 // refuseSecondLineAgent refuses a write of a config naming a channel line another live config
@@ -252,7 +247,7 @@ func refuseSecondLineAgent(ctx context.Context, tx bun.Tx, config *AgentConfig) 
 	named := config.Channels.Lines.Lines()
 	for _, kind := range slices.Sorted(maps.Keys(named)) {
 		number := named[kind]
-		if err := lockUntilCommit(ctx, tx, config.CustomerID+"/"+kind+"/"+number, channelLineLockSeed); err != nil {
+		if err := lockUntilCommit(ctx, tx, channelLineLockSeed, config.CustomerID, kind, number); err != nil {
 			return fmt.Errorf("store: lock channel line: %w", err)
 		}
 		// A line the stored config named already is not a new claim, so a config that shared a

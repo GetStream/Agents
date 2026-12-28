@@ -28,8 +28,9 @@ func (s *SessionSuite) TestABalanceTheRouterCouldNotReadIsTheRoutersFault() {
 	})
 	stamp := uuid.NewString()
 	owner := routing.Owner{CustomerID: "app-" + stamp, Attribution: routing.Attribution{OrganizationID: "org-" + stamp}}
-	s.Require().NoError(money.Store.AppOrganizations.Upsert(s.ctx, &store.AppOrganization{AppID: owner.CustomerID, OrganizationID: owner.Attribution.OrganizationID}))
-	money.Enforcer.Join(s.T().Context(), owner.CustomerID, owner.Attribution.OrganizationID, usage.DefaultTier)
+	s.Require().NoError(money.Store.Organizations.Ensure(s.ctx, owner.Attribution.OrganizationID))
+	s.Require().NoError(money.Store.Apps.Upsert(s.ctx, &store.App{ID: owner.CustomerID, OrganizationID: owner.Attribution.OrganizationID, Name: owner.CustomerID}))
+	money.Enforcer.Join(s.T().Context(), owner.CustomerID, owner.Attribution.OrganizationID)
 	var unread error
 	s.eventually(func() bool {
 		admission, err := money.Enforcer.Admit(s.ctx, owner)
@@ -43,7 +44,7 @@ func (s *SessionSuite) TestABalanceTheRouterCouldNotReadIsTheRoutersFault() {
 	s.speechGate = refusingGate{err: unread}
 	s.manages()
 	before := s.allEnds()
-	_, err = s.manager.Create(s.ctx, Spec{CallID: "call-1", CustomerID: "acme", STSTarget: "en-low-latency"})
+	_, err = s.manager.Create(s.ctx, Spec{Origin: OriginBackend, CallID: "call-1", CustomerID: "acme", STSTarget: "en-low-latency"})
 	s.Require().ErrorIs(err, policy.ErrNoCredits)
 	s.endedOnce(before, EndCreateFailed)
 

@@ -33,7 +33,11 @@ import (
 	"github.com/knadh/koanf/providers/rawbytes"
 	"github.com/knadh/koanf/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/echocancel/echodelay"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/ingest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/logging"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/shardmap"
 )
@@ -57,8 +61,8 @@ var files embed.FS
 // Config is everything the router reads before it serves anything.
 type Config struct {
 	// Addr is where to listen, which behind a load balancer is not where anyone reaches
-	// the router. PublicURL is that, and the telephony vendors that fetch a call plan on
-	// answer need it.
+	// the router. PublicURL is that. Telephony vendors call the router back on
+	// RegionPublicURL when it is set, and on PublicURL when it is not.
 	Addr string `koanf:"addr"`
 	// ListenFD is a listening socket this process inherited, served in place of Addr. A
 	// supervisor that keeps the socket open across processes passes it, so a new router
@@ -66,7 +70,16 @@ type Config struct {
 	// them. Zero means listen on Addr.
 	ListenFD  int    `koanf:"listen_fd"`
 	PublicURL string `koanf:"public_url"`
-	LogLevel  string `koanf:"log_level"`
+	// RegionPublicURL is the public address of this region's routers only, such as
+	// https://region-1.router.example.com. Telephony vendors get it for a call's callbacks and a
+	// Twilio number's webhook, so they call back the region that placed the call. Empty means vendors
+	// get PublicURL, and a request through a foreign gateway is served.
+	RegionPublicURL string `koanf:"region_public_url"`
+	// LogLevel is the level of every logger (warn), or a JSON object of a level per logger
+	// name, where "*" is every logger not named ({"*": "warn", "turn": "info"}).
+	LogLevel string `koanf:"log_level"`
+	// Development enables development-only features such as auth.mode=noauth (DEVELOPMENT=true).
+	Development bool `koanf:"development"`
 	// DashboardURL is where a finished connector consent sends the browser when no return_url
 	// was given, and the page a consent is launched from.
 	DashboardURL string `koanf:"dashboard_url"`
@@ -98,7 +111,7 @@ type Config struct {
 	// public one. Empty means no metrics endpoint.
 	MetricsAddr string `koanf:"metrics_addr"`
 	// MetricsOwn is true when no other router serves MetricsAddr, as when a supervisor gives each
-	// router a port of its own. The router then serves metrics through its drain, and for 30 s
+	// router a port of its own. The router then serves metrics through its drain, and for 60 s
 	// after it has ended its sessions and finished its last writes, so the counts of the drain get
 	// scraped.
 	MetricsOwn bool `koanf:"metrics_own"`
@@ -133,6 +146,7 @@ type Config struct {
 	Usage       Usage       `koanf:"usage"`
 	Knowledge   Knowledge   `koanf:"knowledge"`
 	Limits      Limits      `koanf:"limits"`
+	Permissions Permissions `koanf:"permissions"`
 	// Async configures background task queueing, in-process or standalone worker pools,
 	// queue selection, concurrency, and periodic scheduling.
 	Async Async `koanf:"async"`
@@ -209,6 +223,18 @@ type Knowledge struct {
 // LimitsMode is how much of credit, the spend hard limit and the customers' spend limits the
 // router enforces.
 type LimitsMode string
+
+// PermissionsMode says whether the router refuses end-user devices that lack a permission.
+type PermissionsMode string
+
+const (
+	// PermissionsEnforce refuses them.
+	PermissionsEnforce PermissionsMode = "enforce"
+	// PermissionsShadow only logs `would refuse` and lets the request through.
+	PermissionsShadow PermissionsMode = "shadow"
+	// PermissionsOff does not check, not even the apps in Permissions.EnforceApps.
+	PermissionsOff PermissionsMode = "off"
+)
 
 const (
 	// LimitsEnforce refuses what they refuse.
@@ -288,6 +314,15 @@ type AsyncScheduler struct {
 	Enabled bool `koanf:"enabled"`
 }
 
+// Permissions holds the settings for end-user permissions.
+type Permissions struct {
+	// Mode is enforce, shadow or off. Empty is shadow.
+	Mode PermissionsMode `koanf:"mode"`
+	// EnforceApps are the apps the router runs in enforce when Mode is shadow, so enforce can be
+	// turned on one app at a time. Mode off checks none of them.
+	EnforceApps []string `koanf:"enforce_apps"`
+}
+
 // Limits is what the router does about an organization's money before its work: a suspension,
 // its credit, the operator's spend hard limit and its budgets.
 type Limits struct {
@@ -304,6 +339,21 @@ type Limits struct {
 	// page, and the operator's. Either empty links nothing.
 	AppURL   string `koanf:"app_url"`
 	StaffURL string `koanf:"staff_url"`
+	// RefusalsByAppOrganizations lists the organizations whose admissions over a money limit are
+	// counted by app in router_limit_refusals_by_app_total: the app's paid work is refused, its free
+	// work (free models, guest tokens) still runs, and one turn can add more than one. Keep the list
+	// short: each app adds a series.
+	RefusalsByAppOrganizations []string `koanf:"refusals_by_app_organizations"`
+	// UnfundedHourlyLimitMicros caps aggregate billable spend across all unfunded organizations
+	// (usage.Standing.Funded == false) in a UTC hour; 0 turns it off.
+	UnfundedHourlyLimitMicros int64 `koanf:"unfunded_hourly_limit_micros"`
+	// UnfundedDailyLimitMicros caps aggregate billable spend across all unfunded organizations
+	// (usage.Standing.Funded == false) in a UTC day; 0 turns it off.
+	UnfundedDailyLimitMicros int64 `koanf:"unfunded_daily_limit_micros"`
+	// PlatformHourlyAlertMicros is an absolute hourly spend ceiling across all providers and
+	// organizations that triggers a platform burn-rate Slack alert; 0 uses only the relative
+	// 5x baseline (with a $50 floor) and $100 no-baseline threshold.
+	PlatformHourlyAlertMicros int64 `koanf:"platform_hourly_alert_micros"`
 }
 
 // Usage is the usage service the router ships the rows it writes to. An empty URL is none:
@@ -415,26 +465,11 @@ type Auth struct {
 	// together with the database read or insert that goes with it. That covers reading and
 	// unwrapping a key, and wrapping and storing a new one.
 	AppKeysKMSTimeout time.Duration `koanf:"app_keys_kms_timeout"`
-	// ProxyDeclaresKind says the proxy in front authenticates every caller and declares
-	// whether it is a backend or an end user. In proxy mode the router then reads only the
-	// app header and takes a caller that declares nothing for an end user. Off, a caller
-	// that declares nothing is a backend, as a proxy that never declares means.
-	ProxyDeclaresKind bool `koanf:"proxy_declares_kind"`
-	// OpsKey is what Stream's own staff tools send as X-Ops-Key to review use cases. Empty
-	// turns those endpoints off. It is never handed to a browser.
-	OpsKey string `koanf:"ops_key"`
-	// ManageKey is what Stream's proxy adds as X-Manage-Key to a staff member's call, and
-	// what a self-hosted operator sends, to read and change price lists and set customers'
-	// limits. Empty turns those endpoints off. It decides what customers pay, so it is never
-	// the ops key.
-	ManageKey string `koanf:"manage_key"`
-	// ActivityKey is what a job reading every organization's activity sends as
-	// X-Activity-Key. It reads the two activity paths and nothing else, so it is never the ops
-	// or the manage key. Empty turns it off; the ops key still reads them.
-	ActivityKey string `koanf:"activity_key"`
-	// ActivityKeyPrevious is the activity key being rotated out, still taken until the job
-	// sends the new one. Empty takes only ActivityKey.
-	ActivityKeyPrevious string `koanf:"activity_key_previous"`
+	// SigningKeys are the HS256 keys accepted in proxy mode ("kid1:secret1,kid2:secret2").
+	SigningKeys string `koanf:"signing_keys"`
+	// ManageKeys are the HS256 keys accepted by the /v1/manage/* API ("kid1:secret1,kid2:secret2").
+	// Empty disables the management API (400 not_configured).
+	ManageKeys string `koanf:"manage_keys"`
 }
 
 // RateLimit caps what one of a customer's end users may spend in a day, for a customer
@@ -533,24 +568,21 @@ type Agent struct {
 	// FlowHedge is ReplyHedge for the flow controller's decisions. A decision is a few tokens
 	// the caller is waiting in silence for, and one that has said nothing after this is
 	// stalled rather than thinking, so it is asked of another candidate far sooner than a
-	// reply is. 400ms by default; 0 turns it off.
+	// reply is. The question whether a person refuses a warm transfer is hedged the same way,
+	// but after ReplyHedge when a judge rules the floor, since the conversation's model answers it then.
+	// 400ms by default; 0 turns it off.
 	FlowHedge time.Duration `koanf:"flow_hedge"`
 	// FlowJudge routes the flow controller to a decision model, such as
 	// typesafe/jev-latest, in place of a language model. Empty keeps the language model.
 	FlowJudge string `koanf:"flow_judge"`
-	// AudioFloorURL is a chorus-asr server (internal/audiofloor), which it makes available:
-	// its model transcribes for an agent that names stream/chorus-asr as its transcriber, and
-	// rules the floor of an agent whose floor control opts in (store.FloorControl), or of
-	// every agent that chose none where FloorControlDefault says so. AudioFloorAudio is how
-	// the audio is sent: opus (the default) or pcm, for debugging. AudioFloorInterims says whether its transcriber
-	// writes the words so far while the caller talks: on (the default) or off, for a server
-	// short of transcription lanes, where the words come at the turn's end. AudioFloorAPIKey
-	// is sent as a bearer token on every request to a server behind a gateway that asks for
-	// one.
-	AudioFloorURL      string `koanf:"chorus_asr_url"`
-	AudioFloorAPIKey   string `koanf:"chorus_asr_api_key"`
-	AudioFloorAudio    string `koanf:"chorus_asr_audio"`
-	AudioFloorInterims string `koanf:"chorus_asr_interims"`
+	// AudioFloorURL is a chorus-asr server (internal/audiofloor) for floor control: it rules
+	// the floor of an agent whose floor_control opts in (store.FloorControl), or of every agent
+	// that chose none where FloorControlDefault says so. AudioFloorAudio is how the audio is
+	// sent: opus (the default) or pcm, for debugging. AudioFloorAPIKey is sent as a bearer
+	// token on every request to a server behind a gateway that asks for one.
+	AudioFloorURL    string `koanf:"chorus_asr_url"`
+	AudioFloorAPIKey string `koanf:"chorus_asr_api_key"`
+	AudioFloorAudio  string `koanf:"chorus_asr_audio"`
 	// AudioFloorOverlapTimeout is how long the router waits for the server to rule on a
 	// caller talking over the agent, before the flow controller rules instead: 250ms by
 	// default, from 100ms to 450ms, as the agent stops within 800 ms of the caller's first
@@ -599,11 +631,24 @@ type Episodes struct {
 
 // Phone is how the router treats the phone calls it places.
 type Phone struct {
-	// AgentJoinTimeout is how long a person who answered a call the router placed waits for
-	// someone else to be in the call. After it, the router asks Stream who is in the call. A
-	// call with only the person in it is ended. Zero turns the check off. One setting for the
-	// whole router.
+	// AgentJoinTimeout is how long the router waits before it asks Stream who is in a call, and it
+	// ends a call that has only a phone in it. The wait starts when a person answers a call that the
+	// router placed. After a transfer, it also starts when somebody who is not a phone leaves and one
+	// phone is left, or when a phone leaves and one phone is left with somebody else. A check that a
+	// leave starts ends the call only when the phone is alone after two waits in a row and no other
+	// phone can still ring. Zero turns all these checks off. The value is one setting for the whole router.
 	AgentJoinTimeout time.Duration `koanf:"agent_join_timeout"`
+	// EchoCancellation takes the agent's voice out of what a phone caller's line sends back
+	// (internal/echocancel), before anything of the agent's hears it: a phone with no echo
+	// cancellation of its own sends it back, and the agent hears its own words as the
+	// caller's. Off by default: a router built without GOEXPERIMENT=simd runs AEC3 in pure Go,
+	// which took 0.46 ms of a core per 10 ms of every phone caller on an Apple M4 Max (not
+	// measured on production hardware), so each environment turns it on for itself.
+	EchoCancellation bool `koanf:"echo_cancellation"`
+	// EchoMaxDelay is the longest an echo is looked for after the agent's voice went out, from
+	// echodelay.Min to echodelay.Max. 1s by default. Each 96 ms more is another
+	// of AEC3's matched filters, the costliest part of cancelling a line.
+	EchoMaxDelay time.Duration `koanf:"echo_max_delay"`
 }
 
 // maxEpisodeIdle bounds IdleAfter from above. It is the only external bound: WhatsApp's
@@ -711,6 +756,7 @@ type Twilio struct {
 var variables = map[string]string{
 	"addr":                 "ROUTER_ADDR",
 	"public_url":           "ROUTER_PUBLIC_URL",
+	"region_public_url":    "ROUTER_REGION_PUBLIC_URL",
 	"log_level":            "ROUTER_LOG_LEVEL",
 	"dashboard_url":        "DASHBOARD_BASE_URL",
 	"trusted_proxies":      "ROUTER_TRUSTED_PROXIES",
@@ -734,32 +780,31 @@ var variables = map[string]string{
 	"postgres.migrate_dsn":       "ROUTER_POSTGRES_MIGRATE_DSN",
 	"postgres.shard_migrate_dsn": "ROUTER_POSTGRES_SHARD_MIGRATE_DSN",
 
-	"redis.shard.addr":           "ROUTER_REDIS_SHARD_ADDR",
-	"redis.shard.username":       "ROUTER_REDIS_SHARD_USERNAME",
-	"redis.shard.password":       "ROUTER_REDIS_SHARD_PASSWORD",
-	"node.advertise":             "ROUTER_NODE_ADVERTISE",
-	"node.listen":                "ROUTER_NODE_LISTEN",
-	"listen_fd":                  "ROUTER_LISTEN_FD",
-	"shutdown.drain":             "ROUTER_SHUTDOWN_DRAIN",
-	"auth.mode":                  "ROUTER_AUTH_MODE",
-	"auth.kms_key":               "ROUTER_AUTH_KMS_KEY",
-	"auth.app_keys_kms_key":      "ROUTER_AUTH_APP_KEYS_KMS_KEY",
-	"auth.app_keys_seal":         "ROUTER_AUTH_APP_KEYS_SEAL",
-	"auth.app_keys_ttl":          "ROUTER_AUTH_APP_KEYS_TTL",
-	"auth.app_keys_stale_limit":  "ROUTER_AUTH_APP_KEYS_STALE_LIMIT",
-	"auth.app_keys_kms_timeout":  "ROUTER_AUTH_APP_KEYS_KMS_TIMEOUT",
-	"auth.ops_key":               "ROUTER_AUTH_OPS_KEY",
-	"auth.manage_key":            "ROUTER_AUTH_MANAGE_KEY",
-	"auth.activity_key":          "ROUTER_AUTH_ACTIVITY_KEY",
-	"auth.activity_key_previous": "ROUTER_AUTH_ACTIVITY_KEY_PREVIOUS",
-	"data_move.retention":        "ROUTER_DATA_MOVE_RETENTION",
-	"stream.api_key":             "STREAM_API_KEY",
-	"stream.api_secret":          "STREAM_API_SECRET",
-	"stream.base_url":            "STREAM_BASE_URL",
-	"stream.user_token":          "STREAM_USER_TOKEN",
-	"stream.tenancy":             "ROUTER_STREAM_TENANCY",
-	"stream.fallback":            "ROUTER_STREAM_FALLBACK",
-	"stream.app_id":              "ROUTER_STREAM_APP_ID",
+	"redis.shard.addr":          "ROUTER_REDIS_SHARD_ADDR",
+	"redis.shard.username":      "ROUTER_REDIS_SHARD_USERNAME",
+	"redis.shard.password":      "ROUTER_REDIS_SHARD_PASSWORD",
+	"node.advertise":            "ROUTER_NODE_ADVERTISE",
+	"node.listen":               "ROUTER_NODE_LISTEN",
+	"listen_fd":                 "ROUTER_LISTEN_FD",
+	"shutdown.drain":            "ROUTER_SHUTDOWN_DRAIN",
+	"auth.mode":                 "ROUTER_AUTH_MODE",
+	"auth.kms_key":              "ROUTER_AUTH_KMS_KEY",
+	"auth.app_keys_kms_key":     "ROUTER_AUTH_APP_KEYS_KMS_KEY",
+	"auth.app_keys_seal":        "ROUTER_AUTH_APP_KEYS_SEAL",
+	"auth.app_keys_ttl":         "ROUTER_AUTH_APP_KEYS_TTL",
+	"auth.app_keys_stale_limit": "ROUTER_AUTH_APP_KEYS_STALE_LIMIT",
+	"auth.app_keys_kms_timeout": "ROUTER_AUTH_APP_KEYS_KMS_TIMEOUT",
+	"auth.signing_keys":         "ROUTER_AUTH_SIGNING_KEYS",
+	"auth.manage_keys":          "ROUTER_AUTH_MANAGE_KEYS",
+	"development":               "DEVELOPMENT",
+	"data_move.retention":       "ROUTER_DATA_MOVE_RETENTION",
+	"stream.api_key":            "STREAM_API_KEY",
+	"stream.api_secret":         "STREAM_API_SECRET",
+	"stream.base_url":           "STREAM_BASE_URL",
+	"stream.user_token":         "STREAM_USER_TOKEN",
+	"stream.tenancy":            "ROUTER_STREAM_TENANCY",
+	"stream.fallback":           "ROUTER_STREAM_FALLBACK",
+	"stream.app_id":             "ROUTER_STREAM_APP_ID",
 
 	"stream.mint_url":   "ROUTER_STREAM_MINT_URL",
 	"stream.mint_token": "ROUTER_STREAM_MINT_TOKEN",
@@ -778,11 +823,11 @@ var variables = map[string]string{
 	"agent.chorus_asr_url":      "ROUTER_CHORUS_ASR_URL",
 	"agent.chorus_asr_api_key":  "ROUTER_CHORUS_ASR_API_KEY",
 	"agent.chorus_asr_audio":    "ROUTER_CHORUS_ASR_AUDIO",
-	"agent.chorus_asr_interims": "ROUTER_CHORUS_ASR_INTERIMS",
-	"auth.proxy_declares_kind":  "ROUTER_AUTH_PROXY_DECLARES_KIND",
 	"connectors.enabled":        "ROUTER_CONNECTORS_ENABLED",
 	"episodes.idle_after":       "ROUTER_EPISODES_IDLE_AFTER",
 	"phone.agent_join_timeout":  "ROUTER_PHONE_AGENT_JOIN_TIMEOUT",
+	"phone.echo_cancellation":   "ROUTER_PHONE_ECHO_CANCELLATION",
+	"phone.echo_max_delay":      "ROUTER_PHONE_ECHO_MAX_DELAY",
 	"models.private_endpoints":  "ROUTER_MODELS_PRIVATE_ENDPOINTS",
 
 	"agent.chorus_asr_overlap_timeout":  "ROUTER_CHORUS_ASR_OVERLAP_TIMEOUT",
@@ -819,11 +864,18 @@ var variables = map[string]string{
 	"usage.manage_key": "ROUTER_USAGE_MANAGE_KEY",
 	"usage.redis_url":  "ROUTER_USAGE_REDIS_URL",
 
-	"limits.mode":          "ROUTER_LIMITS_MODE",
-	"limits.slack_token":   "ROUTER_LIMITS_SLACK_TOKEN",
-	"limits.slack_channel": "ROUTER_LIMITS_SLACK_CHANNEL",
-	"limits.app_url":       "ROUTER_LIMITS_APP_URL",
-	"limits.staff_url":     "ROUTER_LIMITS_STAFF_URL",
+	"limits.mode":              "ROUTER_LIMITS_MODE",
+	"permissions.mode":         "ROUTER_PERMISSIONS_MODE",
+	"permissions.enforce_apps": "ROUTER_PERMISSIONS_ENFORCE_APPS",
+	"limits.slack_token":       "ROUTER_LIMITS_SLACK_TOKEN",
+	"limits.slack_channel":     "ROUTER_LIMITS_SLACK_CHANNEL",
+	"limits.app_url":           "ROUTER_LIMITS_APP_URL",
+	"limits.staff_url":         "ROUTER_LIMITS_STAFF_URL",
+
+	"limits.refusals_by_app_organizations": "ROUTER_LIMITS_REFUSALS_BY_APP_ORGANIZATIONS",
+	"limits.unfunded_hourly_limit_micros":  "ROUTER_UNFUNDED_HOURLY_LIMIT_MICROS",
+	"limits.unfunded_daily_limit_micros":   "ROUTER_UNFUNDED_DAILY_LIMIT_MICROS",
+	"limits.platform_hourly_alert_micros":  "ROUTER_PLATFORM_HOURLY_ALERT_MICROS",
 
 	"knowledge.min_chunk":   "ROUTER_KNOWLEDGE_MIN_CHUNK",
 	"knowledge.max_heading": "ROUTER_KNOWLEDGE_MAX_HEADING",
@@ -848,10 +900,13 @@ var variables = map[string]string{
 
 // lists are the settings written as a comma-separated variable and as a sequence in YAML.
 var lists = map[string]bool{
-	"trusted_proxies":     true,
-	"chat.inbound_keys":   true,
-	"shards":              true,
-	"async.worker.queues": true,
+	"trusted_proxies":          true,
+	"chat.inbound_keys":        true,
+	"shards":                   true,
+	"async.worker.queues":      true,
+	"permissions.enforce_apps": true,
+
+	"limits.refusals_by_app_organizations": true,
 }
 
 // pairs are the settings written as a comma-separated variable of name=value and as a
@@ -897,7 +952,7 @@ func Defaults() Config {
 		Episodes: Episodes{IdleAfter: time.Hour},
 		// Provisional, not a measurement: staging measures how long sessions.Create takes for
 		// campaign and scheduled calls, and this is set above the longest (AI-800).
-		Phone:       Phone{AgentJoinTimeout: 10 * time.Second},
+		Phone:       Phone{AgentJoinTimeout: 10 * time.Second, EchoMaxDelay: echodelay.Default},
 		Sandbox:     Sandbox{Recipients: 2, MessagesPerDay: 30, AudioMinutesPerDay: 30},
 		CodeSandbox: CodeSandbox{Broker: CodeSandboxBrokerDaytona, IdleStop: 15 * time.Minute, StoppedDelete: time.Hour},
 		// Slack's rate limits page (https://docs.slack.dev/apis/web-api/rate-limits, opened
@@ -925,7 +980,8 @@ func Defaults() Config {
 			string(pricing.BytesWritten):  {USD: 2, Per: 1_000_000_000, Minimum: 10_000},
 			string(pricing.ByteHours):     {USD: 0.33, Per: 730_000_000_000},
 		}, MinChunk: ingest.DefaultLimits.MinChunk, MaxHeading: ingest.DefaultLimits.MaxHeading},
-		Limits: Limits{Mode: LimitsEnforce},
+		Limits:      Limits{Mode: LimitsEnforce},
+		Permissions: Permissions{Mode: PermissionsShadow},
 		Async: Async{
 			Backend: AsyncBackendAsynq,
 			Scope:   AsyncScopeBoth,
@@ -1003,11 +1059,23 @@ func Load(path string) (Config, string, error) {
 	if err := k.Unmarshal("", &config); err != nil {
 		return Config{}, "", fmt.Errorf("config: %s: %w", name, err)
 	}
+	if name == Testing {
+		if err := applyTestPorts(&config); err != nil {
+			return Config{}, "", err
+		}
+	}
 	// A file that still holds a plain key would otherwise start a router that silently
 	// lacks it. The router refuses the variable that once carried it at its own start.
 	if k.Exists("auth.kek") {
 		return Config{}, "", fmt.Errorf("config: %s: auth.kek is no longer read: set ROUTER_DEV_KEK on a laptop "+
 			"or in CI, or ROUTER_AUTH_KEK_V1_WRAPPED with auth.kms_key on a hosted router", name)
+	}
+	// A deployment that still sets one of these would otherwise start with the management API or
+	// the proxy login it relied on turned off, and nothing would say so.
+	for _, retired := range retiredAuthSettings {
+		if os.Getenv(retired.env) != "" || k.Exists(retired.key) {
+			return Config{}, "", fmt.Errorf("config: %s: %s (%s) is no longer read: %s", name, retired.key, retired.env, retired.instead)
+		}
 	}
 	// A router that still reads it would open every other shard's database.
 	if os.Getenv("ROUTER_POSTGRES_SHARDS") != "" || k.Exists("postgres.shards") {
@@ -1018,9 +1086,14 @@ func Load(path string) (Config, string, error) {
 	if os.Getenv("ROUTER_CHORUS_ASR_MODE") != "" || k.Exists("agent.chorus_asr_mode") {
 		config.Retired = append(config.Retired, chorusASRModeRetired)
 	}
+	if config.Permissions.Mode == "" {
+		config.Permissions.Mode = PermissionsShadow
+	}
 	if config.Limits.Mode == "" {
 		config.Limits.Mode = LimitsEnforce
 	}
+	// Every reader puts a path after it, so a trailing slash would make it "//v1/...".
+	config.RegionPublicURL = strings.TrimRight(config.RegionPublicURL, "/")
 	if rawQC := strings.TrimSpace(os.Getenv("ROUTER_ASYNC_WORKER_QUEUE_CONCURRENCY")); rawQC != "" {
 		for name, rawVal := range splitPairs(rawQC) {
 			if n, err := strconv.Atoi(rawVal); err != nil || n <= 0 {
@@ -1036,6 +1109,36 @@ func Load(path string) (Config, string, error) {
 		return Config{}, "", err
 	}
 	return config, name, nil
+}
+
+// applyTestPorts redirects the testing file's Postgres and Redis ports to the ephemeral ports
+// CI or a local runner bound them to, without editing testing.yaml (which is embedded and would
+// invalidate the Go build cache) and without allowing the database name or host to change.
+func applyTestPorts(cfg *Config) error {
+	if raw := strings.TrimSpace(os.Getenv("ROUTER_TEST_POSTGRES_PORT")); raw != "" {
+		port, err := strconv.Atoi(raw)
+		if err != nil || port < 1 || port > 65535 {
+			return fmt.Errorf("config: ROUTER_TEST_POSTGRES_PORT must be a TCP port, got %q", raw)
+		}
+		parsed, err := url.Parse(cfg.Postgres.DSN)
+		if err != nil {
+			return fmt.Errorf("config: parse testing postgres.dsn: %w", err)
+		}
+		parsed.Host = fmt.Sprintf("%s:%d", parsed.Hostname(), port)
+		cfg.Postgres.DSN = parsed.String()
+	}
+	if raw := strings.TrimSpace(os.Getenv("ROUTER_TEST_REDIS_PORT")); raw != "" {
+		port, err := strconv.Atoi(raw)
+		if err != nil || port < 1 || port > 65535 {
+			return fmt.Errorf("config: ROUTER_TEST_REDIS_PORT must be a TCP port, got %q", raw)
+		}
+		host := strings.Split(cfg.Redis.Addr, ":")[0]
+		if host == "" {
+			host = "localhost"
+		}
+		cfg.Redis.Addr = fmt.Sprintf("%s:%d", host, port)
+	}
+	return nil
 }
 
 // environment reads the ROUTER_ variables this package knows, and nothing else: a
@@ -1074,6 +1177,9 @@ func environment() *env.Env {
 
 // validate refuses settings that would otherwise be found out from a customer.
 func (c Config) validate() error {
+	if _, err := logging.ParseLevels(c.LogLevel); err != nil {
+		return fmt.Errorf("config: log_level (ROUTER_LOG_LEVEL): %w", err)
+	}
 	if c.Connectors.ProxyCallsPerMinute < 0 {
 		return fmt.Errorf("config: connectors.proxy_calls_per_minute cannot be negative, got %d", c.Connectors.ProxyCallsPerMinute)
 	}
@@ -1093,28 +1199,34 @@ func (c Config) validate() error {
 		return fmt.Errorf("config: a daily limit cannot be negative, got %d messages and %d tokens",
 			c.RateLimit.MessagesPerDay, c.RateLimit.TokensPerDay)
 	}
-	if c.Agent.AudioFloorURL != "" {
-		// The client appends its paths and queries to it, so a query or fragment of its own
-		// would be sent as part of them.
-		server, err := url.Parse(c.Agent.AudioFloorURL)
-		switch {
-		case err != nil:
-			return fmt.Errorf("config: agent.chorus_asr_url (ROUTER_CHORUS_ASR_URL): %w", err)
-		case server.Scheme != "http" && server.Scheme != "https", server.Host == "":
-			return fmt.Errorf("config: agent.chorus_asr_url (ROUTER_CHORUS_ASR_URL) is the server's http or https address, got %q", c.Agent.AudioFloorURL)
-		case server.RawQuery != "" || server.Fragment != "":
-			return fmt.Errorf("config: agent.chorus_asr_url (ROUTER_CHORUS_ASR_URL) takes no query or fragment, got %q", c.Agent.AudioFloorURL)
+	if c.Agent.AudioFloorURL != "" && !egress.ValidBaseURL(c.Agent.AudioFloorURL) {
+		// The message omits the value because its user part can hold a password.
+		return errors.New("config: agent.chorus_asr_url (ROUTER_CHORUS_ASR_URL) must be an http or https address " +
+			"with a host and no userinfo, query, or fragment, such as http://floor:8080")
+	}
+	if c.PublicURL != "" && !egress.ValidBaseURL(c.PublicURL) {
+		// The message omits the value because its user part can hold a password.
+		return errors.New("config: public_url (ROUTER_PUBLIC_URL) must be an http or https address " +
+			"with a host and no userinfo, query, or fragment, such as https://router.example.com")
+	}
+	if c.RegionPublicURL != "" {
+		// We reject a user part, query, or fragment because vendors append a path to this URL.
+		// The error message omits the value because the URL's user part can hold a password.
+		if !egress.ValidBaseURL(c.RegionPublicURL) {
+			return errors.New("config: region_public_url (ROUTER_REGION_PUBLIC_URL) must be an http or https address " +
+				"with a host and no userinfo, query, or fragment, such as https://region-1.router.example.com")
+		}
+		// The app's Stream call hook is only ever put on public_url, so with a region URL alone
+		// a number would ring and no agent would be told of the call.
+		if c.PublicURL == "" {
+			return errors.New("config: region_public_url (ROUTER_REGION_PUBLIC_URL) is set but public_url " +
+				"(ROUTER_PUBLIC_URL) is not: set public_url as well")
 		}
 	}
 	switch c.Agent.AudioFloorAudio {
 	case "", "opus", "pcm":
 	default:
 		return fmt.Errorf("config: agent.chorus_asr_audio (ROUTER_CHORUS_ASR_AUDIO) is opus or pcm, got %q", c.Agent.AudioFloorAudio)
-	}
-	switch c.Agent.AudioFloorInterims {
-	case "", "on", "off":
-	default:
-		return fmt.Errorf("config: agent.chorus_asr_interims (ROUTER_CHORUS_ASR_INTERIMS) is on or off, got %q", c.Agent.AudioFloorInterims)
 	}
 	// The agent stops within 800 ms of a caller's first word over it, and the first check is
 	// asked 350 ms into it: a longer wait than 450 ms can't keep that line whatever the server
@@ -1175,6 +1287,9 @@ func (c Config) validate() error {
 	}
 	if c.Phone.AgentJoinTimeout < 0 {
 		return fmt.Errorf("config: phone.agent_join_timeout cannot be negative, got %s", c.Phone.AgentJoinTimeout)
+	}
+	if err := echodelay.Check(c.Phone.EchoMaxDelay); err != nil {
+		return fmt.Errorf("config: phone.echo_max_delay %s: %w", c.Phone.EchoMaxDelay, err)
 	}
 	if c.Agent.ReplyHedge < 0 {
 		return fmt.Errorf("config: agent.reply_hedge cannot be negative, got %s", c.Agent.ReplyHedge)
@@ -1240,11 +1355,7 @@ func (c Config) validate() error {
 	if c.Agent.FlowHedge < 0 {
 		return fmt.Errorf("config: agent.flow_hedge cannot be negative, got %s", c.Agent.FlowHedge)
 	}
-	if c.Auth.ManageKey != "" && c.Auth.ManageKey == c.Auth.OpsKey {
-		return errors.New("config: auth.manage_key (ROUTER_AUTH_MANAGE_KEY) is the same as auth.ops_key " +
-			"(ROUTER_AUTH_OPS_KEY): give the management API a key of its own")
-	}
-	if err := c.Auth.validateActivityKeys(); err != nil {
+	if err := c.validateAuth(); err != nil {
 		return err
 	}
 	if err := c.validateUsage(); err != nil {
@@ -1277,11 +1388,58 @@ func (c Config) validate() error {
 		return fmt.Errorf("config: limits.mode (ROUTER_LIMITS_MODE) is %s, %s or %s, got %q",
 			LimitsEnforce, LimitsShadow, LimitsOff, c.Limits.Mode)
 	}
+	switch c.Permissions.Mode {
+	case PermissionsEnforce, PermissionsShadow, PermissionsOff:
+	default:
+		return fmt.Errorf("config: permissions.mode (ROUTER_PERMISSIONS_MODE) is %s, %s or %s, got %q",
+			PermissionsEnforce, PermissionsShadow, PermissionsOff, c.Permissions.Mode)
+	}
+	if err := checkIDs("permissions.enforce_apps", "app id", c.Permissions.EnforceApps); err != nil {
+		return err
+	}
+	if err := checkIDs("limits.refusals_by_app_organizations", "organization id", c.Limits.RefusalsByAppOrganizations); err != nil {
+		return err
+	}
+	if c.Limits.UnfundedHourlyLimitMicros < 0 {
+		return fmt.Errorf("config: limits.unfunded_hourly_limit_micros (ROUTER_UNFUNDED_HOURLY_LIMIT_MICROS) cannot be negative, got %d",
+			c.Limits.UnfundedHourlyLimitMicros)
+	}
+	if c.Limits.UnfundedDailyLimitMicros < 0 {
+		return fmt.Errorf("config: limits.unfunded_daily_limit_micros (ROUTER_UNFUNDED_DAILY_LIMIT_MICROS) cannot be negative, got %d",
+			c.Limits.UnfundedDailyLimitMicros)
+	}
+	if c.Limits.PlatformHourlyAlertMicros < 0 {
+		return fmt.Errorf("config: limits.platform_hourly_alert_micros (ROUTER_PLATFORM_HOURLY_ALERT_MICROS) cannot be negative, got %d",
+			c.Limits.PlatformHourlyAlertMicros)
+	}
 	if err := c.Async.validate(); err != nil {
 		return err
 	}
 	return c.validateShard()
 }
+
+// checkIDs refuses an id of the list setting key that is empty, has spaces around it or holds
+// two ids. A variable is split at commas and trimmed, but a YAML file is not, and an id that
+// matches nothing turns the setting off for it without a word.
+func checkIDs(key, noun string, ids []string) error {
+	for _, id := range ids {
+		if id == "" {
+			return fmt.Errorf("config: %s (%s) has an empty %s: remove the empty item", key, variables[key], noun)
+		}
+		if id != strings.TrimSpace(id) {
+			return fmt.Errorf("config: %s (%s) holds %ss with no spaces around them, got %q", key, variables[key], noun, id)
+		}
+		if !listedID.MatchString(id) {
+			return fmt.Errorf("config: %s holds one %s per item, made of letters, digits, "+
+				"'.', '_', '~' and '-', got %q: write the ids as a YAML list", key, noun, id)
+		}
+	}
+	return nil
+}
+
+// listedID is the shape of an id in a list setting: a comma, a space or a semicolon in it would
+// mean the operator meant two ids.
+var listedID = regexp.MustCompile(`^[A-Za-z0-9._~-]+$`)
 
 // asyncQueueScopes mirrors internal/tasks.QueueCatalog for config validation without an import cycle.
 var asyncQueueScopes = map[string]struct{ shard, global bool }{
@@ -1366,33 +1524,43 @@ func (a Async) validate() error {
 	return nil
 }
 
-// minActivityKey is the shortest activity key taken, in bytes: the job holding it is another
-// team's, so the key is at least 128 random bits in hex, as `openssl rand -hex 16` prints.
-const minActivityKey = 32
+// retiredAuthSettings are the auth settings the router no longer reads, each with what to set
+// instead. Load refuses one the deployment still sets, as it refuses auth.kek.
+var retiredAuthSettings = []struct{ key, env, instead string }{
+	{"auth.manage_key", "ROUTER_AUTH_MANAGE_KEY", managementKeysInstead},
+	{"auth.ops_key", "ROUTER_AUTH_OPS_KEY", managementKeysInstead},
+	{"auth.activity_key", "ROUTER_AUTH_ACTIVITY_KEY", managementKeysInstead},
+	{"auth.activity_key_previous", "ROUTER_AUTH_ACTIVITY_KEY_PREVIOUS", managementKeysInstead},
+	{"auth.proxy_declares_kind", "ROUTER_AUTH_PROXY_DECLARES_KIND", "remove it. A proxy now signs a token that says each caller's " +
+		"kind, with a key from auth.signing_keys (ROUTER_AUTH_SIGNING_KEYS), as kid:secret"},
+}
 
-// validateActivityKeys refuses an activity key shorter than minActivityKey, one with a space at
-// either end, and one that is also the ops or the manage key: a job holding it would then reach
-// every path that key does. net/http trims a header's value, so a key that is the ops key and a
-// space is the ops key. The error names the settings, never a key.
-func (a Auth) validateActivityKeys() error {
-	for _, activity := range []struct{ setting, key string }{
-		{"auth.activity_key (ROUTER_AUTH_ACTIVITY_KEY)", a.ActivityKey},
-		{"auth.activity_key_previous (ROUTER_AUTH_ACTIVITY_KEY_PREVIOUS)", a.ActivityKeyPrevious},
-	} {
-		if activity.key == "" {
-			continue
-		}
-		if len(activity.key) < minActivityKey || strings.TrimSpace(activity.key) != activity.key {
-			return fmt.Errorf("config: %s is at least %d bytes with no space at either end, such as "+
-				"`openssl rand -hex 32` prints", activity.setting, minActivityKey)
-		}
-		for _, staff := range []struct{ setting, key string }{
-			{"auth.ops_key (ROUTER_AUTH_OPS_KEY)", a.OpsKey},
-			{"auth.manage_key (ROUTER_AUTH_MANAGE_KEY)", a.ManageKey},
-		} {
-			if activity.key == staff.key {
-				return fmt.Errorf("config: %s is the same as %s: the activity key reads activity only, so it "+
-					"is a key of its own", activity.setting, staff.setting)
+// managementKeysInstead is what to set in place of a key header of the management API.
+const managementKeysInstead = "the management API takes a signed token, not a key header. Set auth.manage_keys " +
+	"(ROUTER_AUTH_MANAGE_KEYS) to kid:secret, with a secret of at least 32 bytes, and sign each token with that key, " +
+	"with the scope manage or activity:read"
+
+// validateAuth checks auth mode, DEVELOPMENT requirement for noauth, and signing/manage key sets.
+func (c Config) validateAuth() error {
+	mode, err := auth.ParseMode(c.Auth.Mode)
+	if err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+	if mode == auth.NoAuth && !c.Development {
+		return errors.New("config: auth.mode=noauth requires DEVELOPMENT=true")
+	}
+	signingKeys, err := auth.ParseKeySet(c.Auth.SigningKeys)
+	if err != nil {
+		return fmt.Errorf("config: auth.signing_keys (ROUTER_AUTH_SIGNING_KEYS): %w", err)
+	}
+	manageKeys, err := auth.ParseKeySet(c.Auth.ManageKeys)
+	if err != nil {
+		return fmt.Errorf("config: auth.manage_keys (ROUTER_AUTH_MANAGE_KEYS): %w", err)
+	}
+	for _, s := range signingKeys.Entries() {
+		for _, m := range manageKeys.Entries() {
+			if slices.Equal(s.Secret, m.Secret) {
+				return errors.New("config: auth.signing_keys (ROUTER_AUTH_SIGNING_KEYS) and auth.manage_keys (ROUTER_AUTH_MANAGE_KEYS) must not share a secret")
 			}
 		}
 	}
@@ -1577,9 +1745,8 @@ func (c Config) validateAppTenancy() error {
 	if c.Postgres.DSN == "" {
 		return fmt.Errorf("config: stream.tenancy=%s keeps every app's server token in Postgres: set postgres.dsn", TenancyApp)
 	}
-	if strings.TrimSpace(c.Auth.Mode) != "proxy" || !c.Auth.ProxyDeclaresKind {
-		return fmt.Errorf("config: stream.tenancy=%s acts with the server tokens the gateway in front "+
-			"forwards: set auth.mode=proxy and auth.proxy_declares_kind=true", TenancyApp)
+	if strings.TrimSpace(c.Auth.Mode) != "proxy" {
+		return fmt.Errorf("config: stream.tenancy=%s requires auth.mode=proxy", TenancyApp)
 	}
 	if c.Stream.MintURL == "" || c.Stream.MintToken == "" {
 		return fmt.Errorf("config: stream.tenancy=%s signs agents' and guests' tokens at the gateway: "+
@@ -1602,6 +1769,7 @@ func (c Config) export() error {
 	values := map[string]string{
 		"addr":                          c.Addr,
 		"public_url":                    c.PublicURL,
+		"region_public_url":             c.RegionPublicURL,
 		"log_level":                     c.LogLevel,
 		"dashboard_url":                 c.DashboardURL,
 		"trusted_proxies":               strings.Join(c.TrustedProxies, ","),
@@ -1636,11 +1804,9 @@ func (c Config) export() error {
 		"auth.app_keys_ttl":             c.Auth.AppKeysTTL.String(),
 		"auth.app_keys_stale_limit":     c.Auth.AppKeysStaleLimit.String(),
 		"auth.app_keys_kms_timeout":     c.Auth.AppKeysKMSTimeout.String(),
-		"auth.ops_key":                  c.Auth.OpsKey,
-		"auth.manage_key":               c.Auth.ManageKey,
-		"auth.activity_key":             c.Auth.ActivityKey,
-		"auth.activity_key_previous":    c.Auth.ActivityKeyPrevious,
-		"auth.proxy_declares_kind":      fmt.Sprint(c.Auth.ProxyDeclaresKind),
+		"auth.signing_keys":             c.Auth.SigningKeys,
+		"auth.manage_keys":              c.Auth.ManageKeys,
+		"development":                   fmt.Sprint(c.Development),
 		"stream.api_key":                c.Stream.APIKey,
 		"stream.api_secret":             c.Stream.APISecret,
 		"stream.base_url":               c.Stream.BaseURL,
@@ -1662,6 +1828,8 @@ func (c Config) export() error {
 		"connectors.enabled":            fmt.Sprint(c.Connectors.Enabled),
 		"episodes.idle_after":           c.Episodes.IdleAfter.String(),
 		"phone.agent_join_timeout":      c.Phone.AgentJoinTimeout.String(),
+		"phone.echo_cancellation":       fmt.Sprint(c.Phone.EchoCancellation),
+		"phone.echo_max_delay":          c.Phone.EchoMaxDelay.String(),
 		"sandbox.enabled":               fmt.Sprint(c.Sandbox.Enabled),
 		"sandbox.recipients":            fmt.Sprint(c.Sandbox.Recipients),
 		"sandbox.messages_per_day":      fmt.Sprint(c.Sandbox.MessagesPerDay),
@@ -1694,11 +1862,18 @@ func (c Config) export() error {
 		"usage.manage_key": c.Usage.ManageKey,
 		"usage.redis_url":  c.Usage.RedisURL,
 
-		"limits.mode":          string(c.Limits.Mode),
-		"limits.slack_token":   c.Limits.SlackToken,
-		"limits.slack_channel": c.Limits.SlackChannel,
-		"limits.app_url":       c.Limits.AppURL,
-		"limits.staff_url":     c.Limits.StaffURL,
+		"limits.mode":              string(c.Limits.Mode),
+		"permissions.mode":         string(c.Permissions.Mode),
+		"permissions.enforce_apps": strings.Join(c.Permissions.EnforceApps, ","),
+		"limits.slack_token":       c.Limits.SlackToken,
+		"limits.slack_channel":     c.Limits.SlackChannel,
+		"limits.app_url":           c.Limits.AppURL,
+		"limits.staff_url":         c.Limits.StaffURL,
+
+		"limits.refusals_by_app_organizations": strings.Join(c.Limits.RefusalsByAppOrganizations, ","),
+		"limits.unfunded_hourly_limit_micros":  fmt.Sprint(c.Limits.UnfundedHourlyLimitMicros),
+		"limits.unfunded_daily_limit_micros":   fmt.Sprint(c.Limits.UnfundedDailyLimitMicros),
+		"limits.platform_hourly_alert_micros":  fmt.Sprint(c.Limits.PlatformHourlyAlertMicros),
 
 		"knowledge.min_chunk":   fmt.Sprint(c.Knowledge.MinChunk),
 		"knowledge.max_heading": fmt.Sprint(c.Knowledge.MaxHeading),

@@ -5,6 +5,8 @@ package policy
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -62,7 +64,7 @@ func (s *PolicySuite) warnable(micros int64, enforcers ...*reading) {
 	s.usage().SetLimits(s.T(), s.org, usage.Limits{LowBalanceMicros: pointer(int64(5_000_000))})
 	s.usage().Credit(s.T(), s.org, micros)
 	for _, enforcer := range enforcers {
-		enforcer.Join(s.T().Context(), s.app, s.org, usage.DefaultTier)
+		s.joinTier(enforcer, s.app, s.org, usage.DefaultTier)
 		s.read(enforcer.Enforcer, s.org)
 	}
 }
@@ -70,7 +72,7 @@ func (s *PolicySuite) warnable(micros int64, enforcers ...*reading) {
 func (s *PolicySuite) TestCrossingLowSendsOneEventAcrossTwoRouters() {
 	first, second := s.billed(), s.billed()
 	other := fmt.Sprintf("app-other-%d", time.Now().UnixNano())
-	s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &store.AppOrganization{AppID: other, OrganizationID: s.org}))
+	s.registerApp(s.store, other, s.org)
 	mine, theirs := s.streamDestination(s.app), s.streamDestination(other)
 	s.warnable(10_000_000, first, second)
 	s.Empty(s.notices(s.org), "above the threshold, no warning")
@@ -98,6 +100,22 @@ func (s *PolicySuite) TestCrossingLowSendsOneEventAcrossTwoRouters() {
 		s.EqualValues(5_000_000, *event.Data.ThresholdMicros)
 		s.Equal(usage.DefaultTier, event.Data.Tier)
 	}
+}
+
+func (s *PolicySuite) TestAQueuedWarningWakesWhatSendsIt() {
+	var woken atomic.Int32
+	enforcer := s.billed(func(settings *Settings) {
+		settings.BalanceNotices = NewBalanceNotices(s.store, func() { woken.Add(1) }, slog.Default())
+	})
+	destination := s.streamDestination(s.app)
+	s.warnable(10_000_000, enforcer)
+
+	s.usage().Spend(s.T(), s.org, 6_000_000)
+
+	s.eventually(func() bool { return len(s.queued(destination)) == 1 }, 5*time.Second, 10*time.Millisecond, "the warning is queued")
+	s.eventually(func() bool { return woken.Load() == 1 }, 5*time.Second, 10*time.Millisecond, "the sender is woken")
+	time.Sleep(10 * quick.Fresh)
+	s.EqualValues(1, woken.Load(), "once for the one warning")
 }
 
 func (s *PolicySuite) TestAGrantRearmsTheWarning() {
@@ -134,10 +152,31 @@ func (s *PolicySuite) TestRunningOutSendsExhaustedEvenInShadow() {
 func (s *PolicySuite) TestTheCustomersThresholdWarns() {
 	enforcer := s.billed()
 	s.save(store.ScopeOrganization, s.org, store.PolicyDocument{BalanceWarningMicros: pointer(int64(20_000_000))})
-	s.warnable(15_000_000, enforcer)
+	s.warnable(25_000_000, enforcer)
+	s.Empty(s.notices(s.org), "above the customer's threshold, no warning")
+
+	s.usage().Spend(s.T(), s.org, 10_000_000)
 
 	s.eventually(func() bool { return len(s.notices(s.org)) == 1 }, 5*time.Second, 10*time.Millisecond, "under the customer's own threshold")
 	s.EqualValues(20_000_000, s.notices(s.org)[0].ThresholdMicros)
+}
+
+func (s *PolicySuite) TestAFreshGrantAtOrBelowTheThresholdSendsNoLowWarning() {
+	enforcer := s.billed()
+	s.streamDestination(s.app)
+	s.warnable(5_000_000, enforcer)
+
+	s.never(func() bool { return len(s.notices(s.org)) > 0 }, 10*quick.Fresh, 10*time.Millisecond,
+		"a fresh grant whose whole amount sits at or below the threshold has not run low")
+
+	s.usage().Spend(s.T(), s.org, 1_000_000)
+
+	s.eventually(func() bool { return len(s.notices(s.org)) == 1 }, 5*time.Second, 10*time.Millisecond,
+		"spending below what was granted warns")
+	written := s.notices(s.org)[0]
+	s.Equal(store.NoticeBalanceLow, written.Kind)
+	s.EqualValues(5_000_000, written.GrantedMicros)
+	s.EqualValues(4_000_000, written.BalanceMicros)
 }
 
 func (s *PolicySuite) TestABigReservationThatSettlesSmallSendsNoWarning() {
@@ -201,7 +240,7 @@ func (s *PolicySuite) balance(enforcer *Enforcer) Balance {
 func (s *PolicySuite) TestAnOrganizationNeverGrantedCreditIsNotWarned() {
 	enforcer := s.billed()
 	s.streamDestination(s.app)
-	enforcer.Join(s.T().Context(), s.app, s.org, usage.DefaultTier)
+	s.joinTier(enforcer, s.app, s.org, usage.DefaultTier)
 	s.read(enforcer.Enforcer, s.org)
 
 	s.never(func() bool { return len(s.notices(s.org)) > 0 }, 10*quick.Fresh, 10*time.Millisecond, "nothing ran out")
@@ -211,7 +250,8 @@ func (s *PolicySuite) TestOffSendsNothing() {
 	enforcer := s.billed(func(settings *Settings) { settings.Mode = config.LimitsOff })
 	s.streamDestination(s.app)
 	s.usage().Credit(s.T(), s.org, 1_000_000)
-	enforcer.Join(s.T().Context(), s.app, s.org, usage.DefaultTier)
+	s.usage().Spend(s.T(), s.org, 500_000)
+	s.joinTier(enforcer, s.app, s.org, usage.DefaultTier)
 
 	s.never(func() bool { return len(s.notices(s.org)) > 0 }, 10*quick.Fresh, 10*time.Millisecond, "off reads no money")
 }

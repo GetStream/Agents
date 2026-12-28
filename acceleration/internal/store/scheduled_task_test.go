@@ -1856,6 +1856,16 @@ func (s *StoreSuite) TestATasksAgentsPolicyWinsOverItsAppsAndAnAgentWithNoneTake
 	s.Equal([]string{"apps"}, s.claimedIn(placedIn("us-east4"), 16))
 }
 
+// Catches an agent's policy taking a task out of the geography its app keeps its work in.
+func (s *StoreSuite) TestATaskOfAnEUOnlyAppIsClaimedInEuropeWhateverItsAgentsPolicy() {
+	s.appUnder("acme", shardmap.PolicyEUOnly)
+	s.agentUnder("acme", shardmap.PolicyUSEast)
+	s.dueTask("one", s.servedIn("us-east4"), time.Now().Add(-time.Minute))
+
+	s.Empty(s.claimedIn(placedIn("us-east4"), 16))
+	s.Equal([]string{"one"}, s.claimedIn(placedIn("europe-west4"), 16))
+}
+
 func (s *StoreSuite) TestATaskOfAClosestAppIsClaimedWhereItsUserWasServed() {
 	s.appUnder("acme", shardmap.PolicyClosest)
 	s.dueTask("one", s.servedIn("europe-west1"), time.Now().Add(-time.Minute))
@@ -1863,4 +1873,36 @@ func (s *StoreSuite) TestATaskOfAClosestAppIsClaimedWhereItsUserWasServed() {
 	s.Empty(s.claimedIn(placedIn("us-east4"), 16))
 	s.Empty(s.claimedIn(placedIn("europe-west4"), 16))
 	s.Equal([]string{"one"}, s.claimedIn(placedIn("europe-west1"), 16))
+}
+
+func (s *StoreSuite) TestLockTaskLimitsLocksInAscendingKeyOrder() {
+	h1 := scheduledTaskHolder{user: "user-a", config: "config-a"}
+	h2 := scheduledTaskHolder{user: "user-b", config: "config-b"}
+	k1 := AdvisoryLockKey(scheduledTaskLimitLockSeed, "acme", h1.user, h1.config)
+	k2 := AdvisoryLockKey(scheduledTaskLimitLockSeed, "acme", h2.user, h2.config)
+	if k1 > k2 {
+		h1, h2 = h2, h1
+		k1, k2 = k2, k1
+	}
+
+	holder, err := s.store.GlobalDB().BeginTx(s.ctx, nil)
+	s.Require().NoError(err)
+	defer func() { _ = holder.Rollback() }()
+	s.Require().NoError(lockKeyUntilCommit(s.ctx, holder, k1))
+
+	done := make(chan error, 1)
+	go func() {
+		done <- s.store.GlobalDB().RunInTx(s.ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+			return lockTaskLimits(ctx, tx, "acme", []scheduledTaskHolder{h2, h1})
+		})
+	}()
+
+	s.waitForAdvisoryLock(s.store.GlobalDB(), k1)
+
+	var secondFree bool
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(s.ctx, advisoryTryXactLockSQL, k2).Scan(&secondFree))
+	s.True(secondFree, "lockTaskLimits acquires smaller hashed key before larger")
+
+	s.Require().NoError(holder.Rollback())
+	s.Require().NoError(<-done)
 }

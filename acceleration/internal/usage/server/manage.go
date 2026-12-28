@@ -18,6 +18,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage/ledger"
 )
@@ -46,7 +47,7 @@ var (
 	errNoActor      = invalidRequest("a management call names its actor in " + actorIDHeader + ", 1 to 256 characters")
 	errActorID      = invalidRequest(actorIDHeader + " holds a control character or is not UTF-8")
 	errActorName    = invalidRequest(actorNameHeader + " holds a % that is not percent-encoded UTF-8")
-	errCursor       = invalidRequest("cursor is not one this list answered")
+	errCursor       = invalidRequest("cursor must be the next_cursor of a page of this list")
 )
 
 // manageSecurity marks an operation as the management API's, reached with the manage key.
@@ -109,11 +110,7 @@ func manageActor(ctx huma.Context) (ledger.Actor, *apiError) {
 		}
 		return r
 	}, name))
-	for len(name) > actorNameLimit {
-		_, size := utf8.DecodeLastRuneInString(name)
-		name = name[:len(name)-size]
-	}
-	return ledger.Actor{ID: id, Name: name}, nil
+	return ledger.Actor{ID: id, Name: quote.CutAtRune(name, actorNameLimit)}, nil
 }
 
 // failed maps a ledger error to its answer. One it does not know is the database failing.
@@ -367,13 +364,8 @@ type OrganizationPath struct {
 	OrganizationID string `path:"organization_id" doc:"The organization: 1 to 255 bytes of UTF-8, without | { } or a control character."`
 }
 
-// TierList is every tier row.
-type TierList struct {
-	Tiers []usage.Tier `json:"tiers"`
-}
-
 type tierListOutput struct {
-	Body TierList
+	Body usage.TierList
 }
 
 func (s *Server) listTiers(ctx context.Context, _ *struct{}) (*tierListOutput, error) {
@@ -381,7 +373,7 @@ func (s *Server) listTiers(ctx context.Context, _ *struct{}) (*tierListOutput, e
 	if err != nil {
 		return nil, s.failed(err, "list tiers")
 	}
-	return &tierListOutput{Body: TierList{Tiers: tiers}}, nil
+	return &tierListOutput{Body: usage.TierList{Tiers: tiers}}, nil
 }
 
 // TierAnswer is the tier a name answers.

@@ -61,11 +61,19 @@ type SessionTurns struct {
 	Turns    int64 `bun:"turns"`
 }
 
-// ChildAgent is another of the app's text agents a text agent may hand work to, as it is
-// stored in agent_configs.agents.
+// ChildAgent is a subagent of a text agent, as it is stored in agent_configs.agents: another
+// of the app's text agents (Config), or one written here that works inside its parent's
+// session (Instructions).
 type ChildAgent struct {
-	// Config is the name of the agent config the child runs from, in the same app.
-	Config string `json:"config"`
+	// Config is the name of the agent config the child runs from, in the same app. It is empty
+	// for a child written here, and no config has an empty name.
+	Config string `json:"config,omitempty"`
+	// Instructions are the child's own. Set only with no Config, as LLM and Tools are.
+	Instructions string `json:"instructions,omitempty"`
+	// LLM is the model the child runs on. Empty is the parent's.
+	LLM string `json:"llm,omitempty"`
+	// Tools are the names of the parent's tools the child may call.
+	Tools []string `json:"tools,omitempty"`
 	// Tool is the name the parent's model calls the child by.
 	Tool string `json:"tool"`
 	// Description is what the parent's model is told the child does.
@@ -75,6 +83,16 @@ type ChildAgent struct {
 	// MaxToolRounds is the child's agent.Options.MaxToolRounds: zero is the default, negative
 	// is no limit.
 	MaxToolRounds int `json:"max_tool_rounds,omitempty"`
+	// MaxCostMicros is what the model calls of one call to the child may cost. Zero is no limit.
+	MaxCostMicros int64 `json:"max_cost_micros,omitempty"`
+}
+
+// SessionMemoryScope is the memory a session's conversation is kept under, as it is stored in
+// agent_sessions.memory_scope: the memory user id, app id and filter it was opened with.
+type SessionMemoryScope struct {
+	UserID string            `json:"user_id,omitempty"`
+	AppID  string            `json:"app_id,omitempty"`
+	Filter map[string]string `json:"filter,omitempty"`
 }
 
 // ConnectorBinding is one connector an agent config may call tools of, as it is stored in
@@ -122,6 +140,24 @@ type ConnectorBinding struct {
 	// were given and gave back: options.RetentionNone, a duration, or empty for as long as the
 	// session. The app's and the organization's policies can shorten it.
 	OutputRetention options.Retention `json:"output_retention,omitempty"`
+	// Templates are the approved WhatsApp message templates the agent may send through a
+	// binding of the whatsapp connector. The agent sends utility templates only: a listed template
+	// of another category, such as marketing, is stored here and refused when the agent tries to
+	// send it. The field is JSON inside agent_configs.connectors, so an older router drops it and
+	// the binding allows no template.
+	Templates []WhatsAppTemplate `json:"templates,omitempty"`
+}
+
+// WhatsAppConnector is the id of the built-in WhatsApp connector
+// (internal/connectors/providers/whatsapp.yaml). Only its bindings can have templates, since
+// Meta's message templates exist on WhatsApp alone.
+const WhatsAppConnector = "whatsapp"
+
+// WhatsAppTemplate is one approved WhatsApp message template, named as Meta names it: the
+// template's name and the language code of one of its translations.
+type WhatsAppTemplate struct {
+	Name     string `json:"name"`
+	Language string `json:"language"`
 }
 
 // The ways a tool is offered. Full sends its whole description and input schema from the
@@ -143,6 +179,18 @@ type ToolGroup struct {
 	Tools []string `json:"tools"`
 	// OutputRetention is ConnectorBinding.OutputRetention for the group's functions.
 	OutputRetention options.Retention `json:"output_retention,omitempty"`
+	// Definitions describe some of the functions in Tools, one each.
+	Definitions []ToolGroupDefinition `json:"definitions,omitempty"`
+}
+
+// ToolGroupDefinition holds the description, arguments and title of one function of a tool
+// group, plus the approval a person gives before a call runs.
+type ToolGroupDefinition struct {
+	Name         string              `json:"name"`
+	Description  string              `json:"description"`
+	Parameters   *map[string]any     `json:"parameters,omitempty"`
+	DisplayTitle string              `json:"display_title,omitempty"`
+	Approval     *CallerToolApproval `json:"approval,omitempty"`
 }
 
 // RequiresApproval reports whether the binding's require_approval names tool, by its name at
@@ -194,8 +242,11 @@ type LeftOutConnector struct {
 	// Name is the alias agent.yaml gave it.
 	Name        string `json:"name"`
 	ConnectorID string `json:"connector_id"`
-	// Connection is the id or label agent.yaml named, which no app connection has.
+	// Connection is the id or label agent.yaml named, which no app connection has; empty for a
+	// connector the app does not have whose binding names none.
 	Connection string `json:"connection"`
+	// Reason is why the client left it out, as it sent it; empty when it sent none.
+	Reason string `json:"reason,omitempty"`
 }
 
 // ConnectionBinding selects the connection a binding's tools are called through: "fixed",
@@ -205,6 +256,9 @@ type ConnectionBinding struct {
 	Type         string `json:"type"`
 	ConnectionID string `json:"connection_id,omitempty"`
 }
+
+// ConnectionFixed is the ConnectionBinding.Type of a binding that names its connection.
+const ConnectionFixed = "fixed"
 
 // ToolGrant is one exact tool a binding allows, pinned to the digest of the schema it was
 // granted against.
@@ -284,11 +338,72 @@ func (a AgentScheduling) MaxActive() int {
 	return DefaultMaxActiveTasks
 }
 
+const (
+	// DefaultMaxConcurrent is the cap on concurrent sessions per agent config when unset.
+	DefaultMaxConcurrent = 100
+	// DefaultMaxDurationSeconds is the cap on how long a voice session runs when unset (30m).
+	DefaultMaxDurationSeconds = 30 * 60
+	// DefaultMaxIdleTimeoutSeconds is how long a voice session may be idle before ending when unset (60s).
+	DefaultMaxIdleTimeoutSeconds = 60
+)
+
+// AgentLimits bounds how many sessions an agent config may run at once, how long a voice
+// session may run, and how long a voice session may stay idle, stored in agent_configs.limits.
+// Nil means the router's default (100 concurrent, 30m duration, 60s idle); 0 means unlimited
+// for max_concurrent and max_duration_seconds. max_idle_timeout_seconds cannot be 0.
+type AgentLimits struct {
+	MaxConcurrent         *int `json:"max_concurrent,omitempty"`
+	MaxDurationSeconds    *int `json:"max_duration_seconds,omitempty"`
+	MaxIdleTimeoutSeconds *int `json:"max_idle_timeout_seconds,omitempty"`
+}
+
+// Empty reports whether no limit was set.
+func (l AgentLimits) Empty() bool {
+	return l.MaxConcurrent == nil && l.MaxDurationSeconds == nil && l.MaxIdleTimeoutSeconds == nil
+}
+
+// Equal reports whether l and other carry the same limits.
+func (l AgentLimits) Equal(other AgentLimits) bool {
+	return equalIntPtr(l.MaxConcurrent, other.MaxConcurrent) &&
+		equalIntPtr(l.MaxDurationSeconds, other.MaxDurationSeconds) &&
+		equalIntPtr(l.MaxIdleTimeoutSeconds, other.MaxIdleTimeoutSeconds)
+}
+
+func equalIntPtr(a, b *int) bool {
+	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
+}
+
+// EffectiveMaxConcurrent is the concurrent session cap to enforce, with 0 meaning unlimited.
+func (l AgentLimits) EffectiveMaxConcurrent() int {
+	if l.MaxConcurrent == nil {
+		return DefaultMaxConcurrent
+	}
+	return *l.MaxConcurrent
+}
+
+// EffectiveMaxDuration is how long a voice session may run, with 0 meaning unlimited.
+func (l AgentLimits) EffectiveMaxDuration() time.Duration {
+	if l.MaxDurationSeconds == nil {
+		return DefaultMaxDurationSeconds * time.Second
+	}
+	return time.Duration(*l.MaxDurationSeconds) * time.Second
+}
+
+// EffectiveMaxIdleTimeout is how long a voice session may be idle before the router ends it.
+// Always positive (default 60s).
+func (l AgentLimits) EffectiveMaxIdleTimeout() time.Duration {
+	if l.MaxIdleTimeoutSeconds == nil || *l.MaxIdleTimeoutSeconds <= 0 {
+		return DefaultMaxIdleTimeoutSeconds * time.Second
+	}
+	return time.Duration(*l.MaxIdleTimeoutSeconds) * time.Second
+}
+
 // AgentCalls is an agent config's call tools, stored in agent_configs.calls. A nil tool
 // was never set, which is its default.
 type AgentCalls struct {
 	EndCall  *EndCallSettings  `json:"end_call,omitempty"`
 	Press    *PressSettings    `json:"press,omitempty"`
+	Keypad   *KeypadSettings   `json:"keypad,omitempty"`
 	Transfer *TransferSettings `json:"transfer,omitempty"`
 }
 
@@ -304,10 +419,36 @@ type PressSettings struct {
 	Enabled bool `json:"enabled"`
 }
 
+// KeypadSettings lets the agent hear the keys a person on the phone presses. It is off unless a
+// config turns it on.
+type KeypadSettings struct {
+	Enabled bool   `json:"enabled"`
+	EndKey  string `json:"end_key"`
+	WaitMs  int    `json:"wait_ms"`
+}
+
+// The keypad's settings when a config does not set them.
+const (
+	DefaultKeypadEndKey = "#"
+	DefaultKeypadWaitMs = 2000
+)
+
 // TransferSettings is the transfer tool: on unless a config turns it off.
 type TransferSettings struct {
 	Enabled      bool                  `json:"enabled"`
 	Destinations []TransferDestination `json:"destinations,omitempty"`
+	// SipDestinations are the SIP addresses the agent may transfer a call to.
+	SipDestinations []SipTransferDestination `json:"sip_destinations,omitempty"`
+}
+
+// SipTransferDestination is a SIP address the agent may transfer a call to.
+type SipTransferDestination struct {
+	Name   string `json:"name"`
+	SipURI string `json:"sip_uri"`
+	// When is the condition for the agent to transfer to this destination.
+	When string `json:"when,omitempty"`
+	// Warm announces the caller to the person answering before connecting them.
+	Warm bool `json:"warm,omitempty"`
 }
 
 // TransferDestination is a number the agent may transfer a call to.
@@ -325,6 +466,9 @@ func (c AgentCalls) EndCallOn() bool { return c.EndCall != nil && c.EndCall.Enab
 
 // PressOn is whether press is offered: on when never set.
 func (c AgentCalls) PressOn() bool { return c.Press == nil || c.Press.Enabled }
+
+// KeypadOn is whether the agent hears the keys pressed: off when never set.
+func (c AgentCalls) KeypadOn() bool { return c.Keypad != nil && c.Keypad.Enabled }
 
 // TransferOn is whether transfer is offered: on when never set.
 func (c AgentCalls) TransferOn() bool { return c.Transfer == nil || c.Transfer.Enabled }
@@ -411,14 +555,16 @@ func (f FloorControl) IsZero() bool {
 
 // ResumeHistory is how much of a conversation a model is handed back when a session opens
 // on it: reopened, resumed by id, joined by voice or forked. A field left unset is no
-// opinion, and the zero value is the router's default: replies as text, the newest 100 turns
-// within 60000 characters. It is set at four levels, the most specific winning field by
+// opinion, and the zero value is the router's default: the newest 100 turns within 60000
+// characters, as text. A thread channel's sessions that offer tools also get each reply's
+// tool calls (session.Manager.restoring). It is set at four levels, the most specific winning field by
 // field (Over): a session, its agent config, its app's policy, its organization's.
 type ResumeHistory struct {
 	// IncludeTools hands each reply back with the tool calls it made and what they
 	// returned, as they were recorded. Over MaxCharacters the oldest results are trimmed
 	// first, and the conversation's first message is kept. Nil is no opinion, so a level
-	// can turn off what a broader one turned on.
+	// can turn off what a broader one turned on. Nil at every level is on for a thread session
+	// that offers tools and off for any other.
 	IncludeTools *bool `json:"include_tools,omitempty"`
 	// MaxMessages is how many turns are handed back, zero for 100. Tool calls and their
 	// results are not turns.

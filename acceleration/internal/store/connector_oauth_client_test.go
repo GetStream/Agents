@@ -3,10 +3,14 @@
 package store
 
 import (
+	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing/fstest"
+	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 )
@@ -27,7 +31,7 @@ endpoints:
 schemes: [oauth2_code]
 client:
   registration: [%s]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `, id, registrations))}}))
@@ -124,6 +128,271 @@ func (s *StoreSuite) TestDeletingAnOAuthClientRemovesIt() {
 	s.ErrorIs(s.store.ConnectorOAuthClients.Delete(s.ctx, "acme-app", "github", core.ClientCustomer), ErrNoConnectorOAuthClient)
 }
 
+func (s *StoreSuite) TestDeletingAnOAuthClientIfUnchangedLeavesReplacedOrOtherClientsAlone() {
+	first := s.oauthClient("acme-app", "github", nil)
+
+	// Each filter column must match or the row stays.
+	deleted, err := s.store.ConnectorOAuthClients.DeleteIfUnchanged(s.ctx, "other-app", "github", core.ClientCustomer, first.ClientID, first.UpdatedAt)
+	s.Require().NoError(err)
+	s.False(deleted)
+	deleted, err = s.store.ConnectorOAuthClients.DeleteIfUnchanged(s.ctx, "acme-app", "other-connector", core.ClientCustomer, first.ClientID, first.UpdatedAt)
+	s.Require().NoError(err)
+	s.False(deleted)
+	deleted, err = s.store.ConnectorOAuthClients.DeleteIfUnchanged(s.ctx, "acme-app", "github", core.ClientOperator, first.ClientID, first.UpdatedAt)
+	s.Require().NoError(err)
+	s.False(deleted)
+	deleted, err = s.store.ConnectorOAuthClients.DeleteIfUnchanged(s.ctx, "acme-app", "github", core.ClientCustomer, "other-client", first.UpdatedAt)
+	s.Require().NoError(err)
+	s.False(deleted)
+
+	// Rotating the secret with the same client_id advances updated_at, so the stale timestamp misses.
+	rotated := &ConnectorOAuthClient{
+		CustomerID: "acme-app", ConnectorID: "github", Registration: core.ClientCustomer,
+		ClientID: first.ClientID, AuthMethod: core.AuthClientSecretPost,
+		SecretSealed: []byte("rotated secret"), KEKVersion: 2,
+	}
+	_, err = s.store.ConnectorOAuthClients.Upsert(s.ctx, rotated)
+	s.Require().NoError(err)
+	s.Require().True(rotated.UpdatedAt.After(first.UpdatedAt))
+
+	deleted, err = s.store.ConnectorOAuthClients.DeleteIfUnchanged(s.ctx, "acme-app", "github", core.ClientCustomer, first.ClientID, first.UpdatedAt)
+	s.Require().NoError(err)
+	s.False(deleted)
+	found, err := s.store.ConnectorOAuthClients.Get(s.ctx, "acme-app", "github")
+	s.Require().NoError(err)
+	s.Equal(rotated.UpdatedAt, found.UpdatedAt)
+
+	deleted, err = s.store.ConnectorOAuthClients.DeleteIfUnchanged(s.ctx, "acme-app", "github", core.ClientCustomer, rotated.ClientID, rotated.UpdatedAt)
+	s.Require().NoError(err)
+	s.True(deleted)
+	_, err = s.store.ConnectorOAuthClients.Get(s.ctx, "acme-app", "github")
+	s.ErrorIs(err, ErrNoConnectorOAuthClient)
+
+	deleted, err = s.store.ConnectorOAuthClients.DeleteIfUnchanged(s.ctx, "acme-app", "github", core.ClientCustomer, rotated.ClientID, rotated.UpdatedAt)
+	s.Require().NoError(err)
+	s.False(deleted)
+}
+
+func (s *StoreSuite) TestUpsertAdvancesUpdatedAtAndBlocksStaleDeleteUnderClockSkew() {
+	first := s.oauthClient("acme-app", "github", nil)
+	s.True(first.CreatedAt.Equal(first.UpdatedAt))
+
+	future := time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond)
+	_, err := s.store.GlobalDB().ExecContext(s.ctx,
+		"UPDATE connector_oauth_clients SET updated_at = ? WHERE customer_id = 'acme-app' AND connector_id = 'github'",
+		future)
+	s.Require().NoError(err)
+
+	rotated := &ConnectorOAuthClient{
+		CustomerID: "acme-app", ConnectorID: "github", Registration: core.ClientCustomer,
+		ClientID: first.ClientID, AuthMethod: core.AuthClientSecretPost,
+		SecretSealed: []byte("rotated secret"), KEKVersion: 2,
+	}
+	created, err := s.store.ConnectorOAuthClients.Upsert(s.ctx, rotated)
+	s.Require().NoError(err)
+	s.False(created)
+	wantUpdatedAt := future.Add(time.Microsecond)
+	s.True(rotated.UpdatedAt.Equal(wantUpdatedAt), "got %s want %s", rotated.UpdatedAt, wantUpdatedAt)
+
+	deleted, err := s.store.ConnectorOAuthClients.DeleteIfUnchanged(s.ctx, "acme-app", "github", core.ClientCustomer, first.ClientID, future)
+	s.Require().NoError(err)
+	s.False(deleted)
+
+	found, err := s.store.ConnectorOAuthClients.Get(s.ctx, "acme-app", "github")
+	s.Require().NoError(err)
+	s.Equal([]byte("rotated secret"), found.SecretSealed)
+	s.True(found.UpdatedAt.Equal(wantUpdatedAt), "got %s want %s", found.UpdatedAt, wantUpdatedAt)
+
+	deleted, err = s.store.ConnectorOAuthClients.DeleteIfUnchanged(s.ctx, "acme-app", "github", core.ClientCustomer, rotated.ClientID, rotated.UpdatedAt)
+	s.Require().NoError(err)
+	s.True(deleted)
+}
+
+func (s *StoreSuite) TestUpsertReportsUpdateViaXmaxWhenUpdatedAtMatchesCreatedAt() {
+	first := s.oauthClient("acme-app", "github", nil)
+	future := time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond)
+	_, err := s.store.GlobalDB().ExecContext(s.ctx,
+		"UPDATE connector_oauth_clients SET created_at = ?, updated_at = ? WHERE customer_id = 'acme-app' AND connector_id = 'github'",
+		future.Add(time.Microsecond), future)
+	s.Require().NoError(err)
+
+	rotated := &ConnectorOAuthClient{
+		CustomerID: "acme-app", ConnectorID: "github", Registration: core.ClientCustomer,
+		ClientID: first.ClientID, SecretSealed: []byte("rotated secret"), KEKVersion: 2,
+	}
+	created, err := s.store.ConnectorOAuthClients.Upsert(s.ctx, rotated)
+	s.Require().NoError(err)
+	s.False(created)
+	s.True(rotated.CreatedAt.Equal(rotated.UpdatedAt))
+}
+
+func (s *StoreSuite) TestUpsertReportsUpdateViaXmaxWhenUpsertRunsInSameMicrosecondAsInsert() {
+	s.oauthConnector("github", everyPreregistration)
+	t0 := s.base
+	first := &ConnectorOAuthClient{
+		CustomerID: "acme-app", ConnectorID: "github", Registration: core.ClientCustomer,
+		ClientID: "client-1", AuthMethod: core.AuthClientSecretBasic,
+		SecretSealed: []byte("sealed secret"), KEKVersion: 1,
+	}
+	created, err := s.store.ConnectorOAuthClients.upsertAt(s.ctx, first, t0)
+	s.Require().NoError(err)
+	s.True(created)
+	s.True(first.CreatedAt.Equal(t0), "got %s want %s", first.CreatedAt, t0)
+	s.True(first.UpdatedAt.Equal(t0), "got %s want %s", first.UpdatedAt, t0)
+
+	rotated := &ConnectorOAuthClient{
+		CustomerID: "acme-app", ConnectorID: "github", Registration: core.ClientCustomer,
+		ClientID: first.ClientID, AuthMethod: core.AuthClientSecretPost,
+		SecretSealed: []byte("rotated secret"), KEKVersion: 2,
+	}
+	created, err = s.store.ConnectorOAuthClients.upsertAt(s.ctx, rotated, t0)
+	s.Require().NoError(err)
+	s.False(created)
+	s.True(rotated.CreatedAt.Equal(t0), "got %s want %s", rotated.CreatedAt, t0)
+	wantUpdatedAt := t0.Add(time.Microsecond)
+	s.True(rotated.UpdatedAt.Equal(wantUpdatedAt), "got %s want %s", rotated.UpdatedAt, wantUpdatedAt)
+}
+
+func (s *StoreSuite) TestUpsertUsesCurrentTimeWhenExistingUpdatedAtIsInThePast() {
+	first := s.oauthClient("acme-app", "github", nil)
+	past := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
+	_, err := s.store.GlobalDB().ExecContext(s.ctx,
+		"UPDATE connector_oauth_clients SET updated_at = ? WHERE customer_id = 'acme-app' AND connector_id = 'github'",
+		past)
+	s.Require().NoError(err)
+
+	before := time.Now().UTC().Truncate(time.Microsecond)
+	rotated := &ConnectorOAuthClient{
+		CustomerID: "acme-app", ConnectorID: "github", Registration: core.ClientCustomer,
+		ClientID: first.ClientID, SecretSealed: []byte("rotated secret"), KEKVersion: 2,
+	}
+	created, err := s.store.ConnectorOAuthClients.Upsert(s.ctx, rotated)
+	s.Require().NoError(err)
+	s.False(created)
+	s.False(rotated.UpdatedAt.Before(before), "got %s before %s", rotated.UpdatedAt, before)
+}
+
+func (s *StoreSuite) TestUpsertAdvancesUpdatedAtForProviderAppOnlyRowUnderClockSkew() {
+	first := s.oauthClient("acme-app", "acme_line", func(c *ConnectorOAuthClient) {
+		c.ClientID, c.AuthMethod, c.SecretSealed, c.KEKVersion = "", "", nil, 0
+		c.ProviderAppID = "line-" + newID()
+		c.SigningSecretSealed, c.SigningKEKVersion = []byte("initial signing"), 1
+	})
+	future := time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond)
+	_, err := s.store.GlobalDB().ExecContext(s.ctx,
+		"UPDATE connector_oauth_clients SET updated_at = ? WHERE customer_id = 'acme-app' AND connector_id = 'acme_line'",
+		future)
+	s.Require().NoError(err)
+
+	rotated := &ConnectorOAuthClient{
+		CustomerID: "acme-app", ConnectorID: "acme_line", Registration: core.ClientCustomer,
+		ProviderAppID: first.ProviderAppID, SigningSecretSealed: []byte("rotated signing"), SigningKEKVersion: 2,
+	}
+	created, err := s.store.ConnectorOAuthClients.Upsert(s.ctx, rotated)
+	s.Require().NoError(err)
+	s.False(created)
+	wantUpdatedAt := future.Add(time.Microsecond)
+	s.True(rotated.UpdatedAt.Equal(wantUpdatedAt), "got %s want %s", rotated.UpdatedAt, wantUpdatedAt)
+
+	deleted, err := s.store.ConnectorOAuthClients.DeleteIfUnchanged(s.ctx, "acme-app", "acme_line", core.ClientCustomer, "", future)
+	s.Require().NoError(err)
+	s.False(deleted)
+
+	found, err := s.store.ConnectorOAuthClients.Get(s.ctx, "acme-app", "acme_line")
+	s.Require().NoError(err)
+	s.Equal([]byte("rotated signing"), found.SigningSecretSealed)
+	s.True(found.UpdatedAt.Equal(wantUpdatedAt), "got %s want %s", found.UpdatedAt, wantUpdatedAt)
+
+	deleted, err = s.store.ConnectorOAuthClients.DeleteIfUnchanged(s.ctx, "acme-app", "acme_line", core.ClientCustomer, "", rotated.UpdatedAt)
+	s.Require().NoError(err)
+	s.True(deleted)
+}
+
+func (s *StoreSuite) TestUpsertAcceptsProviderAppIDAtMaxLength() {
+	s.oauthConnector("acme_chat", everyPreregistration)
+	want := strings.Repeat("A", 2048)
+	created, err := s.store.ConnectorOAuthClients.Upsert(s.ctx, &ConnectorOAuthClient{
+		CustomerID: "acme-app", ConnectorID: "acme_chat", Registration: core.ClientManaged,
+		ClientID: "created", ProviderAppID: want,
+	})
+
+	s.Require().NoError(err)
+	s.True(created)
+	found, err := s.store.ConnectorOAuthClients.Get(s.ctx, "acme-app", "acme_chat")
+	s.Require().NoError(err)
+	s.Equal(want, found.ProviderAppID)
+}
+
+func (s *StoreSuite) TestUpsertRejectsProviderAppIDOverMaxLength() {
+	s.oauthConnector("acme_chat", everyPreregistration)
+	_, err := s.store.ConnectorOAuthClients.Upsert(s.ctx, &ConnectorOAuthClient{
+		CustomerID: "acme-app", ConnectorID: "acme_chat", Registration: core.ClientManaged,
+		ClientID: "created", ProviderAppID: strings.Repeat("A", 2049),
+	})
+
+	var invalid *ValidationError
+	s.Require().ErrorAs(err, &invalid)
+	s.Equal("provider_app_id", invalid.Field)
+	_, err = s.store.ConnectorOAuthClients.Get(s.ctx, "acme-app", "acme_chat")
+	s.ErrorIs(err, ErrNoConnectorOAuthClient)
+}
+
+// The guard is in the statement of the write, so a put of the provider app alone leaves a stored
+// signing secret alone, and a put that sends the secret or a client replaces it.
+func (s *StoreSuite) TestAProviderAppPutWithNoClientAndNoSigningSecretKeepsTheStoredSecret() {
+	first := s.oauthClient("acme-app", "acme_line", func(c *ConnectorOAuthClient) {
+		c.ClientID, c.AuthMethod, c.SecretSealed, c.KEKVersion = "", "", nil, 0
+		c.ProviderAppID = "line-" + newID()
+		c.SigningSecretSealed, c.SigningKEKVersion = []byte("signing"), 1
+	})
+	alone := func() *ConnectorOAuthClient {
+		return &ConnectorOAuthClient{CustomerID: "acme-app", ConnectorID: "acme_line", Registration: core.ClientCustomer,
+			ProviderAppID: first.ProviderAppID}
+	}
+
+	_, err := s.store.ConnectorOAuthClients.Upsert(s.ctx, alone())
+
+	s.ErrorIs(err, ErrSigningSecretKept)
+	s.NotErrorIs(err, ErrOAuthClientRegistration)
+	found, err := s.store.ConnectorOAuthClients.Get(s.ctx, "acme-app", "acme_line")
+	s.Require().NoError(err)
+	s.Equal([]byte("signing"), found.SigningSecretSealed)
+
+	// A record of another registration still gets the registration refusal. The signing secret guard
+	// applies to the customer's record only, so the operator's record takes the same put.
+	other := s.oauthClient("acme-app", "acme_other", func(c *ConnectorOAuthClient) { c.Registration = core.ClientOperator })
+	_, err = s.store.ConnectorOAuthClients.Upsert(s.ctx, &ConnectorOAuthClient{
+		CustomerID: "acme-app", ConnectorID: "acme_other", Registration: core.ClientCustomer, ProviderAppID: "line-" + newID()})
+	s.ErrorIs(err, ErrOAuthClientRegistration)
+	s.NotErrorIs(err, ErrSigningSecretKept)
+	s.Equal(core.ClientOperator, other.Registration)
+
+	// The guard applies to the customer's record only: a provider app put on a record of another
+	// registration replaces the secret.
+	for _, registration := range []core.ClientRegistrationMethod{core.ClientOperator, core.ClientManaged} {
+		connector := "acme_" + string(registration)
+		held := s.oauthClient("acme-app", connector, func(c *ConnectorOAuthClient) {
+			c.Registration = registration
+			c.ClientID, c.AuthMethod, c.SecretSealed, c.KEKVersion = "", "", nil, 0
+			c.ProviderAppID = "line-" + newID()
+			c.SigningSecretSealed, c.SigningKEKVersion = []byte("signing"), 1
+		})
+		_, err = s.store.ConnectorOAuthClients.Upsert(s.ctx, &ConnectorOAuthClient{CustomerID: "acme-app", ConnectorID: connector,
+			Registration: registration, ProviderAppID: held.ProviderAppID})
+		s.NoError(err, registration)
+	}
+
+	withClient := alone()
+	withClient.ClientID = "the-apps-client"
+	_, err = s.store.ConnectorOAuthClients.Upsert(s.ctx, withClient)
+	s.Require().NoError(err)
+	found, err = s.store.ConnectorOAuthClients.Get(s.ctx, "acme-app", "acme_line")
+	s.Require().NoError(err)
+	s.Empty(found.SigningSecretSealed)
+	_, err = s.store.ConnectorOAuthClients.Upsert(s.ctx, alone())
+	s.Require().NoError(err, "a record without a signing secret takes the put")
+}
+
 func (s *StoreSuite) TestACustomerClientNeitherReplacesNorDeletesTheOperatorsOne() {
 	operator := s.oauthClient("acme-app", "slack", func(c *ConnectorOAuthClient) { c.Registration = core.ClientOperator })
 
@@ -143,12 +412,174 @@ func (s *StoreSuite) TestACustomerClientNeitherReplacesNorDeletesTheOperatorsOne
 // managedClient puts the app the router created for the customer at the connector, with its
 // provider app and a sealed signing secret, and returns it as stored.
 func (s *StoreSuite) managedClient(customerID, connectorID, providerAppID string) ConnectorOAuthClient {
+	return s.eventsClient(customerID, connectorID, providerAppID, "")
+}
+
+// eventsClient is managedClient for a record put with an events id; eventsID may be empty.
+func (s *StoreSuite) eventsClient(customerID, connectorID, providerAppID, eventsID string) ConnectorOAuthClient {
 	return s.oauthClient(customerID, connectorID, func(c *ConnectorOAuthClient) {
 		c.Registration = core.ClientManaged
 		c.ProviderAppID = providerAppID
 		c.SigningSecretSealed = []byte("sealed signing secret of " + providerAppID)
 		c.SigningKEKVersion = 1
+		c.EventsID = eventsID
 	})
+}
+
+func (s *StoreSuite) TestARecordIsFoundByItsEventsIDAtItsConnectorOnly() {
+	acme := s.eventsClient("acme-app", "acme_chat", "A012ABCD0A0", rand.Text())
+	globex := s.eventsClient("globex-app", "acme_chat", "A0GLOBEX", rand.Text())
+
+	found, err := s.store.ConnectorOAuthClients.GetByEventsID(s.ctx, "acme_chat", acme.EventsID)
+	s.Require().NoError(err)
+	s.Equal("acme-app", found.CustomerID)
+	s.Equal(acme.EventsID, found.EventsID)
+	s.Equal([]byte("sealed signing secret of A012ABCD0A0"), found.SigningSecretSealed)
+	found, err = s.store.ConnectorOAuthClients.GetByEventsID(s.ctx, "acme_chat", globex.EventsID)
+	s.Require().NoError(err)
+	s.Equal("globex-app", found.CustomerID)
+	_, err = s.store.ConnectorOAuthClients.GetByEventsID(s.ctx, "acme_other", acme.EventsID)
+	s.ErrorIs(err, ErrNoConnectorOAuthClient, "an events id is the connector's")
+	_, err = s.store.ConnectorOAuthClients.GetByEventsID(s.ctx, "acme_chat", rand.Text())
+	s.ErrorIs(err, ErrNoConnectorOAuthClient)
+}
+
+func (s *StoreSuite) TestAFailedReadByEventsIDIsNotARecord() {
+	acme := s.eventsClient("acme-app", "acme_chat", "A012ABCD0A0", rand.Text())
+	ctx, cancel := context.WithCancel(s.ctx)
+	cancel()
+
+	_, err := s.store.ConnectorOAuthClients.GetByEventsID(ctx, "acme_chat", acme.EventsID)
+
+	s.Require().Error(err)
+	s.NotErrorIs(err, ErrNoConnectorOAuthClient, "a failed read is not a missing record")
+}
+
+// A record with an events id is found only by that id. The provider app's old URL finds the one
+// record that has none.
+func (s *StoreSuite) TestARecordWithAnEventsIDIsNotFoundByItsProviderApp() {
+	s.eventsClient("acme-app", "acme_chat", "A012ABCD0A0", rand.Text())
+
+	_, err := s.store.ConnectorOAuthClients.GetByProviderApp(s.ctx, "acme_chat", "A012ABCD0A0")
+	s.ErrorIs(err, ErrNoConnectorOAuthClient)
+
+	s.eventsClient("globex-app", "acme_chat", "A012ABCD0A0", "")
+	found, err := s.store.ConnectorOAuthClients.GetByProviderApp(s.ctx, "acme_chat", "A012ABCD0A0")
+	s.Require().NoError(err)
+	s.Equal("globex-app", found.CustomerID)
+	s.Empty(found.EventsID)
+}
+
+func (s *StoreSuite) TestRecordsWithEventsIDsMayNameTheSameProviderApp() {
+	acme := s.eventsClient("acme-app", "acme_chat", "A012ABCD0A0", rand.Text())
+	globex := s.eventsClient("globex-app", "acme_chat", "A012ABCD0A0", rand.Text())
+
+	for customer, record := range map[string]ConnectorOAuthClient{"acme-app": acme, "globex-app": globex} {
+		found, err := s.store.ConnectorOAuthClients.GetByEventsID(s.ctx, "acme_chat", record.EventsID)
+		s.Require().NoError(err)
+		s.Equal(customer, found.CustomerID)
+		s.Equal("A012ABCD0A0", found.ProviderAppID)
+	}
+}
+
+// An events id finds one record, so a second record cannot be put with it.
+func (s *StoreSuite) TestTwoRecordsCannotShareAnEventsID() {
+	acme := s.eventsClient("acme-app", "acme_chat", "A012ABCD0A0", rand.Text())
+	s.oauthConnector("acme_chat", everyPreregistration)
+
+	_, err := s.store.ConnectorOAuthClients.Upsert(s.ctx, &ConnectorOAuthClient{
+		CustomerID: "globex-app", ConnectorID: "acme_chat", Registration: core.ClientCustomer, ClientID: "globex-client",
+		ProviderAppID: "A0GLOBEX", EventsID: acme.EventsID,
+	})
+
+	s.Require().Error(err)
+	_, err = s.store.ConnectorOAuthClients.Get(s.ctx, "globex-app", "acme_chat")
+	s.ErrorIs(err, ErrNoConnectorOAuthClient, "nothing was stored")
+	found, err := s.store.ConnectorOAuthClients.GetByEventsID(s.ctx, "acme_chat", acme.EventsID)
+	s.Require().NoError(err)
+	s.Equal("acme-app", found.CustomerID)
+}
+
+func (s *StoreSuite) TestAPutNeverChangesAStoredEventsID() {
+	stored := s.eventsClient("acme-app", "acme_chat", "A012ABCD0A0", rand.Text())
+
+	for _, put := range []struct{ providerAppID, eventsID string }{
+		{"A012ABCD0A0", rand.Text()}, {"A012ABCD0A0", ""}, {"A0MOVED", rand.Text()}, {"A0AGAIN", ""},
+	} {
+		again := s.eventsClient("acme-app", "acme_chat", put.providerAppID, put.eventsID)
+		s.Equal(stored.EventsID, again.EventsID, "the put hands back the id the record has")
+		found, err := s.store.ConnectorOAuthClients.Get(s.ctx, "acme-app", "acme_chat")
+		s.Require().NoError(err)
+		s.Equal(stored.EventsID, found.EventsID)
+		s.Equal(put.providerAppID, found.ProviderAppID)
+	}
+}
+
+// A secret rotated on a record without an events id leaves it at the URL set up at the
+// provider, even when the put brings an events id.
+func (s *StoreSuite) TestAPutOfTheSameProviderAppKeepsARecordWithoutAnEventsID() {
+	s.eventsClient("acme-app", "acme_chat", "A012ABCD0A0", "")
+
+	again := s.eventsClient("acme-app", "acme_chat", "A012ABCD0A0", rand.Text())
+
+	s.Empty(again.EventsID, "the put hands back the id the record has")
+	found, err := s.store.ConnectorOAuthClients.GetByProviderApp(s.ctx, "acme_chat", "A012ABCD0A0")
+	s.Require().NoError(err)
+	s.Equal("acme-app", found.CustomerID)
+	s.Empty(found.EventsID)
+}
+
+func (s *StoreSuite) TestAPutOfAnotherProviderAppWithAnEventsIDMovesARecordWithoutOne() {
+	s.eventsClient("acme-app", "acme_chat", "A012ABCD0A0", "")
+	eventsID := rand.Text()
+
+	moved := s.eventsClient("acme-app", "acme_chat", "A0MOVED", eventsID)
+
+	s.Equal(eventsID, moved.EventsID)
+	found, err := s.store.ConnectorOAuthClients.GetByEventsID(s.ctx, "acme_chat", eventsID)
+	s.Require().NoError(err)
+	s.Equal("acme-app", found.CustomerID)
+	s.Equal("A0MOVED", found.ProviderAppID)
+	_, err = s.store.ConnectorOAuthClients.GetByProviderApp(s.ctx, "acme_chat", "A0MOVED")
+	s.ErrorIs(err, ErrNoConnectorOAuthClient)
+}
+
+// No record holds an events id without a provider app, so a later put of a provider app takes a
+// new one.
+func (s *StoreSuite) TestAPutThatClearsTheProviderAppClearsTheEventsID() {
+	first := rand.Text()
+	s.Require().Equal(first, s.customerClient("acme_chat", "A0FIRST", first).EventsID)
+
+	cleared := s.customerClient("acme_chat", "", "")
+
+	s.Empty(cleared.EventsID, "the put hands back the id the record has")
+	found, err := s.store.ConnectorOAuthClients.Get(s.ctx, "acme-app", "acme_chat")
+	s.Require().NoError(err)
+	s.Empty(found.EventsID)
+	_, err = s.store.ConnectorOAuthClients.GetByEventsID(s.ctx, "acme_chat", first)
+	s.ErrorIs(err, ErrNoConnectorOAuthClient)
+	second := rand.Text()
+	s.Equal(second, s.customerClient("acme_chat", "A0FIRST", second).EventsID)
+}
+
+// customerClient puts acme-app's own client for the connector with providerAppID and eventsID,
+// either of which may be empty.
+func (s *StoreSuite) customerClient(connectorID, providerAppID, eventsID string) ConnectorOAuthClient {
+	return s.oauthClient("acme-app", connectorID, func(c *ConnectorOAuthClient) {
+		c.ProviderAppID, c.EventsID = providerAppID, eventsID
+	})
+}
+
+func (s *StoreSuite) TestAPutOfAnotherProviderAppWithoutAnEventsIDLeavesARecordWithoutOne() {
+	s.eventsClient("acme-app", "acme_chat", "A012ABCD0A0", "")
+
+	moved := s.eventsClient("acme-app", "acme_chat", "A0MOVED", "")
+
+	s.Empty(moved.EventsID)
+	found, err := s.store.ConnectorOAuthClients.GetByProviderApp(s.ctx, "acme_chat", "A0MOVED")
+	s.Require().NoError(err)
+	s.Equal("acme-app", found.CustomerID)
+	s.Empty(found.EventsID)
 }
 
 func (s *StoreSuite) TestAManagedClientKeepsItsProviderAppAndSigningSecret() {
@@ -394,28 +825,42 @@ func (s *StoreSuite) TestAProviderAppWithASigningSecretAndNoClientIDIsStored() {
 	s.Equal([]byte("sealed signing secret"), found.SigningSecretSealed)
 }
 
-func (s *StoreSuite) TestARecordWithNeitherAClientIDNorASigningSecretIsRefused() {
+// Some providers give the signing secret only after the events URL is set at them, so a record
+// may name only its provider app until then.
+func (s *StoreSuite) TestARecordWithOnlyAProviderAppIsStored() {
 	s.oauthConnector("acme_line", everyPreregistration)
+	app := "line-" + newID()
 
 	_, err := s.store.ConnectorOAuthClients.Upsert(s.ctx, &ConnectorOAuthClient{
-		CustomerID: "acme-app", ConnectorID: "acme_line", Registration: core.ClientCustomer, ProviderAppID: "line-" + newID(),
+		CustomerID: "acme-app", ConnectorID: "acme_line", Registration: core.ClientCustomer, ProviderAppID: app,
 	})
 
-	var invalid *ValidationError
-	s.Require().ErrorAs(err, &invalid)
-	s.Equal("client_id", invalid.Field)
-	_, err = s.store.ConnectorOAuthClients.Get(s.ctx, "acme-app", "acme_line")
-	s.ErrorIs(err, ErrNoConnectorOAuthClient, "nothing was stored")
+	s.Require().NoError(err)
+	stored, err := s.store.ConnectorOAuthClients.Get(s.ctx, "acme-app", "acme_line")
+	s.Require().NoError(err)
+	s.Equal(app, stored.ProviderAppID)
+	s.Empty(stored.ClientID)
+	s.Empty(stored.SigningSecretSealed)
 }
 
-// The CHECK holds what the store checks for a writer that skips it, such as a later
-// migration's backfill.
-func (s *StoreSuite) TestTheTableRefusesARowWithNeitherAClientIDNorASigningSecret() {
+// The CHECK refuses a row that has nothing to find or sign it by, for a writer that skips the
+// store, such as a later migration's backfill.
+func (s *StoreSuite) TestTheTableRefusesARowWithNoClientIDSigningSecretOrProviderApp() {
+	_, err := s.store.GlobalDB().ExecContext(s.ctx, `INSERT INTO connector_oauth_clients
+    (customer_id, connector_id, registration, client_id, provider_app_id) VALUES (?, 'acme_line', 'customer', '', '')`,
+		"acme-"+newID())
+
+	s.ErrorContains(err, "connector_oauth_clients_client_or_signing_secret")
+}
+
+// Some providers give the signing secret only after the events URL is set at them, so the
+// table takes a row that names only its provider app.
+func (s *StoreSuite) TestTheTableTakesARowWithOnlyAProviderApp() {
 	_, err := s.store.GlobalDB().ExecContext(s.ctx, `INSERT INTO connector_oauth_clients
     (customer_id, connector_id, registration, client_id, provider_app_id) VALUES (?, 'acme_line', 'customer', '', ?)`,
 		"acme-"+newID(), "line-"+newID())
 
-	s.ErrorContains(err, "connector_oauth_clients_client_or_signing_secret")
+	s.NoError(err)
 }
 
 func (s *StoreSuite) TestConnectorOAuthClientQueryBudgets() {
@@ -431,6 +876,21 @@ func (s *StoreSuite) TestConnectorOAuthClientQueryBudgets() {
 		_, err := s.store.ConnectorOAuthClients.GetByProviderApp(s.ctx, "acme_chat", "A012ABCD0A0")
 		s.Require().NoError(err)
 	}), "GetByProviderApp")
+	withEventsID := s.eventsClient("globex-app", "acme_chat", "A012ABCD0A0", rand.Text())
+	s.Equal(1, s.countQueries(func() {
+		_, err := s.store.ConnectorOAuthClients.GetByEventsID(s.ctx, "acme_chat", withEventsID.EventsID)
+		s.Require().NoError(err)
+	}), "GetByEventsID")
+	s.Zero(s.countQueries(func() {
+		_, err := s.store.ConnectorOAuthClients.GetByEventsID(s.ctx, "acme_chat", "")
+		s.Require().Error(err)
+		s.NotErrorIs(err, ErrNoConnectorOAuthClient, "an empty events id is the caller's mistake, not a missing record")
+	}), "GetByEventsID without an events id")
+	s.Zero(s.countQueries(func() {
+		_, err := s.store.ConnectorOAuthClients.GetByEventsID(s.ctx, "", withEventsID.EventsID)
+		s.Require().Error(err)
+		s.NotErrorIs(err, ErrNoConnectorOAuthClient, "an empty connector id is the caller's mistake, not a missing record")
+	}), "GetByEventsID without a connector id")
 	s.Equal(1, s.countQueries(func() {
 		_, err := s.store.ConnectorOAuthClients.RewrapSecret(s.ctx, "acme-app", "acme_chat", managed.SecretSealed, []byte("rewrapped"), 2, nil)
 		s.Require().NoError(err)
@@ -442,4 +902,10 @@ func (s *StoreSuite) TestConnectorOAuthClientQueryBudgets() {
 	s.Equal(1, s.countQueries(func() {
 		s.Require().NoError(s.store.ConnectorOAuthClients.Delete(s.ctx, "acme-app", "acme_chat", core.ClientManaged))
 	}), "Delete")
+	reloaded := s.managedClient("acme-app", "acme_chat", "A012ABCD0A0")
+	s.Equal(1, s.countQueries(func() {
+		deleted, err := s.store.ConnectorOAuthClients.DeleteIfUnchanged(s.ctx, "acme-app", "acme_chat", core.ClientManaged, reloaded.ClientID, reloaded.UpdatedAt)
+		s.Require().NoError(err)
+		s.True(deleted)
+	}), "DeleteIfUnchanged")
 }

@@ -10,8 +10,11 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stt/deepgram"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stt/elevenlabs"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt/gemini"
 )
 
@@ -71,6 +74,9 @@ func (s *STTRouterSuite) TestAnEnglishCallGoesToTheFiveTrustedModelsAndNowhereEl
 
 	var names []string
 	for _, candidate := range candidates {
+		if candidate.Config.Region != pricing.RegionUS {
+			continue
+		}
 		names = append(names, candidate.Config.Name())
 	}
 	s.ElementsMatch([]string{
@@ -86,6 +92,7 @@ func (s *STTRouterSuite) TestTheModelsLeftOutOfTheEnglishShortcutAreStillReachab
 	router := s.newRouter()
 
 	for _, name := range []string{
+		"gemini/gemini-transcribe-live-1",
 		"gemini/gemini-3.5-transcribe-live",
 		"parakeet/parakeet-tdt-0.6b-v3",
 		"cartesia/ink-2",
@@ -98,8 +105,10 @@ func (s *STTRouterSuite) TestTheModelsLeftOutOfTheEnglishShortcutAreStillReachab
 	} {
 		candidates, err := router.Resolve(s.ctx, name, nil)
 		s.Require().NoErrorf(err, "target %s", name)
-		s.Require().Lenf(candidates, 1, "target %s", name)
-		s.Equal(name, candidates[0].Config.Name())
+		s.Require().NotEmptyf(candidates, "target %s", name)
+		for _, c := range candidates {
+			s.Equal(name, c.Config.Name())
+		}
 	}
 }
 
@@ -133,7 +142,6 @@ func (s *STTRouterSuite) TestRegistryKnowsEveryConfiguredProvider() {
 	router := s.newRouter()
 	registry := DefaultRegistry()
 	RegisterMock(registry)
-	RegisterAudioFloor(registry, audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil))
 
 	for _, provider := range router.Config().Providers {
 		s.Truef(registry.Has(provider.Provider),
@@ -146,9 +154,16 @@ func (s *STTRouterSuite) TestTheMockIsBuiltOnlyWhereItWasAskedFor() {
 		"a deployment that did not ask for mocks should fail to build one rather than route to it")
 }
 
-func (s *STTRouterSuite) TestTheAudioFloorIsBuiltOnlyWhereAServerIsNamed() {
+func (s *STTRouterSuite) TestChorusASRIsNotAnSTTProvider() {
 	s.False(DefaultRegistry().Has(audiofloor.ProviderName),
-		"a deployment with no chorus-asr server should fail to build its transcriber rather than route to it")
+		"chorus-asr is floor control only and must not be registered as an STT provider")
+	router := s.newRouter()
+	for _, provider := range router.Config().Providers {
+		s.NotEqual("stream/chorus-asr", provider.Name(),
+			"stream/chorus-asr must not appear in the STT router config")
+	}
+	_, err := router.Start(s.ctx, Request{Target: "stream/chorus-asr"})
+	s.Require().Error(err, "naming stream/chorus-asr as an STT target must be refused")
 }
 
 func (s *STTRouterSuite) TestRegistryPassesLanguageHintsOnlyToTheMultilingualModel() {
@@ -169,12 +184,14 @@ func (s *STTRouterSuite) TestRegistryPassesKeytermsAndHintsToGemini() {
 
 	// Gemini detects the language itself and has no vocabulary field, so both are only
 	// ever a request. Building must still accept them rather than refuse the session.
-	_, err := registry.Build("gemini", routing.Spec{
-		Model:         "gemini-3.5-transcribe-live",
-		Keyterms:      []string{"Vision Agents"},
-		LanguageHints: []string{"es"},
-	})
-	s.NoError(err)
+	for _, model := range []string{"gemini-transcribe-live-1", "gemini-3.5-transcribe-live"} {
+		_, err := registry.Build("gemini", routing.Spec{
+			Model:         model,
+			Keyterms:      []string{"Vision Agents"},
+			LanguageHints: []string{"es"},
+		})
+		s.NoError(err, model)
+	}
 }
 
 func (s *STTRouterSuite) TestRegistryNarrowsAListOfHintsForGrok() {
@@ -441,6 +458,111 @@ func (s *STTRouterSuite) TestAFluxEagerThresholdOverwriteWinsOverTheSharedOption
 		"an overwrite alone still turns it on, as it did before the shared option")
 }
 
+func (s *STTRouterSuite) TestScribeV3TurnsOnTurnPredictionAndEagerEndOfTurnWhenAsked() {
+	yes := true
+	strategy, eot, eager := scribeTurnPrediction(
+		routing.Spec{Model: elevenlabs.LiveModel, STT: options.STT{EagerEndOfTurn: &yes}},
+		elevenlabsSettings{},
+	)
+
+	s.Equal(elevenlabs.CommitOnTurnPrediction, strategy)
+	s.Zero(eot)
+	s.InDelta(0.6, eager, 0.001)
+}
+
+func (s *STTRouterSuite) TestScribeV3ThresholdOverwritesSelectTurnPredictionAutomatically() {
+	strategy, eot, eager := scribeTurnPrediction(
+		routing.Spec{Model: elevenlabs.LiveModel},
+		elevenlabsSettings{EndOfTurnThreshold: 0.85, EagerEndOfTurnThreshold: 0.55},
+	)
+
+	s.Equal(elevenlabs.CommitOnTurnPrediction, strategy)
+	s.InDelta(0.85, eot, 0.001)
+	s.InDelta(0.55, eager, 0.001)
+}
+
+func (s *STTRouterSuite) TestScribeV2IgnoresSharedEagerEndOfTurn() {
+	yes := true
+	strategy, eot, eager := scribeTurnPrediction(
+		routing.Spec{Model: elevenlabs.DefaultModel, STT: options.STT{EagerEndOfTurn: &yes}},
+		elevenlabsSettings{},
+	)
+
+	s.Empty(strategy)
+	s.Zero(eot)
+	s.Zero(eager)
+}
+
+func (s *STTRouterSuite) TestRegistryPassesLanguageHintsToFlux15MultilingualAndDropsThemOnEnglish() {
+	registry := DefaultRegistry()
+	s.T().Setenv("DEEPGRAM_API_KEY", "test-key")
+
+	multi, err := registry.Build("deepgram", routing.Spec{
+		Model:         deepgram.MultilingualV1_5Model,
+		LanguageHints: []string{"en", "es", "zh", "yue", "fil"},
+	})
+	s.Require().NoError(err)
+	s.Equal(deepgram.MultilingualV1_5Model, multi.Model())
+
+	// deepgram.New rejects language hints on English Flux models, so building without error
+	// proves the registry drops LanguageHints on flux-general-en-v1.5.
+	en, err := registry.Build("deepgram", routing.Spec{
+		Model:         deepgram.EnglishV1_5Model,
+		LanguageHints: []string{"en"},
+	})
+	s.Require().NoError(err)
+	s.Equal(deepgram.EnglishV1_5Model, en.Model())
+}
+
+func (s *STTRouterSuite) TestFlux15ModelsAreExplicitOnlyAndReachableByName() {
+	router := s.newRouter()
+
+	for _, shortcut := range []string{"multilingual-low-latency", "en-high-accuracy", "multilingual-high-accuracy"} {
+		candidates, err := router.Resolve(s.ctx, shortcut, nil)
+		s.Require().NoError(err)
+		for _, candidate := range candidates {
+			s.NotEqual(deepgram.EnglishV1_5Model, candidate.Config.Model, "shortcut %s must not pull in explicit_only flux-general-en-v1.5", shortcut)
+			s.NotEqual(deepgram.MultilingualV1_5Model, candidate.Config.Model, "shortcut %s must not pull in explicit_only flux-general-multi-v1.5", shortcut)
+		}
+	}
+
+	en, err := router.Resolve(s.ctx, "deepgram/"+deepgram.EnglishV1_5Model, nil)
+	s.Require().NoError(err)
+	s.Require().Len(en, 1)
+	s.Equal(deepgram.EnglishV1_5Model, en[0].Config.Model)
+
+	multi, err := router.Resolve(s.ctx, "deepgram/"+deepgram.MultilingualV1_5Model, []string{"zh", "yue", "fil"})
+	s.Require().NoError(err)
+	s.Require().Len(multi, 1)
+	s.Equal(deepgram.MultilingualV1_5Model, multi[0].Config.Model)
+}
+
+func (s *STTRouterSuite) TestRegistryBuildsScribeV3WithEagerEndOfTurnAndRefusesV2TurnPredictionOverwrite() {
+	registry := DefaultRegistry()
+	s.T().Setenv("ELEVENLABS_API_KEY", "test-key")
+	yes := true
+
+	v3, err := registry.Build("elevenlabs", routing.Spec{
+		Model: elevenlabs.LiveModel,
+		STT:   options.STT{EagerEndOfTurn: &yes},
+	})
+	s.Require().NoError(err)
+	s.Equal(elevenlabs.LiveModel, v3.Model())
+
+	v2, err := registry.Build("elevenlabs", routing.Spec{
+		Model: elevenlabs.DefaultModel,
+		STT:   options.STT{EagerEndOfTurn: &yes},
+	})
+	s.Require().NoError(err, "low-latency eager default must not break scribe_v2_realtime")
+	s.Equal(elevenlabs.DefaultModel, v2.Model())
+
+	_, err = registry.Build("elevenlabs", routing.Spec{
+		Model:      elevenlabs.DefaultModel,
+		Overwrites: json.RawMessage(`{"commit_strategy":"turn_prediction"}`),
+	})
+	s.ErrorContains(err, "requires model scribe_v3_live")
+}
+
 func (s *STTRouterSuite) TestRegistryRefusesAnOverwriteTheProviderHasNoFieldFor() {
 	registry := DefaultRegistry()
 	s.T().Setenv("DEEPGRAM_API_KEY", "test-key")
@@ -499,7 +621,7 @@ func (s *STTRouterSuite) TestKeytermsReachTheProviderTheRouterBuilt() {
 	registry.Register("deepgram", func(spec routing.Spec) (stt.STT, error) {
 		built = spec
 		return &quietSTT{emitter: stt.NewEmitter(1)}, nil
-	})
+	}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 
 	router, err := New(Options{Config: config[routing.STT], Registry: registry})
 	s.Require().NoError(err)
@@ -528,7 +650,7 @@ func (s *STTRouterSuite) TestKeytermsOnAModelThatTakesNoneAreRefusedNamingTheMod
 		Options:    options.STT{Keyterms: terms},
 	})
 
-	s.ErrorContains(err, "routing: microsoft/MAI-Transcribe-2-Streaming does not take keyterms")
+	s.ErrorContains(err, `the model "microsoft/MAI-Transcribe-2-Streaming" does not accept "keyterms"`)
 }
 
 func (s *STTRouterSuite) TestKeytermsOnATargetAmongSeveralProvidersAreRefusedWithoutNamingIt() {
@@ -543,7 +665,7 @@ func (s *STTRouterSuite) TestKeytermsOnATargetAmongSeveralProvidersAreRefusedWit
 			"microsoft/MAI-Transcribe-2-Streaming", "parakeet/parakeet-tdt-0.6b-v3"}},
 	})
 
-	s.EqualError(err, "routing: no provider can express keyterms")
+	s.EqualError(err, `no model for the request accepts "keyterms"`)
 }
 
 // dialled routes over the built-in config with Deepgram and the mock built as stubs, and
@@ -558,7 +680,7 @@ func (s *STTRouterSuite) dialled() (*Router, *[]string) {
 		registry.Register(vendor, func(spec routing.Spec) (stt.STT, error) {
 			built = append(built, spec.Model)
 			return &pinnedSTT{quietSTT: quietSTT{emitter: stt.NewEmitter(1)}, model: spec.Model}, nil
-		})
+		}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 	}
 	router, err := New(Options{Config: config[routing.STT], Registry: registry})
 	s.Require().NoError(err)
@@ -586,8 +708,8 @@ func (s *STTRouterSuite) TestALiveSessionPinnedToABatchModelIsRefusedBeforeAnyVe
 	_, err := s.startOn(router, Request{Target: "deepgram/nova-3"})
 
 	s.Require().ErrorIs(err, routing.ErrRequest, "the caller's to change")
-	s.EqualError(err, "routing: deepgram/nova-3 is a batch model for recordings, not live calls; for a live call name "+
-		"deepgram/flux-general-en or deepgram/flux-general-multi or stt-fast or stt-accurate")
+	s.EqualError(err, `the model "deepgram/nova-3" is a batch model for recordings: for a live call, use `+
+		`"deepgram/flux-general-en" or "deepgram/flux-general-en-v1.5" or "deepgram/flux-general-multi" or "deepgram/flux-general-multi-v1.5" or "stt-fast" or "stt-accurate"`)
 	s.Empty(*built, "nothing was built, so nothing was dialled or recorded")
 }
 
@@ -600,7 +722,7 @@ func (s *STTRouterSuite) TestALiveSessionOnARecordedShortcutIsRefusedBeforeAnyVe
 		_, err := s.startOn(router, Request{Target: target})
 
 		s.Require().ErrorIs(err, routing.ErrRequest, target)
-		s.ErrorContains(err, "routing: "+target+" is a shortcut for recordings, not live calls; for a live call name ")
+		s.ErrorContains(err, `the shortcut "`+target+`" is for recordings: for a live call, use `)
 		s.Empty(*built, target)
 	}
 }
@@ -623,7 +745,7 @@ func (s *STTRouterSuite) TestAPriorityListOfOnlyBatchModelsIsRefusedNamingThem()
 	_, err := s.startOn(router, Request{Options: options.STT{Providers: []string{"deepgram/nova-3"}}})
 
 	s.Require().ErrorIs(err, routing.ErrRequest)
-	s.ErrorContains(err, "routing: deepgram/nova-3 is a batch model for recordings, not live calls")
+	s.ErrorContains(err, `the model "deepgram/nova-3" is a batch model for recordings`)
 	s.Empty(*built)
 }
 
@@ -661,38 +783,6 @@ func (s *STTRouterSuite) TestTheMockIsStreamedAtByNameAndReachedByNoShortcut() {
 		s.Require().NoErrorf(err, "alias %s", alias)
 		for _, candidate := range candidates {
 			s.NotEqualf("mock/mock-stt", candidate.Config.Name(), "alias %s", alias)
-		}
-	}
-}
-
-// An agent reaches the chorus-asr transcriber by naming it, whatever languages it hints
-// at, and no shortcut reaches it.
-func (s *STTRouterSuite) TestTheAudioFloorIsStreamedAtByNameAndReachedByNoShortcut() {
-	config, err := routing.DefaultConfig()
-	s.Require().NoError(err)
-	registry := NewRegistry()
-	RegisterAudioFloor(registry, audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil))
-	router, err := New(Options{Config: config[routing.STT], Registry: registry})
-	s.Require().NoError(err)
-	s.T().Cleanup(router.Close)
-
-	for _, hints := range [][]string{nil, {"en"}, {"es", "fr"}} {
-		served, err := s.startOn(router, Request{Target: "stream/chorus-asr", LanguageHints: hints})
-		s.Require().NoErrorf(err, "hints %v", hints)
-		s.Equal(audiofloor.DefaultModel, served)
-	}
-	var listed []string
-	for _, provider := range router.Providers(s.ctx) {
-		if provider.Config.Name() == "stream/chorus-asr" {
-			listed = provider.Config.Languages
-		}
-	}
-	s.Equal([]string{"en"}, listed, "stream/chorus-asr is listed for English in the provider catalog")
-	for alias := range router.Config().Aliases {
-		candidates, err := router.Resolve(s.ctx, alias, nil)
-		s.Require().NoErrorf(err, "alias %s", alias)
-		for _, candidate := range candidates {
-			s.NotEqualf(audiofloor.ProviderName, candidate.Config.Provider, "alias %s", alias)
 		}
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/xml"
 	"errors"
@@ -16,6 +17,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/metrics"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -26,6 +29,8 @@ import (
 	"github.com/klippa-app/go-pdfium/responses"
 	"github.com/stretchr/testify/suite"
 	"github.com/xuri/excelize/v2"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/parallel"
 )
 
 type ExtractSuite struct {
@@ -34,7 +39,34 @@ type ExtractSuite struct {
 }
 
 func TestExtractSuite(t *testing.T) {
-	suite.Run(t, new(ExtractSuite))
+	parallel.RunParallelSuite(t, 4, func(int) *ExtractSuite { return new(ExtractSuite) })
+}
+
+func (s *ExtractSuite) SequentialTests() map[string]bool {
+	return map[string]bool{
+		"TestACellIsCountedAsItsNumberFormatWritesIt":                                   true,
+		"TestADocumentTableIsWrittenOnlyUntilTheDeadline":                               true,
+		"TestAPartMayHoldAsManyElementsOutsideItsCellsAsTheLimitAndNoMore":              true,
+		"TestAPartNestedPastTheLimitIsRefusedBeforeItIsDecoded":                         true,
+		"TestARichTextTablePaddedPastTheBudgetIsRefusedBeforeItIsWritten":               true,
+		"TestARowOfOneLongSharedStringIsRefusedBeforeItIsBuilt":                         true,
+		"TestASharedStringIsCountedAtTheIndexItIsReadAt":                                true,
+		"TestAStringOfMoreRunsThanACellShowsIsRefusedBeforeItIsDecoded":                 true,
+		"TestATableLongerThanTheTextBudgetIsRefused":                                    true,
+		"TestATagOfMoreAttributesThanTheLimitIsRefusedBeforeItIsRead":                   true,
+		"TestAWideTableOfTwoColumnsReadsWithinItsDeadline":                              true,
+		"TestAWordOrOpenDocumentPartNestedPastTheLimitIsRefusedBeforeItIsDecoded":       true,
+		"TestAWordOrOpenDocumentTagOfMoreAttributesThanTheLimitIsRefusedBeforeItIsRead": true,
+		"TestAWordTablePaddedPastTheBudgetIsRefusedBeforeItIsWritten":                   true,
+		"TestAWorkbookIsRefusedPastItsTextBudget":                                       true,
+		"TestAWorkbookMayHoldAsManyRowsAndCellsAsTheCellLimitAndNoMore":                 true,
+		"TestAWorkbookOfSheetsReachingTheirLastRowIsRefusedWithinABudget":               true,
+		"TestAWorkbookThatSaysItUnpacksPastTheLimitIsRefusedBeforeItIsRead":             true,
+		"TestAWorkbookWithAValueInItsLastColumnOfEveryRowIsRefusedWithinABudget":        true,
+		"TestAnOpenDocumentTablePaddedPastTheBudgetIsRefusedBeforeItIsWritten":          true,
+		"TestTablesAfterARefusedTableAreNotWritten":                                     true,
+		"TestTheTablesOfADocumentMayBeAsLongAsTheBudgetAndNoLonger":                     true,
+	}
 }
 
 func (s *ExtractSuite) SetupSuite() {
@@ -138,6 +170,124 @@ func (s *ExtractSuite) TestTwoColumnsAreReadOneAfterTheOther() {
 	s.Contains(text, "# Newsletter\n\nThe left column starts the story about the new menu, which launches in every store on the first of the month with three new items.")
 	s.Contains(text, "The right column carries on with the training plan: every team member watches the video and passes the quiz before the launch day.")
 	s.Less(strings.Index(text, "left column"), strings.Index(text, "right column"))
+}
+
+func (s *ExtractSuite) TestAKernedPairAtTheStartOfALineIsReadOnce() {
+	// A browser printed this page. It draws the "V" of the heading and the "T" of "To make
+	// a claim" as text objects of their own, and their glyph boxes overlap the next
+	// letter's, which PDFium's text of a rect reads in both rects.
+	text := s.page(s.extract("kerned-pairs.pdf"), 1)
+
+	s.Equal("# Vexhollow warranty\n\n"+
+		"Backpacks have a lifetime warranty against manufacturing defects.\n\n"+
+		"Jackets have a 3-year warranty. Sleeping bags have a 5-year warranty.\n\n"+
+		"To make a claim, send proof of purchase with form WQ-7 from the warranty page.\n\n"+
+		"Damage from normal wear and tear is not covered.", text)
+}
+
+func (s *ExtractSuite) TestKernedPairsInTheMiddleOfALineAndAcrossStylesAreReadOnce() {
+	// A browser printed this page in Times, which kerns "Wa", "To", "Ya", "AV" and the
+	// like in the middle of lines and across a change of style ("<b>W</b>Wave" is meant).
+	text := s.page(s.extract("kerned-words.pdf"), 1)
+
+	s.Equal("# Vexhollow warranty\n\n"+
+		"Please send the form to Vexhollow in Toronto. We told Tom Yates that Wavelength Ltd. pays the Tax.\n\n"+
+		"You can write to Yolanda or to Walter. To Tom, Toronto is far. Te Awamutu is in Waikato.\n\n"+
+		"## AVAILABLE WARRANTY TAX TABLE\n\n"+
+		"Total cost of a claim: Today we pay. Ve ry well. To Tom.\n\n"+
+		"T\n\n"+
+		"To\n\n"+
+		"Total\n\n"+
+		"1. Wash your hands\n2. Yield to others\n3. Take a ticket\n\n"+
+		"An of office if iffy f fox To Tom WWave and TThe.", text)
+}
+
+// placed is where PDFium puts a char or a rect, in points.
+func placed(left, right, bottom, top float64) responses.CharPosition {
+	return responses.CharPosition{Left: left, Right: right, Bottom: bottom, Top: top}
+}
+
+func (s *ExtractSuite) TestASpacePDFiumAddsBetweenRectsGoesWithTheCharBeforeIt() {
+	// PDFium adds a space with no box where white divides two text objects that draw none,
+	// here at the left edge of the next rect, and puts it in neither rect. A no-break space
+	// whose box is 0.01 high, as some fonts draw it, is in no rect either. The line break
+	// PDFium adds at the end of a line is no part of the text of a rect.
+	rects := []*responses.GetPageTextStructuredRect{
+		{PointPosition: placed(34, 50, 400, 412)},
+		{PointPosition: placed(54, 90, 400, 412)},
+		{PointPosition: placed(100, 140, 40, 52)},
+	}
+	chars := []*responses.GetPageTextStructuredChar{
+		{Text: "T", PointPosition: placed(34, 41, 400, 412)},
+		{Text: "o", PointPosition: placed(41, 50, 400, 410)},
+		{Text: " ", PointPosition: placed(54, 54, 400, 400)},
+		{Text: "m", PointPosition: placed(54, 66, 400, 410)},
+		{Text: "e", PointPosition: placed(66, 90, 400, 410)},
+		{Text: "\u00a0", PointPosition: placed(100, 103, 40, 40.009995)},
+		{Text: "t", PointPosition: placed(103, 140, 40, 50)},
+		{Text: "\r", PointPosition: placed(140, 140, 40, 40)},
+		{Text: "\n", PointPosition: placed(140, 140, 40, 40)},
+	}
+
+	texts := rectTexts(rects, chars)
+	s.Equal([]string{"To ", "me\u00a0", "t"}, texts)
+}
+
+func (s *ExtractSuite) TestACharInNoRectBeforeAnyOtherIsLeftOut() {
+	rects := []*responses.GetPageTextStructuredRect{
+		{PointPosition: placed(34, 50, 400, 412)},
+	}
+	chars := []*responses.GetPageTextStructuredChar{
+		{Text: "x", PointPosition: placed(300, 310, 100, 110)},
+		{Text: "T", PointPosition: placed(34, 41, 400, 412)},
+		{Text: "o", PointPosition: placed(41, 50, 400, 410)},
+	}
+
+	s.Equal([]string{"To"}, rectTexts(rects, chars))
+}
+
+func (s *ExtractSuite) TestARunEndingInANoBreakSpaceIsAWordApartFromTheNext() {
+	s.Equal("В СЛУЧАЕ", joinRuns([]run{
+		{text: "В\u00a0", left: 34, right: 45, size: 12},
+		{text: "СЛУЧАЕ", left: 45, right: 100, size: 12},
+	}))
+}
+
+func (s *ExtractSuite) TestACharDrawnOverAnEarlierTextIsReadInItsOwnRect() {
+	// A text object drawn over the box of an earlier one, such as a mark set over a line,
+	// has a rect of its own after the earlier rect.
+	rects := []*responses.GetPageTextStructuredRect{
+		{PointPosition: placed(34, 200, 396, 416)},
+		{PointPosition: placed(220, 230, 400, 412)},
+		{PointPosition: placed(60, 68, 400, 412)},
+	}
+	chars := []*responses.GetPageTextStructuredChar{
+		{Text: "A", PointPosition: placed(34, 42, 396, 416)},
+		{Text: "Y", PointPosition: placed(190, 200, 396, 416)},
+		{Text: "Z", PointPosition: placed(220, 230, 400, 412)},
+		{Text: "B", PointPosition: placed(60, 68, 400, 412)},
+	}
+
+	texts := rectTexts(rects, chars)
+	s.Equal([]string{"AY", "Z", "B"}, texts)
+}
+
+func (s *ExtractSuite) TestACharDrawnOverTheTextJustBeforeItIsReadInItsOwnRect() {
+	// The "B" of the text under it lies inside the rect of the "C" drawn over it too, but
+	// comes before the chars that fill the text's rect.
+	rects := []*responses.GetPageTextStructuredRect{
+		{PointPosition: placed(34, 200, 396, 416)},
+		{PointPosition: placed(60, 68, 400, 412)},
+	}
+	chars := []*responses.GetPageTextStructuredChar{
+		{Text: "A", PointPosition: placed(34, 42, 396, 416)},
+		{Text: "B", PointPosition: placed(60, 68, 400, 412)},
+		{Text: "Y", PointPosition: placed(190, 200, 396, 416)},
+		{Text: "C", PointPosition: placed(60, 68, 400, 412)},
+	}
+
+	texts := rectTexts(rects, chars)
+	s.Equal([]string{"ABY", "C"}, texts)
 }
 
 func (s *ExtractSuite) TestAScannedPageIsMarkedAndCanBeDrawn() {
@@ -544,6 +694,61 @@ func (s *ExtractSuite) TestALegacyWordDocumentWhosePiecesGoBackIsRefused() {
 
 	s.Require().Error(err)
 	s.Empty(text)
+}
+
+// Monotonic character positions that all point at the same byte offset in the WordDocument
+// stream would amplify a small upload into unbounded text if aliased offsets were allowed.
+func (s *ExtractSuite) TestALegacyWordDocumentWithAliasedPieceOffsetsIsRefused() {
+	const pieceCount = 1000
+	chunk := strings.Repeat("A", 1024)
+	const lw = fibCsw + 4
+	word := make([]byte, lw+4*4+2+(clxIndex+1)*8)
+	binary.LittleEndian.PutUint16(word[fibCsw+2:], 4)
+	binary.LittleEndian.PutUint32(word[lw+12:], uint32(pieceCount*len(chunk)))
+	textAt := len(word)
+	word = append(word, chunk...)
+
+	table := []byte{0x02}
+	table = binary.LittleEndian.AppendUint32(table, uint32(12*pieceCount+4))
+	for i := 0; i <= pieceCount; i++ {
+		table = binary.LittleEndian.AppendUint32(table, uint32(i*len(chunk)))
+	}
+	for range pieceCount {
+		table = binary.LittleEndian.AppendUint16(table, 0)
+		table = binary.LittleEndian.AppendUint32(table, 0x40000000|uint32(textAt)*2)
+		table = binary.LittleEndian.AppendUint16(table, 0)
+	}
+	pair := lw + 4*4 + 2 + clxIndex*8
+	binary.LittleEndian.PutUint32(word[pair+4:], uint32(len(table)))
+
+	text, err := docText(context.Background(), word, table)
+
+	s.Require().Error(err)
+	s.Empty(text)
+}
+
+func (s *ExtractSuite) TestAnRTFDocumentNestedTooDeepIsRefused() {
+	// Exactly maxRTFDepth groups (including the root group) is allowed.
+	okRTF := []byte(`{\rtf1` + strings.Repeat("{", maxRTFDepth-1) + "hello" + strings.Repeat("}", maxRTFDepth-1) + "}")
+	doc, err := s.extractor.Extract(context.Background(), "ok.rtf", okRTF)
+	s.Require().NoError(err)
+	s.Equal(RTF, doc.Format)
+	s.Contains(doc.Pages[0].Text, "hello")
+
+	// One deeper than maxRTFDepth is refused as TooLarge.
+	tooDeep := []byte(`{\rtf1` + strings.Repeat("{", maxRTFDepth) + "hello" + strings.Repeat("}", maxRTFDepth) + "}")
+	_, err = s.extractor.Extract(context.Background(), "deep.rtf", tooDeep)
+	s.requireReason(err, TooLarge)
+
+	// A large bomb of unclosed braces is refused quickly without growing the RTF group stack.
+	bomb := append([]byte(`{\rtf1`), bytes.Repeat([]byte{'{'}, 1<<20)...)
+	_, err = s.extractor.Extract(context.Background(), "bomb.rtf", bomb)
+	s.requireReason(err, TooLarge)
+
+	// Unmatched closing braces fail fast as Corrupt instead of letting depth go negative.
+	unmatched := []byte(`{\rtf1}` + strings.Repeat("}", 300) + strings.Repeat("{", 500) + "hello")
+	_, err = s.extractor.Extract(context.Background(), "unmatched.rtf", unmatched)
+	s.requireReason(err, Corrupt)
 }
 
 // wordStream is the WordDocument and table streams of a .doc holding text as one-byte
@@ -1328,6 +1533,41 @@ func (c *stopsAfter) Err() error {
 	return nil
 }
 
+// workBudget is a context that is done once Err has been asked more often than it was given, or
+// once the process has allocated more bytes than it was given since the context was made. A read
+// stopped by it stops for the work it did, not for how long a busy machine took to do it.
+type workBudget struct {
+	*stopsAfter
+	sample [1]metrics.Sample
+	start  uint64
+	limit  uint64
+}
+
+// allocationEvery is how many asks pass between two looks at the allocation.
+const allocationEvery = 64
+
+func newWorkBudget(asks int, bytes uint64) *workBudget {
+	budget := &workBudget{stopsAfter: &stopsAfter{Context: context.Background(), left: asks}, limit: bytes}
+	budget.sample[0].Name = "/gc/heap/allocs:bytes"
+	budget.start = budget.allocated()
+	return budget
+}
+
+func (b *workBudget) allocated() uint64 {
+	metrics.Read(b.sample[:])
+	return b.sample[0].Value.Uint64()
+}
+
+func (b *workBudget) Err() error {
+	if err := b.stopsAfter.Err(); err != nil {
+		return err
+	}
+	if b.left%allocationEvery == 0 && b.allocated()-b.start > b.limit {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
 // The deadline is checked between the rows of a sheet, not only between sheets.
 func (s *ExtractSuite) TestASheetIsReadOnlyUntilTheDeadline() {
 	data := s.workbook(500, 1)
@@ -1419,7 +1659,7 @@ func (s *ExtractSuite) TestASheetWhoseRowsCannotBeReadIsRefusedAsCorrupt() {
 		// says is what the error says, when the rows are what cannot be read.
 		says string
 	}{
-		"a row past the last row a sheet has": {data: s.sheet(row("1", "A1") + row("1048577", "A1048577")), reason: Corrupt, says: `sheet "Sheet1" cannot be read`},
+		"a row past the last row a sheet has": {data: s.sheet(row("1", "A1") + row("1048577", "A1048577")), reason: Corrupt, says: `the router cannot read the sheet "Sheet1"`},
 		"a sheet whose part is missing":       {data: s.withoutPart(s.workbook(1, 1), "xl/worksheets/sheet1.xml"), reason: Corrupt},
 		"a cell named by no column":           {data: s.sheet(row("1", "A1") + row("2", "ZZZZ2")), reason: Corrupt},
 	} {
@@ -1636,10 +1876,21 @@ func (s *ExtractSuite) TestTheOpenDocumentBodyReaderRefusesABodyNestedPastTheLim
 	s.Contains(err.Error(), "nested")
 }
 
+// The body of an OpenDocument text is guarded by its own reader too, whatever the list styles read
+// of it before.
+func (s *ExtractSuite) TestTheOpenDocumentBodyReaderRefusesATagOfMoreAttributesThanTheLimit() {
+	body := `<office:document-content ` + odfNS + `><office:body><office:text><text:p` + strings.Repeat(` a="1"`, maxAttributes+1) + `/></office:text></office:body></office:document-content>`
+
+	err := (&odtReader{}).read(context.Background(), []byte(body))
+
+	s.Require().ErrorAs(err, new(overLimit))
+	s.Contains(err.Error(), "attributes")
+}
+
 // A reader that went on after the limit was passed would read the rest of the part as if the
 // elements that follow were within it.
 func (s *ExtractSuite) TestAPartStaysRefusedOnceItIsNestedPastTheLimit() {
-	tokens := &depthTokens{raw: xml.NewDecoder(strings.NewReader(strings.Repeat("<x>", maxXMLDepth+1) + "</x>")), nesting: nesting{what: "document", writer: "a word processor"}}
+	tokens := documentTokens([]byte(strings.Repeat("<x>", maxXMLDepth+1) + "</x>"))
 	var first error
 	for first == nil {
 		_, first = tokens.Token()
@@ -1705,6 +1956,93 @@ func (s *ExtractSuite) TestAWordOrOpenDocumentElementMayBeNestedAsDeepAsTheLimit
 	}
 }
 
+// A tag of many attributes makes a small Word or OpenDocument file, as it makes a small workbook, and
+// encoding/xml builds a value for each attribute before anything can count them. Each part the
+// reader decodes is refused before such a tag is read whole.
+func (s *ExtractSuite) TestAWordOrOpenDocumentTagOfMoreAttributesThanTheLimitIsRefusedBeforeItIsRead() {
+	attributes := strings.Repeat(` a="1"`, 100_000)
+	for name, test := range map[string]struct {
+		file string
+		data []byte
+	}{
+		"the Word body":              {"a.docx", s.wordPart("word/document.xml", `<w:document `+wordNS+`><w:body><w:p`+attributes+`/></w:body></w:document>`)},
+		"the root of the Word body":  {"a.docx", s.wordPart("word/document.xml", `<w:document `+wordNS+attributes+`><w:body/></w:document>`)},
+		"the Word styles":            {"a.docx", s.wordPart("word/styles.xml", `<w:styles `+wordNS+`><w:style`+attributes+`/></w:styles>`)},
+		"the Word numbering":         {"a.docx", s.wordPart("word/numbering.xml", `<w:numbering `+wordNS+`><w:num`+attributes+`/></w:numbering>`)},
+		"the Word relationships":     {"a.docx", s.wordPart("word/_rels/document.xml.rels", `<Relationships><Relationship`+attributes+`/></Relationships>`)},
+		"the OpenDocument body":      {"a.odt", s.openDocumentPart("content.xml", `<office:document-content `+odfNS+`><office:body><office:text><text:p`+attributes+`/></office:text></office:body></office:document-content>`)},
+		"the OpenDocument body root": {"a.odt", s.openDocumentPart("content.xml", `<office:document-content `+odfNS+attributes+`><office:body><office:text/></office:body></office:document-content>`)},
+		"the OpenDocument styles":    {"a.odt", s.openDocumentPart("styles.xml", `<office:document-styles `+odfNS+`><text:list-style`+attributes+`/></office:document-styles>`)},
+	} {
+		s.Less(len(test.data), 128<<10, "%s: the file is small", name)
+
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		_, err := s.extractor.Extract(context.Background(), test.file, test.data)
+		runtime.ReadMemStats(&after)
+
+		s.requireReason(err, TooLarge)
+		s.Contains(err.Error(), "attributes, more than a word processor writes", name)
+		// Reading the part out of the archive and the rest of the file allocates about four times the
+		// length of the attributes, and reading every attribute allocates fifty times it or more.
+		s.Less(after.TotalAlloc-before.TotalAlloc, uint64(10*len(attributes)), name)
+	}
+}
+
+// A Word or OpenDocument paragraph may have a start tag as long as the limit, and as many attributes
+// as the limit, counting its namespace declarations, and its text is read. A tag past either limit is
+// refused.
+func (s *ExtractSuite) TestAWordOrOpenDocumentTagMayBeAsLongAndHaveAsManyAttributesAsTheLimit() {
+	// long is the attributes that make the start tag of the element name n bytes long, counted from
+	// after its <.
+	long := func(name string, n int) string {
+		return ` a="` + strings.Repeat("y", n-len(name+` a="">`)) + `"`
+	}
+	many := func(n int) string {
+		var tag strings.Builder
+		tag.WriteString(` xmlns:p="u"`)
+		for i := 1; i < n; i++ {
+			tag.WriteString(` a` + strconv.Itoa(i) + `="1"`)
+		}
+		return tag.String()
+	}
+	for _, test := range []struct {
+		file string
+		data func(attributes func(name string) string) []byte
+	}{
+		{"a.docx", func(attributes func(string) string) []byte {
+			return s.wordPart("word/document.xml", `<w:document `+wordNS+`><w:body><w:p`+attributes("w:p")+`><w:r><w:t>Paragraph text</w:t></w:r></w:p></w:body></w:document>`)
+		}},
+		{"a.odt", func(attributes func(string) string) []byte {
+			return s.openDocumentPart("content.xml", `<office:document-content `+odfNS+`><office:body><office:text><text:p`+attributes("text:p")+`>Paragraph text</text:p></office:text></office:body></office:document-content>`)
+		}},
+	} {
+		for name, tag := range map[string]struct {
+			attributes func(name string) string
+			// refused is what the error of a refused file says; one that is not reads its text.
+			refused string
+		}{
+			"a tag as long as the limit":  {attributes: func(name string) string { return long(name, maxTagBytes) }},
+			"a tag longer than the limit": {attributes: func(name string) string { return long(name, maxTagBytes+1) }, refused: "bytes, longer than a word processor writes one"},
+			// The limit is passed in the middle of a character of two bytes.
+			"a tag longer than the limit inside a character": {attributes: func(string) string { return ` a="` + strings.Repeat("é", maxTagBytes/2) + `"` }, refused: "bytes"},
+			"as many attributes as the limit":                {attributes: func(string) string { return many(maxAttributes) }},
+			"more attributes than the limit":                 {attributes: func(string) string { return many(maxAttributes + 1) }, refused: "attributes, more than a word processor writes"},
+		} {
+			read, err := s.extractor.Extract(context.Background(), test.file, test.data(tag.attributes))
+
+			if tag.refused != "" {
+				s.requireReason(err, TooLarge)
+				s.Contains(err.Error(), tag.refused, "%s: %s", test.file, name)
+				continue
+			}
+			s.Require().NoError(err, "%s: %s", test.file, name)
+			s.Contains(read.Pages[0].Text, "Paragraph text", "%s: %s", test.file, name)
+		}
+	}
+}
+
 // An element may be nested as deep as the limit, counted from the part's root, and no deeper.
 func (s *ExtractSuite) TestAnElementMayBeNestedAsDeepAsTheLimit() {
 	for _, test := range []struct {
@@ -1762,7 +2100,7 @@ func (s *ExtractSuite) TestATagOfMoreAttributesThanTheLimitIsRefusedBeforeItIsRe
 		runtime.ReadMemStats(&after)
 
 		s.requireReason(err, TooLarge)
-		s.Contains(err.Error(), "attributes", name)
+		s.Contains(err.Error(), "attributes, more than a spreadsheet program writes", name)
 		// The refused read allocates for the attributes up to the limit, a few KiB, and reading
 		// every one allocates many times its length. The length of its attributes is far between.
 		s.Less(after.TotalAlloc-before.TotalAlloc, uint64(len(attributes)), name)
@@ -1790,7 +2128,7 @@ func (s *ExtractSuite) TestATagMayBeAsLongAndHaveAsManyAttributesAsTheLimit() {
 		refused string
 	}{
 		"a tag as long as the limit":  {after: long(maxTagBytes)},
-		"a tag longer than the limit": {after: long(maxTagBytes + 1), refused: "bytes"},
+		"a tag longer than the limit": {after: long(maxTagBytes + 1), refused: "bytes, longer than a spreadsheet program writes one"},
 		// The limit is past in the middle of a character of two bytes.
 		"a tag longer than the limit inside a character": {after: `<x a="` + strings.Repeat("é", maxTagBytes/2) + `"/>`, refused: "bytes"},
 		"as many attributes as the limit":                {after: attributes(maxAttributes, "1")},
@@ -1864,7 +2202,7 @@ func (s *ExtractSuite) TestTheGuardEndsEachTagWhereTheDecoderDoes() {
 		}
 		s.Require().Len(decoded, len(part), name)
 
-		guard := newTagGuard(strings.NewReader(part))
+		guard := newTagGuard(strings.NewReader(part), workbookKind)
 		var guarded []bool
 		for range part {
 			before := guard.state != inText
@@ -1880,7 +2218,7 @@ func (s *ExtractSuite) TestTheGuardEndsEachTagWhereTheDecoderDoes() {
 // Once the guard is past a limit, every later read returns the same error and no byte, also after
 // the end of the tag that passed the limit.
 func (s *ExtractSuite) TestTheGuardReadsNothingPastALimit() {
-	guard := newTagGuard(strings.NewReader(`<x` + strings.Repeat(` a="1"`, maxAttributes+1) + `/><y/>text`))
+	guard := newTagGuard(strings.NewReader(`<x`+strings.Repeat(` a="1"`, maxAttributes+1)+`/><y/>text`), workbookKind)
 	var err error
 	for err == nil {
 		_, err = guard.ReadByte()
@@ -1943,7 +2281,7 @@ func (s *ExtractSuite) TestAWorkbookMayHoldAsManyElementsAsTheLimitAndNoMore() {
 	s.Require().NoError(count.workbook(data))
 	s.Equal(s.elementsIn(data), count.counts.elements)
 
-	s.checksLimit(tally{elements: maxWorkbookElements}, tally{elements: maxWorkbookElements + 1}, "XML elements allowed.")
+	s.checksLimit(tally{elements: maxWorkbookElements}, tally{elements: maxWorkbookElements + 1}, fmt.Sprintf("the workbook has more than the %d XML elements allowed", maxWorkbookElements))
 }
 
 // checksLimit checks that counts at a limit are within it, and counts past it are refused with the
@@ -1991,7 +2329,7 @@ func (s *ExtractSuite) TestAWorkbookMayHoldAsManyRowsAndCellsAsTheCellLimitAndNo
 
 // others is how many elements of a part count toward maxPartElements.
 func (s *ExtractSuite) others(part string) int {
-	tokens := &limitedTokens{guard: newTagGuard(strings.NewReader(part)), counts: &tally{}, tick: func() error { return nil }}
+	tokens := &limitedTokens{guard: newTagGuard(strings.NewReader(part), workbookKind), counts: &tally{}, tick: func() error { return nil }}
 	tokens.raw = xml.NewDecoder(tokens.guard)
 	for {
 		if _, err := tokens.Token(); err != nil {
@@ -2083,4 +2421,310 @@ func (s *ExtractSuite) TestAWorkbookThatSaysItUnpacksPastTheLimitIsRefusedBefore
 		s.requireReason(err, TooLarge)
 		s.Contains(err.Error(), "unpacks to more than")
 	}
+}
+
+// wordTables is a Word document of these tables. A row with no cells is an empty row element, as
+// a file can hold one.
+func (s *ExtractSuite) wordTables(tables ...[][]string) []byte {
+	var body strings.Builder
+	body.WriteString(`<w:document><w:body>`)
+	for _, rows := range tables {
+		body.WriteString(`<w:tbl>`)
+		for _, row := range rows {
+			body.WriteString(`<w:tr>`)
+			for _, cell := range row {
+				body.WriteString(`<w:tc><w:p><w:r><w:t>` + cell + `</w:t></w:r></w:p></w:tc>`)
+			}
+			body.WriteString(`</w:tr>`)
+		}
+		body.WriteString(`</w:tbl>`)
+	}
+	body.WriteString(`</w:body></w:document>`)
+	return s.rezip(s.fixture("handbook.docx"), map[string][]byte{"word/document.xml": []byte(body.String())})
+}
+
+// openDocumentTable is an OpenDocument text of one table with these rows.
+func (s *ExtractSuite) openDocumentTable(rows [][]string) []byte {
+	var content strings.Builder
+	content.WriteString(`<office:document-content><office:body><office:text><table:table>`)
+	for _, row := range rows {
+		content.WriteString(`<table:table-row>`)
+		for _, cell := range row {
+			content.WriteString(`<table:table-cell><text:p>` + cell + `</text:p></table:table-cell>`)
+		}
+		content.WriteString(`</table:table-row>`)
+	}
+	content.WriteString(`</table:table></office:text></office:body></office:document-content>`)
+	return s.rezip(s.fixture("handbook.odt"), map[string][]byte{"content.xml": []byte(content.String())})
+}
+
+// richTextTable is an RTF document of one table with these rows. RTF drops a row with no cells.
+func (s *ExtractSuite) richTextTable(rows [][]string) []byte {
+	var b strings.Builder
+	b.WriteString(`{\rtf1\ansi `)
+	for _, row := range rows {
+		b.WriteString(`\trowd `)
+		for _, cell := range row {
+			b.WriteString(`\intbl ` + cell + `\cell `)
+		}
+		b.WriteString(`\row `)
+	}
+	b.WriteString(`}`)
+	return []byte(b.String())
+}
+
+// paddedRows is a table whose header has width cells, followed by rows rows of the given cells
+// and a last row of one cell, so that no row is dropped as a trailing empty one.
+func paddedRows(width, rows int, row []string) [][]string {
+	table := [][]string{slices.Repeat([]string{"h"}, width)}
+	for range rows {
+		table = append(table, row)
+	}
+	return append(table, []string{"end"})
+}
+
+// paddedWidth is the width of a table's header in the tests of the table budget: rows of no cells
+// under it are written as wide.
+const paddedWidth = 4096
+
+// paddedPastTheBudget is how many rows under a header of paddedWidth cells make a table a quarter
+// longer than maxDocumentTables. It is that close to the budget so that a check before writing
+// that counts less than each row's least length lets the table be written.
+const paddedPastTheBudget = 5 * maxDocumentTables / (4 * (3*paddedWidth + 2))
+
+// requireRefusedWithinABudget reads a document of one table padded past the budget, and requires
+// that it is refused as too large for its format without the table being written.
+func (s *ExtractSuite) requireRefusedWithinABudget(format Format, data []byte) {
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	_, err := s.extractor.Extract(context.Background(), "padded", data)
+	runtime.ReadMemStats(&after)
+
+	s.requireReason(err, TooLarge)
+	var failed *Error
+	s.Require().ErrorAs(err, &failed)
+	s.Equal(format, failed.Format)
+	s.Contains(err.Error(), "the tables of the document have more than")
+	// Writing the table up to the budget and refusing it there allocates about six times the
+	// budget. Refused before any of it is written, the read allocates only for the rows the file
+	// holds, a small part of the budget.
+	s.Less(after.TotalAlloc-before.TotalAlloc, uint64(maxDocumentTables/2), format)
+}
+
+// A Word table pads every row to its widest, so a wide row over many empty row elements is a long
+// table from a small file.
+func (s *ExtractSuite) TestAWordTablePaddedPastTheBudgetIsRefusedBeforeItIsWritten() {
+	data := s.wordTables(paddedRows(paddedWidth, paddedPastTheBudget, nil))
+	s.Less(len(data), 64<<10, "the file is small")
+
+	s.requireRefusedWithinABudget(DOCX, data)
+}
+
+func (s *ExtractSuite) TestAnOpenDocumentTablePaddedPastTheBudgetIsRefusedBeforeItIsWritten() {
+	data := s.openDocumentTable(paddedRows(paddedWidth, paddedPastTheBudget, nil))
+	s.Less(len(data), 64<<10, "the file is small")
+
+	s.requireRefusedWithinABudget(ODT, data)
+}
+
+// RTF drops a row with no cells, so its short rows hold one empty cell.
+func (s *ExtractSuite) TestARichTextTablePaddedPastTheBudgetIsRefusedBeforeItIsWritten() {
+	data := s.richTextTable(paddedRows(paddedWidth, paddedPastTheBudget, []string{""}))
+	s.Less(len(data), 1<<20, "the file is small")
+
+	s.requireRefusedWithinABudget(RTF, data)
+}
+
+// An ordinary table reads as it did before tables had a budget: short rows padded, an empty
+// column dropped and a pipe escaped.
+func (s *ExtractSuite) TestAnOrdinaryTableReadsAsBefore() {
+	rows := [][]string{{"Shift length", "Break", ""}, {"6 hours", "30 minutes"}, {"", "45 | 60 minutes"}, {"8 hours"}}
+	want := "| Shift length | Break |\n| --- | --- |\n| 6 hours | 30 minutes |\n|  | 45 \\| 60 minutes |\n| 8 hours |  |"
+	for format, data := range map[Format][]byte{
+		DOCX: s.wordTables(rows),
+		ODT:  s.openDocumentTable(rows),
+		RTF:  s.richTextTable(rows),
+	} {
+		read, err := s.extractor.Extract(context.Background(), "ordinary", data)
+
+		s.Require().NoError(err, format)
+		s.Require().Len(read.Pages, 1, format)
+		s.Equal(want, read.Pages[0].Text, format)
+	}
+}
+
+// The budget is of the whole document: two tables that come to the budget are read as before,
+// and one more character in the second refuses the document.
+func (s *ExtractSuite) TestTheTablesOfADocumentMayBeAsLongAsTheBudgetAndNoLonger() {
+	first := paddedRows(paddedWidth, 2700, nil)
+	second := paddedRows(paddedWidth, 2751, nil)
+	second[len(second)-1] = []string{"end" + strings.Repeat("x", 9562)}
+
+	read, err := s.extractor.Extract(context.Background(), "budget.docx", s.wordTables(first, second))
+
+	s.Require().NoError(err)
+	s.Require().Len(read.Pages, 1)
+	text := read.Pages[0].Text
+	// The two tables are the budget, and the blank line between them is not a table's.
+	s.Len(text, maxDocumentTables+2)
+	// The same document read before tables had a budget.
+	s.Equal("1f7aeb50bc1da75369e65d27b7cf7b87be7dd89c0cdfb0960105fa7e7a31b0ac", fmt.Sprintf("%x", sha256.Sum256([]byte(text))))
+
+	second[len(second)-1] = []string{"end" + strings.Repeat("x", 9563)}
+	_, err = s.extractor.Extract(context.Background(), "budget.docx", s.wordTables(first, second))
+
+	s.requireReason(err, TooLarge)
+}
+
+// rowsJustUnderTheBudget is how many rows under a header of paddedWidth cells make the least
+// length counted before writing fit the budget, while the table as written is a little longer.
+const rowsJustUnderTheBudget = (maxDocumentTables+1)/(3*paddedWidth+2) - 2
+
+// readAllocation reads a Word document and returns what the read allocated and its error.
+func (s *ExtractSuite) readAllocation(data []byte) (uint64, error) {
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	_, err := s.extractor.Extract(context.Background(), "tables.docx", data)
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc, err
+}
+
+// A table refused while it is written spends nothing of the budget, so once one is refused the
+// tables after it are not written at all: the work does not grow with their number.
+func (s *ExtractSuite) TestTablesAfterARefusedTableAreNotWritten() {
+	table := paddedRows(paddedWidth, rowsJustUnderTheBudget, nil)
+	one, err := s.readAllocation(s.wordTables(table))
+	s.requireReason(err, TooLarge)
+
+	tables := make([][][]string, 8)
+	for i := range tables {
+		tables[i] = table
+	}
+	eight, err := s.readAllocation(s.wordTables(tables...))
+
+	s.requireReason(err, TooLarge)
+	s.Less(eight, 2*one)
+}
+
+// The work of writing a table is that of its kept columns, not of its widest row: a row of a
+// million empty cells and one filled, over many empty rows, is read in work that does not grow
+// with the width times the rows. The work is counted, not timed, so a busy runner cannot fail it.
+func (s *ExtractSuite) TestAWideTableOfTwoColumnsReadsWithinItsDeadline() {
+	const width, rows = 1 << 20, 200000
+	body := `<w:tbl><w:tr>` + strings.Repeat(`<w:tc/>`, width) + `<w:tc><w:p>x</w:p></w:tc></w:tr>` +
+		strings.Repeat(`<w:tr/>`, rows) + `<w:tr><w:tc><w:p>end</w:p></w:tc></w:tr></w:tbl>`
+	data := s.rezip(s.fixture("handbook.docx"), map[string][]byte{"word/document.xml": []byte(`<w:document><w:body>` + body + `</w:body></w:document>`)})
+	// The reader asks the deadline once for every token, and the table writer once for every row
+	// after the first. The 4 more are the table's last row, which it asks for too, and the 3 tokens
+	// after the table.
+	asks := s.tokensThroughTable(data, "word/document.xml", "tbl") + rows + 4
+	// Reading the million cells allocates about 400 MB. A read that pads each row to the full width
+	// allocates 16 MB more for every row, so it passes this limit within a few dozen rows.
+	ctx := newWorkBudget(asks, 1<<30)
+
+	read, err := readDOCX(ctx, data)
+
+	s.Require().NoError(err)
+	s.Require().Len(read.Pages, 1)
+	want := "|  | x |\n| --- | --- |\n" + strings.Repeat("|  |  |\n", rows) + "| end |  |"
+	s.True(want == read.Pages[0].Text, "the table is its two columns, every row padded to them")
+}
+
+// A narrow table over its limit is refused before any row is written: the deadline, asked before
+// each row, is never asked.
+func (s *ExtractSuite) TestANarrowTableOverItsLimitIsRefusedBeforeItIsWritten() {
+	rows := [][]string{{"a", "b"}}
+	for range 100 {
+		rows = append(rows, nil)
+	}
+	// Each of the 101 rows is at least "|  |  |\n", 8 bytes.
+	_, err := tableWithin(&stopsAfter{Context: context.Background(), left: 0}, rows, 101*8-2)
+
+	s.Require().ErrorIs(err, errTableTooLong)
+}
+
+// tokensThroughTable is how many XML tokens a part holds up to and with the end of its first
+// table, the element named end. Its reader asks for the deadline once before each token.
+func (s *ExtractSuite) tokensThroughTable(data []byte, part, end string) int {
+	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	s.Require().NoError(err)
+	body, err := zipFile(archive, part)
+	s.Require().NoError(err)
+	decoder := xml.NewDecoder(bytes.NewReader(body))
+	for count := 1; ; count++ {
+		token, err := decoder.Token()
+		s.Require().NoError(err)
+		if element, ok := token.(xml.EndElement); ok && element.Name.Local == end {
+			return count
+		}
+	}
+}
+
+// The deadline is checked between the rows of a document's table as it is written. A table within
+// the budget can still take long to write, and the read is stopped a few rows into it.
+func (s *ExtractSuite) TestADocumentTableIsWrittenOnlyUntilTheDeadline() {
+	rows := paddedRows(paddedWidth, paddedPastTheBudget/4, nil)
+	word := s.wordTables(rows)
+	openDocument := s.openDocumentTable(rows)
+	richText := s.richTextTable(paddedRows(paddedWidth, paddedPastTheBudget/4, []string{""}))
+	// RTF writes its table once every token is read.
+	richTokens := 0
+	s.Require().NoError(rtfTokens(richText, func(rtfToken) error { richTokens++; return nil }))
+
+	for format, test := range map[Format]struct {
+		asked int
+		read  func(ctx context.Context) error
+	}{
+		DOCX: {s.tokensThroughTable(word, "word/document.xml", "tbl"), func(ctx context.Context) error {
+			_, err := readDOCX(ctx, word)
+			return err
+		}},
+		ODT: {s.tokensThroughTable(openDocument, "content.xml", "table"), func(ctx context.Context) error {
+			_, err := readODT(ctx, openDocument)
+			return err
+		}},
+		RTF: {richTokens, func(ctx context.Context) error {
+			_, err := readRTF(ctx, richText)
+			return err
+		}},
+	} {
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		err := test.read(&stopsAfter{Context: context.Background(), left: test.asked + 5})
+		runtime.ReadMemStats(&after)
+
+		s.Require().ErrorIs(err, context.DeadlineExceeded, format)
+		_, ok := ReasonOf(err)
+		s.False(ok, "%s: a document stopped at the deadline is not called corrupt or too large", format)
+		// Written whole, the table allocates nearly twice the budget before the read looks at the
+		// deadline again.
+		s.Less(after.TotalAlloc-before.TotalAlloc, uint64(maxDocumentTables/2), format)
+	}
+}
+
+// A legacy Word document's table is written within the deadline too, and the read fails there.
+func (s *ExtractSuite) TestALegacyWordTableIsWrittenOnlyUntilTheDeadline() {
+	// Each cell ends in 0x07 and each row in one more.
+	text := []rune("Item\aPrice\a\aSandwich\a4.50\a\aLemonade\a2.25\a\a")
+	markdown, err := docMarkdown(context.Background(), text)
+	s.Require().NoError(err)
+	s.Equal("| Item | Price |\n| --- | --- |\n| Sandwich | 4.50 |\n| Lemonade | 2.25 |", markdown)
+
+	_, err = docMarkdown(&stopsAfter{Context: context.Background(), left: 1}, text)
+
+	s.Require().ErrorIs(err, context.DeadlineExceeded)
+	s.ErrorContains(err, "read the doc:")
+
+	// The last time the read asks for the deadline is between the last two rows of its table.
+	data := s.fixture("policies.doc")
+	counted := &stopsAfter{Context: context.Background(), left: math.MaxInt}
+	_, err = readDOC(counted, data)
+	s.Require().NoError(err)
+
+	_, err = readDOC(&stopsAfter{Context: context.Background(), left: math.MaxInt - counted.left - 1}, data)
+
+	s.Require().ErrorIs(err, context.DeadlineExceeded)
 }

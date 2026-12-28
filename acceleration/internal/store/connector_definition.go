@@ -42,9 +42,9 @@ func ConnectorLabel(id string) string {
 	return id
 }
 
-// definitionLockSeed is the second argument to hashtextextended for the lock a revision is
-// written under. Any value other than the 731 AgentLogs.Insert uses would do, so a customer's
-// log writes never wait on its definitions; 833 is this table's issue, AI-833.
+// definitionLockSeed seeds the advisory lock a revision is written under. Any value other than
+// the 731 AgentLogs.Insert uses would do, so a customer's log writes never wait on its definitions;
+// 833 is this table's issue, AI-833.
 const definitionLockSeed = 833
 
 // ErrNoConnectorDefinition says there is no such definition for this customer, built-in or
@@ -55,6 +55,19 @@ var ErrNoConnectorDefinition = errors.New("store: no such connector definition")
 // ErrChangedOutsideSync says a checked sync found the newest revision written by no sync, such
 // as a dashboard edit, and saying something else, so storing the sync would write over it.
 var ErrChangedOutsideSync = errors.New("store: the connector was changed outside a sync")
+
+// ErrKeptRevisionMoved says that the latest revision is no longer the row whose MCP endpoint a
+// write kept, or that the connector is gone. Storing the write would bring back an endpoint that
+// another write changed or deleted.
+var ErrKeptRevisionMoved = errors.New("store: the connector changed after the revision its endpoint was kept from")
+
+// KeptRevision names the stored row whose MCP endpoint a write kept. A revision number alone is
+// not enough: a connector that is deleted and created again counts from revision 1 once more, so
+// the time the row was created tells the new row from the old one. The zero value is no kept row.
+type KeptRevision struct {
+	Revision  int
+	CreatedAt time.Time
+}
 
 // Get is one revision of a connector's manifest. Built-ins are stored under
 // BuiltinCustomer; a custom definition under the customer that made it.
@@ -100,10 +113,10 @@ func (d *ConnectorDefinition) Validate() error {
 		done()
 }
 
-// Resolve is the definition's manifest resolved for one connection (core.Manifest.Resolve),
-// marked built-in when the definition is stored under BuiltinCustomer.
+// Resolve is the definition's manifest resolved for what one connection stored
+// (core.Manifest.ResolveStored), marked built-in when the definition is stored under BuiltinCustomer.
 func (d ConnectorDefinition) Resolve(scheme string, inputs, metadata map[string]string) (core.ResolvedManifest, error) {
-	resolved, err := d.Manifest.Resolve(scheme, inputs, metadata)
+	resolved, err := d.Manifest.ResolveStored(scheme, inputs, metadata)
 	if err != nil {
 		return core.ResolvedManifest{}, err
 	}
@@ -143,14 +156,17 @@ func (r *ConnectorDefinitions) Seed(ctx context.Context, fsys fs.FS) error {
 // revision is replaced: the store numbers revisions. It is no sync, so the revision it returns
 // carries no sync hash.
 func (r *ConnectorDefinitions) Revise(ctx context.Context, customerID string, manifest core.Manifest) (ConnectorDefinition, error) {
-	return r.ReviseSynced(ctx, customerID, manifest, "", false)
+	return r.ReviseSynced(ctx, customerID, manifest, "", false, KeptRevision{})
 }
 
 // ReviseSynced is Revise for a write that carries the fingerprint of the file it came from,
 // which the revision it returns then carries: empty for a write that is not a sync. With
 // checkChanges, a manifest other than the newest revision's is refused with
-// ErrChangedOutsideSync when that revision carries no hash.
-func (r *ConnectorDefinitions) ReviseSynced(ctx context.Context, customerID string, manifest core.Manifest, syncHash string, checkChanges bool) (ConnectorDefinition, error) {
+// ErrChangedOutsideSync when that revision carries no hash. keptFrom is the row whose MCP
+// endpoint the manifest kept, or the zero value. When it is set and the latest row is another
+// one, or the connector is gone, the write is refused with ErrKeptRevisionMoved, unless the
+// manifest equals the latest, which moves nothing.
+func (r *ConnectorDefinitions) ReviseSynced(ctx context.Context, customerID string, manifest core.Manifest, syncHash string, checkChanges bool, keptFrom KeptRevision) (ConnectorDefinition, error) {
 	if customerID == BuiltinCustomer {
 		return ConnectorDefinition{}, stack.Wrap(errCustomerRequired)
 	}
@@ -158,7 +174,7 @@ func (r *ConnectorDefinitions) ReviseSynced(ctx context.Context, customerID stri
 	if err := probe.Validate(); err != nil {
 		return ConnectorDefinition{}, stack.Wrap(err)
 	}
-	return r.saveRevision(ctx, customerID, manifest, syncHash, checkChanges)
+	return r.saveRevision(ctx, customerID, manifest, syncHash, checkChanges, keptFrom)
 }
 
 // Get returns one revision of a definition the customer can see: a built-in
@@ -306,16 +322,21 @@ func (r *ConnectorDefinitions) Select(ctx context.Context, customerID string, fi
 // starting at once, or two requests creating the same custom id, take turns: the second
 // finds the first's revision and either matches it or follows it. The primary key would
 // refuse a duplicate revision anyway; the lock is what turns that into a wait, not an error.
-func (r *ConnectorDefinitions) saveRevision(ctx context.Context, customerID string, manifest core.Manifest, syncHash string, checkChanges bool) (ConnectorDefinition, error) {
+func (r *ConnectorDefinitions) saveRevision(ctx context.Context, customerID string, manifest core.Manifest, syncHash string, checkChanges bool, keptFrom KeptRevision) (ConnectorDefinition, error) {
 	var saved ConnectorDefinition
 	err := r.store.global.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		if err := lockUntilCommit(ctx, tx, customerID+"/"+manifest.ID, definitionLockSeed); err != nil {
+		if err := lockUntilCommit(ctx, tx, definitionLockSeed, customerID, manifest.ID); err != nil {
 			return err
 		}
 
 		latest, err := latestDefinition(ctx, tx, ownedBy(customerID), manifest.ID)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
+			// The check runs under the lock, so a delete that came after the read of the kept
+			// endpoint is not undone.
+			if keptFrom.Revision > 0 {
+				return ErrKeptRevisionMoved
+			}
 			manifest.Revision = 1
 		case err != nil:
 			return err
@@ -323,6 +344,14 @@ func (r *ConnectorDefinitions) saveRevision(ctx context.Context, customerID stri
 			same, err := sameManifest(latest.Manifest, manifest)
 			if err != nil {
 				return err
+			}
+			// A write of the definition the connector already has moves nothing, so it is not refused
+			// even when the latest revision is not the one that was read.
+			// The creation time is compared too, since a connector deleted and created again
+			// starts at revision 1 once more.
+			moved := latest.Revision != keptFrom.Revision || !latest.CreatedAt.Equal(keptFrom.CreatedAt)
+			if keptFrom.Revision > 0 && moved && !same {
+				return ErrKeptRevisionMoved
 			}
 			if same {
 				saved = latest
@@ -389,7 +418,7 @@ func (r *ConnectorDefinitions) saveRevision(ctx context.Context, customerID stri
 // manifest is a new revision whose content is the old one.
 func (r *ConnectorDefinitions) seedBuiltin(ctx context.Context, manifest core.Manifest) error {
 	err := r.store.global.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		if err := lockUntilCommit(ctx, tx, BuiltinCustomer+"/"+manifest.ID, definitionLockSeed); err != nil {
+		if err := lockUntilCommit(ctx, tx, definitionLockSeed, BuiltinCustomer, manifest.ID); err != nil {
 			return err
 		}
 
@@ -441,7 +470,7 @@ func (r *ConnectorDefinitions) seedBuiltin(ctx context.Context, manifest core.Ma
 // How a connection's pinned revision compares with its connector's (DefinitionStatus.Status).
 const (
 	// DefinitionCurrent: the connection reads its connector's latest revision, or one that
-	// differs from it only in what no connection reads (core.Manifest.ReadsAsConnection).
+	// differs from it only in what the connection does not read (core.Manifest.ReadsAsSchemeConnection).
 	DefinitionCurrent = "current"
 	// DefinitionOutdated: a later revision changes what the connection reads, and the pinned
 	// one is not marked broken.
@@ -500,7 +529,7 @@ func (r *ConnectorDefinitions) Statuses(ctx context.Context, customerID string, 
 			// A pinned revision the customer cannot read is the zero manifest here, which reads
 			// as no stored one does.
 			at := pinned[pinnedRevision{connection.ConnectorID, connection.DefinitionRevision}]
-			if !at.ReadsAsConnection(newest[connection.ConnectorID].Manifest) {
+			if !at.ReadsAsSchemeConnection(connection.AuthScheme, newest[connection.ConnectorID].Manifest) {
 				status.Status = DefinitionOutdated
 			}
 		}
@@ -611,7 +640,7 @@ func (r *ConnectorDefinitions) Delete(ctx context.Context, customerID, id string
 	}
 	var deleted DeletedConnector
 	err := r.store.global.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		if err := lockUntilCommit(ctx, tx, customerID+"/"+id, definitionLockSeed); err != nil {
+		if err := lockUntilCommit(ctx, tx, definitionLockSeed, customerID, id); err != nil {
 			return err
 		}
 		var revisions []int
@@ -631,12 +660,9 @@ func (r *ConnectorDefinitions) Delete(ctx context.Context, customerID, id string
 			OwnerType string `bun:"owner_type"`
 			HadGrant  bool   `bun:"had_grant"`
 		}
-		err = tx.NewSelect().Model((*ConnectorConnection)(nil)).
+		err = liveConnectionsOf(tx.NewSelect().Model((*ConnectorConnection)(nil)), customerID, id).
 			Column("cc.id", "cc.owner_type").
 			ColumnExpr("cc.credentials_sealed <> ''::bytea AS had_grant").
-			Where("cc.customer_id = ?", customerID).
-			Where("cc.connector_id = ?", id).
-			Where("cc.deleted_at IS NULL").
 			Order("cc.created_at", "cc.id").
 			For("NO KEY UPDATE").
 			Scan(ctx, &connections)
@@ -646,19 +672,9 @@ func (r *ConnectorDefinitions) Delete(ctx context.Context, customerID, id string
 		for _, connection := range connections {
 			deleted.Uses.Connections = append(deleted.Uses.Connections, connection.ID)
 		}
-		// A row whose connectors is not an array binds nothing, as in ConnectorConnections.Uses.
-		err = tx.NewSelect().
-			TableExpr("agent_configs AS ac").
-			Join("CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(ac.connectors) = 'array' THEN ac.connectors ELSE '[]'::jsonb END) AS binding").
-			ColumnExpr("ac.id AS config_id, ac.name AS config_name").
-			ColumnExpr("binding ->> 'name' AS binding").
-			Where("ac.customer_id = ?", customerID).
-			Where("ac.deleted_at IS NULL").
-			Where("binding ->> 'connector_id' = ?", id).
-			OrderExpr("ac.name, ac.id, binding ->> 'name'").
-			Scan(ctx, &deleted.Uses.Bindings)
+		deleted.Uses.Bindings, err = selectBindingUses(ctx, tx, customerID, id, 0)
 		if err != nil {
-			return fmt.Errorf("store: connector binding uses: %w", err)
+			return err
 		}
 		if !force && (len(deleted.Uses.Connections) > 0 || len(deleted.Uses.Bindings) > 0) {
 			return fmt.Errorf("%w: %s", ErrConnectorDefinitionInUse, id)
@@ -693,6 +709,60 @@ func (r *ConnectorDefinitions) Delete(ctx context.Context, customerID, id string
 		return deleted, stack.Wrap(err)
 	}
 	return deleted, nil
+}
+
+// InUse says whether an unforced Delete of the customer's connector id would be refused: a live connection of
+// the connector, or a live agent config binding it, exists.
+func (r *ConnectorDefinitions) InUse(ctx context.Context, customerID, id string) (bool, error) {
+	live, err := liveConnectionsOf(r.store.global.NewSelect().Model((*ConnectorConnection)(nil)), customerID, id).Exists(ctx)
+	if err != nil {
+		return false, stack.Wrap(fmt.Errorf("store: a connector's live connections: %w", err))
+	}
+	if live {
+		return true, nil
+	}
+	bindings, err := r.BindingUses(ctx, customerID, id, 1)
+	return len(bindings) > 0, err
+}
+
+// liveConnectionsOf keeps the customer's live connections of the connector id, which refuse an unforced Delete.
+func liveConnectionsOf(q *bun.SelectQuery, customerID, id string) *bun.SelectQuery {
+	return q.Where("cc.customer_id = ?", customerID).
+		Where("cc.connector_id = ?", id).
+		Where("cc.deleted_at IS NULL")
+}
+
+// BindingUses are the bindings of the customer's live agent configs that name the connector id,
+// a built-in or one of its own, by config name and alias, at most limit of them (0 for all). A
+// forced Delete leaves them in place, so they name a connector that no longer exists.
+func (r *ConnectorDefinitions) BindingUses(ctx context.Context, customerID, id string, limit int) ([]ConnectorBindingUse, error) {
+	uses, err := selectBindingUses(ctx, r.store.global, customerID, id, limit)
+	if err != nil {
+		return nil, stack.Wrap(err)
+	}
+	return uses, nil
+}
+
+// selectBindingUses reads BindingUses through db, the transaction of a Delete or the database.
+func selectBindingUses(ctx context.Context, db bun.IDB, customerID, id string, limit int) ([]ConnectorBindingUse, error) {
+	var uses []ConnectorBindingUse
+	// A row whose connectors is not an array binds nothing, as in ConnectorConnections.Uses.
+	query := db.NewSelect().
+		TableExpr("agent_configs AS ac").
+		Join("CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(ac.connectors) = 'array' THEN ac.connectors ELSE '[]'::jsonb END) AS binding").
+		ColumnExpr("ac.id AS config_id, ac.name AS config_name").
+		ColumnExpr("binding ->> 'name' AS binding").
+		Where("ac.customer_id = ?", customerID).
+		Where("ac.deleted_at IS NULL").
+		Where("binding ->> 'connector_id' = ?", id).
+		OrderExpr("ac.name, ac.id, binding ->> 'name'")
+	if limit > 0 {
+		query = query.Limit(limit)
+	}
+	if err := query.Scan(ctx, &uses); err != nil {
+		return nil, fmt.Errorf("store: connector binding uses: %w", err)
+	}
+	return uses, nil
 }
 
 // lockCustomDefinitions locks every revision of the customer's own definitions among ids FOR

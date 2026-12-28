@@ -117,10 +117,12 @@ hook lands on picks the same shard.
 
 ## Routing policies
 
-An app picks a routing policy, and an agent may override it: `routing_policy` on
-`PATCH /v1/settings/app` and on agent configs. An agent left empty follows its app, and an app
-left empty is `closest`. `Apps.RoutingPolicy` resolves it, cached, and only a sharded router
-reads it.
+An app picks a routing policy, and an agent may narrow it: `routing_policy` on
+`PATCH /v1/settings/app`, on agent configs and in `agent.yaml`. An agent left empty follows its
+app, and an app left empty is `closest`. An app's strict policy (`us_only`, `eu_only`,
+`canada_only`) wins over any other policy of its agent wherever work is placed
+(`shardmap.Effective`), and a save that sets another one on the agent is refused.
+`Apps.RoutingPolicy` resolves it, cached, and only a sharded router reads it.
 
 The deployment names its home shard and the shards of each geography:
 
@@ -247,8 +249,9 @@ Two benchmarks matter: the load ramp of real voice agents (`performance_benchmar
 
 `compose.shards.yaml` runs shard `us` on :8080 and shard `eu` on :8081 against one Postgres
 server and separate Redis. Toxiproxy sits on the links that cross a region: the EU router's
-global Postgres and Redis. Put `ROUTER_MOCK_PROVIDERS=true` and `ROUTER_AUTH_MODE=noauth`
-in the root `.env`, then from the repo root:
+global Postgres and Redis. Put `ROUTER_MOCK_PROVIDERS=true`, `ROUTER_AUTH_MODE=noauth`
+and `DEVELOPMENT=true` in the root `.env` (the router refuses `noauth` without `DEVELOPMENT=true`),
+then from the repo root:
 
 ```bash
 acceleration/dev/shards.sh up            # build the router, start both shards
@@ -357,4 +360,3 @@ a working `STREAM_API_KEY` and `STREAM_API_SECRET`.
   metadata; models run on the same provider endpoints in every region.
 - **An agent's residency for dispatch**: a worker names no agent when it connects, so its
   placement follows the app's policy.
-- **`agent.yaml` sync** does not carry `routing_policy`; it is set through the API.

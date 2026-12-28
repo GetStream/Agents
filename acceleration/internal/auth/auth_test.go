@@ -2,9 +2,10 @@ package auth
 
 import (
 	"context"
-	"net"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,787 +13,642 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// signed returns a token for the secret, valid for the duration given.
-func signed(t *testing.T, secret string, ttl time.Duration) string {
+func mustCredential(t *testing.T) (keyID, secret string) {
 	t.Helper()
-	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.RegisteredClaims{
-		ExpiresAt: jwt.NewNumericDate(time.Now().Add(ttl)),
-	}).SignedString([]byte(secret))
+	keyID, secret, err := NewCredential(Live)
 	require.NoError(t, err)
-	return token
+	require.True(t, ValidKey(keyID))
+	require.NotEmpty(t, secret)
+	return keyID, secret
 }
 
-// signedClaims returns a token carrying claims of its own, which is how a caller says
-// whether it is a backend or an end user.
-func signedClaims(t *testing.T, secret string, claims jwt.MapClaims) string {
-	t.Helper()
-	claims["exp"] = time.Now().Add(time.Hour).Unix()
-	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(secret))
+const (
+	testKeyOne  = "test-signing-key-one-at-least-32-bytes"
+	testKeyTwo  = "test-signing-key-two-at-least-32-bytes"
+	testManage1 = "test-manage-key-one-at-least-32-bytes!"
+	testManage2 = "test-manage-key-two-at-least-32-bytes!"
+)
+
+func TestParseKeySet(t *testing.T) {
+	ks, err := ParseKeySet("")
 	require.NoError(t, err)
-	return token
+	require.True(t, ks.Empty())
+
+	ks, err = ParseKeySet("k1:" + testKeyOne + ", k2:" + testKeyTwo)
+	require.NoError(t, err)
+	require.Equal(t, 2, ks.Len())
+	s1, ok := ks.Lookup("k1")
+	require.True(t, ok)
+	require.Equal(t, []byte(testKeyOne), s1)
+	s2, ok := ks.Lookup("k2")
+	require.True(t, ok)
+	require.Equal(t, []byte(testKeyTwo), s2)
+	_, ok = ks.Lookup("k3")
+	require.False(t, ok)
+
+	for _, bad := range []string{
+		"no-colon",
+		":empty-kid-with-a-32-byte-secret-here",
+		"empty-secret:",
+		"k1:too-short",
+		"k1:" + testKeyOne + ",k1:" + testKeyTwo,
+	} {
+		_, err := ParseKeySet(bad)
+		require.Error(t, err, bad)
+	}
 }
 
-// lookupOf resolves one key to one app and rejects everything else.
-func lookupOf(key string, app App) Lookup {
-	return func(_ context.Context, presented string) (App, error) {
-		if presented != key {
+// A key set that is refused is logged when the router stops, so what it says must hold no secret:
+// an entry is named by its place, and by its key id when it has one.
+func TestAKeySetRefusalNamesTheEntryAndNeverQuotesIt(t *testing.T) {
+	const secret = "PROBE-SECRET-0123456789abcdefghijklmnop"
+	for _, row := range []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"a bare secret with no kid", secret, "entry 1 of the key set has no key id"},
+		{"an empty kid", ":" + secret, "entry 1 of the key set has no key id"},
+		{"a secret holding a comma", "k1:" + testKeyOne + "," + secret, "entry 2 of the key set has no key id"},
+		{"a secret that is too short", "k1:" + testKeyOne + ",k2:" + secret[:20], `entry 2 (key id "k2") of the key set must have a secret of at least 32 bytes`},
+		{"a kid with no secret", "k1:", `entry 1 (key id "k1") of the key set has no secret`},
+		{"a repeated kid", "k1:" + testKeyOne + ",k1:" + testKeyTwo, `entry 2 (key id "k1") of the key set repeats a key id`},
+		{"an empty entry", "k1:" + testKeyOne + ",,k2:" + testKeyTwo, "entry 2 of the key set is empty"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, err := ParseKeySet(row.raw)
+
+			require.ErrorContains(t, err, row.want)
+			require.NotContains(t, err.Error(), secret)
+			require.NotContains(t, err.Error(), testKeyOne)
+			require.NotContains(t, err.Error(), testKeyTwo)
+		})
+	}
+}
+
+func TestNoAuthRequiresDevelopment(t *testing.T) {
+	_, err := New(Options{Mode: NoAuth, Development: false})
+	require.Error(t, err)
+	require.ErrorContains(t, err, "DEVELOPMENT")
+
+	a, err := New(Options{Mode: NoAuth, Development: true})
+	require.NoError(t, err)
+
+	tok, err := UnsignedToken(TokenClaims{
+		Kind:           KindServer,
+		OrganizationID: "org-1",
+		AppID:          "app-1",
+		UserID:         "u-1",
+		Team:           "support",
+	})
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodGet, "/v1/agents/configs?api_key=vak_test_123", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+
+	p, err := a.Authenticate(context.Background(), req)
+	require.NoError(t, err)
+	require.Equal(t, "org-1", p.OrganizationID)
+	require.Equal(t, "app-1", p.AppID)
+	require.Equal(t, KindServer, p.Kind)
+	require.True(t, p.ServerSide)
+	require.Equal(t, "u-1", p.UserID)
+	require.Equal(t, "vak_test_123", p.APIKey)
+	require.Equal(t, []string{"team:support"}, p.UsageCategories)
+
+	// Signed JWT or alg="none" must be refused in noauth (alg must be unset).
+	signed, err := SignTokenHS256("k1", "secret", TokenClaims{Kind: KindServer, AppID: "app-1"})
+	require.NoError(t, err)
+	reqSigned := httptest.NewRequest(http.MethodGet, "/v1/agents/configs", nil)
+	reqSigned.Header.Set("Authorization", "Bearer "+signed)
+	_, err = a.Authenticate(context.Background(), reqSigned)
+	require.ErrorIs(t, err, ErrUnauthenticated)
+
+	noneTok := jwt.NewWithClaims(jwt.SigningMethodNone, jwt.MapClaims{"kind": "server", "app_id": "app-1"})
+	rawNone, err := noneTok.SignedString(jwt.UnsafeAllowNoneSignatureType)
+	require.NoError(t, err)
+	reqNone := httptest.NewRequest(http.MethodGet, "/v1/agents/configs", nil)
+	reqNone.Header.Set("Authorization", "Bearer "+rawNone)
+	_, err = a.Authenticate(context.Background(), reqNone)
+	require.ErrorIs(t, err, ErrUnauthenticated)
+
+	// Unsigned header with a non-empty signature part (h.p.sig) must be refused in noauth.
+	reqWithSig := httptest.NewRequest(http.MethodGet, "/v1/agents/configs", nil)
+	reqWithSig.Header.Set("Authorization", "Bearer "+tok+"trailing-sig")
+	_, err = a.Authenticate(context.Background(), reqWithSig)
+	require.ErrorIs(t, err, ErrUnauthenticated)
+
+	// Missing Bearer prefix is refused.
+	require.Empty(t, ExtractBearerToken(httptest.NewRequest(http.MethodGet, "/", nil)))
+	badPrefixReq := httptest.NewRequest(http.MethodGet, "/v1/agents/configs", nil)
+	badPrefixReq.Header.Set("Authorization", "Token "+tok)
+	require.Empty(t, ExtractBearerToken(badPrefixReq))
+
+	// Missing app_id is unauthenticated.
+	noApp, err := UnsignedToken(TokenClaims{Kind: KindServer})
+	require.NoError(t, err)
+	reqNoApp := httptest.NewRequest(http.MethodGet, "/v1/agents/configs", nil)
+	reqNoApp.Header.Set("Authorization", "Bearer "+noApp)
+	_, err = a.Authenticate(context.Background(), reqNoApp)
+	require.ErrorIs(t, err, ErrUnauthenticated)
+}
+
+func TestAPIKeyModeHS256(t *testing.T) {
+	keyID, secret := mustCredential(t)
+	_, otherSecret := mustCredential(t)
+
+	lookup := func(_ context.Context, key string) (App, error) {
+		if key != keyID {
 			return App{}, ErrUnauthenticated
 		}
-		return app, nil
+		return App{
+			AppID:          "app-42",
+			OrganizationID: "org-7",
+			Secret:         secret,
+			Levels:         Levels{NoAnonymous: true, NoGuest: false},
+		}, nil
 	}
-}
-
-func TestParseMode(t *testing.T) {
-	// Naming nothing gets the mode that verifies something. A default that trusts
-	// whatever reaches it is only correct when something else guarantees nothing does,
-	// which is not a guarantee a deployment should get by saying nothing.
-	for _, value := range []string{"", "api_key"} {
-		mode, err := ParseMode(value)
-		require.NoError(t, err)
-		require.Equal(t, APIKey, mode)
-	}
-
-	for value, want := range map[string]Mode{"proxy": Proxy, "noauth": NoAuth, "custom": Custom} {
-		mode, err := ParseMode(value)
-		require.NoError(t, err)
-		require.Equal(t, want, mode)
-	}
-
-	_, err := ParseMode("open")
-	require.Error(t, err)
-}
-
-func TestCustomBuildsNothing(t *testing.T) {
-	// The mode is understood so a deployment naming it is not rejected at startup, but
-	// the authenticator is the deployment's own and arrives another way.
-	_, err := New(Custom, nil)
-	require.ErrorContains(t, err, "WithAuthenticator")
-}
-
-func TestNoAuth(t *testing.T) {
-	authenticator, err := New(NoAuth, nil)
+	a, err := New(Options{Mode: APIKey, Lookup: lookup})
 	require.NoError(t, err)
 
-	t.Run("takes the customer header and calls it a backend", func(t *testing.T) {
-		r := httptest.NewRequest(http.MethodGet, "/v1/calls", nil)
-		r.Header.Set(CustomerHeader, "examples")
-
-		principal, err := authenticator.Authenticate(context.Background(), r)
-		require.NoError(t, err)
-		require.Equal(t, Principal{
-			AppID: "examples", Kind: KindServer, ServerSide: true, APIKey: NoAuthKey,
-		}, principal)
+	// Server JWT over HTTP.
+	serverTok, err := SignTokenHS256("", secret, TokenClaims{
+		Kind:      KindServer,
+		UserID:    "acted-user",
+		ExpiresAt: time.Now().Add(time.Hour),
 	})
-
-	t.Run("reads the customer query parameter for a socket", func(t *testing.T) {
-		r := httptest.NewRequest(http.MethodGet, "/v1/dispatch?customer_id=examples", nil)
-
-		principal, err := authenticator.Authenticate(context.Background(), r)
-		require.NoError(t, err)
-		require.Equal(t, "examples", principal.AppID)
-	})
-
-	t.Run("names nobody when the request names nobody", func(t *testing.T) {
-		r := httptest.NewRequest(http.MethodGet, "/v1/calls", nil)
-
-		_, err := authenticator.Authenticate(context.Background(), r)
-		require.ErrorIs(t, err, ErrUnauthenticated)
-	})
-
-	t.Run("ignores the query auth type, which only a proxy's socket reads", func(t *testing.T) {
-		for _, declared := range []string{"jwt", "anonymous"} {
-			r := httptest.NewRequest(http.MethodGet,
-				"/v1/dispatch?customer_id=examples&stream-auth-type="+declared, nil)
-
-			principal, err := authenticator.Authenticate(context.Background(), r)
-			require.NoError(t, err)
-			require.Equal(t, Principal{
-				AppID: "examples", Kind: KindServer, ServerSide: true, APIKey: NoAuthKey,
-			}, principal, declared)
-		}
-	})
-
-	t.Run("ignores the headers a proxy would have set", func(t *testing.T) {
-		// This is the whole reason the mode was split out of the one behind a proxy.
-		// Nothing here verified any of these, so believing them would let a caller on
-		// the same laptop call itself any user of any app it liked, and a user id is
-		// what one person's conversations are kept from another's by.
-		r := httptest.NewRequest(http.MethodGet, "/v1/calls?user_id=user-2", nil)
-		r.Header.Set(CustomerHeader, "examples")
-		r.Header.Set(AppHeader, "somebody-elses-app")
-		r.Header.Set(OrganizationHeader, "somebody-elses-org")
-		r.Header.Set(UserHeader, "user-1")
-		r.Header.Set(AuthTypeHeader, AuthTypeJWT)
-
-		principal, err := authenticator.Authenticate(context.Background(), r)
-		require.NoError(t, err)
-		require.Equal(t, Principal{
-			AppID: "examples", Kind: KindServer, ServerSide: true, APIKey: NoAuthKey,
-		}, principal)
-	})
-}
-
-func TestProxy(t *testing.T) {
-	authenticator, err := New(Proxy, nil)
 	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodGet, "/v1/agents/configs?api_key="+keyID, nil)
+	req.Header.Set("Authorization", "Bearer "+serverTok)
 
-	t.Run("reads the principal the proxy named", func(t *testing.T) {
-		r := httptest.NewRequest(http.MethodGet, "/v1/calls", nil)
-		r.Header.Set(AppHeader, "app-1")
-		r.Header.Set(OrganizationHeader, "org-1")
-
-		principal, err := authenticator.Authenticate(context.Background(), r)
-		require.NoError(t, err)
-		require.Equal(t, Principal{
-			OrganizationID: "org-1", AppID: "app-1", Kind: KindServer, ServerSide: true,
-		}, principal)
-	})
-
-	t.Run("believes the auth type the proxy named", func(t *testing.T) {
-		r := httptest.NewRequest(http.MethodGet, "/v1/calls", nil)
-		r.Header.Set(AppHeader, "app-1")
-		r.Header.Set(AuthTypeHeader, AuthTypeJWT)
-
-		principal, err := authenticator.Authenticate(context.Background(), r)
-		require.NoError(t, err)
-		require.False(t, principal.ServerSide)
-	})
-
-	t.Run("treats a caller that names no auth type as a backend", func(t *testing.T) {
-		// A proxy that has classified a caller says so, so one that says nothing is a
-		// deployment whose callers are all backends.
-		r := httptest.NewRequest(http.MethodGet, "/v1/calls", nil)
-		r.Header.Set(CustomerHeader, "examples")
-
-		principal, err := authenticator.Authenticate(context.Background(), r)
-		require.NoError(t, err)
-		require.True(t, principal.ServerSide)
-	})
-
-	t.Run("falls back to the customer header", func(t *testing.T) {
-		r := httptest.NewRequest(http.MethodGet, "/v1/calls", nil)
-		r.Header.Set(CustomerHeader, "examples")
-
-		principal, err := authenticator.Authenticate(context.Background(), r)
-		require.NoError(t, err)
-		require.Equal(t, "examples", principal.AppID)
-		require.Empty(t, principal.OrganizationID)
-	})
-
-	t.Run("falls back to the customer query parameter for a socket", func(t *testing.T) {
-		r := httptest.NewRequest(http.MethodGet, "/v1/dispatch?customer_id=examples", nil)
-
-		principal, err := authenticator.Authenticate(context.Background(), r)
-		require.NoError(t, err)
-		require.Equal(t, "examples", principal.AppID)
-	})
-
-	t.Run("names nobody when the request names nobody", func(t *testing.T) {
-		r := httptest.NewRequest(http.MethodGet, "/v1/calls", nil)
-
-		_, err := authenticator.Authenticate(context.Background(), r)
-		require.ErrorIs(t, err, ErrUnauthenticated)
-	})
-
-	t.Run("reads the end user the proxy named", func(t *testing.T) {
-		r := httptest.NewRequest(http.MethodGet, "/v1/calls", nil)
-		r.Header.Set(AppHeader, "app-1")
-		r.Header.Set(UserHeader, "user-1")
-
-		principal, err := authenticator.Authenticate(context.Background(), r)
-		require.NoError(t, err)
-		require.Equal(t, "user-1", principal.UserID)
-	})
-
-	t.Run("reads the end user from the query parameter for a socket", func(t *testing.T) {
-		r := httptest.NewRequest(http.MethodGet, "/v1/llm/stream?customer_id=examples&user_id=user-1", nil)
-
-		principal, err := authenticator.Authenticate(context.Background(), r)
-		require.NoError(t, err)
-		require.Equal(t, "user-1", principal.UserID)
-	})
-
-	t.Run("reads an end user's auth type from a socket's query", func(t *testing.T) {
-		// A browser WebSocket cannot set the header, and a device's socket has to be the
-		// device that created its session for the router to ask it to run that device's tools.
-		r := httptest.NewRequest(http.MethodGet,
-			"/v1/agents/sessions/s-1/ws?customer_id=examples&user_id=user-1&stream-auth-type=jwt", nil)
-
-		principal, err := authenticator.Authenticate(context.Background(), r)
-		require.NoError(t, err)
-		require.Equal(t, Principal{AppID: "examples", UserID: "user-1", Kind: KindAuthenticated}, principal)
-	})
-
-	t.Run("reads an anonymous auth type from a socket's query", func(t *testing.T) {
-		r := httptest.NewRequest(http.MethodGet, "/v1/agents/sessions/s-1/ws?customer_id=examples&stream-auth-type=anonymous", nil)
-
-		principal, err := authenticator.Authenticate(context.Background(), r)
-		require.NoError(t, err)
-		require.Equal(t, KindAnonymous, principal.Kind)
-		require.False(t, principal.ServerSide)
-	})
-
-	t.Run("reads the query auth type through the spaces around it", func(t *testing.T) {
-		r := httptest.NewRequest(http.MethodGet, "/v1/agents/sessions/s-1/ws?customer_id=examples&stream-auth-type=%20jwt%20", nil)
-
-		principal, err := authenticator.Authenticate(context.Background(), r)
-		require.NoError(t, err)
-		require.Equal(t, KindAuthenticated, principal.Kind)
-	})
-
-	t.Run("reads the query auth type whatever its case", func(t *testing.T) {
-		r := httptest.NewRequest(http.MethodGet, "/v1/agents/sessions/s-1/ws?customer_id=examples&stream-auth-type=JWT", nil)
-
-		principal, err := authenticator.Authenticate(context.Background(), r)
-		require.NoError(t, err)
-		require.Equal(t, KindAuthenticated, principal.Kind)
-	})
-
-	t.Run("ignores a query auth type that names no end user", func(t *testing.T) {
-		for _, declared := range []string{"server", "admin", ""} {
-			r := httptest.NewRequest(http.MethodGet, "/v1/dispatch?customer_id=examples&stream-auth-type="+declared, nil)
-
-			principal, err := authenticator.Authenticate(context.Background(), r)
-			require.NoError(t, err)
-			require.Equal(t, KindServer, principal.Kind, declared)
-			require.True(t, principal.ServerSide, declared)
-		}
-	})
-
-	t.Run("believes the header over the query", func(t *testing.T) {
-		r := httptest.NewRequest(http.MethodGet, "/v1/dispatch?customer_id=examples&stream-auth-type=jwt", nil)
-		r.Header.Set(AuthTypeHeader, AuthTypeServer)
-
-		principal, err := authenticator.Authenticate(context.Background(), r)
-		require.NoError(t, err)
-		require.Equal(t, KindServer, principal.Kind)
-		require.True(t, principal.ServerSide)
-	})
-
-	t.Run("takes an address only from a backend", func(t *testing.T) {
-		// The gateway passes a client's X-Stream-User-Email through unchanged, so the kind it
-		// names is the only thing between an end user and somebody else's address.
-		for _, authType := range []string{AuthTypeJWT, AuthTypeAnonymous} {
-			r := httptest.NewRequest(http.MethodGet, "/v1/calls", nil)
-			r.Header.Set(AppHeader, "app-1")
-			r.Header.Set(UserHeader, "user-1")
-			r.Header.Set(AuthTypeHeader, authType)
-			r.Header.Set(EmailHeader, "alice@example.com")
-			principal, err := authenticator.Authenticate(context.Background(), r)
-			require.NoError(t, err)
-			require.Empty(t, principal.Email, authType)
-		}
-
-		backend := httptest.NewRequest(http.MethodGet, "/v1/calls", nil)
-		backend.Header.Set(AppHeader, "app-1")
-		backend.Header.Set(UserHeader, "user-1")
-		backend.Header.Set(EmailHeader, "alice@example.com")
-		principal, err := authenticator.Authenticate(context.Background(), backend)
-		require.NoError(t, err)
-		require.Equal(t, "alice@example.com", principal.Email)
-	})
-}
-
-func TestProxyThatDeclaresKinds(t *testing.T) {
-	// The hosted gateway authenticates every caller and says which kind it verified. The
-	// router then believes only what that gateway writes.
-	authenticator := NewProxy(ProxyOptions{DeclaresKind: true})
-
-	t.Run("reads only the app header", func(t *testing.T) {
-		header := httptest.NewRequest(http.MethodGet, "/v1/calls", nil)
-		header.Header.Set(CustomerHeader, "examples")
-		_, err := authenticator.Authenticate(context.Background(), header)
-		require.ErrorIs(t, err, ErrUnauthenticated, "the gateway names the app; a customer header is not its")
-
-		query := httptest.NewRequest(http.MethodGet, "/v1/dispatch?customer_id=examples", nil)
-		_, err = authenticator.Authenticate(context.Background(), query)
-		require.ErrorIs(t, err, ErrUnauthenticated)
-	})
-
-	t.Run("takes an undeclared caller for an end user", func(t *testing.T) {
-		// A gateway that forgot to say is a gap, and a gap must not make a browser a
-		// backend.
-		r := httptest.NewRequest(http.MethodGet, "/v1/calls", nil)
-		r.Header.Set(AppHeader, "app-1")
-		r.Header.Set(UserHeader, "guest-visitor")
-
-		principal, err := authenticator.Authenticate(context.Background(), r)
-		require.NoError(t, err)
-		require.Equal(t, KindAuthenticated, principal.Kind)
-		require.False(t, principal.ServerSide)
-
-		nobody := httptest.NewRequest(http.MethodGet, "/v1/calls", nil)
-		nobody.Header.Set(AppHeader, "app-1")
-		principal, err = authenticator.Authenticate(context.Background(), nobody)
-		require.NoError(t, err)
-		require.Equal(t, KindAnonymous, principal.Kind)
-		require.False(t, principal.ServerSide)
-	})
-
-	t.Run("ignores a query auth type", func(t *testing.T) {
-		// The gateway writes the header for every caller it verified, so the query would only
-		// be the caller's own word, and an anonymous caller must not make itself verified.
-		nobody := httptest.NewRequest(http.MethodGet, "/v1/agents/sessions/s-1/ws?stream-auth-type=jwt", nil)
-		nobody.Header.Set(AppHeader, "app-1")
-		principal, err := authenticator.Authenticate(context.Background(), nobody)
-		require.NoError(t, err)
-		require.Equal(t, KindAnonymous, principal.Kind)
-
-		user := httptest.NewRequest(http.MethodGet, "/v1/agents/sessions/s-1/ws?stream-auth-type=anonymous", nil)
-		user.Header.Set(AppHeader, "app-1")
-		user.Header.Set(UserHeader, "user-1")
-		principal, err = authenticator.Authenticate(context.Background(), user)
-		require.NoError(t, err)
-		require.Equal(t, KindAuthenticated, principal.Kind)
-	})
-
-	t.Run("believes a declared backend", func(t *testing.T) {
-		r := httptest.NewRequest(http.MethodGet, "/v1/calls", nil)
-		r.Header.Set(AppHeader, "app-1")
-		r.Header.Set(AuthTypeHeader, AuthTypeServer)
-
-		principal, err := authenticator.Authenticate(context.Background(), r)
-		require.NoError(t, err)
-		require.True(t, principal.ServerSide)
-	})
-
-	t.Run("takes an address from a declared backend only", func(t *testing.T) {
-		user := httptest.NewRequest(http.MethodGet, "/v1/calls", nil)
-		user.Header.Set(AppHeader, "app-1")
-		user.Header.Set(UserHeader, "user-1")
-		user.Header.Set(AuthTypeHeader, AuthTypeJWT)
-		user.Header.Set(EmailHeader, "alice@example.com")
-		principal, err := authenticator.Authenticate(context.Background(), user)
-		require.NoError(t, err)
-		require.Empty(t, principal.Email)
-
-		backend := httptest.NewRequest(http.MethodGet, "/v1/calls", nil)
-		backend.Header.Set(AppHeader, "app-1")
-		backend.Header.Set(UserHeader, "user-1")
-		backend.Header.Set(AuthTypeHeader, AuthTypeServer)
-		backend.Header.Set(EmailHeader, "alice@example.com")
-		principal, err = authenticator.Authenticate(context.Background(), backend)
-		require.NoError(t, err)
-		require.Equal(t, "alice@example.com", principal.Email)
-	})
-
-	t.Run("honours a query user only for a backend", func(t *testing.T) {
-		// An end user's own id is in the header the gateway wrote from their token; a
-		// parameter they wrote themselves would let them be anybody.
-		user := httptest.NewRequest(http.MethodGet, "/v1/llm/stream?user_id=someone-else", nil)
-		user.Header.Set(AppHeader, "app-1")
-		user.Header.Set(AuthTypeHeader, AuthTypeJWT)
-		principal, err := authenticator.Authenticate(context.Background(), user)
-		require.NoError(t, err)
-		require.Empty(t, principal.UserID)
-
-		backend := httptest.NewRequest(http.MethodGet, "/v1/llm/stream?user_id=employee-1", nil)
-		backend.Header.Set(AppHeader, "app-1")
-		backend.Header.Set(AuthTypeHeader, AuthTypeServer)
-		principal, err = authenticator.Authenticate(context.Background(), backend)
-		require.NoError(t, err)
-		require.Equal(t, "employee-1", principal.UserID)
-	})
-}
-
-func TestAPIKey(t *testing.T) {
-	const key, secret = "vak_live_0123456789abcdef00000000", "vas_live_s3cret"
-	app := App{OrganizationID: "org-1", AppID: "app-1", Secret: secret}
-
-	authenticator, err := New(APIKey, lookupOf(key, app))
+	p, err := a.Authenticate(context.Background(), req)
 	require.NoError(t, err)
+	require.Equal(t, "app-42", p.AppID)
+	require.Equal(t, "org-7", p.OrganizationID)
+	require.Equal(t, KindServer, p.Kind)
+	require.True(t, p.ServerSide)
+	require.Equal(t, "acted-user", p.UserID)
+	require.Equal(t, keyID, p.APIKey)
 
-	request := func(key, token string) *http.Request {
-		r := httptest.NewRequest(http.MethodGet, "/v1/calls", nil)
-		r.Header.Set(APIKeyHeader, key)
-		r.Header.Set("Authorization", "Bearer "+token)
-		return r
-	}
-
-	// serverSide is a request that claims to be a backend in both of the two places a
-	// caller can say so.
-	serverSide := func(claims jwt.MapClaims) *http.Request {
-		r := request(key, signedClaims(t, secret, claims))
-		r.Header.Set(AuthTypeHeader, AuthTypeServer)
-		return r
-	}
-
-	t.Run("resolves the app the key belongs to", func(t *testing.T) {
-		// A token naming nobody and claiming nothing leaves the caller anonymous: the
-		// key says which app it is, and nothing says which person.
-		principal, err := authenticator.Authenticate(context.Background(),
-			request(key, signed(t, secret, time.Hour)))
-		require.NoError(t, err)
-		require.Equal(t,
-			Principal{OrganizationID: "org-1", AppID: "app-1", Kind: KindAnonymous, APIKey: key}, principal)
+	// WebSocket upgrade uses Sec-WebSocket-Protocol: stream-agents.v1, stream-auth.<jwt>.
+	userTok, err := SignTokenHS256("", secret, TokenClaims{
+		Kind:      KindAuthenticated,
+		UserID:    "alice",
+		ExpiresAt: time.Now().Add(time.Hour),
 	})
+	require.NoError(t, err)
+	wsReq := httptest.NewRequest(http.MethodGet, "/v1/agents/socket?api_key="+keyID, nil)
+	wsReq.Header.Set("Upgrade", "websocket")
+	wsReq.Header.Set("Connection", "Upgrade")
+	wsReq.Header.Set("Sec-WebSocket-Protocol", WSProtocol+", "+WSAuthProtocolPrefix+userTok)
 
-	t.Run("names the end user the token was minted for", func(t *testing.T) {
-		principal, err := authenticator.Authenticate(context.Background(),
-			request(key, signedClaims(t, secret, jwt.MapClaims{"user_id": "user-1"})))
-		require.NoError(t, err)
-		require.Equal(t, "user-1", principal.UserID)
+	p, err = a.Authenticate(context.Background(), wsReq)
+	require.NoError(t, err)
+	require.Equal(t, KindAuthenticated, p.Kind)
+	require.False(t, p.ServerSide)
+	require.Equal(t, "alice", p.UserID)
+
+	// Wrong secret is rejected.
+	badTok, err := SignTokenHS256("", otherSecret, TokenClaims{
+		Kind:      KindServer,
+		ExpiresAt: time.Now().Add(time.Hour),
 	})
+	require.NoError(t, err)
+	badReq := httptest.NewRequest(http.MethodGet, "/v1/agents/configs?api_key="+keyID, nil)
+	badReq.Header.Set("Authorization", "Bearer "+badTok)
+	_, err = a.Authenticate(context.Background(), badReq)
+	require.ErrorIs(t, err, ErrUnauthenticated)
 
-	t.Run("ignores the user header, since only the token names a user here", func(t *testing.T) {
-		// A caller who could name their own user could reset their own limit by picking a
-		// name nobody has spent anything under.
-		r := request(key, signedClaims(t, secret, jwt.MapClaims{"user_id": "user-1"}))
-		r.Header.Set(UserHeader, "somebody-else")
-
-		principal, err := authenticator.Authenticate(context.Background(), r)
-		require.NoError(t, err)
-		require.Equal(t, "user-1", principal.UserID)
+	// Expired token is rejected.
+	expTok, err := SignTokenHS256("", secret, TokenClaims{
+		Kind:      KindServer,
+		ExpiresAt: time.Now().Add(-time.Minute),
 	})
+	require.NoError(t, err)
+	expReq := httptest.NewRequest(http.MethodGet, "/v1/agents/configs?api_key="+keyID, nil)
+	expReq.Header.Set("Authorization", "Bearer "+expTok)
+	_, err = a.Authenticate(context.Background(), expReq)
+	require.ErrorIs(t, err, ErrUnauthenticated)
 
-	t.Run("names no user for a claim that is not a name", func(t *testing.T) {
-		principal, err := authenticator.Authenticate(context.Background(),
-			request(key, signedClaims(t, secret, jwt.MapClaims{"user_id": 42})))
-		require.NoError(t, err)
-		require.Empty(t, principal.UserID)
+	// Missing exp is rejected in api_key mode.
+	noExp := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"kind": "server"})
+	rawNoExp, err := noExp.SignedString([]byte(secret))
+	require.NoError(t, err)
+	noExpReq := httptest.NewRequest(http.MethodGet, "/v1/agents/configs?api_key="+keyID, nil)
+	noExpReq.Header.Set("Authorization", "Bearer "+rawNoExp)
+	_, err = a.Authenticate(context.Background(), noExpReq)
+	require.ErrorIs(t, err, ErrUnauthenticated)
+
+	// Refused user level returns ErrLevelRefused with AppID populated.
+	anonTok, err := SignTokenHS256("", secret, TokenClaims{
+		Kind:      KindAnonymous,
+		ExpiresAt: time.Now().Add(time.Hour),
 	})
+	require.NoError(t, err)
+	anonReq := httptest.NewRequest(http.MethodGet, "/v1/agents/sessions?api_key="+keyID, nil)
+	anonReq.Header.Set("Authorization", "Bearer "+anonTok)
+	p, err = a.Authenticate(context.Background(), anonReq)
+	require.ErrorIs(t, err, ErrLevelRefused)
+	require.Equal(t, "app-42", p.AppID)
 
-	t.Run("names a backend when the header and the token agree", func(t *testing.T) {
-		principal, err := authenticator.Authenticate(context.Background(),
-			serverSide(jwt.MapClaims{"server": true}))
-		require.NoError(t, err)
-		require.True(t, principal.ServerSide)
-	})
+	// AuthenticateAnonymous checks app level policy too: refused when RefuseAnonymous is set.
+	anonAuth, ok := a.(AnonymousAuthenticator)
+	require.True(t, ok)
+	guestReq := httptest.NewRequest(http.MethodPost, "/v1/agents/guests?api_key="+keyID, nil)
+	p, err = anonAuth.AuthenticateAnonymous(context.Background(), guestReq)
+	require.ErrorIs(t, err, ErrLevelRefused)
+	require.Equal(t, "app-42", p.AppID)
 
-	t.Run("reads the flag written as a string, which is what Stream mints", func(t *testing.T) {
-		principal, err := authenticator.Authenticate(context.Background(),
-			serverSide(jwt.MapClaims{"server": "true"}))
-		require.NoError(t, err)
-		require.True(t, principal.ServerSide)
-	})
-
-	t.Run("lets a backend say which of its users it is acting for", func(t *testing.T) {
-		// A server token names no user by definition, so the header is the only place a
-		// backend can say whose session it is opening. Believing it costs nothing: a
-		// caller holding the secret could mint a token for that user instead.
-		r := serverSide(jwt.MapClaims{"server": true})
-		r.Header.Set(UserHeader, "user-1")
-
-		principal, err := authenticator.Authenticate(context.Background(), r)
-		require.NoError(t, err)
-		require.Equal(t, KindServer, principal.Kind)
-		require.True(t, principal.ServerSide)
-		require.Equal(t, "user-1", principal.UserID)
-	})
-
-	t.Run("lets a backend say the address its user signs in with", func(t *testing.T) {
-		r := serverSide(jwt.MapClaims{"server": true})
-		r.Header.Set(UserHeader, "user-1")
-		r.Header.Set(EmailHeader, " Alice@Example.com ")
-
-		principal, err := authenticator.Authenticate(context.Background(), r)
-		require.NoError(t, err)
-		require.Equal(t, "Alice@Example.com", principal.Email)
-	})
-
-	t.Run("never takes an address from an end user's device", func(t *testing.T) {
-		// A device that could say an address could say another person's, and a consent
-		// checked against it would let that person's provider account onto its connection.
-		for name, r := range map[string]*http.Request{
-			"user token":                request(key, signedClaims(t, secret, jwt.MapClaims{"user_id": "user-1"})),
-			"user token, server header": serverSide(jwt.MapClaims{"user_id": "user-1"}),
-			"server token, no header":   request(key, signedClaims(t, secret, jwt.MapClaims{"server": true})),
-			"anonymous token":           request(key, signed(t, secret, time.Hour)),
-		} {
-			r.Header.Set(UserHeader, "user-1")
-			r.Header.Set(EmailHeader, "alice@example.com")
-			principal, err := authenticator.Authenticate(context.Background(), r)
-			require.NoError(t, err, name)
-			require.False(t, principal.ServerSide, name)
-			require.Empty(t, principal.Email, name)
-		}
-	})
-
-	t.Run("keeps a token naming a user client-side, whatever the header says", func(t *testing.T) {
-		principal, err := authenticator.Authenticate(context.Background(),
-			serverSide(jwt.MapClaims{"server": true, "user_id": "user-1"}))
-		require.NoError(t, err)
-		require.False(t, principal.ServerSide)
-	})
-
-	t.Run("will not promote a caller on the header alone", func(t *testing.T) {
-		// Nothing signs the header, so a client that sets it is still a client.
-		principal, err := authenticator.Authenticate(context.Background(),
-			serverSide(jwt.MapClaims{"user_id": "user-1"}))
-		require.NoError(t, err)
-		require.False(t, principal.ServerSide)
-	})
-
-	t.Run("will not promote a caller on the token alone", func(t *testing.T) {
-		// A server token pasted into a browser is used by a browser, and says so.
-		principal, err := authenticator.Authenticate(context.Background(),
-			request(key, signedClaims(t, secret, jwt.MapClaims{"server": true})))
-		require.NoError(t, err)
-		require.False(t, principal.ServerSide)
-	})
-
-	t.Run("gives a socket no way to claim to be a backend", func(t *testing.T) {
-		// Only the header names a backend here, and a browser WebSocket sets no headers.
-		token := signedClaims(t, secret, jwt.MapClaims{"server": true})
-		target := "/v1/dispatch?api_key=" + key + "&token=" + token +
-			"&stream_auth_type=server&" + AuthTypeHeader + "=server&" + AuthTypeParam + "=server"
-
-		principal, err := authenticator.Authenticate(context.Background(),
-			httptest.NewRequest(http.MethodGet, target, nil))
-		require.NoError(t, err)
-		require.False(t, principal.ServerSide)
-	})
-
-	t.Run("ignores the query auth type, the token alone says who the caller is", func(t *testing.T) {
-		// The keyed URL a Dart socket opens: the token twice and a declaration of its own.
-		token := signedClaims(t, secret, jwt.MapClaims{"user_id": "user-1"})
-		target := "/v1/dispatch?api_key=" + key + "&token=" + token +
-			"&authorization=" + token + "&" + AuthTypeParam + "=anonymous"
-
-		principal, err := authenticator.Authenticate(context.Background(),
-			httptest.NewRequest(http.MethodGet, target, nil))
-		require.NoError(t, err)
-		require.Equal(t, KindAuthenticated, principal.Kind)
-		require.Equal(t, "user-1", principal.UserID)
-	})
-
-	t.Run("takes no token from an authorization parameter", func(t *testing.T) {
-		target := "/v1/dispatch?api_key=" + key + "&authorization=" + signed(t, secret, time.Hour)
-
-		_, err := authenticator.Authenticate(context.Background(),
-			httptest.NewRequest(http.MethodGet, target, nil))
-		require.ErrorIs(t, err, ErrUnauthenticated)
-	})
-
-	t.Run("takes the key and token off a socket's query string", func(t *testing.T) {
-		target := "/v1/dispatch?api_key=" + key + "&token=" + signed(t, secret, time.Hour)
-		principal, err := authenticator.Authenticate(context.Background(),
-			httptest.NewRequest(http.MethodGet, target, nil))
-		require.NoError(t, err)
-		require.Equal(t, "app-1", principal.AppID)
-	})
-
-	t.Run("rejects a token signed with another secret", func(t *testing.T) {
-		_, err := authenticator.Authenticate(context.Background(),
-			request(key, signed(t, "vas_live_wrong", time.Hour)))
-		require.ErrorIs(t, err, ErrUnauthenticated)
-	})
-
-	t.Run("rejects an expired token", func(t *testing.T) {
-		_, err := authenticator.Authenticate(context.Background(),
-			request(key, signed(t, secret, -time.Minute)))
-		require.ErrorIs(t, err, ErrUnauthenticated)
-	})
-
-	t.Run("rejects a token with no expiry", func(t *testing.T) {
-		token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.RegisteredClaims{}).
-			SignedString([]byte(secret))
-		require.NoError(t, err)
-
-		_, err = authenticator.Authenticate(context.Background(), request(key, token))
-		require.ErrorIs(t, err, ErrUnauthenticated)
-	})
-
-	t.Run("rejects an unsigned token", func(t *testing.T) {
-		token, err := jwt.NewWithClaims(jwt.SigningMethodNone, jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
-		}).SignedString(jwt.UnsafeAllowNoneSignatureType)
-		require.NoError(t, err)
-
-		_, err = authenticator.Authenticate(context.Background(), request(key, token))
-		require.ErrorIs(t, err, ErrUnauthenticated)
-	})
-
-	t.Run("rejects an unknown key", func(t *testing.T) {
-		_, err := authenticator.Authenticate(context.Background(),
-			request("vak_live_ffffffffffffffff00000000", signed(t, secret, time.Hour)))
-		require.ErrorIs(t, err, ErrUnauthenticated)
-	})
-
-	t.Run("passes on a lookup that could not reach its database", func(t *testing.T) {
-		unreachable, err := New(APIKey, func(ctx context.Context, _ string) (App, error) {
-			conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", "127.0.0.1:1")
-			if err == nil {
-				_ = conn.Close()
+	// And succeeds when anonymous is allowed.
+	openAuth, err := New(Options{
+		Mode: APIKey,
+		Lookup: func(_ context.Context, key string) (App, error) {
+			if key != keyID {
+				return App{}, ErrUnauthenticated
 			}
-			return App{}, err
-		})
-		require.NoError(t, err)
-
-		_, err = unreachable.Authenticate(context.Background(), request(key, signed(t, secret, time.Hour)))
-
-		require.Error(t, err)
-		require.NotErrorIs(t, err, ErrUnauthenticated, "an outage is not a wrong key, and the caller is not told it is")
-		require.ErrorContains(t, err, "127.0.0.1:1")
+			return App{OrganizationID: "org-1", AppID: "app-42", Secret: secret}, nil
+		},
 	})
+	require.NoError(t, err)
+	p, err = openAuth.(AnonymousAuthenticator).AuthenticateAnonymous(context.Background(), guestReq)
+	require.NoError(t, err)
+	require.Equal(t, "app-42", p.AppID)
+	require.Equal(t, KindAnonymous, p.Kind)
+	require.False(t, p.ServerSide)
 
-	t.Run("ignores the headers a proxy would set", func(t *testing.T) {
-		r := httptest.NewRequest(http.MethodGet, "/v1/calls", nil)
-		r.Header.Set(AppHeader, "app-2")
-		r.Header.Set(OrganizationHeader, "org-2")
-		r.Header.Set(CustomerHeader, "app-3")
+	// Kind validation: authenticated requires user_id; anonymous may go by a name.
+	badAuthTok, err := SignTokenHS256("", secret, TokenClaims{Kind: KindAuthenticated, ExpiresAt: time.Now().Add(time.Hour)})
+	require.NoError(t, err)
+	badAuthReq := httptest.NewRequest(http.MethodGet, "/v1/agents/sessions?api_key="+keyID, nil)
+	badAuthReq.Header.Set("Authorization", "Bearer "+badAuthTok)
+	_, err = a.Authenticate(context.Background(), badAuthReq)
+	require.ErrorIs(t, err, ErrUnauthenticated)
 
-		_, err := authenticator.Authenticate(context.Background(), r)
-		require.ErrorIs(t, err, ErrUnauthenticated)
+	anonWithUser, err := SignTokenHS256("", secret, TokenClaims{
+		Kind:      KindAnonymous,
+		UserID:    "device-1",
+		ExpiresAt: time.Now().Add(time.Hour),
 	})
+	require.NoError(t, err)
+	anonWithUserReq := httptest.NewRequest(http.MethodGet, "/v1/agents/sessions?api_key="+keyID, nil)
+	anonWithUserReq.Header.Set("Authorization", "Bearer "+anonWithUser)
+	p, err = openAuth.Authenticate(context.Background(), anonWithUserReq)
+	require.NoError(t, err)
+	require.Equal(t, KindAnonymous, p.Kind)
+	require.Equal(t, "device-1", p.UserID)
 
-	t.Run("needs somewhere to look keys up", func(t *testing.T) {
-		_, err := New(APIKey, nil)
-		require.Error(t, err)
+	// HS384 algorithm is rejected in api_key mode (strict HS256).
+	hs384Tok, err := jwt.NewWithClaims(jwt.SigningMethodHS384, jwt.MapClaims{
+		"kind": "server",
+		"exp":  time.Now().Add(time.Hour).Unix(),
+	}).SignedString([]byte(secret))
+	require.NoError(t, err)
+	hs384Req := httptest.NewRequest(http.MethodGet, "/v1/agents/configs?api_key="+keyID, nil)
+	hs384Req.Header.Set("Authorization", "Bearer "+hs384Tok)
+	_, err = a.Authenticate(context.Background(), hs384Req)
+	require.ErrorIs(t, err, ErrUnauthenticated)
+
+	// Claimed app_id and organization_id in JWT are ignored in api_key mode (DB lookup wins).
+	spoofTok, err := SignTokenHS256("", secret, TokenClaims{
+		Kind:           KindServer,
+		AppID:          "victim-app",
+		OrganizationID: "victim-org",
+		ExpiresAt:      time.Now().Add(time.Hour),
 	})
+	require.NoError(t, err)
+	spoofReq := httptest.NewRequest(http.MethodGet, "/v1/agents/configs?api_key="+keyID, nil)
+	spoofReq.Header.Set("Authorization", "Bearer "+spoofTok)
+	p, err = a.Authenticate(context.Background(), spoofReq)
+	require.NoError(t, err)
+	require.Equal(t, "app-42", p.AppID)
+	require.Equal(t, "org-7", p.OrganizationID)
+
+	// WebSocket upgrade in api_key mode rejects Authorization-only (requires Sec-WebSocket-Protocol).
+	wsAuthOnly := httptest.NewRequest(http.MethodGet, "/v1/agents/socket?api_key="+keyID, nil)
+	wsAuthOnly.Header.Set("Upgrade", "websocket")
+	wsAuthOnly.Header.Set("Connection", "Upgrade")
+	wsAuthOnly.Header.Set("Authorization", "Bearer "+userTok)
+	_, err = a.Authenticate(context.Background(), wsAuthOnly)
+	require.ErrorIs(t, err, ErrUnauthenticated)
 }
 
-func TestLevelsDefaultToAdmittingEverybody(t *testing.T) {
-	// The zero value is what every caller in every mode but api_key is measured against,
-	// and what an app nobody has configured gets. If it denied, turning authentication on
-	// would lock out every end user of every deployment that had not written a row yet.
-	var none Levels
-	for _, kind := range []Kind{KindServer, KindAuthenticated, KindGuest, KindAnonymous} {
-		require.True(t, none.Admits(kind), string(kind))
-	}
-}
-
-func TestAnAppTurnsAwayTheLevelsItDoesNotWant(t *testing.T) {
-	const key, secret = "vak_live_0123456789abcdef00000000", "vas_live_s3cret"
-
-	// An app taking neither of the two levels below a signed-in user.
-	closed := App{
-		OrganizationID: "org-1", AppID: "app-1", Secret: secret,
-		Levels: Levels{NoAnonymous: true, NoGuest: true},
-	}
-	authenticator, err := New(APIKey, lookupOf(key, closed))
+func TestProxyModeHS256(t *testing.T) {
+	keys, err := ParseKeySet("v1:" + testKeyOne + ",v2:" + testKeyTwo)
 	require.NoError(t, err)
 
-	presenting := func(claims jwt.MapClaims) *http.Request {
-		r := httptest.NewRequest(http.MethodGet, "/v1/calls", nil)
-		r.Header.Set(APIKeyHeader, key)
-		r.Header.Set("Authorization", "Bearer "+signedClaims(t, secret, claims))
-		return r
-	}
-
-	t.Run("refuses an anonymous caller", func(t *testing.T) {
-		_, err := authenticator.Authenticate(context.Background(), presenting(jwt.MapClaims{}))
-		require.ErrorIs(t, err, ErrLevelRefused)
-	})
-
-	t.Run("refuses a guest", func(t *testing.T) {
-		_, err := authenticator.Authenticate(context.Background(),
-			presenting(jwt.MapClaims{"user_id": "user-1", "role": "guest"}))
-		require.ErrorIs(t, err, ErrLevelRefused)
-	})
-
-	t.Run("says which level it turned away", func(t *testing.T) {
-		// The one failure here that comes with a principal, because it is the one
-		// reached by a caller that has already proved who it is: there is nothing left
-		// to withhold, and an operator wants to know which level is being refused.
-		refused, err := authenticator.Authenticate(context.Background(), presenting(jwt.MapClaims{}))
-		require.ErrorIs(t, err, ErrLevelRefused)
-		require.Equal(t, KindAnonymous, refused.Kind)
-	})
-
-	t.Run("still admits a signed-in user", func(t *testing.T) {
-		principal, err := authenticator.Authenticate(context.Background(),
-			presenting(jwt.MapClaims{"user_id": "user-1"}))
-		require.NoError(t, err)
-		require.Equal(t, KindAuthenticated, principal.Kind)
-	})
-
-	t.Run("never refuses the customer's own backend", func(t *testing.T) {
-		// A backend holds the secret, so a switch it could turn off for itself is not a
-		// control, and refusing it would only lock the customer out of their own app.
-		r := presenting(jwt.MapClaims{"server": true})
-		r.Header.Set(AuthTypeHeader, AuthTypeServer)
-
-		principal, err := authenticator.Authenticate(context.Background(), r)
-		require.NoError(t, err)
-		require.Equal(t, KindServer, principal.Kind)
-	})
-}
-
-func TestCredential(t *testing.T) {
-	t.Run("mints a key that validates and a secret that does not repeat", func(t *testing.T) {
-		key, secret, err := NewCredential(Live)
-		require.NoError(t, err)
-		require.True(t, ValidKey(key))
-		require.Equal(t, secret[len(secret)-4:], Last4(secret))
-
-		other, otherSecret, err := NewCredential(Live)
-		require.NoError(t, err)
-		require.NotEqual(t, key, other)
-		require.NotEqual(t, secret, otherSecret)
-	})
-
-	t.Run("carries the environment so a live secret is visible as one", func(t *testing.T) {
-		key, secret, err := NewCredential(Test)
-		require.NoError(t, err)
-		require.Contains(t, key, "_test_")
-		require.Contains(t, secret, "_test_")
-	})
-
-	t.Run("rejects an unknown environment", func(t *testing.T) {
-		_, _, err := NewCredential("staging")
-		require.Error(t, err)
-	})
-
-	t.Run("rejects a truncated or corrupted key", func(t *testing.T) {
-		key, _, err := NewCredential(Live)
-		require.NoError(t, err)
-
-		require.False(t, ValidKey(key[:len(key)-1]))
-		last := "0"
-		if key[len(key)-1] == '0' {
-			last = "1"
-		}
-		require.False(t, ValidKey(key[:len(key)-1]+last))
-		require.False(t, ValidKey("vak_live_zzzzzzzzzzzzzzzz00000000"))
-		require.False(t, ValidKey("nonsense"))
-	})
-}
-
-func TestSealer(t *testing.T) {
-	sealer, err := NewSealer("a passphrase")
+	a, err := New(Options{Mode: Proxy, SigningKeys: keys})
 	require.NoError(t, err)
 
-	t.Run("returns what it was given", func(t *testing.T) {
-		sealed, err := sealer.Seal("vas_live_s3cret")
-		require.NoError(t, err)
-		require.NotContains(t, string(sealed), "s3cret")
-
-		opened, err := sealer.Open(sealed)
-		require.NoError(t, err)
-		require.Equal(t, "vas_live_s3cret", opened)
+	// Signed with v2 kid over HTTP.
+	tok, err := SignTokenHS256("v2", testKeyTwo, TokenClaims{
+		Kind:            KindAuthenticated,
+		OrganizationID:  "org-9",
+		AppID:           "app-9",
+		APIKey:          "public-key-1",
+		UserID:          "bob",
+		UsageCategories: []string{"team:alpha", "feature:voice"},
+		ExpiresAt:       time.Now().Add(time.Hour),
 	})
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodGet, "/v1/agents/sessions?api_key=spoofed-query-key", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
 
-	t.Run("seals the same secret differently each time", func(t *testing.T) {
-		first, err := sealer.Seal("vas_live_s3cret")
-		require.NoError(t, err)
-		second, err := sealer.Seal("vas_live_s3cret")
-		require.NoError(t, err)
-		require.NotEqual(t, first, second)
+	p, err := a.Authenticate(context.Background(), req)
+	require.NoError(t, err)
+	require.Equal(t, "org-9", p.OrganizationID)
+	require.Equal(t, "app-9", p.AppID)
+	require.Equal(t, "bob", p.UserID)
+	require.Equal(t, KindAuthenticated, p.Kind)
+	require.False(t, p.ServerSide)
+	require.Equal(t, "public-key-1", p.APIKey)
+	require.Equal(t, []string{"feature:voice", "team:alpha"}, p.UsageCategories)
+
+	// Unsigned ?api_key= query param is ignored when the proxy JWT omits the api_key claim.
+	noKeyClaimTok, err := SignTokenHS256("v2", testKeyTwo, TokenClaims{
+		Kind:      KindServer,
+		AppID:     "app-9",
+		ExpiresAt: time.Now().Add(time.Hour),
 	})
+	require.NoError(t, err)
+	noKeyClaimReq := httptest.NewRequest(http.MethodGet, "/v1/agents/sessions?api_key=spoofed-query-key", nil)
+	noKeyClaimReq.Header.Set("Authorization", "Bearer "+noKeyClaimTok)
+	p, err = a.Authenticate(context.Background(), noKeyClaimReq)
+	require.NoError(t, err)
+	require.Empty(t, p.APIKey)
 
-	t.Run("refuses a secret sealed under another key", func(t *testing.T) {
-		other, err := NewSealer("a different passphrase")
-		require.NoError(t, err)
+	// WebSocket upgrade in proxy mode ALSO uses Authorization: Bearer (gateway injects header).
+	wsReq := httptest.NewRequest(http.MethodGet, "/v1/agents/socket?api_key=public-key-1", nil)
+	wsReq.Header.Set("Upgrade", "websocket")
+	wsReq.Header.Set("Connection", "Upgrade")
+	wsReq.Header.Set("Authorization", "Bearer "+tok)
+	p, err = a.Authenticate(context.Background(), wsReq)
+	require.NoError(t, err)
+	require.Equal(t, "app-9", p.AppID)
 
-		sealed, err := other.Seal("vas_live_s3cret")
-		require.NoError(t, err)
-
-		_, err = sealer.Open(sealed)
-		require.Error(t, err)
+	// Token without kid tries all keys in KeySet.
+	noKidTok, err := SignTokenHS256("", testKeyOne, TokenClaims{
+		Kind:      KindServer,
+		AppID:     "app-9",
+		ExpiresAt: time.Now().Add(time.Hour),
 	})
+	require.NoError(t, err)
+	noKidReq := httptest.NewRequest(http.MethodGet, "/v1/agents/configs", nil)
+	noKidReq.Header.Set("Authorization", "Bearer "+noKidTok)
+	p, err = a.Authenticate(context.Background(), noKidReq)
+	require.NoError(t, err)
+	require.True(t, p.ServerSide)
 
-	t.Run("refuses a tampered ciphertext", func(t *testing.T) {
-		sealed, err := sealer.Seal("vas_live_s3cret")
-		require.NoError(t, err)
-		sealed[len(sealed)-1] ^= 0xff
-
-		_, err = sealer.Open(sealed)
-		require.Error(t, err)
+	// Unknown kid is refused even if signed with an empty key or another key.
+	unknownKidJWT := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"kind":   "server",
+		"app_id": "app-9",
+		"exp":    time.Now().Add(time.Hour).Unix(),
 	})
+	unknownKidJWT.Header["kid"] = "unknown-kid"
+	unknownKidTok, err := unknownKidJWT.SignedString([]byte(""))
+	require.NoError(t, err)
+	unknownKidReq := httptest.NewRequest(http.MethodGet, "/v1/agents/configs", nil)
+	unknownKidReq.Header.Set("Authorization", "Bearer "+unknownKidTok)
+	_, err = a.Authenticate(context.Background(), unknownKidReq)
+	require.ErrorIs(t, err, ErrUnauthenticated)
 
-	t.Run("needs a key encryption key", func(t *testing.T) {
-		_, err := NewSealer("")
-		require.Error(t, err)
+	// HS384 is refused in proxy mode.
+	hs384Proxy := jwt.NewWithClaims(jwt.SigningMethodHS384, jwt.MapClaims{
+		"kind":   "server",
+		"app_id": "app-9",
+		"exp":    time.Now().Add(time.Hour).Unix(),
 	})
+	hs384Proxy.Header["kid"] = "v1"
+	rawHS384Proxy, err := hs384Proxy.SignedString([]byte(testKeyOne))
+	require.NoError(t, err)
+	hs384ProxyReq := httptest.NewRequest(http.MethodGet, "/v1/agents/configs", nil)
+	hs384ProxyReq.Header.Set("Authorization", "Bearer "+rawHS384Proxy)
+	_, err = a.Authenticate(context.Background(), hs384ProxyReq)
+	require.ErrorIs(t, err, ErrUnauthenticated)
+
+	// Missing exp is refused in proxy mode.
+	noExpProxy := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"kind":   "server",
+		"app_id": "app-9",
+	})
+	noExpProxy.Header["kid"] = "v1"
+	rawNoExpProxy, err := noExpProxy.SignedString([]byte(testKeyOne))
+	require.NoError(t, err)
+	noExpProxyReq := httptest.NewRequest(http.MethodGet, "/v1/agents/configs", nil)
+	noExpProxyReq.Header.Set("Authorization", "Bearer "+rawNoExpProxy)
+	_, err = a.Authenticate(context.Background(), noExpProxyReq)
+	require.ErrorIs(t, err, ErrUnauthenticated)
+
+	// Unknown secret is refused.
+	badTok, err := SignTokenHS256("v1", "wrong-secret-of-sufficient-length-here", TokenClaims{
+		Kind:      KindServer,
+		AppID:     "app-9",
+		ExpiresAt: time.Now().Add(time.Hour),
+	})
+	require.NoError(t, err)
+	badReq := httptest.NewRequest(http.MethodGet, "/v1/agents/configs", nil)
+	badReq.Header.Set("Authorization", "Bearer "+badTok)
+	_, err = a.Authenticate(context.Background(), badReq)
+	require.ErrorIs(t, err, ErrUnauthenticated)
+
+	// Invalid usage category returns ErrInvalidUsageCategories with tenant populated.
+	badCatTok, err := SignTokenHS256("v1", testKeyOne, TokenClaims{
+		Kind:            KindServer,
+		OrganizationID:  "org-9",
+		AppID:           "app-9",
+		UsageCategories: []string{"bad category with spaces"},
+		ExpiresAt:       time.Now().Add(time.Hour),
+	})
+	require.NoError(t, err)
+	badCatReq := httptest.NewRequest(http.MethodGet, "/v1/agents/configs", nil)
+	badCatReq.Header.Set("Authorization", "Bearer "+badCatTok)
+	p, err = a.Authenticate(context.Background(), badCatReq)
+	require.ErrorIs(t, err, ErrInvalidUsageCategories)
+	require.Equal(t, "app-9", p.AppID)
+}
+
+func TestManageAuth(t *testing.T) {
+	// Empty KeySet disables Management API.
+	disabled := NewManage(KeySet{})
+	req := httptest.NewRequest(http.MethodGet, "/v1/manage/status", nil)
+	_, err := disabled.AuthenticateManage(context.Background(), req, ScopeManage)
+	require.ErrorIs(t, err, ErrManageDisabled)
+
+	keys, err := ParseKeySet("m1:" + testManage1 + ",m2:" + testManage2)
+	require.NoError(t, err)
+	m := NewManage(keys)
+
+	now := time.Now()
+	tok, err := SignManageToken("m2", testManage2, ManageClaims{
+		Scope:     ScopeManage,
+		ActorID:   "staff:alice",
+		ActorName: "Alice",
+		IssuedAt:  now,
+		ExpiresAt: now.Add(5 * time.Minute),
+	})
+	require.NoError(t, err)
+	req = httptest.NewRequest(http.MethodGet, "/v1/manage/status", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+
+	p, err := m.AuthenticateManage(context.Background(), req, ScopeManage)
+	require.NoError(t, err)
+	require.Equal(t, "m2", p.KeyID)
+	require.Equal(t, ScopeManage, p.Scope)
+	require.Equal(t, "staff:alice", p.ActorID)
+	require.Equal(t, "Alice", p.ActorName)
+
+	// activity:read token works on activity endpoint, forbidden on admin endpoint.
+	actTok, err := SignManageToken("m1", testManage1, ManageClaims{
+		Scope:     ScopeActivityRead,
+		ActorID:   "cron:activity",
+		IssuedAt:  now,
+		ExpiresAt: now.Add(5 * time.Minute),
+	})
+	require.NoError(t, err)
+	actReq := httptest.NewRequest(http.MethodGet, "/v1/manage/activity", nil)
+	actReq.Header.Set("Authorization", "Bearer "+actTok)
+
+	p, err = m.AuthenticateManage(context.Background(), actReq, ScopeManage, ScopeActivityRead)
+	require.NoError(t, err)
+	require.Equal(t, ScopeActivityRead, p.Scope)
+
+	_, err = m.AuthenticateManage(context.Background(), actReq, ScopeManage)
+	require.ErrorIs(t, err, ErrForbidden)
+
+	// Missing actor_id is rejected.
+	noActor, err := SignManageToken("m1", testManage1, ManageClaims{
+		Scope:     ScopeManage,
+		IssuedAt:  now,
+		ExpiresAt: now.Add(5 * time.Minute),
+	})
+	require.NoError(t, err)
+	noActorReq := httptest.NewRequest(http.MethodGet, "/v1/manage/status", nil)
+	noActorReq.Header.Set("Authorization", "Bearer "+noActor)
+	_, err = m.AuthenticateManage(context.Background(), noActorReq, ScopeManage)
+	require.ErrorIs(t, err, ErrUnauthenticated)
+
+	// Excessive TTL (> MaxManageTokenTTL + skew) is rejected.
+	longLived, err := SignManageToken("m1", testManage1, ManageClaims{
+		Scope:     ScopeManage,
+		ActorID:   "staff:alice",
+		IssuedAt:  now,
+		ExpiresAt: now.Add(MaxManageTokenTTL + 2*time.Minute),
+	})
+	require.NoError(t, err)
+	longReq := httptest.NewRequest(http.MethodGet, "/v1/manage/status", nil)
+	longReq.Header.Set("Authorization", "Bearer "+longLived)
+	_, err = m.AuthenticateManage(context.Background(), longReq, ScopeManage)
+	require.ErrorIs(t, err, ErrUnauthenticated)
+
+	// Unknown scope is rejected.
+	badScope, err := SignManageToken("m1", testManage1, ManageClaims{
+		Scope:     "superadmin",
+		ActorID:   "staff:alice",
+		IssuedAt:  now,
+		ExpiresAt: now.Add(5 * time.Minute),
+	})
+	require.NoError(t, err)
+	badScopeReq := httptest.NewRequest(http.MethodGet, "/v1/manage/status", nil)
+	badScopeReq.Header.Set("Authorization", "Bearer "+badScope)
+	_, err = m.AuthenticateManage(context.Background(), badScopeReq, ScopeManage)
+	require.ErrorIs(t, err, ErrUnauthenticated)
+
+	// HS384 is rejected on ManageAuth.
+	hs384Manage := jwt.NewWithClaims(jwt.SigningMethodHS384, jwt.MapClaims{
+		"scope":    ScopeManage,
+		"actor_id": "staff:alice",
+		"iat":      now.Unix(),
+		"exp":      now.Add(time.Minute).Unix(),
+	})
+	hs384Manage.Header["kid"] = "m1"
+	rawHS384Manage, err := hs384Manage.SignedString([]byte(testManage1))
+	require.NoError(t, err)
+	hs384ManageReq := httptest.NewRequest(http.MethodGet, "/v1/manage/status", nil)
+	hs384ManageReq.Header.Set("Authorization", "Bearer "+rawHS384Manage)
+	_, err = m.AuthenticateManage(context.Background(), hs384ManageReq, ScopeManage)
+	require.ErrorIs(t, err, ErrUnauthenticated)
+
+	// Missing exp is rejected on ManageAuth.
+	noExpManage := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"scope":    ScopeManage,
+		"actor_id": "staff:alice",
+		"iat":      now.Unix(),
+	})
+	noExpManage.Header["kid"] = "m1"
+	rawNoExpManage, err := noExpManage.SignedString([]byte(testManage1))
+	require.NoError(t, err)
+	noExpManageReq := httptest.NewRequest(http.MethodGet, "/v1/manage/status", nil)
+	noExpManageReq.Header.Set("Authorization", "Bearer "+rawNoExpManage)
+	_, err = m.AuthenticateManage(context.Background(), noExpManageReq, ScopeManage)
+	require.ErrorIs(t, err, ErrUnauthenticated)
+
+	// Missing kid is rejected.
+	noKid, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"scope":    ScopeManage,
+		"actor_id": "staff:alice",
+		"iat":      now.Unix(),
+		"exp":      now.Add(time.Minute).Unix(),
+	}).SignedString([]byte(testManage1))
+	require.NoError(t, err)
+	noKidReq := httptest.NewRequest(http.MethodGet, "/v1/manage/status", nil)
+	noKidReq.Header.Set("Authorization", "Bearer "+noKid)
+	_, err = m.AuthenticateManage(context.Background(), noKidReq, ScopeManage)
+	require.ErrorIs(t, err, ErrUnauthenticated)
+
+	// Missing iat is rejected.
+	noIat := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"scope":    ScopeManage,
+		"actor_id": "staff:alice",
+		"exp":      now.Add(time.Minute).Unix(),
+	})
+	noIat.Header["kid"] = "m1"
+	rawNoIat, err := noIat.SignedString([]byte(testManage1))
+	require.NoError(t, err)
+	noIatReq := httptest.NewRequest(http.MethodGet, "/v1/manage/status", nil)
+	noIatReq.Header.Set("Authorization", "Bearer "+rawNoIat)
+	_, err = m.AuthenticateManage(context.Background(), noIatReq, ScopeManage)
+	require.ErrorIs(t, err, ErrUnauthenticated)
+
+	// Lookup error propagates cleanly in api_key mode.
+	sentinel := errors.New("db down")
+	failing, err := New(Options{Mode: APIKey, Lookup: func(context.Context, string) (App, error) { return App{}, sentinel }})
+	require.NoError(t, err)
+	keyID, secret := mustCredential(t)
+	sTok, err := SignTokenHS256("", secret, TokenClaims{Kind: KindServer, ExpiresAt: time.Now().Add(time.Hour)})
+	require.NoError(t, err)
+	fReq := httptest.NewRequest(http.MethodGet, "/v1/agents/configs?api_key="+keyID, nil)
+	fReq.Header.Set("Authorization", "Bearer "+sTok)
+	_, err = failing.Authenticate(context.Background(), fReq)
+	require.ErrorIs(t, err, sentinel)
+	require.True(t, strings.Contains(err.Error(), "db down"))
+}
+
+func TestKindHelpers(t *testing.T) {
+	require.True(t, KindServer.IsServer())
+	require.False(t, KindAuthenticated.IsServer())
+
+	require.True(t, KindGuest.IsGuest())
+	require.False(t, KindAuthenticated.IsGuest())
+
+	require.True(t, KindAuthenticated.IsEndUser())
+	require.True(t, KindGuest.IsEndUser())
+	require.False(t, KindServer.IsEndUser())
+	require.False(t, KindAnonymous.IsEndUser())
+	require.False(t, Kind("").IsEndUser())
+
+	kind, ok := KindGuest.UserRecordKind()
+	require.True(t, ok)
+	require.Equal(t, "guest", kind)
+
+	kind, ok = KindAuthenticated.UserRecordKind()
+	require.True(t, ok)
+	require.Equal(t, "authenticated", kind)
+
+	kind, ok = KindServer.UserRecordKind()
+	require.True(t, ok)
+	require.Equal(t, "authenticated", kind)
+
+	_, ok = KindAnonymous.UserRecordKind()
+	require.False(t, ok)
+	_, ok = Kind("").UserRecordKind()
+	require.False(t, ok)
 }

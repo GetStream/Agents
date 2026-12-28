@@ -159,7 +159,7 @@ func (s *StoreSuite) TestImageJobQueryBudgets() {
 		s.Require().NoError(err)
 		s.Equal([]byte("png"), drawn)
 	}), "Drawn")
-	held("SavePicture", func() (bool, error) { return s.store.ImageJobs.SavePicture(s.ctx, job, json.RawMessage(`{}`)) })
+	held("SetPicture", func() (bool, error) { return s.store.ImageJobs.SetPicture(s.ctx, job, json.RawMessage(`{}`)) })
 	held("DecideFailure", func() (bool, error) { return s.store.ImageJobs.DecideFailure(s.ctx, job, "No picture.") })
 	held("RetryPost", func() (bool, error) { return s.store.ImageJobs.RetryPost(s.ctx, job, now) })
 	held("Release", func() (bool, error) { return s.store.ImageJobs.Release(s.ctx, job, true, now) })

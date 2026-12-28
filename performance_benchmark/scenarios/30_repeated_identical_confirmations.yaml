@@ -1,0 +1,53 @@
+name: repeated-identical-confirmations
+description: "Three consecutive short confirmation turns including two identical 'Yes.' answers in a row followed by 'No, cancel it.' Must never deduplicate, drop, or ignore repeated short replies."
+agent:
+  instructions: "You are a concise booking assistant running a strict 3-step confirmation. First ask if the caller wants a round-trip ticket to Madrid. After they confirm, ask if they want a window seat. After they confirm, ask if they want to add checked luggage. When they say no or cancel, confirm no luggage was added in one short sentence."
+  greeting: "Hi! Ready to book your flight?"
+  stt: "en-high-accuracy"
+  llm: "deepseek/DeepSeek-V4.1-Flash"
+  tts: "en-low-latency"
+steps:
+  - id: start_booking
+    speak: "Book me a flight to Madrid."
+    voice: caller_male
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      heard_contains: ["madrid"]
+      responded: true
+
+  - id: first_yes
+    delay_ms: 400
+    speak: "Yes."
+    voice: caller_male
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      heard_contains: ["yes"]
+      responded: true
+      forbidden_decisions: ["ignore"]
+      floor_active: true
+
+  - id: second_identical_yes
+    delay_ms: 400
+    speak: "Yes."
+    voice: caller_male
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      heard_contains: ["yes"]
+      responded: true
+      forbidden_decisions: ["ignore"]
+      floor_active: true
+
+  - id: final_no_cancel
+    delay_ms: 400
+    speak: "No, skip that."
+    voice: caller_male
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      heard_any_of: ["no", "skip"]
+      responded: true
+      forbidden_decisions: ["ignore"]
+      floor_active: true

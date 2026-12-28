@@ -47,7 +47,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox/egress"
-	_ "github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/redisready"
 )
 
@@ -79,6 +79,9 @@ type ProxySuite struct {
 	token   string
 	failure error
 	asked   int
+	// resolving, when set, runs with the request's context each time the connection is asked for a token, before it
+	// gives one.
+	resolving func(context.Context)
 	// handed are every token the test gave out, and read every body the sandbox read: none
 	// may reach a log line or the sandbox.
 	handed []string
@@ -92,7 +95,49 @@ type ProxySuite struct {
 }
 
 func TestProxySuite(t *testing.T) {
-	suite.Run(t, new(ProxySuite))
+	testenv.RunParallelSuite(t, 8, func(int) *ProxySuite { return new(ProxySuite) })
+}
+
+func (s *ProxySuite) SequentialTests() map[string]bool {
+	return map[string]bool{
+		"TestABlindTunnelThatCannotBeDialedIsCountedAsBlindWithAServerStatus":      true,
+		"TestABodyThatStopsArrivingIsCutOff":                                       true,
+		"TestABodyThatTricklesInIsCutOff":                                          true,
+		"TestACheckPastItsSandboxsShareOfTheBudgetIsRefused":                       true,
+		"TestACheckPastTheWholeBudgetIsRefused":                                    true,
+		"TestAConnectionThatCannotBeTakenOverIsCountedAsAnError":                   true,
+		"TestAConnectionThatGivesNoTokenIsCountedAsAnError":                        true,
+		"TestACredentialThatIsNotASandboxsIsCountedAsDeniedAuth":                   true,
+		"TestAGrantThatEndedIsCountedAsDeniedHost":                                 true,
+		"TestAHostOrAPortWithoutAGrantIsCountedAsDeniedHost":                       true,
+		"TestAHostWithACertificateIsServedWhileAnotherHostIsSigned":                true,
+		"TestAMethodOverrideHeaderIsRefusedOnEveryRead":                            true,
+		"TestAMethodOverrideTrailerIsRefusedOnEveryRead":                           true,
+		"TestARefusedMethodIsCountedAndLoggedBounded":                              true,
+		"TestARequestTheProxyDoesNotServeIsCountedAsDeniedRequest":                 true,
+		"TestARequestToAGrantedHostWithNoPlaceholderIsCountedAsGrantedNoToken":     true,
+		"TestARequestWithAPlaceholderIsCountedAsAToken":                            true,
+		"TestASQLReadIsCountedAsTheOtherReadsAre":                                  true,
+		"TestASQLRequestNoCheckReadsTakesNoShare":                                  true,
+		"TestASandboxHoldsAtMostItsLimitOfTunnels":                                 true,
+		"TestASandboxThatHangsUpDuringTheDryRunGetsNoQueryRun":                     true,
+		"TestAStreamedBodyWhoseGrantsCannotBeReadAtItsEndIsNotSentWhole":           true,
+		"TestATunnelToAnAllowedDomainWhoseEndReadsNothingIsClosedAtTheIdleTimeout": true,
+		"TestAnAllowedDomainTunnelIsCountedAsBlindUnderOther":                      true,
+		"TestAnInformationalResponseDoesNotHideTheFinalStatus":                     true,
+		"TestAnLFSReadsDownloadHostGetsGETsWithNoToken":                            true,
+		"TestAnotherHostInAGrantedTunnelIsCountedAsDeniedHost":                     true,
+		"TestEveryStandardMethodIsItsOwnLabel":                                     true,
+		"TestGitLFSPushIsRefusedAtLocksVerifyWithTheHint":                          true,
+		"TestGrantsThatCannotBeReadAreCountedAsAnError":                            true,
+		"TestGrantsThatCannotBeReadInAnOpenTunnelAreCountedAsAnError":              true,
+		"TestGrantsThatCannotBeReadOnceTheBodyIsReadSendNothingOn":                 true,
+		"TestOpenTunnelsAreCountedUntilTheyClose":                                  true,
+		"TestStalledBodiesKeepNoMoreThanTheBudget":                                 true,
+		"TestTheLabelsHoldNoNameTheSandboxChoosesNorAnySecret":                     true,
+		"TestTheSandboxReadsNoTokenErrorText":                                      true,
+		"TestTheStatusIsTheClassTheSandboxGot":                                     true,
+	}
 }
 
 func (s *ProxySuite) SetupSuite() {
@@ -122,7 +167,7 @@ func (s *ProxySuite) SetupTest() {
 	s.granted.forget()
 	s.outside.forget()
 	s.logs = &lockedBuffer{}
-	s.token, s.failure, s.asked, s.handed, s.read, s.addresses, s.answer = "", nil, 0, nil, nil, nil, ""
+	s.token, s.failure, s.asked, s.handed, s.read, s.addresses, s.answer, s.resolving = "", nil, 0, nil, nil, nil, "", nil
 	s.connect("gho_first-token-of-the-connection")
 	s.session, s.sandboxID, s.credential, s.placeholder = "session-"+uuid.NewString(), "sandbox-"+uuid.NewString(), egress.NewCredential(),
 		"va_ph_"+uuid.NewString()
@@ -167,6 +212,13 @@ func (s *ProxySuite) newProxy(store *egress.Store, change ...func(*egress.Option
 	}
 	proxy, err := egress.New(options)
 	s.Require().NoError(err)
+	// httptest.Server.Close does not wait for hijacked CONNECT tunnels. Waiting for every tunnel
+	// to close before the suite worker returns to RunParallelSuite's pool keeps a finishing
+	// tunnel from calling s.tokens or logging into the next test on the same worker.
+	s.T().Cleanup(func() {
+		s.Eventually(func() bool { return proxy.OpenTunnels() == 0 }, 5*time.Second, time.Millisecond,
+			"proxy tunnels still open at test end")
+	})
 	return proxy
 }
 
@@ -217,7 +269,13 @@ func key(credential string) string {
 	return "sandbox:egress:" + hex.EncodeToString(sum[:])
 }
 
-func (s *ProxySuite) tokens(_ context.Context, grant egress.Grant) (string, error) {
+func (s *ProxySuite) tokens(ctx context.Context, grant egress.Grant) (string, error) {
+	s.mu.Lock()
+	resolving := s.resolving
+	s.mu.Unlock()
+	if resolving != nil {
+		resolving(ctx)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.asked++
@@ -262,7 +320,7 @@ func (s *ProxySuite) sandbox(credential string) *http.Client {
 	proxyURL, err := url.Parse(s.proxy.URL)
 	s.Require().NoError(err)
 	proxyURL.User = url.UserPassword("sbx", credential)
-	return &http.Client{
+	client := &http.Client{
 		Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL), TLSClientConfig: &tls.Config{RootCAs: s.trusted}},
 		Timeout:   10 * time.Second,
 		CheckRedirect: func(request *http.Request, via []*http.Request) error {
@@ -270,6 +328,8 @@ func (s *ProxySuite) sandbox(credential string) *http.Client {
 			return nil
 		},
 	}
+	s.T().Cleanup(client.CloseIdleConnections)
+	return client
 }
 
 // send is one request of the sandbox's, its answer read whole.
@@ -481,7 +541,7 @@ func (s *ProxySuite) TestAGrantedHostTakesOnlyAGetOrAHead() {
 	}
 	s.Empty(s.granted.requests())
 	s.Equal(asked, s.asked)
-	s.Contains(s.logs.String(), "refused a request that may write")
+	s.Contains(s.logs.String(), logRefusedToWrite)
 }
 
 // TestARefusedMethodIsCountedAndLoggedBounded: a method a granted host does not take is
@@ -2740,12 +2800,18 @@ func newHost(t *testing.T, ca *x509.Certificate, caKey *ecdsa.PrivateKey, names 
 // serve echoes the request back, gzipped when the client asks except on /plain, and
 // redirects /redirect to the outside host.
 func (h *host) serve(w http.ResponseWriter, r *http.Request) {
-	body, _ := io.ReadAll(r.Body)
+	body, err := io.ReadAll(r.Body)
 	got := seen{Host: r.Host, Authorization: r.Header.Get("Authorization"), Token: r.Header.Get("X-Token"),
 		Query: r.URL.RawQuery, Body: string(body)}
 	h.mu.Lock()
 	h.seen = append(h.seen, got)
 	h.mu.Unlock()
+	// A body that ends early, because the proxy cut it off and closed the connection, gets no answer here. The answer
+	// would travel on the closing connection, and Go's transport hands it to the proxy when it arrives before the
+	// transport reports the close, so the sandbox would read this 200 and not the proxy's 408.
+	if err != nil {
+		panic(http.ErrAbortHandler)
+	}
 	if r.URL.Path == "/redirect" {
 		http.Redirect(w, r, "https://outside.test/landing", http.StatusFound)
 		return

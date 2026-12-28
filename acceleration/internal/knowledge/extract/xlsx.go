@@ -104,7 +104,7 @@ func readXLSX(ctx context.Context, data []byte) (Document, error) {
 		case errors.As(err, &over):
 			return Document{}, fail(TooLarge, XLSX, err)
 		}
-		return Document{}, fail(Corrupt, XLSX, fmt.Errorf("the workbook cannot be read: %w", err))
+		return Document{}, fail(Corrupt, XLSX, fmt.Errorf("the router cannot read the workbook: %w", err))
 	}
 	if count.longest > maxFormatCode {
 		return Document{}, fail(TooLarge, XLSX, fmt.Errorf("the workbook has a number format of %d characters, more than the %d allowed", count.longest, maxFormatCode))
@@ -116,9 +116,9 @@ func readXLSX(ctx context.Context, data []byte) (Document, error) {
 	book, err := excelize.OpenReader(bytes.NewReader(data), excelize.Options{UnzipSizeLimit: maxWorkbook})
 	if err != nil {
 		if strings.Contains(err.Error(), "unzip size") {
-			return Document{}, fail(TooLarge, XLSX, err)
+			return Document{}, fail(TooLarge, XLSX, fmt.Errorf("the workbook unpacks to more than the %d bytes allowed", maxWorkbook))
 		}
-		return Document{}, fail(Corrupt, XLSX, fmt.Errorf("the workbook cannot be opened: %w", err))
+		return Document{}, fail(Corrupt, XLSX, fmt.Errorf("the router cannot open the workbook: %w", err))
 	}
 	defer book.Close()
 
@@ -174,7 +174,7 @@ func readXLSX(ctx context.Context, data []byte) (Document, error) {
 func sheetRows(ctx context.Context, book *excelize.File, sheet string, left *budget) ([][]string, error) {
 	iterator, err := book.Rows(sheet)
 	if err != nil {
-		return nil, fail(Corrupt, XLSX, fmt.Errorf("sheet %q cannot be read: %w", sheet, err))
+		return nil, fail(Corrupt, XLSX, fmt.Errorf("the router cannot read the sheet %q: %w", sheet, err))
 	}
 	var rows [][]string
 	for iterator.Next() {
@@ -206,7 +206,7 @@ func sheetRows(ctx context.Context, book *excelize.File, sheet string, left *bud
 		rows = append(rows, row)
 	}
 	if err := iterator.Close(); err != nil {
-		return nil, fail(Corrupt, XLSX, fmt.Errorf("sheet %q cannot be read: %w", sheet, err))
+		return nil, fail(Corrupt, XLSX, fmt.Errorf("the router cannot read the sheet %q: %w", sheet, err))
 	}
 	return rows, nil
 }
@@ -216,13 +216,13 @@ func sheetRows(ctx context.Context, book *excelize.File, sheet string, left *bud
 func sheetPictures(book *excelize.File, sheet string, kept *pictures) ([]string, error) {
 	cells, err := book.GetPictureCells(sheet)
 	if err != nil {
-		return nil, fail(Corrupt, XLSX, fmt.Errorf("the pictures of sheet %q cannot be read: %w", sheet, err))
+		return nil, fail(Corrupt, XLSX, fmt.Errorf("the router cannot read the pictures of the sheet %q: %w", sheet, err))
 	}
 	var markers []string
 	for _, cell := range cells {
 		placed, err := book.GetPictures(sheet, cell)
 		if err != nil {
-			return nil, fail(Corrupt, XLSX, fmt.Errorf("the pictures of sheet %q cannot be read: %w", sheet, err))
+			return nil, fail(Corrupt, XLSX, fmt.Errorf("the router cannot read the pictures of the sheet %q: %w", sheet, err))
 		}
 		for _, picture := range placed {
 			if marker := kept.keep(picture.File); marker != "" {
@@ -311,7 +311,7 @@ func (c *cellCount) workbook(data []byte) error {
 	size := uint64(0)
 	for _, file := range archive.File {
 		if file.UncompressedSize64 > maxWorkbook-size {
-			return overLimit{fmt.Errorf("the workbook unpacks to more than the %d bytes allowed. Split it into smaller workbooks", maxWorkbook)}
+			return overLimit{fmt.Errorf("the workbook unpacks to more than the %d bytes allowed", maxWorkbook)}
 		}
 		size += file.UncompressedSize64
 	}
@@ -367,7 +367,7 @@ func (c *cellCount) part(file *zip.File, counts *tally, read func(*xml.Decoder) 
 		return err
 	}
 	defer r.Close()
-	tokens := &limitedTokens{guard: newTagGuard(r), counts: counts, tick: c.tick, nesting: nesting{what: "workbook", writer: "a spreadsheet program"}}
+	tokens := &limitedTokens{guard: newTagGuard(r, workbookKind), counts: counts, tick: c.tick, nesting: nesting{kind: workbookKind}}
 	tokens.raw = xml.NewDecoder(tokens.guard)
 	tokens.raw.CharsetReader = func(label string, input io.Reader) (io.Reader, error) {
 		// The decoder reads the decoded text from here on, so a new guard reads that text: a byte in
@@ -377,7 +377,7 @@ func (c *cellCount) part(file *zip.File, counts *tally, read func(*xml.Decoder) 
 		if err != nil {
 			return nil, err
 		}
-		tokens.guard = newTagGuard(decoded)
+		tokens.guard = newTagGuard(decoded, workbookKind)
 		return tokens.guard, nil
 	}
 	if err := read(xml.NewTokenDecoder(tokens)); err != nil {
@@ -386,9 +386,9 @@ func (c *cellCount) part(file *zip.File, counts *tally, read func(*xml.Decoder) 
 	return tokens.err
 }
 
-// overLimit is a document past one of the limits the count checks: its size, elements, nesting,
-// runs, or the length or attributes of a tag. Workbooks reach all of them, Word and OpenDocument
-// files only the nesting.
+// overLimit is the error for a document that went past a limit, which callers report as too large.
+// A workbook can pass any limit (size, elements, cells, nesting, runs, tag length, attributes). A
+// Word or OpenDocument file can pass only the nesting, tag length and attributes limits.
 type overLimit struct{ error }
 
 // limitedTokens hands a part's tokens to the decoder and stops after the first element that passes
@@ -484,13 +484,13 @@ func (l *limitedTokens) Token() (xml.Token, error) {
 func (l *limitedTokens) limit() error {
 	switch {
 	case l.counts.elements > maxWorkbookElements:
-		return overLimit{fmt.Errorf("the workbook has more than the %d XML elements allowed. Split it into smaller workbooks", maxWorkbookElements)}
+		return overLimit{fmt.Errorf("the workbook has more than the %d XML elements allowed", maxWorkbookElements)}
 	case l.counts.rows > maxWorkbookCells || l.counts.cells > maxWorkbookCells:
-		return overLimit{fmt.Errorf("the workbook's sheets, hidden ones as well, have more than the %d rows or cells allowed. Split it into smaller workbooks", maxWorkbookCells)}
+		return overLimit{fmt.Errorf("the sheets of the workbook, hidden sheets included, have more than the %d rows or cells allowed", maxWorkbookCells)}
 	case l.others > maxPartElements:
 		return overLimit{fmt.Errorf("a part of the workbook has more than the %d XML elements allowed outside its cells and strings", maxPartElements)}
 	case l.runs > maxStringRuns || l.phonetic > maxStringRuns:
-		return overLimit{fmt.Errorf("the workbook has a string of more than %d runs, more than a cell can show. Clear the formatting of its text", maxStringRuns)}
+		return overLimit{fmt.Errorf("the workbook has a string of more than %d runs: clear the formatting of its text", maxStringRuns)}
 	}
 	return nil
 }
@@ -669,16 +669,17 @@ func (s *sharedString) length() int {
 	return n
 }
 
-// maxTagBytes is the longest one tag of a workbook part may be, in bytes. encoding/xml reads a tag
-// whole, its name and every attribute, before anything can check it, and excelize reads it again.
-// The longest tags a spreadsheet program writes, such as a data connection's settings, are a few
-// kilobytes.
+// maxTagBytes is the longest a single tag of a workbook, Word or OpenDocument part may be, in bytes.
+// encoding/xml reads a whole tag, its name and every attribute, into memory before anything can
+// check it, so one huge tag costs far more memory than its size. excelize reads a workbook's tags a
+// second time, so the tag is decoded twice. The longest tags real programs write, such as a data
+// connection's settings, are a few kilobytes.
 const maxTagBytes = 1 << 20
 
-// maxAttributes is the most attributes one element of a workbook part may have, namespace
-// declarations included. encoding/xml builds a value for every attribute of a tag and keeps each
-// namespace an element declares while it is open, so this bounds both to maxXMLDepth times
-// maxAttributes. The elements Excel and LibreOffice write have a few dozen at most.
+// maxAttributes is the most attributes one element of a workbook, Word or OpenDocument part may have,
+// namespace declarations included. encoding/xml allocates a value for every attribute and keeps each
+// declared namespace while the element is open, so memory grows with maxXMLDepth times maxAttributes.
+// The elements Excel, Word and LibreOffice write have a few dozen attributes at most.
 const maxAttributes = 256
 
 // tagGuard passes a part's bytes to the decoder and returns an overLimit error at the first tag
@@ -691,7 +692,8 @@ const maxAttributes = 256
 // sees a byte the decoder does not read. A part that is not XML fails long before its bytes could
 // look like a tag.
 type tagGuard struct {
-	r *bufio.Reader
+	r    *bufio.Reader
+	kind fileKind
 	// off is set when the decoder switches to another guard that reads the decoded text.
 	off bool
 	// state is the part of the XML that the last byte read belongs to.
@@ -730,8 +732,8 @@ const (
 	inDeclaredComment            // <!-- inside a declaration
 )
 
-func newTagGuard(r io.Reader) *tagGuard {
-	return &tagGuard{r: bufio.NewReader(r)}
+func newTagGuard(r io.Reader, kind fileKind) *tagGuard {
+	return &tagGuard{r: bufio.NewReader(r), kind: kind}
 }
 
 // Read lets a charset reader read the part directly once the guard is off.
@@ -767,9 +769,9 @@ func (g *tagGuard) ReadByte() (byte, error) {
 	g.lex(b)
 	switch {
 	case g.bytes > maxTagBytes:
-		g.err = overLimit{fmt.Errorf("the workbook has an XML tag of more than %d bytes, longer than a spreadsheet program writes one", maxTagBytes)}
+		g.err = overLimit{fmt.Errorf("the %s has an XML tag of more than %d bytes, longer than %s writes one", g.kind.noun, maxTagBytes, g.kind.writer)}
 	case g.attributes > maxAttributes:
-		g.err = overLimit{fmt.Errorf("the workbook has an XML element of more than %d attributes, more than a spreadsheet program writes", maxAttributes)}
+		g.err = overLimit{fmt.Errorf("the %s has an XML element of more than %d attributes, more than %s writes", g.kind.noun, maxAttributes, g.kind.writer)}
 	}
 	if g.err != nil {
 		return 0, g.err

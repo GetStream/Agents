@@ -38,6 +38,7 @@ type CallHoldSuite struct {
 }
 
 func TestCallHoldSuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(CallHoldSuite))
 }
 
@@ -57,7 +58,7 @@ func (s *CallHoldSuite) SetupTest() {
 
 func (s *CallHoldSuite) manager(client rueidis.Client, address string, edge agent.Edge, logger *slog.Logger) (*Manager, *node.Directory) {
 	directory, err := node.NewDirectory(node.DirectoryOptions{
-		Redis: client, Address: address, Prefix: s.prefix, Logger: logger,
+		Redis: client, Address: address, Prefix: s.prefix, RenewEvery: 50 * time.Millisecond, Logger: logger,
 	})
 	s.Require().NoError(err)
 	s.T().Cleanup(directory.Close)
@@ -81,12 +82,13 @@ func (s *CallHoldSuite) manager(client rueidis.Client, address string, edge agen
 	s.T().Cleanup(speaker.Close)
 
 	m, err := NewManager(ManagerOptions{
-		LLM:       reasoner,
-		STT:       transcriber,
-		TTS:       speaker,
-		Directory: directory,
-		Logger:    logger,
-		Edge:      func(context.Context, Spec, streamapp.Bound, *slog.Logger) (agent.Edge, error) { return edge, nil },
+		Permissions: testPermissions,
+		LLM:         reasoner,
+		STT:         transcriber,
+		TTS:         speaker,
+		Directory:   directory,
+		Logger:      logger,
+		Edge:        func(context.Context, Spec, streamapp.Bound, *slog.Logger) (agent.Edge, error) { return edge, nil },
 	})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { s.Require().NoError(m.Shutdown()) })
@@ -94,7 +96,8 @@ func (s *CallHoldSuite) manager(client rueidis.Client, address string, edge agen
 }
 
 func (s *CallHoldSuite) spec(customerID, id string) Spec {
-	return Spec{
+	return Spec{Origin: OriginBackend,
+
 		ID:         id,
 		CustomerID: customerID,
 		Text:       true,

@@ -42,7 +42,7 @@ func answering(asked *int, answers ...*getstream.QueryCallSessionParticipantStat
 var noWaits = []time.Duration{0, 0, 0, 0}
 
 func TestSitesOfStatsNamesEachSidesSFU(t *testing.T) {
-	sites := sitesOf(agentAndCaller("sfu-a.example.com", "sfu-c.example.com"))
+	sites := extractCallSites(agentAndCaller("sfu-a.example.com", "sfu-c.example.com"))
 
 	require.Equal(t, callSites{
 		SFUsUsed: 2,
@@ -58,7 +58,7 @@ func TestSitesOfStatsKeepsWhereStreamPlacedASide(t *testing.T) {
 	agent.Location = &getstream.CallStatsLocation{City: &city, Subdivision: &subdivision, CountryIsoCode: &country}
 	agent.DistanceToSfuKilometers = &km
 
-	sites := sitesOf(stats)
+	sites := extractCallSites(stats)
 
 	require.Equal(t, sideSite{SFU: "sfu-a.example.com", Location: "Frankfurt, Hesse, DE", DistanceKm: "12"}, sites.Agent)
 	require.Equal(t, map[string]any{
@@ -103,7 +103,7 @@ func TestEachSideKeepsItsFirstSFU(t *testing.T) {
 	stats := agentAndCaller("sfu-a.example.com", "sfu-c.example.com")
 	stats.Participants[0].Sessions = append(stats.Participants[0].Sessions, sessionOn("sfu-later.example.com"))
 
-	require.Equal(t, "sfu-a.example.com", sitesOf(stats).Agent.SFU)
+	require.Equal(t, "sfu-a.example.com", extractCallSites(stats).Agent.SFU)
 }
 
 func TestCallStatsWithoutTheCallerAreAskedAgain(t *testing.T) {

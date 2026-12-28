@@ -23,6 +23,8 @@ const (
 	causeVoiceLost = "voice_lost"
 	// causeVoiceRefused is the voice refusing a line said as written.
 	causeVoiceRefused = "voice_refused"
+	// causeKeys is the caller pressing a key on their phone.
+	causeKeys = "keys"
 	// causeShortened is a reply cut at its tail once the controller ruled the caller had
 	// added an item to the request, or a line of the agent's own talked over that way.
 	causeShortened = "shortened"
@@ -32,11 +34,14 @@ const (
 // voice failing or something outside the call stopping it.
 func (i interruption) byCaller() bool {
 	switch i.cause {
-	case causeSettled, causeTalking, causeUnheard, causeProvider, causeShortened:
+	case causeSettled, causeTalking, causeUnheard, causeProvider, causeShortened, causeKeys:
 		return true
 	}
 	return false
 }
+
+// bySpeech reports whether something a person said stopped the reply.
+func (i interruption) bySpeech() bool { return i.byCaller() && i.cause != causeKeys }
 
 // echo buckets: how much of the words that took the floor the reply had itself said.
 const (

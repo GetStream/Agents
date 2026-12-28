@@ -77,4 +77,17 @@ func (s *STTRouterSuite) TestABatchModelWithoutItsKeyIsNotReady() {
 
 	s.ErrorContains(DefaultTranscriberRegistry().Ready("deepgram", "nova-3"),
 		"deepgram: api key is required (set DEEPGRAM_API_KEY)")
+
+	s.configure("GOOGLE_API_KEY")
+	s.ErrorContains(DefaultTranscriberRegistry().Ready("gemini", "gemini-transcribe-1"),
+		"gemini: api key is required (set GOOGLE_API_KEY)")
+
+	s.configure("AZURE_MAI_API_KEY")
+	s.ErrorContains(DefaultTranscriberRegistry().Ready("microsoft", "MAI-Transcribe-2.5"),
+		"microsoft: api key is required (set AZURE_MAI_API_KEY)")
+
+	s.configure("AZURE_MAI_ENDPOINT")
+	s.T().Setenv("AZURE_MAI_SPEECH_ENDPOINT", "")
+	s.ErrorContains(DefaultTranscriberRegistry().Ready("microsoft", "MAI-Transcribe-2.5"),
+		"microsoft: endpoint is required (set AZURE_MAI_ENDPOINT)")
 }

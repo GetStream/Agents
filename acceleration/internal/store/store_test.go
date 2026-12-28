@@ -4,11 +4,14 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -37,10 +40,17 @@ type StoreSuite struct {
 	base time.Time
 	// queries and roundTrips count what the store sends Postgres and Redis, for countQueries
 	// and countRedis.
-	queries    queryCount
+	queries    testQueries
 	roundTrips roundTrips
-	// seededDSN is the database the EXPLAIN checks read, seeded on the suite's first use.
-	seededDSN string
+	// redisPrefix isolates this suite's Redis keys on database 0 from parallel suites and
+	// packages, and dirtyTracked uses _test_meta.dirty instead of deleting every table.
+	redisPrefix  string
+	workerName   string
+	dirtyTracked bool
+}
+
+func newRedisPrefix(tag string) string {
+	return "st:" + tag + ":" + rand.Text()[:10] + ":"
 }
 
 // insertRequest writes one request as the writer does, through InsertMany, giving it a usage
@@ -56,7 +66,13 @@ func insertRequest(ctx context.Context, db *Store, request *Request) error {
 }
 
 func TestStoreSuite(t *testing.T) {
-	suite.Run(t, new(StoreSuite))
+	if os.Getenv(DSNEnvVar) == "" {
+		t.Skipf("%s not set", DSNEnvVar)
+	}
+	t.Parallel()
+	testenv.RunParallelSuite(t, 4, func(worker int) *StoreSuite {
+		return &StoreSuite{redisPrefix: newRedisPrefix(fmt.Sprintf("w%d", worker)), workerName: fmt.Sprintf("w%d", worker)}
+	})
 }
 
 // ShardedStoreSuite runs every store test again with the shared tables in one database, this
@@ -70,13 +86,42 @@ type ShardedStoreSuite struct {
 }
 
 func TestShardedStoreSuite(t *testing.T) {
-	suite.Run(t, new(ShardedStoreSuite))
+	if os.Getenv(DSNEnvVar) == "" {
+		t.Skipf("%s not set", DSNEnvVar)
+	}
+	t.Parallel()
+	testenv.RunParallelSuite(t, 4, func(worker int) *ShardedStoreSuite {
+		return &ShardedStoreSuite{StoreSuite: StoreSuite{redisPrefix: newRedisPrefix(fmt.Sprintf("sw%d", worker)), workerName: fmt.Sprintf("sw%d", worker)}}
+	})
+}
+
+func (s *StoreSuite) dbName(base string) string {
+	if s.workerName == "" {
+		return base
+	}
+	return base + "_" + s.workerName
+}
+
+// execBulkSetup runs a heavy test-seeding SQL statement (e.g. tens of thousands of synthetic rows
+// plus ANALYZE) without hitting the serving 8s statement_timeout or 10s pgdriver read timeout
+// under parallel CI CPU load.
+func (s *StoreSuite) execBulkSetup(dsn, query string) {
+	s.T().Helper()
+	db := sql.OpenDB(pgdriver.NewConnector(
+		pgdriver.WithDSN(dsn),
+		pgdriver.WithReadTimeout(2*time.Minute),
+		pgdriver.WithConnParams(map[string]any{"statement_timeout": "0"}),
+	))
+	defer db.Close()
+	_, err := db.ExecContext(s.ctx, query)
+	s.Require().NoError(err)
 }
 
 func (s *StoreSuite) SetupSuite() {
 	s.ctx = context.Background()
-	s.dsn = s.emptyDatabase("store")
+	s.dsn = s.dirtyTrackedDatabase(s.dbName("store"), "all")
 	s.shardDSN = s.dsn
+	s.dirtyTracked = true
 	store, err := OpenShards(Options{DSN: s.dsn, Redis: s.redis(), redisHook: &s.roundTrips})
 	s.Require().NoError(err)
 	s.store = store
@@ -88,9 +133,10 @@ func (s *StoreSuite) SetupSuite() {
 
 func (s *ShardedStoreSuite) SetupSuite() {
 	s.ctx = context.Background()
-	s.dsn = s.emptyDatabase("store_global")
-	shard, peer := s.emptyDatabase("store_shard"), s.emptyDatabase("store_peer")
+	s.dsn = s.dirtyTrackedDatabase(s.dbName("store_global"), "global")
+	shard, peer := s.dirtyTrackedDatabase(s.dbName("store_shard"), "shard"), s.dirtyTrackedDatabase(s.dbName("store_peer"), "shard")
 	s.shardDSN = shard
+	s.dirtyTracked = true
 
 	shards := []string{"here", "there"}
 	store, err := OpenShards(Options{DSN: s.dsn, ShardDSN: shard, Shard: "here", Shards: shards, Redis: s.redis(), redisHook: &s.roundTrips})
@@ -121,7 +167,7 @@ func (s *StoreSuite) emptyDatabase(name string) string {
 	if dsn == "" {
 		s.T().Skipf("%s not set", DSNEnvVar)
 	}
-	own := testenv.Database(dsn, name)
+	own := testenv.Database(dsn, s.dbName(name))
 	db, err := Open(own)
 	s.Require().NoError(err)
 	defer db.Close()
@@ -132,6 +178,49 @@ func (s *StoreSuite) emptyDatabase(name string) string {
 	_, err = db.GlobalDB().ExecContext(s.ctx, "DROP SCHEMA public CASCADE; CREATE SCHEMA public")
 	s.Require().NoError(err)
 	return own
+}
+
+func (s *StoreSuite) dirtyTrackedDatabase(name, kind string) string {
+	dsn := os.Getenv(DSNEnvVar)
+	if dsn == "" {
+		s.T().Skipf("%s not set", DSNEnvVar)
+	}
+	tpl, err := storeTemplate(s.ctx, dsn, kind, true)
+	s.Require().NoError(err)
+	own, err := testenv.CloneDatabase(s.ctx, dsn, name, tpl, true)
+	s.Require().NoError(err)
+	return own
+}
+
+func storeTemplate(ctx context.Context, baseDSN, kind string, dirtyTracked bool) (string, error) {
+	suffix := "tpl_" + kind + "_" + MigrationHash()
+	if dirtyTracked {
+		suffix = "tpl_" + kind + "d2_" + MigrationHash()
+	}
+	return testenv.EnsureTemplate(ctx, baseDSN, suffix, func(tplDSN string) error {
+		db, err := Open(tplDSN)
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		switch kind {
+		case "all":
+			err = db.Migrate(ctx)
+		case "global":
+			err = db.MigrateGlobal(ctx)
+		case "shard":
+			err = db.MigrateShard(ctx)
+		default:
+			return fmt.Errorf("unknown template kind %q", kind)
+		}
+		if err != nil {
+			return err
+		}
+		if dirtyTracked {
+			return testenv.EnableDirtyTracking(ctx, db.GlobalDB().DB)
+		}
+		return nil
+	})
 }
 
 // openRouter opens another router on the suite's databases, laid out as the suite's are.
@@ -154,6 +243,7 @@ func (s *StoreSuite) replica() *Store {
 
 func (s *StoreSuite) TearDownSuite() {
 	if s.store != nil {
+		s.forgetRedis()
 		s.Require().NoError(s.store.Close())
 	}
 }
@@ -165,7 +255,11 @@ func (s *StoreSuite) TearDownSuite() {
 // The replica role stops foreign-key checks and row triggers during the DELETE. This gives the
 // same result as TRUNCATE, which does not run row triggers. Without the replica role, the
 // trigger on price_changes refuses the DELETE.
-func (s *StoreSuite) emptyTables(db bun.IDB) {
+func (s *StoreSuite) emptyTables(db *bun.DB) {
+	if s.dirtyTracked {
+		s.Require().NoError(testenv.CleanDirtyTables(s.ctx, db.DB))
+		return
+	}
 	var tables []string
 	s.Require().NoError(db.NewRaw(`SELECT tablename FROM pg_tables
 		WHERE schemaname = 'public' AND tablename NOT LIKE 'goose\_%' ORDER BY tablename`).Scan(s.ctx, &tables))
@@ -194,6 +288,41 @@ func (s *ShardedStoreSuite) SetupTest() {
 	s.emptyTables(s.other.shard)
 }
 
+// countsMetrics names the tests that check how far a process-wide counter moved. Both store suites
+// run their tests at once, so another test's open or refusal could land in the middle of the count.
+var countsMetrics = map[string]bool{
+	"TestAKeySealedUnderAnOlderKEKStillAuthenticatesAfterRotation": true,
+	"TestAUseRefusedOnWhoseTheGrantIsIsCountedOnMetrics":           true,
+}
+
+// metricsMu lets a test in countsMetrics run while no other test of the two store suites does.
+// Every other test of those suites holds it for reading. Other suites of the package take no lock,
+// so they must not move these counters.
+var metricsMu sync.RWMutex
+
+// BeforeTest takes metricsMu once per test method. It is not in SetupTest because some tests call
+// SetupTest again inside a subtest, and a second read lock can deadlock behind a waiting writer.
+// It also gives the test a context of its own, so the query budgets count only what this test sends.
+func (s *StoreSuite) BeforeTest(_, method string) {
+	run := &testRun{name: method}
+	s.ctx = context.WithValue(context.Background(), testRunKey{}, run)
+	s.queries.test.Store(run)
+	if countsMetrics[method] {
+		metricsMu.Lock()
+		s.T().Cleanup(metricsMu.Unlock)
+		return
+	}
+	metricsMu.RLock()
+	s.T().Cleanup(metricsMu.RUnlock)
+}
+
+func (s *StoreSuite) TestEveryCountsMetricsKeyNamesAStoreSuiteMethod() {
+	for method := range countsMetrics {
+		_, ok := reflect.TypeFor[*StoreSuite]().MethodByName(method)
+		s.True(ok, "countsMetrics names %s, which is not a method of StoreSuite, so no test takes the write lock for it", method)
+	}
+}
+
 // keptIdle is how many idle connections trimIdle leaves in each pool, so the statements a test
 // runs one after another reuse one instead of dialing Postgres again. Closing all of them made
 // 176 tests of the sharded suite take twice as long or more on a local Postgres (AI-3960).
@@ -207,7 +336,7 @@ const keptIdle = 2
 // 3 each of its 8 routers opens, and CI's Postgres keeps the default max_connections of 100
 // (AI-3960).
 func trimIdle(store *Store) {
-	for _, db := range []*bun.DB{store.global, store.shard, store.locks} {
+	for _, db := range []*bun.DB{store.global, store.shard, store.locks, store.clientLocks} {
 		trimPool(db)
 	}
 }
@@ -234,10 +363,14 @@ func (s *StoreSuite) warm(db *bun.DB) {
 
 // checkTrimmed checks each of store's pools on its own: it keeps the connections a test opened,
 // SetupTest closes them past keptIdle, and the pool keeps up to its size again. One pool at a
-// time and trimmed before the next, so the test holds at most the largest pool open and not every
-// pool of every store at once: CI's Postgres keeps the default max_connections of 100 (AI-3960).
+// time and trimmed before the next, and serialized across parallel store suites (trimCheckMu),
+// so at most one 40-connection warm runs at a time even on a Postgres with max_connections=100.
+var trimCheckMu sync.Mutex
+
 func (s *StoreSuite) checkTrimmed(store *Store, setup func()) {
-	for _, db := range []*bun.DB{store.global, store.shard, store.locks} {
+	trimCheckMu.Lock()
+	defer trimCheckMu.Unlock()
+	for _, db := range []*bun.DB{store.global, store.shard, store.locks, store.clientLocks} {
 		size := db.Stats().MaxOpenConnections
 		s.warm(db)
 		s.Require().Equal(size, db.Stats().Idle, "a pool keeps the connections a test opened")
@@ -251,6 +384,7 @@ func (s *StoreSuite) checkTrimmed(store *Store, setup func()) {
 	}
 	s.Equal(maxConns, store.global.Stats().MaxOpenConnections)
 	s.Equal(lockConns, store.locks.Stats().MaxOpenConnections)
+	s.Equal(lockConns, store.clientLocks.Stats().MaxOpenConnections)
 }
 
 func (s *StoreSuite) TestATestStartsWithoutTheIdleConnectionsAnEarlierOneLeft() {
@@ -800,10 +934,10 @@ func (s *StoreSuite) TestARouterWaitingToMigrateDoesNotHoldUpTheOneMigrating() {
 	holder, err := s.store.GlobalDB().DB.Conn(s.ctx)
 	s.Require().NoError(err)
 	defer holder.Close()
-	_, err = holder.ExecContext(s.ctx, "SELECT pg_advisory_lock(hashtextextended('router.migrate', 0))")
+	_, err = holder.ExecContext(s.ctx, AdvisoryLockSQL, routerMigrateLockKey)
 	s.Require().NoError(err)
 	unlock := sync.OnceFunc(func() {
-		_, err := holder.ExecContext(s.ctx, "SELECT pg_advisory_unlock(hashtextextended('router.migrate', 0))")
+		_, err := holder.ExecContext(s.ctx, AdvisoryUnlockSQL, routerMigrateLockKey)
 		s.Require().NoError(err)
 	})
 	defer unlock()
@@ -954,10 +1088,130 @@ func (s *StoreSuite) TestALimitTheDSNSetsIsKeptOverTheDefault() {
 	}
 }
 
-// inSmallBatches makes every batched prune and rename take one row per statement for the
-// test, so a backlog of a few rows is more than one statement's worth.
+func (s *StoreSuite) TestLockUntilCommitAndLockAllUntilCommitUseSingleBigintKeys() {
+	first, second := AdvisoryLockKey(9001, "alpha", "one"), AdvisoryLockKey(9001, "beta", "two")
+	if first > second {
+		first, second = second, first
+	}
+	tx, err := s.store.GlobalDB().BeginTx(s.ctx, nil)
+	s.Require().NoError(err)
+	defer func() { _ = tx.Rollback() }()
+	s.Require().NoError(lockUntilCommit(s.ctx, tx, 9001, "alpha", "one"))
+	s.Require().NoError(lockAllUntilCommit(s.ctx, tx, nil))
+
+	var objsubid int
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(s.ctx, `
+SELECT objsubid FROM pg_locks
+WHERE locktype = 'advisory' AND granted
+  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+  AND ((classid::bigint << 32) | objid::bigint) = (?)::bigint`,
+		AdvisoryLockKey(9001, "alpha", "one")).Scan(&objsubid))
+	s.Equal(1, objsubid, "lockUntilCommit uses Postgres objsubid = 1")
+
+	var otherFree bool
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(s.ctx,
+		advisoryTryXactLockSQL, AdvisoryLockKey(9001, "alpha\x00o", "ne")).Scan(&otherFree))
+	s.True(otherFree, "shifted part boundary does not collide")
+
+	var otherSeedFree bool
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(s.ctx,
+		advisoryTryXactLockSQL, AdvisoryLockKey(0, "alpha", "one")).Scan(&otherSeedFree))
+	s.True(otherSeedFree, "different seed does not collide")
+
+	s.Require().NoError(tx.Rollback())
+
+	holder, err := s.store.GlobalDB().BeginTx(s.ctx, nil)
+	s.Require().NoError(err)
+	defer func() { _ = holder.Rollback() }()
+	s.Require().NoError(lockKeyUntilCommit(s.ctx, holder, first))
+
+	done := make(chan error, 1)
+	go func() {
+		done <- s.store.GlobalDB().RunInTx(s.ctx, nil, func(ctx context.Context, waitTx bun.Tx) error {
+			return lockAllUntilCommit(ctx, waitTx, []int64{second, first, second})
+		})
+	}()
+	s.waitForAdvisoryLock(s.store.GlobalDB(), first)
+
+	var secondFree bool
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(s.ctx,
+		advisoryTryXactLockSQL, second).Scan(&secondFree))
+	s.True(secondFree, "lockAllUntilCommit acquires smaller hashed key before larger")
+
+	s.Require().NoError(holder.Rollback())
+	s.Require().NoError(<-done)
+}
+
+func (s *StoreSuite) TestMinInt64AdvisoryLockKeyWorksInPostgres() {
+	minKey := int64(math.MinInt64)
+	tx, err := s.store.GlobalDB().BeginTx(s.ctx, nil)
+	s.Require().NoError(err)
+	defer func() { _ = tx.Rollback() }()
+	s.Require().NoError(lockKeyUntilCommit(s.ctx, tx, minKey))
+	_, err = tx.ExecContext(s.ctx, pricesLock, minKey)
+	s.Require().NoError(err)
+	var tryXactLocked bool
+	s.Require().NoError(tx.QueryRowContext(s.ctx, advisoryTryXactLockSQL, minKey).Scan(&tryXactLocked))
+	s.True(tryXactLocked)
+	s.Require().NoError(lockAllUntilCommit(s.ctx, tx, []int64{math.MaxInt64, minKey, 0}))
+
+	var objsubid int
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(s.ctx, `
+SELECT objsubid FROM pg_locks
+WHERE locktype = 'advisory' AND granted
+  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+  AND ((classid::bigint << 32) | objid::bigint) = (?)::bigint`, minKey).Scan(&objsubid))
+	s.Equal(1, objsubid)
+	s.Require().NoError(tx.Rollback())
+
+	other, err := s.openRouter()
+	s.Require().NoError(err)
+	defer other.Close()
+
+	ship := &ShipLock{db: s.store.global, key: minKey}
+	held, err := ship.Hold(s.ctx)
+	s.Require().NoError(err)
+	s.Require().True(held)
+
+	otherConn, err := other.GlobalDB().DB.Conn(s.ctx)
+	s.Require().NoError(err)
+	defer otherConn.Close()
+	var locked bool
+	s.Require().NoError(otherConn.QueryRowContext(s.ctx, AdvisoryTryLockSQL, minKey).Scan(&locked))
+	s.Require().False(locked)
+
+	ship.Release()
+
+	s.Require().NoError(otherConn.QueryRowContext(s.ctx, AdvisoryTryLockSQL, minKey).Scan(&locked))
+	s.Require().True(locked)
+	var unlocked bool
+	s.Require().NoError(otherConn.QueryRowContext(s.ctx, AdvisoryUnlockSQL, minKey).Scan(&unlocked))
+	s.Require().True(unlocked)
+
+	_, err = otherConn.ExecContext(s.ctx, AdvisoryLockSQL, minKey)
+	s.Require().NoError(err)
+	s.Require().NoError(otherConn.QueryRowContext(s.ctx, AdvisoryUnlockSQL, minKey).Scan(&unlocked))
+	s.Require().True(unlocked)
+}
+
+func (s *StoreSuite) waitForAdvisoryLock(db bun.IDB, key int64) {
+	s.T().Helper()
+	s.Require().Eventually(func() bool {
+		var waiting bool
+		err := db.QueryRowContext(s.ctx, `
+SELECT EXISTS (SELECT 1 FROM pg_locks
+WHERE locktype = 'advisory' AND NOT granted AND objsubid = 1
+  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+  AND ((classid::bigint << 32) | objid::bigint) = (?)::bigint)`, key).Scan(&waiting)
+		return err == nil && waiting
+	}, 5*time.Second, 10*time.Millisecond)
+}
+
+// inSmallBatches makes every batched prune and rename on this suite's store take one row per
+// statement for the test, so a backlog of a few rows is more than one statement's worth.
 func (s *StoreSuite) inSmallBatches() {
-	kept := writeBatch
-	writeBatch = 1
-	s.T().Cleanup(func() { writeBatch = kept })
+	kept := s.store.writeBatch.Swap(1)
+	s.T().Cleanup(func() {
+		s.store.writeBatch.Store(kept)
+	})
 }

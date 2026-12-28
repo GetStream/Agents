@@ -2,7 +2,9 @@ package core
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +20,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
@@ -51,9 +54,12 @@ type Manifest struct {
 	// Sensitive is a connector whose tools read private data. An agent config that binds one
 	// binds no tool that sends data out with no person's approval (sensitive.ConfigComplaint in
 	// internal/connectors/sensitive), since a model that reads untrusted text could be steered into
-	// sending out what it read («Nessy as a connector» on AI-1538, change 13). Left out of the
-	// JSON when false, so the JSON of every manifest stored before it stays as it was.
+	// sending out what it read (AI-1545). Left out of the JSON when false, so the JSON of every
+	// manifest stored before it stays as it was.
 	Sensitive bool `yaml:"sensitive,omitempty" json:"sensitive,omitempty"`
+	// Owners are the owners a connection to the connector may have (OwnerApp, OwnerUser). When the
+	// manifest leaves it out, a connection may have either, and the stored JSON stays as it was.
+	Owners []string `yaml:"owners,omitempty" json:"owners,omitempty"`
 	// Setup is what a person does at the provider before the first consent, as the removed plugin
 	// catalog's setup_url and setup_steps said it, so a
 	// dashboard's setup page can show it over a connector (architecture doc on
@@ -66,13 +72,21 @@ type Manifest struct {
 	// environment.
 	Vars map[string]Var `yaml:"vars,omitempty" json:"vars,omitempty"`
 	// Endpoints are URL templates by role (authorize, token, revoke, issuer, api_base, mcp,
-	// resource). A placeholder is an input, a vars entry, or metadata.<name> for a captured
-	// value. resource is the RFC 8707 resource indicator an OAuth scheme sends when the
-	// manifest pins its endpoints and so discovers no RFC 9728 resource.
+	// resource, credential_check). A placeholder is an input, a vars entry, or metadata.<name>
+	// for a captured value. resource is the RFC 8707 resource indicator an OAuth scheme sends
+	// when the manifest pins its endpoints and so discovers no RFC 9728 resource.
+	// credential_check (CredentialCheck) is a read a validate sends with the credential.
 	Endpoints map[string]string `yaml:"endpoints,omitempty" json:"endpoints,omitempty"`
+	// SchemeEndpoints replaces Endpoints for a connection of that scheme. Each set is complete, and
+	// may name an optional input that such a connection must give.
+	SchemeEndpoints map[string]map[string]string `yaml:"scheme_endpoints,omitempty" json:"scheme_endpoints,omitempty"`
 	// Schemes are the registered scheme names a connection may use.
 	Schemes []string     `yaml:"schemes" json:"schemes"`
 	Client  ClientPolicy `yaml:"client,omitempty" json:"client,omitzero"`
+	// ProviderApp holds the names and hints a dashboard shows for the customer's own provider app
+	// id and secret. Nothing that connects reads it. It is left out of the JSON when empty, so
+	// manifests stored before it marshal as they did.
+	ProviderApp ProviderAppText `yaml:"provider_app,omitempty" json:"provider_app,omitzero"`
 	// AuthorizeParams are added to the authorize URL as they are, such as access_type.
 	AuthorizeParams map[string]string `yaml:"authorize_params,omitempty" json:"authorize_params,omitempty"`
 	// TokenParams are added to the code exchange body as they are, such as expiring.
@@ -80,12 +94,16 @@ type Manifest struct {
 	Scopes      ScopePolicy       `yaml:"scopes,omitempty" json:"scopes,omitzero"`
 	// Identity names the inputs and captured values that make the account id, in order,
 	// joined by ":". Empty means the provider gives no id and the account stays unverified.
-	Identity  []string            `yaml:"identity,omitempty" json:"identity,omitempty"`
-	Capture   []CaptureRule       `yaml:"capture,omitempty" json:"capture,omitempty"`
-	Refresh   RefreshPolicy       `yaml:"refresh,omitempty" json:"refresh,omitzero"`
-	RateLimit RateLimitRule       `yaml:"rate_limit,omitempty" json:"rate_limit,omitzero"`
-	Sources   []SourceRule        `yaml:"sources,omitempty" json:"sources,omitempty"`
-	Hooks     map[string]HookName `yaml:"hooks,omitempty" json:"hooks,omitempty"`
+	Identity  []string      `yaml:"identity,omitempty" json:"identity,omitempty"`
+	Capture   []CaptureRule `yaml:"capture,omitempty" json:"capture,omitempty"`
+	Refresh   RefreshPolicy `yaml:"refresh,omitempty" json:"refresh,omitzero"`
+	RateLimit RateLimitRule `yaml:"rate_limit,omitempty" json:"rate_limit,omitzero"`
+	// ToolSources are where the connector's tools come from. A manifest file names them
+	// tool_sources, and a stored definition keeps the JSON key sources, its old name, so a build
+	// from before the rename, an older pod in a rolling deploy or a rollback, still reads every
+	// row. Each decoder also takes the other name (UnmarshalYAML, UnmarshalJSON).
+	ToolSources []SourceRule        `yaml:"tool_sources,omitempty" json:"sources,omitempty"`
+	Hooks       map[string]HookName `yaml:"hooks,omitempty" json:"hooks,omitempty"`
 	// OwnerEmail makes the first consent of a user-owned connection sign in as its owner: the
 	// email captured from the id_token must be the one the app's backend last said that user
 	// signs in with, or the grant is refused and nothing is stored. It needs a capture rule
@@ -94,12 +112,13 @@ type Manifest struct {
 	// from the id_token too. Left out of the JSON when false, so the JSON of every manifest
 	// stored before it stays as it was.
 	OwnerEmail bool `yaml:"owner_email,omitempty" json:"owner_email,omitempty"`
-	// RevokeOnDelete has a connection's delete ask the provider to revoke its grant
-	// (Scheme.Revoke) once the row is gone, as do its user's delete, a refused consent and the
-	// removal of the client that issued it. A failure is logged and the change stands. Opt-in
-	// (AI-1544), and left out of the JSON when false, so the JSON of every manifest stored
-	// before it stays as it was.
+	// RevokeOnDelete revokes OAuth grants via Scheme.Revoke without failing the change on errors.
+	// On reconnect or PUT .../credentials, it revokes the old grant only when neither token is reused.
+	// False stays out of JSON because stored manifests must keep their previous JSON.
 	RevokeOnDelete bool `yaml:"revoke_on_delete,omitempty" json:"revoke_on_delete,omitempty"`
+	// RevokeToken sets the token Revoke sends ("access", or "" for the RFC 7009 refresh-token
+	// default). Empty values stay out of JSON so stored manifests marshal as before.
+	RevokeToken string `yaml:"revoke_token,omitempty" json:"revoke_token,omitempty"`
 	// Channel is how the connector is an inbound channel (channel.go). A connector has
 	// sources, a channel, or both.
 	Channel *ChannelRule `yaml:"channel,omitempty" json:"channel,omitempty"`
@@ -114,32 +133,60 @@ type Manifest struct {
 	BrokenRevisions []BrokenRevisions `yaml:"broken_revisions,omitempty" json:"broken_revisions,omitempty"`
 }
 
-// ReadsAsConnection reports whether a connection pinned to m reads what one pinned to other
-// does: whether the two differ only in fields no connection reads from its pinned revision.
-// Those are the revision's own number; broken_revisions, which the seeder alone reads;
-// category, description and setup, which only the catalog shows, from the connector's latest
-// revision (connectorOf, internal/api/connectors.go); and sensitive and each source's outbound
-// and read_only_tools and each http tool's read_only, which only the sensitive-connector check
-// and a connection's tools' read_only read, from the connector's latest revision whatever a
-// connection pins (ConfigComplaint, internal/connectors/sensitive; listConnectionTools,
-// internal/api/connection_tools.go); sandbox.reads, which a session reads from the connector's latest
-// revision (sandboxGrant, internal/session/sandbox_grants.go); and channel.reply.flags, which a
-// reply reads from the connector's latest revision (Bridge.send, internal/channelbridge). Any other field counts, the name
-// among them: a consent shows the pinned name (ConnectorConsents, internal/api/authorizations.go).
+// ReadsAsConnection reports whether a connection pinned to m reads the same as one pinned to
+// other: whether they differ only in fields that no connection reads from its pinned revision.
+// These fields do not count, each with what reads it instead:
+//   - the revision's own number, and broken_revisions: only the seeder reads them;
+//   - category, description, setup, provider_app, and each input's label and description: only
+//     the catalog shows them, from the connector's latest revision (toConnector,
+//     internal/api/connectors.go);
+//   - sensitive, each source's outbound and read_only_tools, and each http tool's read_only: the
+//     sensitive-connector check reads them from the latest revision (ConfigComplaint,
+//     internal/connectors/sensitive), while a connection's tools list checks both the latest
+//     revision and, for an http pinned revision's tool digest, the connection's pinned
+//     revision (listConnectionTools, internal/api/connection_tools.go);
+//   - owners: the owner checks read it from the latest revision (ownerTakenBy,
+//     internal/api/connections.go; the session open, internal/session/connector_tools.go), so a
+//     connection stays current when only owners changes and is refused when the latest drops its owner;
+//   - sandbox.reads: a session reads it from the latest revision (sandboxGrant,
+//     internal/session/sandbox_grants.go);
+//   - channel.reply.flags: a reply reads it from the latest revision (Bridge.send,
+//     internal/channelbridge);
+//   - each source's masked_captures and each tool's approved_digests: a session and a validate
+//     read them from the latest revision (Manifest.Approval).
+//
+// A client.registration in other that only adds methods to m's reads the same too, since the
+// client a connection's grant came from is still one other takes. One that drops or replaces
+// a method does not.
+//
+// Any other field counts, the name among them, since a consent shows the pinned name
+// (ConnectorConsents, internal/api/authorizations.go). ReadsAsSchemeConnection also leaves out
+// what a connection of one scheme does not read.
 func (m Manifest) ReadsAsConnection(other Manifest) bool {
-	return reflect.DeepEqual(m.connectionReads(), other.connectionReads())
+	pinned, later := m.connectionReads(), other.connectionReads()
+	if !slices.ContainsFunc(pinned.Client.Registration, func(method ClientRegistrationMethod) bool {
+		return !slices.Contains(later.Client.Registration, method)
+	}) {
+		later.Client.Registration = pinned.Client.Registration
+	}
+	return reflect.DeepEqual(pinned, later)
 }
 
 // connectionReads is m without the fields ReadsAsConnection leaves out.
 func (m Manifest) connectionReads() Manifest {
-	m.Revision, m.BrokenRevisions, m.Sensitive = 0, nil, false
-	m.Category, m.Description, m.Setup = "", "", Setup{}
-	m.Sources = slices.Clone(m.Sources)
-	for i := range m.Sources {
-		m.Sources[i].Outbound, m.Sources[i].ReadOnlyTools = nil, nil
-		m.Sources[i].HTTPTools = slices.Clone(m.Sources[i].HTTPTools)
-		for j := range m.Sources[i].HTTPTools {
-			m.Sources[i].HTTPTools[j].ReadOnly = false
+	m.Revision, m.BrokenRevisions, m.Sensitive, m.Owners = 0, nil, false, nil
+	m.Category, m.Description, m.Setup, m.ProviderApp = "", "", Setup{}, ProviderAppText{}
+	m.Inputs = slices.Clone(m.Inputs)
+	for i := range m.Inputs {
+		m.Inputs[i].Label, m.Inputs[i].Description = "", ""
+	}
+	m.ToolSources = slices.Clone(m.ToolSources)
+	for i := range m.ToolSources {
+		m.ToolSources[i].Outbound, m.ToolSources[i].ReadOnlyTools, m.ToolSources[i].MaskedCaptures = nil, nil, nil
+		m.ToolSources[i].Tools = connectionToolRules(m.ToolSources[i].Tools)
+		m.ToolSources[i].HTTPTools = slices.Clone(m.ToolSources[i].HTTPTools)
+		for j := range m.ToolSources[i].HTTPTools {
+			m.ToolSources[i].HTTPTools[j].ReadOnly = false
 		}
 	}
 	if m.Sandbox != nil {
@@ -153,6 +200,56 @@ func (m Manifest) connectionReads() Manifest {
 		m.Channel = &channel
 	}
 	return m
+}
+
+// connectionToolRules returns rules without approved_digests. It drops a rule that has
+// approved_digests and no needs_scopes, so a source that only approves a tool compares equal to
+// one that never names it.
+func connectionToolRules(rules []ToolRule) []ToolRule {
+	var kept []ToolRule
+	for _, rule := range rules {
+		if len(rule.NeedsScopes) > 0 {
+			rule.ApprovedDigests = nil
+			kept = append(kept, rule)
+		}
+	}
+	return kept
+}
+
+// ReadsAsSchemeConnection is ReadsAsConnection for a connection of scheme pinned to m. Such a
+// connection reads no other scheme and no endpoints of another scheme. It reads no input that
+// other drops, since other cannot use that input in a template, identity or vars entry, so
+// anything that read it already differs. An input that other adds still counts.
+func (m Manifest) ReadsAsSchemeConnection(scheme string, other Manifest) bool {
+	pinned, later := m.schemeReads(scheme), other.schemeReads(scheme)
+	// A manifest stored without inputs reads back with nil Inputs, so kept stays nil when none is left.
+	var kept []Input
+	for _, in := range pinned.Inputs {
+		if later.declaresInput(in.Name) {
+			kept = append(kept, in)
+		}
+	}
+	pinned.Inputs = kept
+	return pinned.ReadsAsConnection(later)
+}
+
+// schemeReads is m as a connection of scheme reads it: scheme alone, if m takes it, and the
+// endpoints Resolve gives that scheme.
+func (m Manifest) schemeReads(scheme string) Manifest {
+	m.Schemes = slices.DeleteFunc(slices.Clone(m.Schemes), func(name string) bool { return name != scheme })
+	if own, ok := m.SchemeEndpoints[scheme]; ok {
+		m.Endpoints = own
+	}
+	m.SchemeEndpoints = nil
+	return m
+}
+
+func (m Manifest) declaresInput(name string) bool {
+	return slices.ContainsFunc(m.Inputs, func(in Input) bool { return in.Name == name })
+}
+
+func (m Manifest) captures(name string) bool {
+	return slices.ContainsFunc(m.Capture, func(rule CaptureRule) bool { return rule.Name == name })
 }
 
 // BrokenRevisions are earlier revisions of a connector that share one reason for not
@@ -173,6 +270,51 @@ func (m Manifest) Broken() map[int]string {
 	return broken
 }
 
+// The two owners a connection can have: the app, or one user of the app.
+const (
+	OwnerApp  = "app"
+	OwnerUser = "user"
+)
+
+// ConnectionOwners is every owner a connection can have, in the order a catalog shows them.
+func ConnectionOwners() []string {
+	return []string{OwnerApp, OwnerUser}
+}
+
+// AllowedOwners are the owners a connection to the connector may have: Owners, or both when the
+// manifest leaves it out.
+func (m Manifest) AllowedOwners() []string {
+	if len(m.Owners) == 0 {
+		return ConnectionOwners()
+	}
+	return slices.Clone(m.Owners)
+}
+
+// AllowsOwner reports whether a connection to the connector may have owner.
+func (m Manifest) AllowsOwner(owner string) bool {
+	return slices.Contains(m.AllowedOwners(), owner)
+}
+
+// OwnerRule is the start of every owner refusal, so all callers use the same words. It names the
+// one owner the connector takes: there are two owners, and the caller's was refused.
+func (m Manifest) OwnerRule(connectorID string) string {
+	return fmt.Sprintf("the connector with ID %q takes only connections with owner.type %q",
+		quote.Value(connectorID), m.AllowedOwners()[0])
+}
+
+// OwnerComplaint says why the binding is refused when the manifest leaves out the owner its
+// selection needs: app for fixed, user for session.
+func (m Manifest) OwnerComplaint(connectorID, binding, selection string) (string, bool) {
+	owner, fix := OwnerUser, "set connection.type of the connector binding %q to fixed and connection.connection_id to an app connection"
+	if selection == "fixed" {
+		owner, fix = OwnerApp, "set connection.type of the connector binding %q to session"
+	}
+	if m.AllowsOwner(owner) {
+		return "", true
+	}
+	return m.OwnerRule(connectorID) + ": " + fmt.Sprintf(fix, quote.Value(binding)), false
+}
+
 // Setup is a provider's setup page and the steps a person takes there.
 type Setup struct {
 	// URL is where the steps start, an https page of the provider's.
@@ -189,13 +331,31 @@ type SetupStep struct {
 // Input is one value a connection is created with. It has an enum or a pattern, so what a
 // developer types can only land in an endpoint in a shape the manifest allowed.
 type Input struct {
-	Name string   `yaml:"name" json:"name"`
-	Enum []string `yaml:"enum,omitempty" json:"enum,omitempty"`
+	Name string `yaml:"name" json:"name"`
+	// Label and Description are how a dashboard names the input and says where a person finds
+	// its value. Nothing that connects reads them. Left out of the JSON when empty, so the JSON
+	// of every manifest stored before them stays as it was.
+	Label       string   `yaml:"label,omitempty" json:"label,omitempty"`
+	Description string   `yaml:"description,omitempty" json:"description,omitempty"`
+	Enum        []string `yaml:"enum,omitempty" json:"enum,omitempty"`
 	// Pattern is a Go regexp the whole value must match.
 	Pattern string `yaml:"pattern,omitempty" json:"pattern,omitempty"`
 	// Default is used when the connection gives no value. An input without one is
-	// required.
+	// required, unless it is optional.
 	Default string `yaml:"default,omitempty" json:"default,omitempty"`
+	// Optional lets a connection be created without the value, such as an id that only some
+	// features need. A connection without it has no such input, so no template, identity or
+	// vars entry may name one: each of them needs a value on every connection.
+	Optional bool `yaml:"optional,omitempty" json:"optional,omitempty"`
+}
+
+// ProviderAppText is how a dashboard names the provider app's id (provider_app_id on the OAuth
+// client record) and its secret (signing_secret), and says where a person finds each.
+type ProviderAppText struct {
+	IDLabel           string `yaml:"id_label,omitempty" json:"id_label,omitempty"`
+	IDDescription     string `yaml:"id_description,omitempty" json:"id_description,omitempty"`
+	SecretLabel       string `yaml:"secret_label,omitempty" json:"secret_label,omitempty"`
+	SecretDescription string `yaml:"secret_description,omitempty" json:"secret_description,omitempty"`
 }
 
 // Var is a fixed string per value of one enum input. Its values are written by the
@@ -234,6 +394,36 @@ type ScopePolicy struct {
 	// giving all it gives, so holding one meets that need (Meets). Left out of the JSON when
 	// empty, so the JSON of every manifest stored before it stays as it was.
 	CoveredBy map[string][]string `yaml:"covered_by,omitempty" json:"covered_by,omitempty"`
+	// Narrowable lets an app ask its users for a subset of List (Asked), and offers a
+	// connection of such an app only the tools that subset and its grant cover (Offered).
+	Narrowable bool `yaml:"narrowable,omitempty" json:"narrowable,omitempty"`
+}
+
+// Narrowed returns p with List cut to the scopes that subset names, in List's order.
+func (p ScopePolicy) Narrowed(subset []string) ScopePolicy {
+	p.List = slices.DeleteFunc(slices.Clone(p.List), func(scope string) bool { return !slices.Contains(subset, scope) })
+	return p
+}
+
+// Asked returns the policy a consent asks with when the app asks for subset. A nil subset
+// means every scope, and a policy that is not narrowable takes no subset.
+func (p ScopePolicy) Asked(subset []string) ScopePolicy {
+	if !p.Narrowable || subset == nil {
+		return p
+	}
+	return p.Narrowed(subset)
+}
+
+// Offered returns the policy a connection's tools are offered by: Asked, also cut to the
+// scopes the connection was granted when the app asks for a subset. A grant can hold more than
+// the subset, since a provider may add the scopes of each consent to one token. An empty grant
+// is unknown and cuts nothing.
+func (p ScopePolicy) Offered(subset, granted []string) ScopePolicy {
+	asked := p.Asked(subset)
+	if !p.Narrowable || subset == nil || len(granted) == 0 {
+		return asked
+	}
+	return asked.Narrowed(granted)
 }
 
 // Meets reports whether scopes hold scope or a scope that covers it (CoveredBy).
@@ -298,6 +488,10 @@ type SourceRule struct {
 	// them, so the manifest does. No other kind sets them. Left out of the JSON when empty, so
 	// the JSON of every manifest stored before it stays as it was.
 	HTTPTools []HTTPTool `yaml:"http_tools,omitempty" json:"http_tools,omitempty"`
+	// MaskedCaptures names captured values that the provider writes into tool descriptions, such
+	// as the signed-in user's id. Each is replaced by {metadata.<name>} before the digest is
+	// compared with approved_digests.
+	MaskedCaptures []string `yaml:"masked_captures,omitempty" json:"masked_captures,omitempty"`
 }
 
 // SendsOut reports whether a tool of the source may send data out of the conversation.
@@ -313,11 +507,21 @@ func (r SourceRule) SendsOutTool(name string) bool {
 		!slices.ContainsFunc(r.HTTPTools, func(tool HTTPTool) bool { return tool.Name == name && tool.ReadOnly })
 }
 
+// EndpointTakesInput reports whether the endpoint of role names an input, so the value a
+// connection was created with, such as a host a person typed, decides where it points.
+func (m Manifest) EndpointTakesInput(role string) bool {
+	names, err := placeholderNames(m.Endpoints[role])
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(m.Inputs, func(in Input) bool { return slices.Contains(names, in.Name) })
+}
+
 // SendsOutTool reports whether a tool granted by the name name may send data out of the
 // conversation: whether any of m's sources may send it (SourceRule.SendsOutTool), as a grant
 // by name does not say which source the tool comes from. A manifest with no source sends none.
 func (m Manifest) SendsOutTool(name string) bool {
-	return slices.ContainsFunc(m.Sources, func(source SourceRule) bool { return source.SendsOutTool(name) })
+	return slices.ContainsFunc(m.ToolSources, func(source SourceRule) bool { return source.SendsOutTool(name) })
 }
 
 // ToolRule is what a manifest says about one tool of a source.
@@ -330,10 +534,125 @@ type ToolRule struct {
 	// scopes.list does not hold is never asked for at consent, so the source leaves it out
 	// (AI-1394).
 	NeedsScopes []string `yaml:"needs_scopes" json:"needs_scopes"`
+	// ApprovedDigests are the schema digests of the tool that Stream reviewed after the provider
+	// changed it. A connection whose pin is older is offered the tool at any of them, and its pin
+	// stays.
+	ApprovedDigests []string `yaml:"approved_digests,omitempty" json:"approved_digests,omitempty"`
 }
 
-// SourceKindMCP is the sources[].kind of the mcp source.
+// Approval is what m approves for the tool called name of its mcp source, for a connection whose
+// captured values are metadata. The masks come with the source, so they are there for a tool
+// that has no approved digest yet. A captured value that is empty is not masked, since replacing
+// "" would write the placeholder between every two characters.
+func (m Manifest) Approval(name string, metadata map[string]string) ToolApproval {
+	source := MCPSource(m.ToolSources)
+	if source == nil {
+		return ToolApproval{}
+	}
+	var approval ToolApproval
+	if index := slices.IndexFunc(source.Tools, func(rule ToolRule) bool { return rule.Name == name }); index >= 0 {
+		approval.Digests = slices.Clone(source.Tools[index].ApprovedDigests)
+	}
+	for _, capture := range source.MaskedCaptures {
+		if value := metadata[capture]; value != "" {
+			approval.Masks = append(approval.Masks, value, "{metadata."+capture+"}")
+		}
+	}
+	return approval
+}
+
+// MCPListed are the tools that the mcp source of a connection lists, by name. Stream can approve
+// only these, whichever source of the manifest lists a tool of the same name.
+type MCPListed map[string]ToolSpec
+
+// Add records specs, which the source of kind listed. The specs of another kind are left out.
+func (l MCPListed) Add(kind string, specs []ToolSpec) {
+	if kind != SourceKindMCP {
+		return
+	}
+	for _, spec := range specs {
+		l[spec.Name] = spec
+	}
+}
+
+// ListedDigests are the schema digests that the sources of a connection list for each tool name,
+// whichever kind of source lists it.
+type ListedDigests map[string][]string
+
+// Add records specs, which one source listed.
+func (l ListedDigests) Add(specs []ToolSpec) {
+	for _, spec := range specs {
+		l[spec.Name] = append(l[spec.Name], spec.SchemaDigest)
+	}
+}
+
+// Lists reports whether a source lists the tool called name at digest.
+func (l ListedDigests) Lists(name, digest string) bool {
+	return slices.Contains(l[name], digest)
+}
+
+// ApprovedSpec returns the spec of the tool called name as listed says the mcp source lists it,
+// and true, when m approves it for a connection whose captured values are metadata. m is the
+// connector's latest manifest.
+func (m Manifest) ApprovedSpec(listed MCPListed, name string, metadata map[string]string) (ToolSpec, bool) {
+	spec, found := listed[name]
+	return spec, found && m.Approval(name, metadata).Approves(spec)
+}
+
+// MaskedDigest is the digest to approve for the tool called name as listed says the mcp source
+// lists it, with the connection's captured values replaced. It is false when the source masks no
+// value, since GET .../tools shows the tool's own digest then, and when the mcp source lists no
+// such tool.
+func (m Manifest) MaskedDigest(listed MCPListed, name string, metadata map[string]string) (string, bool) {
+	spec, found := listed[name]
+	approval := m.Approval(name, metadata)
+	if !found || len(approval.Masks) == 0 {
+		return "", false
+	}
+	digest, err := approval.MaskedDigest(spec)
+	return digest, err == nil
+}
+
+// Approves reports whether spec, as the provider lists it now, is one that a approves: its digest,
+// with a's masks applied to its description, is one of a's digests.
+func (a ToolApproval) Approves(spec ToolSpec) bool {
+	digest, err := a.MaskedDigest(spec)
+	return err == nil && slices.Contains(a.Digests, digest)
+}
+
+// MaskedDigest is the digest of spec with a's masks applied to its description: what an approved
+// digest is compared with, and so what Stream approves.
+func (a ToolApproval) MaskedDigest(spec ToolSpec) (string, error) {
+	return MCPToolDigest(spec.Name, strings.NewReplacer(a.Masks...).Replace(spec.Description), spec.InputSchema)
+}
+
+// MCPToolDigest is the SHA-256, in hex, of the JSON of an MCP tool's name, description and input
+// schema: everything the model is shown. encoding/json writes map keys sorted, so the same
+// schema has the same digest whatever order the server sent it in. The prototype's
+// (internal/mcp/mcp.go:166-178 at cf62af0d).
+func MCPToolDigest(name, description string, inputSchema any) (string, error) {
+	data, err := json.Marshal(struct {
+		Name        string `json:"name"`
+		Description string `json:"description"`
+		InputSchema any    `json:"input_schema"`
+	}{Name: name, Description: description, InputSchema: inputSchema})
+	if err != nil {
+		return "", stack.Wrap(fmt.Errorf("the input schema of the MCP tool %q is not valid JSON", name))
+	}
+	digest := sha256.Sum256(data)
+	return hex.EncodeToString(digest[:]), nil
+}
+
+// SourceKindMCP is the tool_sources[].kind of the mcp source.
 const SourceKindMCP = "mcp"
+
+// CredentialCheck is the endpoint role of a GET that a validate sends with the connection's
+// credential, for a connector whose sources send nothing with it (a channel) or list tools
+// without checking it. The provider answers it 2xx only for a credential it takes; a 401, or
+// an answer the scheme classifies as a refused grant, refuses a token or key as a tool source's
+// refusal does, and any other answer fails the validate. It must only read: it is sent on every
+// validate. Unlike other endpoints, it may carry a fixed query string with no placeholders.
+const CredentialCheck = "credential_check"
 
 // MCPSource is the first mcp source of sources, or nil. The mcp source and a config save pick
 // the source whose tool rules leave a tool out through it, so they never pick different ones.
@@ -365,7 +684,7 @@ func (r SourceRule) UnaskedScopes(scopes ScopePolicy, tool string) []string {
 func (m Manifest) checkCoveredBy(fail func(field, format string, args ...any)) {
 	for _, scope := range slices.Sorted(maps.Keys(m.Scopes.CoveredBy)) {
 		field := "scopes.covered_by." + scope
-		if !slices.ContainsFunc(m.Sources, func(source SourceRule) bool {
+		if !slices.ContainsFunc(m.ToolSources, func(source SourceRule) bool {
 			return slices.ContainsFunc(source.Tools, func(tool ToolRule) bool { return slices.Contains(tool.NeedsScopes, scope) })
 		}) {
 			fail(field, "%q is a scope no tool needs", scope)
@@ -478,6 +797,10 @@ const (
 	RateLimitPerUser   RateLimitScope = "user"
 )
 
+// RevokeTokenAccess asks Revoke to send the access token instead of the refresh token that
+// RFC 7009 section 2 prefers.
+const RevokeTokenAccess = "access"
+
 // sourceHeaderMCPPrefix starts every header the MCP transport defines: Mcp-Session-Id,
 // Mcp-Protocol-Version, Mcp-Method, Mcp-Name and Mcp-Param-* (go-sdk v1.8.0
 // mcp/streamable_headers.go:24-29), lowercase.
@@ -493,7 +816,7 @@ var (
 	// may use: PS256 is what Microsoft requires for certificate credentials (architecture
 	// doc, stress-test row 8), RS256 the common default for the rest.
 	assertionAlgs = []string{"RS256", "PS256"}
-	// sourceHeaderOwned are the request headers, lowercase, that sources[].headers may not
+	// sourceHeaderOwned are the request headers, lowercase, that tool_sources[].headers may not
 	// set, because something else writes them: the credential (Authorization and
 	// Proxy-Authorization, RFC 9110 sections 11.6.2 and 11.7.2; Cookie, RFC 6265 section
 	// 5.4), the HTTP connection (Host, Content-Length, and the hop-by-hop headers of RFC 9110
@@ -511,7 +834,17 @@ var (
 	// scopeSeparators: a space is RFC 6749 section 3.3; a comma is what Slack and Shopify
 	// take (architecture doc, stress-test rows 4 and 5).
 	scopeSeparators = []string{" ", ","}
+	// revokeTokens lists the non-empty values revoke_token accepts. An empty string keeps the
+	// RFC 7009 default.
+	revokeTokens = []string{RevokeTokenAccess}
 )
+
+// firstMCPOnly is what Validate says about approved_digests or masked_captures on a source that
+// Manifest.Approval does not read, which is every source but the first one of kind mcp.
+const firstMCPOnly = "must be empty on a source of kind %q: only the first mcp source takes it"
+
+// namedTwice is what Validate says about a name that a list holds twice.
+const namedTwice = "%q is named twice"
 
 var (
 	identifier  = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
@@ -519,6 +852,8 @@ var (
 	envPrefix   = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
 	jsonPath    = regexp.MustCompile(`^\$(\.[A-Za-z0-9_-]+)+$`)
 	placeholder = regexp.MustCompile(`\{([^{}]*)\}`)
+	// schemaDigest is what a source's ToolSchemaDigest returns: SHA-256 in lowercase hex.
+	schemaDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	// unreserved is RFC 3986 section 2.3: a value of only these characters cannot add a
 	// path segment, a query, a port or userinfo to the URL it is put in. It can still be a
 	// dot segment, which render refuses on its own.
@@ -590,12 +925,87 @@ func ParseManifest(raw []byte) (Manifest, error) {
 	return m, nil
 }
 
+// manifestFields is Manifest without its decoders, so they can decode into it.
+type manifestFields Manifest
+
+// manifestWithOtherName is a manifest as it may be written: with its tool sources under
+// tool_sources or under sources. A manifest file says tool_sources, and one written before the
+// rename says sources. Stored JSON says sources, the key a build from before the rename reads,
+// and the decoder takes tool_sources too.
+type manifestWithOtherName struct {
+	manifestFields `yaml:",inline"`
+	// OtherName holds the same list under the other name: `sources` in a manifest file, `tool_sources` in stored JSON.
+	OtherName []SourceRule `yaml:"sources" json:"tool_sources"`
+}
+
+// manifest is the decoded manifest, its tool sources taken from whichever name holds them. A
+// field given under both names is refused, since nothing says which of the two lists is meant.
+func (m manifestWithOtherName) manifest() (Manifest, error) {
+	decoded := Manifest(m.manifestFields)
+	if m.OtherName == nil {
+		return decoded, nil
+	}
+	if decoded.ToolSources != nil {
+		return Manifest{}, errors.New("sources and tool_sources are both set: sources is the old name, so keep only tool_sources")
+	}
+	decoded.ToolSources = m.OtherName
+	return decoded, nil
+}
+
+// UnmarshalYAML reads a manifest with its tool sources under either name. It takes the
+// decode function rather than the node, since that function keeps ParseManifest's refusal of
+// a field the schema does not know, which a node's own Decode drops.
+func (m *Manifest) UnmarshalYAML(decode func(any) error) error {
+	var written manifestWithOtherName
+	if err := decode(&written); err != nil {
+		return err
+	}
+	decoded, err := written.manifest()
+	if err != nil {
+		return err
+	}
+	*m = decoded
+	return nil
+}
+
+// UnmarshalJSON reads a stored manifest with its tool sources under either name. Marshal
+// writes sources.
+func (m *Manifest) UnmarshalJSON(raw []byte) error {
+	var written manifestWithOtherName
+	if err := json.Unmarshal(raw, &written); err != nil {
+		return err
+	}
+	decoded, err := written.manifest()
+	if err != nil {
+		return err
+	}
+	*m = decoded
+	return nil
+}
+
 // Validate reports every problem at once, each naming the field and, for a template, the
 // variable.
 func (m Manifest) Validate() error {
+	if err := m.problems(); err != nil {
+		return stack.Wrap(fmt.Errorf("manifest %q: %w", m.ID, err))
+	}
+	return nil
+}
+
+// problem is one rule that a manifest breaks. It has the field and the reason.
+type problem struct {
+	field, text string
+}
+
+func (p problem) Error() string { return p.field + ": " + p.text }
+
+// problems is every problem that Validate reports, without the id of the manifest, for a
+// caller that sent the id (CustomManifest). Each one is a problem. It is nil when there is no
+// problem.
+func (m Manifest) problems() error {
 	var errs []error
 	fail := func(field, format string, args ...any) {
-		errs = append(errs, fmt.Errorf("%s: %s", field, fmt.Sprintf(format, args...)))
+		errs = append(errs, problem{field: field, text: fmt.Sprintf(format, args...)})
 	}
 	if !identifier.MatchString(m.ID) {
 		fail("id", "%q is not a lowercase identifier", m.ID)
@@ -604,7 +1014,18 @@ func (m Manifest) Validate() error {
 		fail("revision", "must be at least 1")
 	}
 	if m.Name == "" {
-		fail("name", "is empty")
+		fail("name", "must not be empty")
+	}
+	if m.Owners != nil && len(m.Owners) == 0 {
+		fail("owners", "must list %s, %s or both: leave it out to allow both", OwnerApp, OwnerUser)
+	}
+	for i, owner := range m.Owners {
+		field := fmt.Sprintf("owners[%d]", i)
+		if !slices.Contains(ConnectionOwners(), owner) {
+			fail(field, "%q is not one of %v", owner, ConnectionOwners())
+		} else if slices.Index(m.Owners, owner) < i {
+			fail(field, "%q is listed twice", owner)
+		}
 	}
 
 	if m.Setup.URL != "" {
@@ -616,6 +1037,11 @@ func (m Manifest) Validate() error {
 		if step.Title == "" || step.Description == "" {
 			fail(fmt.Sprintf("setup.steps[%d]", i), "a step needs a title and a description")
 		}
+	}
+
+	if m.ProviderApp != (ProviderAppText{}) && !m.ReadsProviderAppEvents() {
+		fail("provider_app", "is only for a channel that reads events from the customer's own app: "+
+			"set channel.verifier.secret to provider_app, or add customer to client.registration")
 	}
 
 	inputs := map[string]Input{}
@@ -642,6 +1068,9 @@ func (m Manifest) Validate() error {
 			if err := in.check(in.Default); err != nil {
 				fail(field+".default", "%v", err)
 			}
+			if in.Optional {
+				fail(field+".optional", "input %q has a default, so it is never absent: remove optional or the default", in.Name)
+			}
 		}
 	}
 
@@ -658,6 +1087,9 @@ func (m Manifest) Validate() error {
 		if !ok || len(from.Enum) == 0 {
 			fail(field+".from", "%q is not a declared enum input", v.From)
 			continue
+		}
+		if from.Optional {
+			fail(field+".from", "%q is optional, and a connection made without it has no value for this entry: remove optional or the entry", v.From)
 		}
 		for _, value := range from.Enum {
 			if _, ok := v.Values[value]; !ok {
@@ -725,9 +1157,10 @@ func (m Manifest) Validate() error {
 	for i, name := range m.Identity {
 		field := fmt.Sprintf("identity[%d]", i)
 		rule, ok := captures[name]
-		if _, input := inputs[name]; !ok && !input {
+		in, input := inputs[name]
+		if !ok && !input {
 			fail(field, "%q is not an input or a captured name", name)
-		} else if rule.Optional {
+		} else if rule.Optional || in.Optional {
 			fail(field, "%q is optional, and an account id cannot be", name)
 		}
 		if slices.Index(m.Identity, name) != i {
@@ -735,14 +1168,20 @@ func (m Manifest) Validate() error {
 		}
 	}
 
-	for _, role := range slices.Sorted(maps.Keys(m.Endpoints)) {
-		field := "endpoints." + role
-		if !identifier.MatchString(role) {
-			fail(field, "%q is not a lowercase identifier", role)
+	m.checkEndpointSet(fail, "endpoints", m.Endpoints, inputs, captures)
+	// Resolve refuses a connection of the scheme without an optional input its endpoints name, so
+	// here every input counts as given.
+	given := maps.Clone(inputs)
+	for name, in := range given {
+		in.Optional = false
+		given[name] = in
+	}
+	for _, scheme := range slices.Sorted(maps.Keys(m.SchemeEndpoints)) {
+		field := "scheme_endpoints." + scheme
+		if !slices.Contains(m.Schemes, scheme) {
+			fail(field, "%q is not in schemes", scheme)
 		}
-		if err := m.checkTemplate(m.Endpoints[role], inputs, captures, nil); err != nil {
-			fail(field, "%v", err)
-		}
+		m.checkEndpointSet(fail, field, m.SchemeEndpoints[scheme], given, captures)
 	}
 
 	if len(m.Schemes) == 0 {
@@ -752,7 +1191,7 @@ func (m Manifest) Validate() error {
 		if !identifier.MatchString(scheme) {
 			fail(fmt.Sprintf("schemes[%d]", i), "%q is not a lowercase identifier", scheme)
 		} else if slices.Index(m.Schemes, scheme) != i {
-			fail(fmt.Sprintf("schemes[%d]", i), "%q is listed twice", scheme)
+			fail(fmt.Sprintf("schemes[%d]", i), "must be unique")
 		}
 	}
 
@@ -765,10 +1204,10 @@ func (m Manifest) Validate() error {
 		fail("client.auth_method", "%q is not one of %v", m.Client.AuthMethod, clientAuthMethods)
 	}
 	if m.Client.AuthMethod == AuthPrivateKeyJWT && !slices.Contains(assertionAlgs, m.Client.Alg) {
-		fail("client.alg", "%q is not one of %v", m.Client.Alg, assertionAlgs)
+		fail("client.alg", "must be %s if auth_method is %q", quote.OneOf(assertionAlgs), AuthPrivateKeyJWT)
 	}
 	if m.Client.AuthMethod != AuthPrivateKeyJWT && m.Client.Alg != "" {
-		fail("client.alg", "is set only with auth_method %s", AuthPrivateKeyJWT)
+		fail("client.alg", "must be empty if auth_method is not %q", AuthPrivateKeyJWT)
 	}
 	if m.Client.Env != "" && !envPrefix.MatchString(m.Client.Env) {
 		fail("client.env", "%q is not an uppercase variable prefix", m.Client.Env)
@@ -776,6 +1215,9 @@ func (m Manifest) Validate() error {
 
 	if m.Scopes.Separator != "" && !slices.Contains(scopeSeparators, m.Scopes.Separator) {
 		fail("scopes.separator", "%q is not one of %q", m.Scopes.Separator, scopeSeparators)
+	}
+	if m.Scopes.Narrowable && len(m.Scopes.List) == 0 {
+		fail("scopes.narrowable", "must be false if scopes.list is empty")
 	}
 	m.checkCoveredBy(fail)
 
@@ -793,13 +1235,32 @@ func (m Manifest) Validate() error {
 		fail("rate_limit.max_concurrent_calls", "cannot be negative")
 	}
 
-	for i, source := range m.Sources {
-		field := fmt.Sprintf("sources[%d]", i)
+	if m.RevokeToken != "" && !slices.Contains(revokeTokens, m.RevokeToken) {
+		fail("revoke_token", "%q is not one of %v", m.RevokeToken, revokeTokens)
+	}
+
+	httpTools := map[string]int{}
+	for i, source := range m.ToolSources {
+		for _, tool := range source.HTTPTools {
+			httpTools[tool.Name] = i
+		}
+	}
+	for i, source := range m.ToolSources {
+		field := fmt.Sprintf("tool_sources[%d]", i)
 		if !identifier.MatchString(source.Kind) {
 			fail(field+".kind", "%q is not a lowercase identifier", source.Kind)
 		}
-		if _, ok := m.Endpoints[source.Endpoint]; !ok {
-			fail(field+".endpoint", "%q is not a declared endpoint", source.Endpoint)
+		if source.Endpoint == CredentialCheck {
+			fail(field+".endpoint", "%q is only for credential checks, not a tool source", source.Endpoint)
+		} else {
+			if _, ok := m.Endpoints[source.Endpoint]; !ok {
+				fail(field+".endpoint", "%q is not a declared endpoint", source.Endpoint)
+			}
+			for _, scheme := range slices.Sorted(maps.Keys(m.SchemeEndpoints)) {
+				if _, ok := m.SchemeEndpoints[scheme][source.Endpoint]; !ok {
+					fail(field+".endpoint", "%q is not declared in scheme_endpoints.%s", source.Endpoint, scheme)
+				}
+			}
 		}
 		headers := map[string]bool{}
 		for _, name := range slices.Sorted(maps.Keys(source.Headers)) {
@@ -824,16 +1285,30 @@ func (m Manifest) Validate() error {
 				fail(field+".name", "is required")
 			}
 			if named[tool.Name] {
-				fail(field+".name", "%q is named twice", tool.Name)
+				fail(field+".name", namedTwice, tool.Name)
 			}
 			named[tool.Name] = true
-			if len(tool.NeedsScopes) == 0 {
-				fail(field+".needs_scopes", "is required: a tool that needs no scope is left out")
+			if len(tool.NeedsScopes) == 0 && len(tool.ApprovedDigests) == 0 {
+				fail(field+".needs_scopes", "is required when approved_digests is empty: a tool that needs no scope is left out")
+			}
+			if httpSource, found := httpTools[tool.Name]; found && len(tool.ApprovedDigests) > 0 {
+				fail(field+".approved_digests", "must be empty: %q is a tool of tool_sources[%d], an http source, and only a tool of an mcp source can be approved", tool.Name, httpSource)
+			}
+			approved := map[string]bool{}
+			for k, digest := range tool.ApprovedDigests {
+				field := fmt.Sprintf("%s.approved_digests[%d]", field, k)
+				if !schemaDigest.MatchString(digest) {
+					fail(field, "%q is not a SHA-256 in lowercase hex", digest)
+				}
+				if approved[digest] {
+					fail(field, namedTwice, digest)
+				}
+				approved[digest] = true
 			}
 		}
 		if source.Kind == SourceKindHTTP {
 			// The http source reads only the first one (HTTPSource), as the mcp source does.
-			if HTTPSource(m.Sources) != &m.Sources[i] {
+			if HTTPSource(m.ToolSources) != &m.ToolSources[i] {
 				fail(field+".kind", "is http a second time: a manifest has at most one http source")
 			}
 			checkHTTPSource(fail, field, source)
@@ -844,6 +1319,27 @@ func (m Manifest) Validate() error {
 		} else if len(source.HTTPTools) > 0 {
 			fail(field+".http_tools", "is set only on a source of kind %s", SourceKindHTTP)
 		}
+		if source.Kind != SourceKindHTTP && MCPSource(m.ToolSources) != &m.ToolSources[i] {
+			if len(source.MaskedCaptures) > 0 {
+				fail(field+".masked_captures", firstMCPOnly, source.Kind)
+			}
+			for j, tool := range source.Tools {
+				if len(tool.ApprovedDigests) > 0 {
+					fail(fmt.Sprintf("%s.tools[%d].approved_digests", field, j), firstMCPOnly, source.Kind)
+				}
+			}
+		}
+		masked := map[string]bool{}
+		for j, capture := range source.MaskedCaptures {
+			field := fmt.Sprintf("%s.masked_captures[%d]", field, j)
+			if _, found := captures[capture]; !found {
+				fail(field, "%q is not a capture of the manifest", capture)
+			}
+			if masked[capture] {
+				fail(field, namedTwice, capture)
+			}
+			masked[capture] = true
+		}
 		readOnly := map[string]bool{}
 		for j, tool := range source.ReadOnlyTools {
 			field := fmt.Sprintf("%s.read_only_tools[%d]", field, j)
@@ -851,7 +1347,7 @@ func (m Manifest) Validate() error {
 				fail(field, "is empty")
 			}
 			if readOnly[tool] {
-				fail(field, "%q is named twice", tool)
+				fail(field, namedTwice, tool)
 			}
 			readOnly[tool] = true
 		}
@@ -894,48 +1390,73 @@ func (m Manifest) Validate() error {
 		}
 	}
 
-	if len(errs) > 0 {
-		return stack.Wrap(fmt.Errorf("manifest %q: %w", m.ID, errors.Join(errs...)))
-	}
-	return nil
+	return errors.Join(errs...)
 }
 
-// Resolve is the manifest for one connection: the scheme it uses, its inputs with defaults
-// applied, and the values captured when it was connected. An endpoint that needs a value
-// not captured yet, such as an API base read from the token response, is left out until
-// it is.
+// checkEndpointSet is the rules for a set of endpoints: each role is a lowercase identifier and
+// each template follows checkTemplate. field is the set's name in a problem.
+func (m Manifest) checkEndpointSet(fail func(field, format string, args ...any), field string, templates map[string]string, inputs map[string]Input, captures map[string]CaptureRule) {
+	for _, role := range slices.Sorted(maps.Keys(templates)) {
+		field := field + "." + role
+		if !identifier.MatchString(role) {
+			fail(field, "%q is not a lowercase identifier", role)
+		}
+		if err := m.checkTemplate(templates[role], inputs, captures, nil, role == CredentialCheck); err != nil {
+			fail(field, "%v", err)
+		}
+	}
+}
+
+// Resolve returns the manifest for one connection, with its inputs' defaults applied and its
+// scheme's own endpoints if it has any. It leaves out an optional input the connection did not
+// give, and an endpoint that needs a value not captured yet.
 func (m Manifest) Resolve(scheme string, inputs, metadata map[string]string) (ResolvedManifest, error) {
 	if !slices.Contains(m.Schemes, scheme) {
-		return ResolvedManifest{}, stack.Wrap(fmt.Errorf("manifest %q: scheme %q is not one of %v", m.ID, scheme, m.Schemes))
+		return ResolvedManifest{}, stack.Wrap(fmt.Errorf("the connector with ID %q has no auth scheme %q", m.ID, quote.Value(scheme)))
 	}
 	resolved := map[string]string{}
 	for _, name := range slices.Sorted(maps.Keys(inputs)) {
-		if !slices.ContainsFunc(m.Inputs, func(in Input) bool { return in.Name == name }) {
-			return ResolvedManifest{}, stack.Wrap(fmt.Errorf("manifest %q: input %q is not declared", m.ID, name))
+		if !m.declaresInput(name) {
+			return ResolvedManifest{}, stack.Wrap(fmt.Errorf("the connector with ID %q has no input %q", m.ID, quote.Value(name)))
 		}
 	}
 	for _, in := range m.Inputs {
 		value, ok := inputs[in.Name]
+		if !ok && in.Optional {
+			continue
+		}
 		if !ok {
 			value = in.Default
 		}
-		if value == "" {
-			return ResolvedManifest{}, stack.Wrap(fmt.Errorf("manifest %q: input %q is required", m.ID, in.Name))
+		// An optional input sent empty is still a value, so it is checked against its pattern or enum.
+		if value == "" && !in.Optional {
+			return ResolvedManifest{}, stack.Wrap(fmt.Errorf("inputs.%s must not be empty", in.Name))
 		}
 		if err := in.check(value); err != nil {
-			return ResolvedManifest{}, stack.Wrap(fmt.Errorf("manifest %q: %w", m.ID, err))
+			return ResolvedManifest{}, stack.Wrap(fmt.Errorf("inputs.%s %w", in.Name, err))
 		}
 		resolved[in.Name] = value
 	}
 	for _, name := range slices.Sorted(maps.Keys(metadata)) {
-		if !slices.ContainsFunc(m.Capture, func(rule CaptureRule) bool { return rule.Name == name }) {
+		if !m.captures(name) {
 			return ResolvedManifest{}, stack.Wrap(fmt.Errorf("manifest %q: metadata %q is not captured by this manifest", m.ID, name))
 		}
 	}
 
+	templates := m.Endpoints
+	if own, ok := m.SchemeEndpoints[scheme]; ok {
+		templates = own
+	}
 	endpoints := map[string]string{}
-	for _, role := range slices.Sorted(maps.Keys(m.Endpoints)) {
-		endpoint, complete, err := m.render(m.Endpoints[role], resolved, metadata, nil)
+	for _, role := range slices.Sorted(maps.Keys(templates)) {
+		// Validate has already checked the braces. Only a scheme's own endpoints may name an optional input.
+		names, _ := placeholderNames(templates[role])
+		for _, name := range names {
+			if _, given := resolved[name]; !given && m.declaresInput(name) {
+				return ResolvedManifest{}, stack.Wrap(fmt.Errorf("inputs.%s is required when auth_scheme is %q", name, scheme))
+			}
+		}
+		endpoint, complete, err := m.render(templates[role], resolved, metadata, nil, role == CredentialCheck)
 		if err != nil {
 			return ResolvedManifest{}, stack.Wrap(fmt.Errorf("manifest %q: endpoints.%s: %w", m.ID, role, err))
 		}
@@ -965,10 +1486,22 @@ func (m Manifest) Resolve(scheme string, inputs, metadata map[string]string) (Re
 		Identity:        slices.Clone(m.Identity),
 		Capture:         slices.Clone(m.Capture),
 		OwnerEmail:      m.OwnerEmail,
+		RevokeToken:     m.RevokeToken,
 		Refresh:         m.Refresh,
 		RateLimit:       m.RateLimit,
-		Sources:         slices.Clone(m.Sources),
+		ToolSources:     slices.Clone(m.ToolSources),
 	}, nil
+}
+
+// ResolveStored is Resolve for the inputs and captured values a connection stored. They may be
+// from an earlier revision, since a consent reads them on the latest revision before it moves the
+// connection there, and a token saved again keeps the captured values when it moves one. m cannot
+// name an input or a captured value it does not declare, so those are left out.
+func (m Manifest) ResolveStored(scheme string, inputs, metadata map[string]string) (ResolvedManifest, error) {
+	inputs, metadata = maps.Clone(inputs), maps.Clone(metadata)
+	maps.DeleteFunc(inputs, func(name, _ string) bool { return !m.declaresInput(name) })
+	maps.DeleteFunc(metadata, func(name, _ string) bool { return !m.captures(name) })
+	return m.Resolve(scheme, inputs, metadata)
 }
 
 // Apply applies the resolved manifest's capture and identity rules to what a consent returned:
@@ -1054,10 +1587,10 @@ func (m ResolvedManifest) Apply(query url.Values, tokenResponse json.RawMessage)
 // check is whether a value is allowed for this input.
 func (in Input) check(value string) error {
 	if len(in.Enum) > 0 && !slices.Contains(in.Enum, value) {
-		return stack.Wrap(fmt.Errorf("input %q: %q is not one of %v", in.Name, value, in.Enum))
+		return stack.Wrap(fmt.Errorf("must be %s", quote.OneOf(in.Enum)))
 	}
 	if in.Pattern != "" && !regexp.MustCompile(`^(?:`+in.Pattern+`)$`).MatchString(value) {
-		return stack.Wrap(fmt.Errorf("input %q: %q does not match %s", in.Name, value, in.Pattern))
+		return stack.Wrap(fmt.Errorf("must match the pattern %q", in.Pattern))
 	}
 	return nil
 }
@@ -1065,9 +1598,20 @@ func (in Input) check(value string) error {
 // checkTemplate is whether every placeholder in a template names something the manifest
 // declares, and whether the template can only become an https URL. extra is the names a
 // channel reply adds, values from a message, which may sit anywhere outside the host.
-func (m Manifest) checkTemplate(template string, inputs map[string]Input, captures map[string]CaptureRule, extra map[string]bool) error {
+// allowQuery allows a fixed query string (with no placeholders) for credential_check alone.
+func (m Manifest) checkTemplate(template string, inputs map[string]Input, captures map[string]CaptureRule, extra map[string]bool, allowQuery bool) error {
 	if strings.ContainsAny(placeholder.ReplaceAllString(template, ""), "{}") {
-		return stack.Wrap(fmt.Errorf("%q has a brace outside a {name} placeholder", template))
+		return stack.Wrap(errors.New("must not have a { or } outside a {name} placeholder"))
+	}
+	queryStart := -1
+	if allowQuery {
+		if strings.Contains(template, "#") {
+			return stack.Wrap(errors.New("must not have a fragment"))
+		}
+		queryStart = strings.Index(template, "?")
+		if queryStart >= 0 && queryStart == len(template)-1 {
+			return stack.Wrap(errors.New("must not end with an empty query"))
+		}
 	}
 	matches := placeholder.FindAllStringSubmatchIndex(template, -1)
 	// authorityEnd is where the host and port end: the first slash after https://, or the
@@ -1082,13 +1626,16 @@ func (m Manifest) checkTemplate(template string, inputs map[string]Input, captur
 	case len(matches) > 0 && matches[0][0] == 0:
 		authorityEnd = matches[0][1]
 		if authorityEnd < len(template) && template[authorityEnd] != '/' {
-			return stack.Wrap(fmt.Errorf("%q: a placeholder that is the whole origin is followed by a path or nothing", template))
+			return stack.Wrap(errors.New("must have / or nothing after a {name} placeholder at the start"))
 		}
 	default:
-		return stack.Wrap(fmt.Errorf("%q does not start with https:// or a placeholder", template))
+		return stack.Wrap(errors.New("must start with https:// or a {name} placeholder"))
 	}
 	for _, match := range matches {
 		name := template[match[2]:match[3]]
+		if queryStart >= 0 && match[0] > queryStart {
+			return stack.Wrap(fmt.Errorf("{%s} is in the query string: a query string must be fixed", name))
+		}
 		captured, isCaptured := strings.CutPrefix(name, metadataPrefix)
 		if isCaptured {
 			rule, declared := captures[captured]
@@ -1120,10 +1667,13 @@ func (m Manifest) checkTemplate(template string, inputs map[string]Input, captur
 		if extra != nil && (strings.HasPrefix(name, threadPrefix) || name == replyProviderUnitID) {
 			return stack.Wrap(fmt.Errorf("{%s} is not a declared thread key part or provider_unit_id", name))
 		}
-		_, input := inputs[name]
+		in, input := inputs[name]
 		_, isVar := m.Vars[name]
 		if !input && !isVar {
-			return stack.Wrap(fmt.Errorf("{%s} is not a declared input, a vars entry or a captured name", name))
+			return stack.Wrap(fmt.Errorf("must not have the placeholder %q: it is not an input, a vars entry or a captured name", "{"+quote.Value(name)+"}"))
+		}
+		if in.Optional {
+			return stack.Wrap(fmt.Errorf("{%s} is an optional input, and a connection made without it has no value here: remove optional or the placeholder", name))
 		}
 		if match[0] == 0 {
 			return stack.Wrap(fmt.Errorf("{%s}: only a captured value with host_suffixes can be the whole origin; write https://{%s}", name, name))
@@ -1138,7 +1688,7 @@ func (m Manifest) checkTemplate(template string, inputs map[string]Input, captur
 // host_suffixes, as the whole origin a template starts with. So neither can move the
 // request to another host, nor remove a path segment the template wrote. extra is a channel
 // reply's values from a message, which go in as an input does.
-func (m Manifest) render(template string, inputs, metadata, extra map[string]string) (rendered string, complete bool, err error) {
+func (m Manifest) render(template string, inputs, metadata, extra map[string]string, allowQuery bool) (rendered string, complete bool, err error) {
 	var b strings.Builder
 	last := 0
 	for _, match := range placeholder.FindAllStringSubmatchIndex(template, -1) {
@@ -1167,7 +1717,7 @@ func (m Manifest) render(template string, inputs, metadata, extra map[string]str
 				return "", false, stack.Wrap(fmt.Errorf("{%s}: %w", name, err))
 			}
 		} else if !unreserved.MatchString(value) {
-			return "", false, stack.Wrap(fmt.Errorf("{%s}: %q has characters outside RFC 3986 unreserved", name, value))
+			return "", false, stack.Wrap(fmt.Errorf("{%s}: %q has characters outside RFC 3986 unreserved", name, redactedNonUnreserved(value)))
 		} else if isDotSegment(value) {
 			return "", false, stack.Wrap(fmt.Errorf("{%s}: %q is a dot segment (RFC 3986 section 3.3), which removes part of the path", name, value))
 		}
@@ -1176,11 +1726,25 @@ func (m Manifest) render(template string, inputs, metadata, extra map[string]str
 	b.WriteString(template[last:])
 	rendered = b.String()
 	// The same shape the egress check accepts (internal/egress): https, a host, no
-	// userinfo, no query, no fragment.
+	// userinfo, no fragment, and no query except on credential_check (which may carry a
+	// fixed query string that vars must not add to or alter).
+	var fixedQuery string
+	if allowQuery {
+		_, fixedQuery, _ = strings.Cut(template, "?")
+	}
 	parsed, err := url.Parse(rendered)
 	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil ||
-		parsed.RawQuery != "" || parsed.Fragment != "" {
-		return "", false, stack.Wrap(fmt.Errorf("%q is not an https URL without userinfo, query or fragment", rendered))
+		parsed.Fragment != "" || strings.Contains(rendered, "#") || parsed.ForceQuery {
+		if allowQuery {
+			return "", false, stack.Wrap(fmt.Errorf("%q is not an https URL without userinfo or fragment", hostOnlyURL(rendered)))
+		}
+		return "", false, stack.Wrap(fmt.Errorf("%q is not an https URL without userinfo, query or fragment", hostOnlyURL(rendered)))
+	}
+	if parsed.RawQuery != fixedQuery {
+		if allowQuery {
+			return "", false, stack.Wrap(fmt.Errorf("%q changed the template's query string", hostOnlyURL(rendered)))
+		}
+		return "", false, stack.Wrap(fmt.Errorf("%q is not an https URL without userinfo, query or fragment", hostOnlyURL(rendered)))
 	}
 	return rendered, true, nil
 }
@@ -1195,32 +1759,50 @@ func httpsUnder(value string, suffixes []string, keepPath bool) (string, error) 
 	if err != nil || parsed.Scheme != "https" || parsed.Opaque != "" || parsed.User != nil ||
 		parsed.Host == "" || parsed.Port() != "" || parsed.RawQuery != "" || parsed.ForceQuery ||
 		strings.Contains(value, "#") {
-		return "", stack.Wrap(fmt.Errorf("%q is not an https URL without userinfo, port, query or fragment", value))
+		return "", stack.Wrap(fmt.Errorf("%q is not an https URL without userinfo, port, query or fragment", hostOnlyURL(value)))
 	}
 	path := strings.TrimSuffix(parsed.EscapedPath(), "/")
 	if !keepPath && path != "" {
-		return "", stack.Wrap(fmt.Errorf("%q is not an https origin of a host alone", value))
+		return "", stack.Wrap(fmt.Errorf("%q is not an https origin of a host alone", hostOnlyURL(value)))
 	}
 	// Checked on the decoded path, since %2e%2e is a dot segment too (RFC 3986 section 6.2.2.2).
 	if slices.ContainsFunc(strings.Split(parsed.Path, "/"), isDotSegment) {
-		return "", stack.Wrap(fmt.Errorf("%q has a dot segment in its path (RFC 3986 section 3.3)", value))
+		return "", stack.Wrap(fmt.Errorf("%q has a dot segment in its path (RFC 3986 section 3.3)", hostOnlyURL(value)))
 	}
 	host := strings.ToLower(parsed.Hostname())
 	if _, err := netip.ParseAddr(host); err == nil {
-		return "", stack.Wrap(fmt.Errorf("%q is an IP address, not a host name", value))
+		return "", stack.Wrap(fmt.Errorf("%q is an IP address, not a host name", hostOnlyURL(value)))
 	}
 	for _, suffix := range suffixes {
 		if strings.HasSuffix(host, suffix) && len(host) > len(suffix) {
 			return "https://" + host + path, nil
 		}
 	}
-	return "", stack.Wrap(fmt.Errorf("%q is not under %v", value, suffixes))
+	return "", stack.Wrap(fmt.Errorf("%q is not under %v", hostOnlyURL(value), suffixes))
 }
 
 // isDotSegment is whether a value is a path segment that moves up or stays put when a path
 // is normalized (RFC 3986 section 5.2.4), so it would change which path a request hits.
 func isDotSegment(value string) bool {
 	return value == "." || value == ".."
+}
+
+// redactedNonUnreserved reduces URL-shaped values to scheme://host or "<url>" because
+// KeepHosts misses spaced hosts, relative paths, and opaque schemes.
+func redactedNonUnreserved(value string) string {
+	if isURLShaped(value) {
+		return hostOnlyURL(value)
+	}
+	return quote.Value(value)
+}
+
+// urlSchemePrefix matches the RFC 3986 section 3.1 scheme grammar, so opaque or single-slash
+// URIs are still redacted as URLs.
+var urlSchemePrefix = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
+
+func isURLShaped(value string) bool {
+	trimmed := strings.TrimSpace(value)
+	return strings.Contains(value, "://") || strings.HasPrefix(trimmed, "/") || urlSchemePrefix.MatchString(trimmed)
 }
 
 // aliasLine is the line of the first anchor or alias in a YAML tree, or 0 when there is none.

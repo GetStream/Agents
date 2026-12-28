@@ -39,18 +39,22 @@ These rules apply to the message of an `APIError`, the `error` of a socket error
 - Write the names of fields as they are in the JSON: `agent_id`, not "the agent ID".
 - Do not give internal details or the reason for the rule. Do not put a package prefix in the message: not `llm: ...`.
 - You can add one short clause that tells what to do, if one action fixes the problem: `the campaign with ID "c_1" is not a draft: stop it first`. Do not make the code more complex to give this clause.
-- Put each value in quotation marks (`%q`). Limit a value that the caller sent to 200 characters, as `refusedValueLimit` in `internal/api/openapi.go` does. Never put a secret in a message: an API key, a token or the phone number of an end user.
+- Put each value in quotation marks (`%q`). Cut a value that the caller sent with `quote.Value` (`internal/quote`), which keeps at most `quote.Limit` (200) bytes. Never put a secret in a message: an API key, a token or the phone number of an end user.
 
 Codes:
 
 - These code rules are for new errors. An existing error keeps its code and status, because a change breaks clients. Change them only when the task says so.
 - Each error that a caller sees has a code. A code tells the caller what to do, not where the error occurred. Each code has one status in all locations.
-- An incorrect field, or an ID in the request body that refers to nothing: a 400 `validation_failed`. Do not make a code for each field. The envelope has no field for each detail: Huma adds the location and the value of each field to the message (`validation failed: must be after start_at (body.end_at: ...)`). So the message of `invalid(prefix, "field", "message", value)` tells only what is wrong with the value, for example `must be after start_at`.
-- A resource in the path that does not exist: a 404 `not_found`, for each resource. The message gives the resource and its ID. The one exception is `session_not_found`, because the SDKs use it.
-- A function that this deployment does not have: `not_configured`. An incorrect state: `conflict`, or a code of its own when the caller must do a specific action first (`campaign_locked`, `import_running`).
+- An incorrect field, or an ID in the request body that refers to nothing: a 400 `validation_failed`. Do not make a code for each field. Huma adds the location and the value of each field to the message (`validation failed: must be after start_at (body.end_at: ...)`). So the message of `field.Invalid("field", "message", value)` tells only what is wrong with the value, for example `must be after start_at`. The router also puts each field in `exception_fields`: its path (`end_at`, `entries.2.sku`, `query.limit`) and one text to show at the field.
+- A refusal about one field that is not `validation_failed` (`name_taken`, a refused region) also sets `exception_fields` with `WithExceptionFields`, so that a form can show the error at the field.
+- A resource in the path that does not exist: a 404 `not_found`, for each resource. The message gives the resource and its ID. A 404 has no other code.
+- A function that this deployment does not have: a 400 `not_configured`. A wrong state: a 409 `conflict`, or a 409 code of its own when the caller must do a specific action first (`campaign_locked`, `import_running`).
+- Declare each code in `internal/errcode`: the code of an `APIError`, of a socket error frame and of a stored `error_code`. `TestA404HasOnlyTheCodeNotFound`, `TestACodeHasOneType` and `TestACodeIsDeclaredInErrcode` check the rules above.
+- Give a new code an `Entry` in `internal/errcode/entries.go`. If no error response contains the code, set the status to 0. The description tells only what this error is and, if the caller can fix it, how. Each sentence must change what the caller knows about this error or what the caller does to fix it. Delete each other sentence. For a situation that all APIs have, use the name of the HTTP status (`Not found.`, `Internal server error.`). If no user of the API gets the code, add it to `ExcludedCodes`.
 - A value that is the same as the value of an existing object keeps its own 409 code (`name_taken`, `limit_exists`).
 - A short failure of a dependency, after which the same request can succeed: `unavailable`. Use a different code only if the client must try again in a different way.
-- The envelope is `{"error": {"message", "type", "code", "doc_url"}}`, with string codes. It is different from the error of Stream Chat on purpose. Do not change it to match Chat.
+- The envelope is `{"error": {"message", "type", "code", "doc_url"}}`, with string codes. Do not change it to the shape of the error of Stream Chat (a flat object, numeric codes). Only `exception_fields` copies Chat. The envelope can also have `context`, which holds the context of one code: `limit` (`tier_limit_reached`), `feature` (`not_configured`) and `uses` (the 409 of a connector delete). A new context of one code is a new field of `ErrorContext`. The description of the field states the code.
+- A `not_configured` sets its feature: `notConfigured("telephony", message)`. `TestEveryNotConfiguredSetsAFeature` checks it.
 
 The model and the end user of an agent are not our readers. A tool failure sends its own text to the model only if the error is `harness.Correctable`. For all other failures the model gets "the tool failed". Do not send the text of each error to the model.
 

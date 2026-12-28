@@ -15,7 +15,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"runtime/pprof"
 	"slices"
 	"strconv"
 	"strings"
@@ -67,8 +66,10 @@ func (s *RouterStartSuite) SetupSuite() {
 	s.settings = config.Defaults()
 	s.settings.Postgres.DSN = testenv.Database(dsn, "start")
 	s.settings.Addr = "127.0.0.1:0"
+	s.settings.Permissions.Mode = config.PermissionsEnforce
 	// api_key, the default, wants a keyring to seal the keys it issues; a router of no
 	// customer needs none.
+	s.settings.Development = true
 	s.settings.Auth.Mode = string(auth.NoAuth)
 	// The router migrates the database itself; opening it here first is what lets the test
 	// store the rows it ages before the router starts.
@@ -76,6 +77,16 @@ func (s *RouterStartSuite) SetupSuite() {
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { db.Close() })
 	s.db = db
+}
+
+func (s *RouterStartSuite) noauthToken(customer string) string {
+	tok, err := auth.UnsignedToken(auth.TokenClaims{
+		Kind:           auth.KindServer,
+		AppID:          customer,
+		OrganizationID: "org-" + customer,
+	})
+	s.Require().NoError(err)
+	return tok
 }
 
 // The prunes and the redaction run as the router starts, not a day, an hour or ten minutes later.
@@ -435,7 +446,8 @@ func (s *RouterStartSuite) TestADrainingRouterHandsItsMetricsOverOnlyWhenHandedA
 			s.Require().NoError(stop())
 
 			// On base a router holding no session stopped here in under 100 ms, so 10 s leaves room
-			// for a loaded machine and still fails a router that lingers for metricsLinger (30 s).
+			// for a loaded machine. A router that lingers for metricsLinger (60 s) fails earlier, when the
+			// stop helper's 30 s wait ends.
 			s.Less(time.Since(stopping), 10*time.Second, "the router lingered though its metrics address is not its own")
 			s.Equal(handed, slices.Contains(logs.said(), "stopped serving metrics for the router taking over"))
 			s.False(servesMetrics(settings.MetricsAddr), "metrics outlived the router")
@@ -530,7 +542,8 @@ func (s *RouterStartSuite) TestARouterWhoseMetricsAddressIsItsOwnDoesNotLingerWi
 	stopping := time.Now()
 	s.Require().NoError(stop())
 	// A router with no drain holding no session stops in under a second, so 10 s leaves room for
-	// a loaded machine and still fails a router that lingers for metricsLinger (30 s).
+	// a loaded machine. A router that lingers for metricsLinger (60 s) fails earlier, when the stop
+	// helper's 30 s wait ends.
 	s.Less(time.Since(stopping), 10*time.Second, "the router lingered without a drain")
 	s.NotContains(logs.said(), "sessions ended, serving metrics a while longer before exiting")
 	s.False(servesMetrics(settings.MetricsAddr), "metrics outlived the router")
@@ -556,8 +569,8 @@ func (s *RouterStartSuite) TestARouterWhoseMetricsAddressIsNotItsOwnExitsOnceIts
 	s.False(servesMetrics(metrics), "metrics were still served at the router's last writes")
 	s.Require().NoError(lock.Rollback())
 	s.Require().NoError(<-stopped)
-	// The drain below is 1 s; 10 s leaves room for a loaded machine and still fails a router
-	// that lingers for metricsLinger (30 s).
+	// The drain below is 1 s; 10 s leaves room for a loaded machine. A router that lingers for
+	// metricsLinger (60 s) fails earlier, when the stop helper's 30 s wait ends.
 	s.Less(time.Since(stopping), 10*time.Second, "the router lingered though its metrics address is not its own")
 	s.Contains(logs.said(), "the drain ran out, ending the sessions still running")
 	s.NotContains(logs.said(), "sessions ended, serving metrics a while longer before exiting")
@@ -603,7 +616,7 @@ func (s *RouterStartSuite) holdingASession(settings config.Config, customer stri
 		strings.NewReader(`{"llm": "mock/mock-llm", "incognito": true}`))
 	s.Require().NoError(err)
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-Customer-Id", customer)
+	request.Header.Set("Authorization", "Bearer "+s.noauthToken(customer))
 	response, err := http.DefaultClient.Do(request)
 	s.Require().NoError(err)
 	body, _ := io.ReadAll(response.Body)
@@ -668,8 +681,8 @@ func (s *RouterStartSuite) TestAStartingRouterAcceptsAnAlertSignedWithTheTwilioT
 	s.Equal(http.StatusUnauthorized, s.postTwilioAlert(settings.Addr, form, other), "a signature of another token")
 }
 
-// A router given no token answers 404, so the test above fails on the wiring and not on a route that
-// always answers 204.
+// A router without a token answers 400 not_configured. This test finds a wiring fault. A route
+// that always answers 204 does not pass it.
 func (s *RouterStartSuite) TestAStartingRouterWithNoTwilioTokenHasNoTwilioEventsRoute() {
 	settings := s.settings
 	settings.Addr = freeAddress(s.T())
@@ -679,7 +692,7 @@ func (s *RouterStartSuite) TestAStartingRouterWithNoTwilioTokenHasNoTwilioEvents
 	form := url.Values{"Sid": {"NO" + rand.Text()}, "Payload": {`{"error_code":"10001"}`}}
 	signature := twiliosig.Sign("any-token", settings.PublicURL+"/v1/phone/hooks/twilio/events", form)
 
-	s.Equal(http.StatusNotFound, s.postTwilioAlert(settings.Addr, form, signature))
+	s.Equal(http.StatusBadRequest, s.postTwilioAlert(settings.Addr, form, signature))
 }
 
 // The router run builds from its settings hands TWILIO_ACCOUNT_SID to the Twilio call route; unwired,
@@ -843,7 +856,7 @@ func (s *RouterStartSuite) TestARunningRouterCountsAnAppsRequestAndWritesItWhenI
 
 	request, err := http.NewRequest(http.MethodGet, "http://"+settings.Addr+"/v1/agents/skills", nil)
 	s.Require().NoError(err)
-	request.Header.Set("X-Customer-Id", customer)
+	request.Header.Set("Authorization", "Bearer "+s.noauthToken(customer))
 	request.Header.Set("X-Stream-Client", store.AuditSourceCLI)
 	response, err := http.DefaultClient.Do(request)
 	s.Require().NoError(err)
@@ -858,26 +871,36 @@ func (s *RouterStartSuite) TestARunningRouterCountsAnAppsRequestAndWritesItWhenI
 	s.Equal(int64(1), requests)
 }
 
-// Defect: the router built without the activity key or the one being rotated out, so the job
-// holding either is refused. A call with neither key is the control: the route checks a key.
-func (s *RouterStartSuite) TestAStartingRouterTakesBothActivityKeys() {
+// Defect: the router built without all management keys in rotation, so a job holding either
+// the current or previous key is refused. A call with no token is the control.
+func (s *RouterStartSuite) TestAStartingRouterTakesBothManageKeys() {
 	settings := s.settings
 	settings.Addr = freeAddress(s.T())
-	settings.Auth.OpsKey = rand.Text()
-	settings.Auth.ActivityKey, settings.Auth.ActivityKeyPrevious = rand.Text()+rand.Text(), rand.Text()+rand.Text()
+	currentKey, previousKey := rand.Text()+rand.Text(), rand.Text()+rand.Text()
+	settings.Auth.ManageKeys = "k2:" + currentKey + ",k1:" + previousKey
 	s.start(settings)
 	day := time.Now().UTC().AddDate(0, 0, -1).Format(time.DateOnly)
+	tokCurrent, err := auth.SignManageToken("k2", currentKey, auth.ManageClaims{
+		Scope: auth.ScopeActivityRead, ActorID: "job-1", IssuedAt: time.Now(), ExpiresAt: time.Now().Add(time.Minute),
+	})
+	s.Require().NoError(err)
+	tokPrevious, err := auth.SignManageToken("k1", previousKey, auth.ManageClaims{
+		Scope: auth.ScopeActivityRead, ActorID: "job-1", IssuedAt: time.Now(), ExpiresAt: time.Now().Add(time.Minute),
+	})
+	s.Require().NoError(err)
 	for name, tc := range map[string]struct {
-		key    string
+		token  string
 		status int
 	}{
-		"current":  {settings.Auth.ActivityKey, http.StatusOK},
-		"previous": {settings.Auth.ActivityKeyPrevious, http.StatusOK},
+		"current":  {tokCurrent, http.StatusOK},
+		"previous": {tokPrevious, http.StatusOK},
 		"none":     {"", http.StatusUnauthorized},
 	} {
-		request, err := http.NewRequest(http.MethodGet, "http://"+settings.Addr+"/v1/ops/activity?from="+day+"&to="+day, nil)
+		request, err := http.NewRequest(http.MethodGet, "http://"+settings.Addr+"/v1/manage/activity?from="+day+"&to="+day, nil)
 		s.Require().NoError(err)
-		request.Header.Set("X-Activity-Key", tc.key)
+		if tc.token != "" {
+			request.Header.Set("Authorization", "Bearer "+tc.token)
+		}
 		response, err := http.DefaultClient.Do(request)
 		s.Require().NoError(err)
 		s.Require().NoError(response.Body.Close())
@@ -967,13 +990,6 @@ func joined(before, now []string) string {
 	return ""
 }
 
-// goroutines is every goroutine's stack, as the pprof endpoint prints it.
-func goroutines() string {
-	var out strings.Builder
-	_ = pprof.Lookup("goroutine").WriteTo(&out, 1)
-	return out.String()
-}
-
 // listenLog drops the router's logs and tells when it logs that it is listening.
 type listenLog struct {
 	listening chan struct{}
@@ -1038,18 +1054,66 @@ func (s *RouterStartSuite) TestARouterWithASlackChannelChecksCostAnomaliesUntilI
 	settings.Addr = freeAddress(s.T())
 	settings.Limits.SlackToken, settings.Limits.SlackChannel = "xoxb-test", "C0TEST"
 	stop := s.start(settings)
+	// The lock is taken by the check's first pass; 10 s is far above the under-a-second start.
+	s.awaitCostAnomalyLock(10 * time.Second)
+	s.Require().NoError(stop())
 	other := s.db.CostAnomalyLock()
 	defer other.Release()
-	// The lock is taken by the check's first pass; 10 s is far above the under-a-second start.
-	s.Require().Eventually(func() bool {
-		held, err := other.Hold(s.ctx)
-		s.Require().NoError(err)
-		return !held
-	}, 10*time.Second, 20*time.Millisecond, "the router does not hold the cost anomaly lock")
-	s.Require().NoError(stop())
 	held, err := other.Hold(s.ctx)
 	s.Require().NoError(err)
 	s.True(held, "the router kept the lock after it stopped")
+}
+
+// awaitCostAnomalyLock polls on the test goroutine until a session holds the cost anomaly lock
+// (store.CostAnomalyLock), so a failed query fails the test with its own error. It reads pg_locks, since a probe
+// that tried the lock before the router's first check would take it and keep it.
+func (s *RouterStartSuite) awaitCostAnomalyLock(wait time.Duration) {
+	deadline := time.Now().Add(wait)
+	for {
+		var held bool
+		s.Require().NoError(s.db.GlobalDB().QueryRowContext(s.ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks
+WHERE locktype = 'advisory' AND granted AND objsubid = 1
+AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+AND ((classid::bigint << 32) | objid::bigint) = (?)::bigint)`, store.AdvisoryLockKey(0, "router.cost_anomaly")).Scan(&held))
+		if held {
+			return
+		}
+		s.Require().True(time.Now().Before(deadline), "the router does not hold the cost anomaly lock")
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// This test catches the router building its permission check from the mode alone, so that apps in
+// ROUTER_PERMISSIONS_ENFORCE_APPS run in shadow like every other app.
+func (s *RouterStartSuite) TestARouterStartedInShadowRefusesTheGuestsOfTheAppsInEnforce() {
+	listed, other := "customer-"+uuid.NewString(), "customer-"+uuid.NewString()
+	settings := s.settings
+	settings.Addr = freeAddress(s.T())
+	settings.Permissions = config.Permissions{Mode: config.PermissionsShadow, EnforceApps: []string{listed}}
+	s.start(settings)
+	search := func(customer string) (int, string) {
+		token, err := auth.UnsignedToken(auth.TokenClaims{
+			Kind: auth.KindGuest, UserID: "guest-1", AppID: customer, OrganizationID: "org-" + customer,
+		})
+		s.Require().NoError(err)
+		request, err := http.NewRequest(http.MethodPost, "http://"+settings.Addr+"/v1/search",
+			strings.NewReader(`{"query":"anything"}`))
+		s.Require().NoError(err)
+		request.Header.Set("Authorization", "Bearer "+token)
+		request.Header.Set("Content-Type", "application/json")
+		response, err := http.DefaultClient.Do(request)
+		s.Require().NoError(err)
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		s.Require().NoError(err)
+		return response.StatusCode, string(body)
+	}
+
+	status, body := search(listed)
+	s.Equal(http.StatusForbidden, status, body)
+	s.Contains(body, `"code":"permission_denied"`)
+	status, body = search(other)
+	s.NotEqual(http.StatusForbidden, status, "an app not in the list is refused: %s", body)
 }
 
 // Defect: the warning of a router with no keyring names a variable the router no longer

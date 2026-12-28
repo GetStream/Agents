@@ -11,28 +11,35 @@ import (
 	"time"
 )
 
-// errBodyStalled is a request body in which no byte came for bodyTimeout.
+// errBodyStalled is returned when a request body sends no byte for bodyTimeout, or falls behind bodyRate.
 var errBodyStalled = errors.New("egress: the request body stopped arriving")
 
-// timedBody is a request body whose every read waits timeout at most for a byte, by the tunnel's read deadline. A
-// read that waits longer cuts the body off: it fails with errBodyStalled, and the deadline is left passed, so the
-// server's drain of the rest of the body fails at once, and the server answers with Connection: close and closes
-// the tunnel (net/http, response.WriteHeader and finishRequest): what the sandbox sends next could be the rest of
-// the body, which it would read as a request.
+// timedBody sets the tunnel's read deadline before every read, so a read waits at most timeout for a byte, and less
+// once the body has fallen behind the minimum rate. A read that runs out of time fails with errBodyStalled and
+// leaves the deadline passed. The server then fails its drain of the rest of the body, answers with
+// Connection: close and closes the tunnel (net/http, response.WriteHeader and finishRequest), because the bytes the
+// sandbox sends next could be the rest of the body, and the server would read them as a request.
 type timedBody struct {
 	io.ReadCloser
 	timeout time.Duration
+	// spare is how much longer the reads may wait in all before the body falls behind rate bytes a second. It starts
+	// at the grace, each byte read adds 1/rate of a second, and a read never leaves it above timeout. Only the time
+	// spent inside a read counts: while the proxy does not read, such as while a host takes the body slowly, the
+	// sandbox cannot send.
+	spare time.Duration
+	rate  int
 	// deadline sets the tunnel's read deadline (http.ResponseController.SetReadDeadline).
 	deadline func(time.Time) error
 	mu       sync.Mutex
 	// ended is a body read to its end or to an error, or one whose handler returned: the tunnel's read deadline is
-	// no longer this body's to set.
-	ended, stalled bool
+	// no longer this body's to set. slow is a body cut off because it fell behind the rate, not after timeout.
+	ended, stalled, slow bool
 }
 
 // timeBody puts a timedBody in place of r's body, when it has one, and returns it.
 func (p *Proxy) timeBody(w http.ResponseWriter, r *http.Request) *timedBody {
-	body := &timedBody{ReadCloser: r.Body, timeout: p.bodyTimeout, deadline: http.NewResponseController(w).SetReadDeadline}
+	body := &timedBody{ReadCloser: r.Body, timeout: p.bodyTimeout, spare: p.bodyGrace,
+		rate: p.bodyRate, deadline: http.NewResponseController(w).SetReadDeadline}
 	if r.Body != nil && r.Body != http.NoBody {
 		r.Body = body
 	} else {
@@ -44,10 +51,16 @@ func (p *Proxy) timeBody(w http.ResponseWriter, r *http.Request) *timedBody {
 }
 
 func (b *timedBody) Read(p []byte) (int, error) {
-	var set time.Time
+	var began, set time.Time
+	var slow bool
 	b.mu.Lock()
 	if !b.ended {
-		set = time.Now().Add(b.timeout)
+		began = time.Now()
+		wait := b.timeout
+		if b.spare < wait {
+			wait, slow = b.spare, true
+		}
+		set = began.Add(wait)
 		_ = b.deadline(set)
 	}
 	b.mu.Unlock()
@@ -57,8 +70,11 @@ func (b *timedBody) Read(p []byte) (int, error) {
 	// net/http reports a chunked body's trailer that stops arriving as an error of its own, not as the deadline's
 	// (transfer.go, "suspiciously long trailer"): any error at or after the deadline this read set is a stall.
 	if errors.Is(err, os.ErrDeadlineExceeded) || (err != nil && err != io.EOF && !set.IsZero() && !time.Now().Before(set)) {
-		b.stalled = true
+		b.stalled, b.slow = true, slow
 		return n, errBodyStalled
+	}
+	if !set.IsZero() {
+		b.spare = min(b.spare-time.Since(began)+time.Duration(n)*time.Second/time.Duration(b.rate), b.timeout)
 	}
 	if err != nil {
 		// The body's end starts the server's background read of the tunnel (net/http, connReader), which a later
@@ -83,25 +99,33 @@ func (b *timedBody) stop() {
 	b.ended = true
 }
 
-// cut says whether the body stopped arriving.
-func (b *timedBody) cut() bool {
+// cut says whether the body was cut off, and whether it was because it fell behind the rate.
+func (b *timedBody) cut() (cut, slow bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.stalled
+	return b.stalled, b.slow
 }
 
-// cutOff answers 408 when r's body stopped arriving (RFC 9110 section 15.5.9, as nginx's client_body_timeout does),
-// and says whether it did; the server closes the tunnel after it (timedBody). A body cut off before the forward is
-// counted as denied_request; one cut off as it streamed to the host is counted by the forward (forwarded), under its
-// own decision.
+// cutOff answers 408 when r's body stopped arriving or arrived too slowly (RFC 9110 section 15.5.9, as nginx's
+// client_body_timeout and Kestrel's MinRequestBodyDataRate do), and says whether it did; the server closes the tunnel
+// after it (timedBody). A body cut off before the forward is counted as denied_request; one cut off as it streamed
+// to the host is counted by the forward (forwarded), under its own decision.
 func (p *Proxy) cutOff(w http.ResponseWriter, r *http.Request, t tunnel, logger *slog.Logger, body *timedBody,
 	forwarded bool) bool {
-	if !body.cut() {
+	cut, slow := body.cut()
+	if !cut {
 		return false
 	}
-	logger.Warn("the sandbox egress proxy cut off a request body that stopped arriving", "method", loggedMethod(r.Method),
-		"timeout", p.bodyTimeout)
 	message := fmt.Sprintf("egress: the request body stopped arriving: no byte came for %s", p.bodyTimeout)
+	if slow {
+		logger.Warn("the sandbox egress proxy cut off a request body that arrived too slowly", "method", loggedMethod(r.Method),
+			"rate", p.bodyRate, "grace", p.bodyGrace)
+		message = fmt.Sprintf("egress: the request body arrived too slowly: send at least %d bytes a second after the first %s",
+			p.bodyRate, p.bodyGrace)
+	} else {
+		logger.Warn("the sandbox egress proxy cut off a request body that stopped arriving", "method", loggedMethod(r.Method),
+			"timeout", p.bodyTimeout)
+	}
 	if forwarded {
 		http.Error(w, message, http.StatusRequestTimeout)
 		return true

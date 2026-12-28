@@ -98,6 +98,15 @@ func (s *CallHooksSuite) TestAnArrivingCallReachesTheWorkerOfWhoeverHoldsTheNumb
 	}
 }
 
+func (s *CallHooksSuite) TestACallEventOnARouterWithNoHookSecretIsNotConfigured() {
+	node, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler), func(o *Options) { o.HookSecret = "" })
+
+	status, body := s.unauthenticatedClient.on(node).call(http.MethodPost, "/v1/phone/hooks/stream", s.arriving("default:"+s.callID))
+
+	s.Equal(http.StatusBadRequest, status, string(body))
+	s.Contains(string(body), `"code":"not_configured"`)
+}
+
 func (s *CallHooksSuite) TestACallerWrittenWith00ReachesTheWorkerInE164() {
 	s.Equal("+442079460018", s.callerReaching("sip-00442079460018"))
 }
@@ -802,6 +811,24 @@ func (s *CallHooksSuite) TestAnArrivingCallToANumberWithAnAgentIsAnsweredByIt() 
 	s.Equal("number", spec.Tags["team"], "the number's tag wins where both name it")
 }
 
+func (s *CallHooksSuite) TestAnArrivingCallToANumberOnTheCustomersOwnTrunkIsAnsweredByItsAgent() {
+	s.answerable()
+	s.numberVendor = "sip_trunk"
+	s.hold("default", s.callID)
+	var created AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", AgentConfigRequest{
+		Name: "agent-" + s.utils.uuid(), Llm: pointerTo("echo/local-model"),
+	}, &created))
+	s.Require().NoError(s.store.PhoneNumbers.SetAgent(context.Background(), s.customerID(), s.e164, created.Id))
+
+	s.Require().Equal(http.StatusOK, s.arriveRingingNumberOn("default"))
+
+	spec := s.answered().Spec()
+	s.Equal(created.Id, spec.ConfigID)
+	s.Require().NotNil(spec.Phone, "the agent is on a phone line, so it can transfer and hang up")
+	s.Equal(s.e164, spec.Phone.Number)
+}
+
 // answeredWithCalls is the tools offered by the agent that answers a call to a number whose
 // config has these calls settings.
 func (s *CallHooksSuite) answeredWithCalls(calls *AgentCalls) []llm.Tool {
@@ -1049,6 +1076,67 @@ func (s *CallHooksSuite) TestAnArrivingCallToADetachedNumberIsNotDispatched() {
 	s.nothingReaches(worker.Calls(), "a detached number was answered")
 }
 
+func (s *CallHooksSuite) TestAnArrivingCallToADetachedNumberOnTheCustomersOwnTrunkIsEnded() {
+	// The carrier keeps the line's password after a detach, so it can still send calls to the line.
+	s.answerable()
+	s.detachOnItsOwnTrunk()
+
+	s.Require().Equal(http.StatusOK, s.arriveRingingNumber())
+
+	s.True(s.refused(), "a caller of a detached number is left in a call nobody answers")
+	_, live := s.router.sessions.Get(s.callID, session.Owner{CustomerID: s.customerID()})
+	s.False(live)
+}
+
+// detachOnItsOwnTrunk holds the test's number on the customer's own trunk, lined and detached.
+func (s *CallHooksSuite) detachOnItsOwnTrunk() {
+	s.numberVendor = "sip_trunk"
+	s.hold("default", s.callID)
+	group := store.TrunkGroup{CustomerID: s.customerID(), Vendor: "sip_trunk"}
+	s.Require().NoError(s.store.StreamTrunks.InGroup(context.Background(), group, func(_ context.Context, tx *store.TrunkGroupTx) error {
+		return tx.Detach(s.e164)
+	}))
+}
+
+func (s *CallHooksSuite) TestAnArrivingCallToAReleasedNumberOnTheCustomersOwnTrunkIsNotEnded() {
+	// A number given back is no longer the customer's, so a call to it is not theirs to end.
+	s.answerable()
+	s.detachOnItsOwnTrunk()
+	_, err := s.store.GlobalDB().ExecContext(context.Background(),
+		"UPDATE phone_numbers SET released_at = now() WHERE e164 = ? AND customer_id = ?", s.e164, s.customerID())
+	s.Require().NoError(err)
+
+	s.Require().Equal(http.StatusOK, s.arriveRingingNumber())
+
+	s.False(s.refused())
+}
+
+func (s *CallHooksSuite) TestADetachedOwnTrunkNumberIsNotDispatchedToTheCustomersWorker() {
+	s.answerable()
+	s.detachOnItsOwnTrunk()
+	worker, release := s.dispatch.Register(s.customerID(), dispatch.Registration{Capacity: 1})
+	defer release()
+
+	s.Require().Equal(http.StatusOK, s.arriveRingingNumber())
+
+	s.nothingReaches(worker.Calls(), "a detached own-trunk number was answered")
+	s.Contains(s.thisTest(), "refused an arriving call to a number on the customer's own trunk that is not attached")
+}
+
+func (s *CallHooksSuite) TestAnArrivingCallToADetachedBoughtNumberIsNotEnded() {
+	// A vendor stops sending calls to a detached bought number, so a call that still arrives is not ended.
+	s.answerable()
+	s.hold("default", s.callID)
+	group := store.TrunkGroup{CustomerID: s.customerID(), Vendor: s.numberVendor}
+	s.Require().NoError(s.store.StreamTrunks.InGroup(context.Background(), group, func(_ context.Context, tx *store.TrunkGroupTx) error {
+		return tx.Detach(s.e164)
+	}))
+
+	s.Require().Equal(http.StatusOK, s.arriveRingingNumber())
+
+	s.False(s.refused())
+}
+
 func (s *CallHooksSuite) TestATamperedCallEventIsRefused() {
 	body := s.arriving("default:" + s.callID)
 	signature := sign(body, suiteStreamSecret)
@@ -1089,7 +1177,7 @@ func (s *CallHooksSuite) TestTheHookIgnoresWhoeverTheCallerClaimsToBe() {
 
 	body := s.arriving("default:" + s.callID)
 	request := s.request("/v1/phone/hooks/stream", body, sign(body, suiteStreamSecret))
-	request.Header.Set(CustomerHeader, "globex")
+	request.Header.Set("X-Customer-Id", "globex")
 	response, err := s.server.Client().Do(request)
 	s.Require().NoError(err)
 	s.Require().NoError(response.Body.Close())
@@ -1291,7 +1379,7 @@ func (s *CallHooksSuite) holdBridged(callType, callID, bridgeURI string) {
 	attachment := store.NumberAttachment{TrunkID: "trunk-" + s.utils.uuid(), CallType: callType, CallID: callID}
 	group := store.TrunkGroup{CustomerID: s.customerID(), Vendor: s.numberVendor}
 	s.Require().NoError(s.store.StreamTrunks.InGroup(ctx, group, func(_ context.Context, tx *store.TrunkGroupTx) error {
-		if err := tx.SaveTrunk(store.StreamTrunk{ID: attachment.TrunkID, BridgeURI: bridgeURI, Own: true}); err != nil {
+		if err := tx.UpsertTrunk(store.StreamTrunk{ID: attachment.TrunkID, BridgeURI: bridgeURI, Own: true}); err != nil {
 			return err
 		}
 		return tx.Attach(s.e164, attachment)

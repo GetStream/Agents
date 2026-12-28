@@ -3,13 +3,16 @@
 // It is the transport half of internal/agent: everything about credentials, tracks,
 // subscriptions and codecs lives here, so the agent itself only ever sees 16 kHz mono PCM
 // in and out. Inbound Opus is decoded straight to 16 kHz; outbound PCM is encoded back to
-// 48 kHz Opus for the track the agent publishes.
+// 48 kHz Opus for the track the agent publishes. Where the call asks for it, the agent's
+// voice, as the track takes it, is cancelled out of a caller's decoded audio
+// (internal/echocancel) before the agent hears it.
 package streamedge
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -18,21 +21,21 @@ import (
 	"time"
 
 	rtc "github.com/GetStream/getstream-go-webrtc"
-	"github.com/GetStream/getstream-go-webrtc/audio/opus"
 	audiortc "github.com/GetStream/getstream-go-webrtc/audio/rtc"
 	"github.com/GetStream/getstream-go-webrtc/coordinator"
+	"github.com/GetStream/getstream-go-webrtc/coordinator/models"
 	"github.com/GetStream/getstream-go-webrtc/pc"
 	"github.com/GetStream/getstream-go-webrtc/track"
 	getstream "github.com/GetStream/getstream-go/v5"
 	sfu_events "github.com/GetStream/protocol/protobuf/video/sfu/event"
 	sfu_models "github.com/GetStream/protocol/protobuf/video/sfu/models"
-	"github.com/GetStream/protocol/protobuf/video/sfu/signal_rpc"
 	"github.com/google/uuid"
 	"github.com/pion/rtcp"
 	"github.com/pion/webrtc/v4"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/echocancel"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/emit"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -50,6 +53,10 @@ const audioBuffer = 10
 // a call sees, because these are delivered on the signalling goroutine: a full channel there
 // would hold up every other event the SFU is trying to report.
 const attendanceBuffer = 32
+
+// keysBuffer is how many keys may queue. A full queue drops the key, since the coordinator's
+// event goroutine must not wait on an agent that does not read keys.
+const keysBuffer = 32
 
 // Options configures an Edge. The credentials are whoever builds the edge's to give: the
 // router gives the identity of the Stream app the session is pinned to, and nothing is read
@@ -76,8 +83,23 @@ type Options struct {
 
 	Logger *slog.Logger
 
+	// EchoCancellation, when set, takes the agent's voice out of what the participants it
+	// names send back, before the agent hears them. Nil cancels nobody's.
+	EchoCancellation *EchoCancellation
+	// Keypad has the edge listen for the keys pressed in the call. With the keypad off, the edge hears
+	// no key.
+	Keypad bool
+
 	// clientOptions are the SDK's, for a test to point the client at a coordinator of its own.
 	clientOptions []rtc.Option
+}
+
+// EchoCancellation is whose audio has the agent's voice taken out of it, and how.
+type EchoCancellation struct {
+	Config echocancel.Config
+	// From says, by user id, whose audio comes over a line that may send the agent's voice
+	// back. A browser or an app cancels its own echo, and cancelling it again only costs.
+	From func(userID string) bool
 }
 
 // User is who the agent is in the call.
@@ -98,8 +120,12 @@ type Edge struct {
 	// call knows somebody is there to talk to.
 	attending *emit.Emitter[agent.Attendance]
 	speaker   *speaker
+	// echo cancels the agent's voice out of the lines EchoCancellation names; nil when off.
+	echo *echocancel.Call
 	// quality counts the session's media on the agent's leg, observed once when it leaves.
 	quality *mediaQuality
+	// keys carries the keys a person on the phone presses.
+	keys *emit.Emitter[agent.KeyPress]
 
 	client *rtc.Client
 	call   *rtc.Call
@@ -111,14 +137,19 @@ type Edge struct {
 	// listening holds what stops the decoding of each subscribed track, so a track that
 	// goes away stops being decoded.
 	listening map[string]chan struct{}
-	// subscribed is the whole subscription list, because the SFU replaces it wholesale on
-	// every update rather than adding to it.
-	subscribed []*signal_rpc.TrackSubscriptionDetails
 	// present are the sessions reported as in the call, with the name they were reported
 	// under, so one announced both by joining and by publishing arrives once.
 	present     map[string]string
 	unregisters []func()
 	left        bool
+	// people are the participants reported in the call, by session id. A key event names only
+	// the user who pressed it, so the edge looks the participant up here.
+	people map[string]stt.Participant
+	// hungUp are the users seen leaving with no session left in the call, by user id. A key
+	// from one of them comes after they left, and is not heard.
+	hungUp map[string]bool
+	// droppedKey is whether a key was dropped on a full queue. Only the first drop is logged.
+	droppedKey bool
 
 	leaveOnce sync.Once
 	leftDone  chan struct{}
@@ -145,15 +176,30 @@ func New(options Options) (*Edge, error) {
 		options.Logger = slog.Default()
 	}
 
+	var echo *echocancel.Call
+	if options.EchoCancellation != nil {
+		if options.EchoCancellation.From == nil {
+			return nil, stack.Wrap(errors.New("streamedge: echo cancellation needs to say whose audio it is from"))
+		}
+		var err error
+		if echo, err = echocancel.NewCall(options.EchoCancellation.Config); err != nil {
+			return nil, err
+		}
+	}
+
 	return &Edge{
 		options:   options,
 		logger:    options.Logger.With("call", options.CallType+":"+options.CallID),
 		inbound:   emit.New[agent.InboundAudio](audioBuffer),
 		attending: emit.New[agent.Attendance](attendanceBuffer),
-		speaker:   newSpeaker(options.Logger),
+		keys:      emit.New[agent.KeyPress](keysBuffer),
+		speaker:   newSpeaker(options.Logger, echo),
+		echo:      echo,
 		quality:   newMediaQuality(),
 		listening: map[string]chan struct{}{},
 		present:   map[string]string{},
+		people:    map[string]stt.Participant{},
+		hungUp:    map[string]bool{},
 		leftDone:  make(chan struct{}),
 	}, nil
 }
@@ -164,58 +210,61 @@ func New(options Options) (*Edge, error) {
 // nil is what has the SDK fill in the SFU's.
 var publisherPeer = pc.PeerConfig{Config: webrtc.Configuration{ICEServers: []webrtc.ICEServer{}}}
 
-// Join connects, subscribes to what the participants are already saying, and publishes the
-// agent's own audio track.
+// Join connects, joins the call with the agent's audio track, and watches who is in it.
+// The SFU auto-subscribes every participant to audio tracks on both the fast and legacy
+// join flows, so no separate subscription RPC is needed.
 func (e *Edge) Join(ctx context.Context) error {
 	started := time.Now()
 	e.ctx = ctx
+	// The voice track is built before the join, so the SDK's fast join publishes it in
+	// the same round trip that joins (FastJoin carries the publisher offer).
+	info, voice, err := e.voice()
+	if err != nil {
+		return err
+	}
 	client, err := e.connect()
 	if err != nil {
 		return err
 	}
-	e.client = client
 
 	// Kept off the edge until the join succeeds: leaving a call that never connected panics
 	// in the SDK, which has no signaling client yet to report its stats through.
 	call := client.Call(e.options.CallType, e.options.CallID)
+	// Registered before the join, so a key pressed while the agent joins is heard.
+	unhearKeys := e.listenForKeys(call)
 	signalingStarted := time.Now()
-	joined, err := e.joinCall(ctx, call)
+	joined, err := e.joinCall(ctx, call, info, voice)
 	if err != nil {
+		unhearKeys()
+		// Close the SDK client now so a failed join does not leak its reconnecting
+		// coordinator websocket if the caller does not call Leave.
+		_ = client.Close()
 		return err
 	}
+	e.client = client
 	e.call = call
+	e.mu.Lock()
+	e.unregisters = append(e.unregisters, unhearKeys)
+	e.mu.Unlock()
 	signalingMs := float64(time.Since(signalingStarted).Microseconds()) / 1000
 
-	// Joining subscribes to nothing, so the SFU has to be told what to forward: whatever is
-	// already being published, and then whatever is published later.
-	e.mu.Lock()
-	e.subscribed = audioSubscriptions(joined.GetCallState(), e.options.User.ID)
-	subscriptions := slices.Clone(e.subscribed)
-	e.mu.Unlock()
-
-	subscribeStarted := time.Now()
-	if err := e.call.SubscribeToTracks(ctx, subscriptions...); err != nil {
-		return stack.Wrap(fmt.Errorf("streamedge: subscribe: %w", err))
-	}
-	subscribeMs := float64(time.Since(subscribeStarted).Microseconds()) / 1000
-	e.watchForNewTracks(ctx)
 	// Registered before the people already here are reported, so somebody arriving during
 	// this is reported once rather than not at all.
 	e.watchAttendance()
 	e.reportPresent(joined.GetCallState())
 
-	publishStarted := time.Now()
-	if err := e.publish(); err != nil {
-		return err
-	}
+	flow := call.JoinFlow()
 	e.logger.Info("call connection timing", "signaling_ms", signalingMs,
-		"subscribe_ms", subscribeMs,
-		"publish_ms", float64(time.Since(publishStarted).Microseconds())/1000,
+		"flow", flow,
 		"join_ms", float64(time.Since(started).Microseconds())/1000)
+	if flow != rtc.JoinFlowFast {
+		// The SDK falls back to the legacy join without failing it, so this is the only word of it.
+		e.logger.Warn("joined without the fast join, fell back to legacy", "flow", flow)
+	}
 	goroutine.Go(ctx, func() { e.reportICE(ctx, started) })
 
 	e.logger.Info("joined the call",
-		"user", e.options.User.ID, "session", e.call.SessionID.Load(), "tracks", len(subscriptions))
+		"user", e.options.User.ID, "session", e.call.SessionID.Load())
 	sfu := e.SFU()
 	e.logger.Info("joined an sfu", "sfu_edge", sfu.Edge, "sfu_host", sfu.Host)
 	goroutine.Go(ctx, func() {
@@ -229,10 +278,18 @@ func (e *Edge) Join(ctx context.Context) error {
 
 // joinCall signals the join of call. A refusal for an account or a server that runs no video
 // is also agent.ErrNoVideo.
-func (e *Edge) joinCall(ctx context.Context, call *rtc.Call) (*sfu_events.JoinResponse, error) {
-	joined, err := call.Join(ctx, rtc.WithOnTrack(rtc.SubscriberFunc(func(remote rtc.OnTrackReceived) {
-		e.listen(remote)
-	})), rtc.WithPublisherPeerConfiguration(publisherPeer))
+func (e *Edge) joinCall(ctx context.Context, call *rtc.Call, info *sfu_models.TrackInfo, voice webrtc.TrackLocal) (*sfu_events.JoinResponse, error) {
+	joined, err := call.Join(ctx,
+		rtc.WithJoinFlow(rtc.JoinFlowFast),
+		// Published in the join: with the fast flow the publisher offer rides FastJoin; a
+		// legacy fallback adds it right after the join.
+		rtc.WithTrack(info, voice),
+		// Audio of whoever is already speaking, or starts to, reaches the agent through
+		// these slots without waiting for a subscription round trip or a renegotiation.
+		rtc.WithAudioReceiveSlots(audioReceiveSlots),
+		rtc.WithOnTrack(rtc.SubscriberFunc(func(remote rtc.OnTrackReceived) {
+			e.listen(remote)
+		})), rtc.WithPublisherPeerConfiguration(publisherPeer))
 	if err != nil {
 		if videoOff(err) {
 			err = noVideo{err}
@@ -285,6 +342,9 @@ func (e *Edge) Audio() <-chan agent.InboundAudio { return e.inbound.Events() }
 // Attendance reports who comes and goes, satisfying agent.Roster.
 func (e *Edge) Attendance() <-chan agent.Attendance { return e.attending.Events() }
 
+// Keys carries each key a person on the phone presses. It satisfies agent.Keypad.
+func (e *Edge) Keys() <-chan agent.KeyPress { return e.keys.Events() }
+
 // PublishAudio sends a chunk of the agent's speech to the call.
 func (e *Edge) PublishAudio(pcm audio.PcmData) error { return e.speaker.Write(pcm) }
 
@@ -293,6 +353,13 @@ func (e *Edge) PublishAudio(pcm audio.PcmData) error { return e.speaker.Write(pc
 // agent.MarkedPlayout.
 func (e *Edge) PublishAudioMarked(pcm audio.PcmData, marks agent.PlayoutMarks) error {
 	return e.speaker.WriteMarked(pcm, marks)
+}
+
+// PublishAudioGated sends a chunk like PublishAudioMarked, dropping it under the speaker
+// queue lock if abandoned reports true so a chunk mid-flight across DropSpeech cannot leak
+// onto the WebRTC track after an interruption.
+func (e *Edge) PublishAudioGated(pcm audio.PcmData, marks agent.PlayoutMarks, abandoned func() bool) error {
+	return e.speaker.WriteGated(pcm, marks, abandoned)
 }
 
 // SpeechPending reports whether published speech is still waiting to go out, satisfying
@@ -342,6 +409,7 @@ func (e *Edge) leave() error {
 	}
 	e.inbound.Close()
 	e.attending.Close()
+	e.keys.Close()
 
 	// Read before the call is left, while the outgoing connection still holds its ICE totals.
 	var publisher *webrtc.PeerConnection
@@ -425,8 +493,12 @@ func (e *Edge) connect() (*rtc.Client, error) {
 	}
 
 	if e.options.UserToken != "" {
+		var options []rtc.Option
+		if e.options.BaseURL != "" {
+			options = append(options, coordinatorAt(e.options.BaseURL))
+		}
 		client, err := rtc.NewClient(e.options.APIKey, user, rtc.StaticToken(e.options.UserToken),
-			e.options.clientOptions...)
+			append(options, e.options.clientOptions...)...)
 		if err != nil {
 			return nil, stack.Wrap(fmt.Errorf("streamedge: connect: %w", err))
 		}
@@ -435,7 +507,7 @@ func (e *Edge) connect() (*rtc.Client, error) {
 
 	options := []rtc.ClientOption{rtc.WithUser(user)}
 	if e.options.BaseURL != "" {
-		options = append(options, getstream.WithBaseUrl(e.options.BaseURL))
+		options = append(options, getstream.WithBaseUrl(e.options.BaseURL), coordinatorAt(e.options.BaseURL))
 	}
 	if e.options.HTTPClient != nil {
 		options = append(options, getstream.WithHTTPClient(e.options.HTTPClient))
@@ -447,21 +519,39 @@ func (e *Edge) connect() (*rtc.Client, error) {
 	return client, nil
 }
 
-// publish adds the agent's Opus track. The track starts pulling frames from the speaker as
-// soon as the transceiver is bound.
-func (e *Edge) publish() error {
+// coordinatorAt sends the client's joins and its websocket to the Stream API at baseURL, since
+// the SDK's coordinator has an address of its own that getstream.WithBaseUrl does not change.
+func coordinatorAt(baseURL string) rtc.Option {
+	return rtc.WithCoordinatorOptions(coordinator.ApiURL(baseURL), coordinator.WithWsURL(websocketURL(baseURL)))
+}
+
+// websocketURL is the coordinator websocket of the Stream API at baseURL. A local backend
+// serves REST on port 3030 and its websocket on 8800; a hosted one serves both on one address.
+func websocketURL(baseURL string) string {
+	address := "ws" + strings.TrimPrefix(baseURL, "http")
+	if host, local := strings.CutSuffix(address, ":3030"); local {
+		address = host + ":8800"
+	}
+	return address + "/api/v2/connect"
+}
+
+// audioReceiveSlots is how many audio receive slots the agent asks for at join: one per
+// person it is likely to hear first (a caller, maybe a second one). More slots cost
+// m-lines in the subscriber offer; later audio still arrives by renegotiation.
+const audioReceiveSlots = 2
+
+// voice is the agent's Opus track, published by the join. The track starts pulling
+// frames from the speaker as soon as the transceiver is bound.
+func (e *Edge) voice() (*sfu_models.TrackInfo, webrtc.TrackLocal, error) {
 	info := &sfu_models.TrackInfo{
 		TrackId:   uuid.NewString(),
 		TrackType: sfu_models.TrackType_TRACK_TYPE_AUDIO,
 	}
 	voice, err := e.voiceTrack(info)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	if _, err := e.call.AddTrack(info, voice); err != nil {
-		return stack.Wrap(fmt.Errorf("streamedge: publish audio track: %w", err))
-	}
-	return nil
+	return info, voice, nil
 }
 
 // voiceTrack is the agent's Opus track, with the SFU's reports on it counted.
@@ -510,40 +600,79 @@ func (e *Edge) listen(remote rtc.OnTrackReceived) {
 
 	codec := remote.Track.Codec().RTPCodecCapability
 	stream := e.quality.inbound(remote.Track, codec.ClockRate)
-	reader, err := audiortc.NewRTPReader(stream, codec,
-		audiortc.ReaderConfig{Opus: opus.Config{SampleRate: stt.SampleRate}})
+	reader, err := newInboundReader(stream, codec)
 	if err != nil {
 		e.logger.Error("could not decode a participant's audio",
 			"participant", participant.UserID, "error", err)
 		return
 	}
 
+	trackID := remote.Track.ID()
 	stop := make(chan struct{})
 	e.mu.Lock()
 	if e.left {
 		e.mu.Unlock()
 		return
 	}
-	if previous, ok := e.listening[remote.Track.ID()]; ok {
+	if previous, ok := e.listening[trackID]; ok {
 		close(previous)
 	}
-	e.listening[remote.Track.ID()] = stop
+	e.listening[trackID] = stop
 	e.mu.Unlock()
 	e.quality.listening(stream)
 
 	e.logger.Debug("listening to a participant", "participant", participant.UserID)
-	goroutine.Go(e.ctx, func() { e.hear(reader, stream, participant, stop) })
+	goroutine.Go(e.ctx, func() {
+		defer func() {
+			e.mu.Lock()
+			if e.listening[trackID] == stop {
+				delete(e.listening, trackID)
+			}
+			e.mu.Unlock()
+		}()
+		e.hearFrames(reader, stream, participant, stop)
+	})
 }
 
 // hear hands one participant's decoded audio to the agent until the track ends or stop is
 // closed.
 func (e *Edge) hear(reader *audiortc.TrackReader, stream *inboundStream, participant stt.Participant,
 	stop <-chan struct{}) {
+	e.hearFrames(&trackReaderAdapter{reader: reader}, stream, participant, stop)
+}
+
+func (e *Edge) hearFrames(reader inboundFrameReader, stream *inboundStream, participant stt.Participant,
+	stop <-chan struct{}) {
 	defer reader.Close()
 	defer e.quality.stopped(stream)
-	for pcm, err := range reader.Frames() {
+	line := e.echoLine(participant)
+	if line != nil {
+		done := make(chan struct{})
+		defer func() {
+			close(done)
+			metrics := line.Close()
+			e.logger.Info("stopped cancelling echo", "participant", participant.UserID,
+				"erl_db", metrics.ERL, "erle_db", metrics.ERLE, "echo_delay", metrics.Delay)
+		}()
+		// The reader is only let go of once its next frame arrives, which a track replaced
+		// by another may never send: the line stops taking the agent's voice at once.
+		goroutine.Go(e.ctx, func() {
+			select {
+			case <-stop:
+				line.Detach()
+			case <-done:
+			}
+		})
+	}
+	// next is where in the track the next frame starts, by the audio handed over so far:
+	// the reader times the first frame at zero.
+	var next time.Duration
+	for {
+		frame, err := reader.readFrame()
 		if err != nil {
-			e.logger.Debug("stopped hearing a participant", "participant", participant.UserID, "error", err)
+			if !errors.Is(err, io.EOF) {
+				e.logger.Debug("stopped hearing a participant", "participant", participant.UserID, "error", err)
+			}
 			return
 		}
 		stream.decoded()
@@ -552,10 +681,42 @@ func (e *Edge) hear(reader *audiortc.TrackReader, stream *inboundStream, partici
 			return
 		default:
 		}
+		samples := frame.samples
+		if line != nil {
+			// The reader fills in lost packets only up to a point, and none at all where the
+			// phone sent nothing for a while (Opus DTX), whose timestamps move on regardless.
+			// The agent's voice went on going out, so the line steps over what is missing.
+			// The timeline runs on what was handed over, not on each frame's own stamp:
+			// packets stamped a little late, or a concealed frame stamped a frame early, even
+			// out against the frames after them rather than each adding silence. Only a whole
+			// frame or more of missing time is stepped over, and only a jump of a second or
+			// more, past anything a line holds, starts the timeline again.
+			switch gap := frame.pts - next; {
+			case gap >= time.Second || gap <= -time.Second:
+				if gap > 0 {
+					line.Missed(gap)
+				}
+				next = frame.pts
+			case gap >= echocancel.FrameDuration:
+				missed := (gap + echocancel.FrameDuration/2).Truncate(echocancel.FrameDuration)
+				line.Missed(missed)
+				next += missed
+			}
+			next += frame.duration
+			// A call's 20 ms packets are whole frames and come back at once; anything else
+			// waits for the rest of its last frame.
+			if samples = line.Clean(samples); len(samples) == 0 {
+				continue
+			}
+		} else if frame.borrowed {
+			owned := make([]int16, len(samples))
+			copy(owned, samples)
+			samples = owned
+		}
 		e.inbound.Send(agent.InboundAudio{
 			Participant: participant,
 			Audio: audio.PcmData{
-				Samples:    pcm.ToInt16().Int16(),
+				Samples:    samples,
 				SampleRate: stt.SampleRate,
 				Channels:   1,
 			},
@@ -563,53 +724,43 @@ func (e *Edge) hear(reader *audiortc.TrackReader, stream *inboundStream, partici
 	}
 }
 
-// watchForNewTracks subscribes to whatever is published after the agent joined, which is
-// how someone who joins later gets heard.
-func (e *Edge) watchForNewTracks(ctx context.Context) {
-	unregister := rtc.HandleCallEvent(e.call, func(event *sfu_events.SfuEvent_TrackPublished) {
-		e.trackPublished(ctx, event.TrackPublished)
-	})
+// HearsKeys reports whether the edge listens for the keys pressed in the call.
+func (e *Edge) HearsKeys() bool { return e.options.Keypad }
 
-	e.mu.Lock()
-	e.unregisters = append(e.unregisters, unregister)
-	e.mu.Unlock()
+// EchoCancelled reports whether the agent's voice is taken out of the audio of the participant
+// with userID.
+func (e *Edge) EchoCancelled(userID string) bool {
+	return e.echo != nil && e.options.EchoCancellation.From(userID)
 }
 
-// trackPublished reports who published a track as arriving, and subscribes to it when it is
-// audio.
-func (e *Edge) trackPublished(ctx context.Context, published *sfu_events.TrackPublished) {
-	if published.GetUserId() == e.options.User.ID {
-		return
+// echoLine starts cancelling the agent's voice out of participant's audio, when it comes
+// over a line EchoCancellation names, and is nil otherwise. A line that cannot be cancelled is
+// heard as it is: the agent still hears the caller, and withoutEcho still drops its own words.
+func (e *Edge) echoLine(participant stt.Participant) *echocancel.Line {
+	if e.echo == nil || !e.options.EchoCancellation.From(participant.UserID) {
+		return nil
 	}
+	line, err := e.echo.Listen()
+	if err != nil {
+		e.logger.Warn("could not cancel echo on a participant's audio", "participant", participant.UserID, "error", err)
+		return nil
+	}
+	e.logger.Debug("cancelling echo", "participant", participant.UserID)
+	return line
+}
+
+// trackPublished reports who published a track as arriving. Audio tracks are auto-subscribed
+// by the SFU, so no subscription RPC is needed here.
+func (e *Edge) trackPublished(published *sfu_events.TrackPublished) {
 	e.publishedBy(published)
-	if published.GetType() != sfu_models.TrackType_TRACK_TYPE_AUDIO {
-		return
-	}
-
-	e.mu.Lock()
-	if e.left {
-		e.mu.Unlock()
-		return
-	}
-	e.subscribed = append(e.subscribed, &signal_rpc.TrackSubscriptionDetails{
-		UserId:    published.GetUserId(),
-		SessionId: published.GetSessionId(),
-		TrackType: published.GetType(),
-	})
-	subscriptions := slices.Clone(e.subscribed)
-	e.mu.Unlock()
-
-	if err := e.call.SubscribeToTracks(ctx, subscriptions...); err != nil {
-		e.logger.Error("could not subscribe to a new track",
-			"participant", published.GetUserId(), "error", err)
-	}
 }
 
 // watchAttendance reports arrivals and departures.
 //
 // The SFU says who is there whether or not they have published anything, which is the point:
 // a caller who has not spoken yet is still somebody to say hello to, and a track is the only
-// other evidence there would be.
+// other evidence there would be. TrackPublished is also watched because the SFU may leave a
+// join unannounced and name the participant on their track instead.
 func (e *Edge) watchAttendance() {
 	joined := rtc.HandleCallEvent(e.call, func(event *sfu_events.SfuEvent_ParticipantJoined) {
 		e.report(event.ParticipantJoined.GetParticipant(), true)
@@ -617,9 +768,12 @@ func (e *Edge) watchAttendance() {
 	left := rtc.HandleCallEvent(e.call, func(event *sfu_events.SfuEvent_ParticipantLeft) {
 		e.report(event.ParticipantLeft.GetParticipant(), false)
 	})
+	published := rtc.HandleCallEvent(e.call, func(event *sfu_events.SfuEvent_TrackPublished) {
+		e.trackPublished(event.TrackPublished)
+	})
 
 	e.mu.Lock()
-	e.unregisters = append(e.unregisters, joined, left)
+	e.unregisters = append(e.unregisters, joined, left, published)
 	e.mu.Unlock()
 }
 
@@ -657,8 +811,27 @@ func (e *Edge) report(participant *sfu_models.Participant, joined bool) {
 	known := present && (name != "" || participant.GetName() == "")
 	if joined && !known {
 		e.present[participant.GetSessionId()] = participant.GetName()
+		e.people[participant.GetSessionId()] = stt.Participant{
+			ID:     participant.GetSessionId(),
+			UserID: participant.GetUserId(),
+			Name:   participant.GetName(),
+		}
+		delete(e.hungUp, participant.GetUserId())
 	} else if !joined {
 		delete(e.present, participant.GetSessionId())
+		delete(e.people, participant.GetSessionId())
+		if _, stays := e.personLocked(participant.GetUserId()); !stays {
+			e.hungUp[participant.GetUserId()] = true
+		}
+	}
+	// Whoever will be cleaned of the agent's voice is told to the canceller as they arrive,
+	// before their audio does: what the agent says to them meanwhile comes back as echo too.
+	if joined != present && e.EchoCancelled(participant.GetUserId()) {
+		if joined {
+			e.echo.Expect(1)
+		} else {
+			e.echo.Expect(-1)
+		}
 	}
 	e.mu.Unlock()
 	if left || (joined && known) {
@@ -675,24 +848,60 @@ func (e *Edge) report(participant *sfu_models.Participant, joined bool) {
 	})
 }
 
-// audioSubscriptions asks for the audio every other participant is already publishing.
-// Video is deliberately left alone: the agent listens and talks.
-func audioSubscriptions(state *sfu_models.CallState, selfUserID string) []*signal_rpc.TrackSubscriptionDetails {
-	var subscriptions []*signal_rpc.TrackSubscriptionDetails
-	for _, participant := range state.GetParticipants() {
-		if participant.GetUserId() == selfUserID {
-			continue
-		}
-		for _, trackType := range participant.GetPublishedTracks() {
-			if trackType != sfu_models.TrackType_TRACK_TYPE_AUDIO {
-				continue
-			}
-			subscriptions = append(subscriptions, &signal_rpc.TrackSubscriptionDetails{
-				UserId:    participant.GetUserId(),
-				SessionId: participant.GetSessionId(),
-				TrackType: trackType,
-			})
+// listenForKeys puts the keys pressed in call on Keys when the keypad is on. It returns a
+// function that stops it.
+func (e *Edge) listenForKeys(call *rtc.Call) func() {
+	if !e.options.Keypad {
+		return func() {}
+	}
+	return rtc.HandleCallCoordinatorEvent(call, e.pressed)
+}
+
+// pressed puts a key on Keys. It drops the key when the agent pressed it, when it is not a phone
+// key, or when the user has hung up. A key can come before the event that reports the person, so
+// a user not reported yet is named by the key event.
+func (e *Edge) pressed(event *models.CallDTMFEvent) {
+	if event.User.ID == e.options.User.ID || !phoneKey(event.Digit) {
+		return
+	}
+	e.mu.Lock()
+	participant, reported := e.personLocked(event.User.ID)
+	hungUp := e.hungUp[event.User.ID]
+	e.mu.Unlock()
+	if hungUp {
+		return
+	}
+	if !reported {
+		participant = stt.Participant{UserID: event.User.ID}
+		if event.User.Name != nil {
+			participant.Name = *event.User.Name
 		}
 	}
-	return subscriptions
+	if e.keys.SendWithin(agent.KeyPress{Participant: participant, Digit: event.Digit}, 0) {
+		return
+	}
+	// A dropped key changes the digits the agent gets, such as a PIN 1234 that becomes 124.
+	e.mu.Lock()
+	first := !e.droppedKey
+	e.droppedKey = true
+	e.mu.Unlock()
+	if first {
+		e.logger.Debug("a key was dropped: the agent did not read its keys in time", "participant", participant.UserID)
+	}
+}
+
+// personLocked returns the participant of the user in the call, or false if there is none. The
+// caller holds e.mu.
+func (e *Edge) personLocked(userID string) (stt.Participant, bool) {
+	for _, person := range e.people {
+		if person.UserID == userID {
+			return person, true
+		}
+	}
+	return stt.Participant{}, false
+}
+
+// phoneKey reports whether digit is one key of a phone: 0-9, *, # or A-D.
+func phoneKey(digit string) bool {
+	return len(digit) == 1 && strings.Contains("0123456789*#ABCD", digit)
 }

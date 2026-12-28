@@ -5,19 +5,20 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/go-chi/chi/v5"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 )
 
-// suiteActivityKey and suitePreviousActivityKey are what ActivityKeySuite's router takes in
-// X-Activity-Key: the current key and the one being rotated out.
-const (
-	suiteActivityKey         = "suite-activity-key"
-	suitePreviousActivityKey = "suite-previous-activity-key"
-)
-
-// ActivityKeySuite is a job reading activity with the activity key, on a router that has one
-// and the key it replaces: the two activity paths answer it, and nothing else does.
+// ActivityKeySuite checks scoped Management API tokens. A token with activity:read reaches the
+// activity, usage and credit routes and gets 403 on every other manage route. A token with
+// manage reaches all of them. Both signing keys work during a rotation.
 type ActivityKeySuite struct {
 	RouterSuite
 }
@@ -26,125 +27,133 @@ func TestActivityKeySuite(t *testing.T) {
 	runSuite(t, new(ActivityKeySuite))
 }
 
-func (s *ActivityKeySuite) SetupSuite() {
-	s.activityKey, s.previousActivityKey = suiteActivityKey, suitePreviousActivityKey
-	s.RouterSuite.SetupSuite()
-}
-
 func (s *ActivityKeySuite) SetupTest() {
 	s.useApp(s.data.createApp())
 }
 
-// activityPaths are the two operations under activitySecurity.
 func (s *ActivityKeySuite) activityPaths() []string {
 	day := daysAgo(1, 0)
-	return []string{activityPath(day, day, 1), "/v1/ops/orgs/" + s.app.organization.ID + "/activity"}
+	return []string{activityPath(day, day, 1), "/v1/manage/orgs/" + s.app.organization.ID + "/activity"}
 }
 
-// holding is a caller with no app's credentials sending key in header.
-func (s *ActivityKeySuite) holding(header, key string) *testClient {
-	return &testClient{suite: &s.RouterSuite, header: http.Header{header: {key}}, kind: noCredential}
+func (s *ActivityKeySuite) bearer(token string) *testClient {
+	h := http.Header{}
+	if token != "" {
+		h.Set("Authorization", "Bearer "+token)
+	}
+	return &testClient{suite: &s.RouterSuite, header: h, kind: noCredential}
 }
 
-// Defect: the activity key, or the one it replaces, refused on the routes it is for.
-func (s *ActivityKeySuite) TestEitherActivityKeyReadsBothActivityRoutes() {
-	for _, key := range []string{suiteActivityKey, suitePreviousActivityKey} {
+func (s *ActivityKeySuite) TestEitherRotatedManageKeyReadsBothActivityRoutes() {
+	for _, pair := range []struct{ kid, secret string }{
+		{suiteManageKeyID, suiteManageKey},
+		{suitePreviousManageKeyID, suitePreviousManageKey},
+	} {
+		tok := s.manageToken(pair.kid, pair.secret, auth.ScopeActivityRead, "digest-job", "Digest")
 		for _, path := range s.activityPaths() {
-			status, body := s.holding(activityKeyHeader, key).call(http.MethodGet, path, nil)
-			s.Equal(http.StatusOK, status, key+" "+path+": "+string(body))
+			status, body := s.bearer(tok).call(http.MethodGet, path, nil)
+			s.Equal(http.StatusOK, status, pair.kid+" "+path+": "+string(body))
 		}
 	}
 }
 
-// Defect: the ops key no longer reading activity once an activity key is set.
-func (s *ActivityKeySuite) TestTheOpsKeyStillReadsBothActivityRoutes() {
+func (s *ActivityKeySuite) TestManageScopeAlsoReadsBothActivityRoutes() {
+	caller := s.manageClient(auth.ScopeManage, "staff:1", "Staff")
 	for _, path := range s.activityPaths() {
-		s.Equal(http.StatusOK, s.holding(opsKeyHeader, suiteOpsKey).do(http.MethodGet, path, nil, nil), path)
+		s.Equal(http.StatusOK, caller.do(http.MethodGet, path, nil, nil), path)
 	}
 }
 
-// Defect: a key that is not one of the two, or one the router took from another header,
-// reading activity. The 401 names both headers the routes take.
-func (s *ActivityKeySuite) TestOnlyAnActivityKeyInItsOwnHeaderReadsActivity() {
+func (s *ActivityKeySuite) TestUnauthenticatedAndWrongTokensAreRefused() {
+	wrongSecret := s.manageToken(suiteManageKeyID, suiteManageKey+"-bad", auth.ScopeActivityRead, "job", "")
+	unknownKid := s.manageToken("m99", suiteManageKey, auth.ScopeActivityRead, "job", "")
 	for name, caller := range map[string]*testClient{
-		"another key":                 s.holding(activityKeyHeader, "not-"+suiteActivityKey),
-		"the activity key as ops key": s.holding(opsKeyHeader, suiteActivityKey),
-		"the ops key as activity key": s.holding(activityKeyHeader, suiteOpsKey),
-		"the manage key":              s.holding(activityKeyHeader, suiteManageKey),
-		"no key":                      s.holding(activityKeyHeader, ""),
-		"the previous key as ops key": s.holding(opsKeyHeader, suitePreviousActivityKey),
-		"an app's backend":            s.serverClient,
+		"wrong secret":     s.bearer(wrongSecret),
+		"unknown kid":      s.bearer(unknownKid),
+		"no token":         s.bearer(""),
+		"an app's backend": s.serverClient,
+		"an end user":      s.client,
 	} {
 		s.Run(name, func() {
 			for _, path := range s.activityPaths() {
-				s.refused(caller, http.MethodGet, path, "this operation is Stream staff's: it needs X-Ops-Key or X-Activity-Key")
+				s.refused(caller, http.MethodGet, path, http.StatusUnauthorized)
 			}
 		})
 	}
 }
 
-// Defect: a key compared by its length, its prefix or without its case: a key of the right
-// length with other bytes, the key in upper case, one byte off and one byte longer each read
-// activity, or with the ops key, the 10DLC use cases.
-func (s *ActivityKeySuite) TestAKeyCloseToTheRightOneIsRefused() {
-	near := func(key string) map[string]string {
-		return map[string]string{
-			"other bytes":   strings.Repeat("x", len(key)),
-			"upper case":    strings.ToUpper(key),
-			"one byte off":  key[:len(key)-1] + "x",
-			"one byte more": key + "x",
-		}
-	}
-	for name, held := range map[string]struct{ header, key string }{
-		"activity key":          {activityKeyHeader, suiteActivityKey},
-		"previous activity key": {activityKeyHeader, suitePreviousActivityKey},
-		"ops key":               {opsKeyHeader, suiteOpsKey},
+func (s *ActivityKeySuite) TestActivityReadScopeReachesNoOtherManageRoute() {
+	for _, pair := range []struct{ kid, secret string }{
+		{suiteManageKeyID, suiteManageKey},
+		{suitePreviousManageKeyID, suitePreviousManageKey},
 	} {
-		for change, key := range near(held.key) {
-			s.Run(name+" "+change, func() {
-				caller := s.holding(held.header, key)
-				for _, path := range append(s.activityPaths(), "/v1/ops/use-cases") {
-					s.refused(caller, http.MethodGet, path, "")
-				}
-			})
-		}
+		tok := s.manageToken(pair.kid, pair.secret, auth.ScopeActivityRead, "digest-job", "")
+		caller := s.bearer(tok)
+		s.refused(caller, http.MethodGet, "/v1/manage/use-cases", http.StatusForbidden)
+		s.refused(caller, http.MethodPost, "/v1/manage/stats/rollup", http.StatusForbidden)
+		s.refused(caller, http.MethodGet, "/v1/manage/status", http.StatusForbidden)
+		s.refused(caller, http.MethodGet, "/v1/phone/use-cases", http.StatusUnauthorized)
 	}
-	// Control: each key as it is reads them.
-	for _, held := range []struct{ header, key string }{
-		{activityKeyHeader, suiteActivityKey}, {activityKeyHeader, suitePreviousActivityKey}, {opsKeyHeader, suiteOpsKey},
-	} {
-		for _, path := range s.activityPaths() {
-			s.Equal(http.StatusOK, s.holding(held.header, held.key).do(http.MethodGet, path, nil, nil), held.header+" "+path)
-		}
-	}
-	s.Equal(http.StatusOK, s.holding(opsKeyHeader, suiteOpsKey).do(http.MethodGet, "/v1/ops/use-cases", nil, nil))
+	// Control: manage scope reaches them.
+	s.Equal(http.StatusOK, s.staffClient().do(http.MethodGet, "/v1/manage/use-cases", nil, nil))
 }
 
-// Defect: the activity key reaching a staff route that is not an activity read, a write
-// above all, or the management API, or a customer's route.
-func (s *ActivityKeySuite) TestTheActivityKeyReachesNoOtherRoute() {
-	for _, key := range []string{suiteActivityKey, suitePreviousActivityKey} {
-		caller := s.holding(activityKeyHeader, key).with(actorIDHeader, "staff:"+s.utils.uuid())
-		s.refused(caller, http.MethodGet, "/v1/ops/use-cases", "this operation is Stream staff's: it needs X-Ops-Key")
-		s.refused(caller, http.MethodPost, "/v1/ops/stats/rollup", "this operation is Stream staff's: it needs X-Ops-Key")
-		s.refused(caller, http.MethodGet, "/v1/manage/status", "this operation is Stream staff's: it needs X-Manage-Key")
-		s.refused(caller, http.MethodGet, "/v1/phone/use-cases", "")
+// Defect: an operation that the spec keeps to the manage scope is reached with activity:read, or
+// one that lists activity:read is refused to it. The route group grants the scope to every
+// operation it mounts, so only the spec tells which operation is meant for it.
+func (s *ActivityKeySuite) TestActivityReadScopeReachesExactlyTheOperationsTheSpecListsItFor() {
+	caller := s.bearer(s.manageToken(suiteManageKeyID, suiteManageKey, auth.ScopeActivityRead, "digest-job", ""))
+	pathParam := regexp.MustCompile(`\{[^}]*\}`)
+	reached, kept := 0, 0
+	for path, item := range (&Server{}).newAPI(chi.NewRouter()).OpenAPI().Paths {
+		if !strings.HasPrefix(path, "/v1/manage/") {
+			continue
+		}
+		for _, operation := range []*huma.Operation{item.Get, item.Post, item.Put, item.Patch, item.Delete} {
+			if operation == nil {
+				continue
+			}
+			named := operation.Method + " " + path
+			status, body := caller.call(operation.Method, pathParam.ReplaceAllString(path, "x"), nil)
+			if listsActivityRead(operation) {
+				reached++
+				s.NotContains([]int{http.StatusUnauthorized, http.StatusForbidden}, status, "activity:read is refused on "+named+", which the spec lists it for: "+string(body))
+			} else {
+				kept++
+				s.Equal(http.StatusForbidden, status, "activity:read reached "+named+", which the spec keeps to manage: "+string(body))
+			}
+		}
 	}
-	// Control: the routes it was refused on answer their own key.
-	s.Equal(http.StatusOK, s.holding(opsKeyHeader, suiteOpsKey).do(http.MethodGet, "/v1/ops/use-cases", nil, nil))
+	s.GreaterOrEqual(reached, 4, "the two activity routes, usage and credits")
+	s.GreaterOrEqual(kept, 7, "the manage-only routes")
 }
 
-// refused checks caller is answered 401 on method path, with message when it is not empty,
-// and no key in the answer.
-func (s *ActivityKeySuite) refused(caller *testClient, method, path, message string) {
+func listsActivityRead(operation *huma.Operation) bool {
+	for _, requirement := range operation.Security {
+		if slices.Contains(requirement["ManageAuth"], auth.ScopeActivityRead) {
+			return true
+		}
+	}
+	return false
+}
+
+// Defect: the 403 for the activity:read scope names only the activity operations, so the caller
+// does not learn that it also reaches the usage and credit reports.
+func (s *ActivityKeySuite) TestTheRefusalOfTheActivityReadScopeNamesTheOperationsItReaches() {
+	caller := s.bearer(s.manageToken(suiteManageKeyID, suiteManageKey, auth.ScopeActivityRead, "digest-job", ""))
+
+	status, message := caller.failure(http.MethodGet, "/v1/manage/status", nil)
+
+	s.Equal(http.StatusForbidden, status)
+	s.Equal(`the scope claim of the management JWT does not allow this operation: use the scope "manage", or "activity:read" for the activity, usage and credit operations`, message)
+}
+
+func (s *ActivityKeySuite) refused(caller *testClient, method, path string, wantStatus int) {
 	status, body := caller.call(method, path, nil)
-	s.Require().Equal(http.StatusUnauthorized, status, method+" "+path+": "+string(body))
+	s.Require().Equal(wantStatus, status, method+" "+path+": "+string(body))
 	var answered ErrorResponse
 	s.Require().NoError(json.Unmarshal(body, &answered), string(body))
-	if message != "" {
-		s.Equal(message, answered.Error.Message, path)
-	}
-	for _, key := range []string{suiteActivityKey, suitePreviousActivityKey, suiteOpsKey, suiteManageKey} {
-		s.NotContains(string(body), key, path)
+	for _, secret := range []string{suiteManageKey, suitePreviousManageKey} {
+		s.NotContains(string(body), secret, path)
 	}
 }

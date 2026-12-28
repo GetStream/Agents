@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -39,9 +40,12 @@ type PerformanceSuite struct {
 func TestPerformance(t *testing.T) { runSuite(t, new(PerformanceSuite)) }
 
 func (s *PerformanceSuite) SetupSuite() {
-	// Installed before the harness, so the store and the Redis client it opens record
-	// into this recorder rather than into the no-op provider.
-	s.spans = recordSpans(s.T())
+	// Only install the global OTel TracerProvider in dedicated benchmark runs
+	// (RUN_PERFORMANCE=1): mutating the global provider races with the parallel suites
+	// and causes settle() to wait for every other suite's spans.
+	if os.Getenv("RUN_PERFORMANCE") == "1" {
+		s.spans = recordSpans(s.T())
+	}
 	s.RouterSuite.SetupSuite()
 }
 
@@ -165,13 +169,19 @@ type measurement struct {
 
 // measure runs one case from callers callers at once and reports what one request cost.
 func (s *PerformanceSuite) measure(name, route string, callers int, call func(caller int) time.Duration) measurement {
-	for range warmup {
+	warm, iters := 1, max(callers, 4)
+	if os.Getenv("RUN_PERFORMANCE") == "1" {
+		warm, iters = warmup, iterations
+	}
+	for range warm {
 		call(0)
 	}
 	s.settle()
-	s.spans.Reset()
+	if s.spans != nil {
+		s.spans.Reset()
+	}
 
-	each := iterations / callers
+	each := iters / callers
 	samples := make([]time.Duration, each*callers)
 	var running sync.WaitGroup
 	for caller := range callers {
@@ -191,7 +201,10 @@ func (s *PerformanceSuite) measure(name, route string, callers int, call func(ca
 		total += sample
 	}
 	sort.Slice(samples, func(a, b int) bool { return samples[a] < samples[b] })
-	counted := s.reads(route)
+	var counted counts
+	if s.spans != nil {
+		counted = s.reads(route)
+	}
 	return measurement{
 		name:     name,
 		mean:     total / time.Duration(len(samples)),
@@ -206,6 +219,9 @@ func (s *PerformanceSuite) measure(name, route string, callers int, call func(ca
 // settle waits for what a request started and did not wait for, so that work belonging to
 // one case is recorded before the next one resets the spans.
 func (s *PerformanceSuite) settle() {
+	if s.spans == nil {
+		return
+	}
 	for quiet, seen := 0, len(s.spans.Ended()); quiet < 5; {
 		time.Sleep(20 * time.Millisecond)
 		if ended := len(s.spans.Ended()); ended != seen {

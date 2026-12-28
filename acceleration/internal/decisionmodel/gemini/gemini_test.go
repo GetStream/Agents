@@ -183,7 +183,7 @@ func (s *GeminiSuite) TestNothingIsSentForAnEmptyState() {
 func (s *GeminiSuite) TestARequestWithNoQuestionsIsNotSent() {
 	_, err := s.ask("hello?", map[string]decisionmodel.Question{})
 
-	s.ErrorContains(err, "at least one question")
+	s.ErrorContains(err, "questions must have 1 item or more")
 	s.Empty(s.path)
 }
 
@@ -217,4 +217,68 @@ func (s *GeminiSuite) TestAnAPINobodyCanReachIsUnavailable() {
 	_, err = client.Classify(s.ctx, decisionmodel.Request{State: "hello?", Questions: s.heard()})
 
 	s.ErrorIs(err, decisionmodel.ErrUnavailable)
+}
+
+func (s *GeminiSuite) TestDefaultModelIsGeminiDecision2() {
+	s.Equal("gemini-decision-2", DefaultModel)
+	s.Equal("gemini-decision-2", s.client.Model())
+}
+
+func (s *GeminiSuite) TestInlineRawAudioIsSentAsABase64AudioBlock() {
+	_, err := s.client.Classify(s.ctx, decisionmodel.Request{
+		Audio: []decisionmodel.Audio{{
+			Data:       []byte("RIFFfakewav"),
+			MIMEType:   "audio/wav",
+			Channels:   1,
+			SampleRate: 16000,
+		}},
+		Questions: s.heard(),
+	})
+	s.Require().NoError(err)
+
+	blocks, ok := s.body["input"].([]any)
+	s.Require().True(ok, "raw audio input should be sent as a content block array")
+	s.Require().Len(blocks, 1)
+	s.Equal(map[string]any{
+		"type":        "audio",
+		"data":        "UklGRmZha2V3YXY=",
+		"mime_type":   "audio/wav",
+		"channels":    float64(1),
+		"sample_rate": float64(16000),
+	}, blocks[0])
+}
+
+func (s *GeminiSuite) TestAudioURICombinesWithOptionalTextStateInOrder() {
+	_, err := s.client.Classify(s.ctx, decisionmodel.Request{
+		State: "Evaluate the caller's tone.",
+		Audio: []decisionmodel.Audio{{
+			URI:      "https://example.test/call.wav",
+			MIMEType: "audio/wav",
+		}},
+		Questions: s.heard(),
+	})
+	s.Require().NoError(err)
+
+	blocks, ok := s.body["input"].([]any)
+	s.Require().True(ok)
+	s.Require().Len(blocks, 2)
+	s.Equal(map[string]any{
+		"type": "text",
+		"text": "Evaluate the caller's tone.",
+	}, blocks[0])
+	s.Equal(map[string]any{
+		"type":      "audio",
+		"uri":       "https://example.test/call.wav",
+		"mime_type": "audio/wav",
+	}, blocks[1])
+}
+
+func (s *GeminiSuite) TestInvalidAudioIsRefusedBeforeCallingTheAPI() {
+	_, err := s.client.Classify(s.ctx, decisionmodel.Request{
+		Audio:     []decisionmodel.Audio{{Data: []byte("wav")}},
+		Questions: s.heard(),
+	})
+
+	s.ErrorContains(err, "mime_type")
+	s.Empty(s.path)
 }

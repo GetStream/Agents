@@ -147,7 +147,7 @@ func afterCall(sequence Sequence, hours CallingHours, zone *time.Location, conta
 
 // afterSilence is for a call that was answered but nobody spoke. It counts as unanswered,
 // and a double dial would only ring the same quiet line again.
-func afterSilence(sequence Sequence, hours CallingHours, zone *time.Location, contact store.Contact, started, now time.Time) store.Settle {
+func afterSilence(sequence Sequence, hours CallingHours, zone *time.Location, contact store.Contact, started time.Time) store.Settle {
 	settle := store.Settle{StepID: sequence.First().ID, Attempt: contact.Attempt}
 	return unanswered(sequence.First(), hours, zone, contact, started, settle)
 }

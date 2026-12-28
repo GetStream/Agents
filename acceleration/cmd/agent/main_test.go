@@ -13,17 +13,19 @@ import (
 	"sync/atomic"
 	"testing"
 
+	getstream "github.com/GetStream/getstream-go/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sttrouter"
 )
 
-// The chorus-asr server the router's settings name is a transcriber an agent can name here
-// too, with the default flow controller: it asks the server nothing until there are words
-// to write, and then for the words alone.
-func TestTheAudioFloorTranscribesWithTheDefaultFlowController(t *testing.T) {
+// The chorus-asr server is floor control only and is not registered as an STT transcriber.
+func TestTheAudioFloorIsNotAnSTTTranscriber(t *testing.T) {
 	var asked atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		asked.Add(1)
@@ -42,13 +44,11 @@ func TestTheAudioFloorTranscribesWithTheDefaultFlowController(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, audiofloor.Off, mode)
 
-	routers, cleanup, err := buildRouters(context.Background(), 0, 0, floor, slog.New(slog.DiscardHandler))
+	routers, cleanup, err := buildRouters(context.Background(), 0, 0, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
 	t.Cleanup(cleanup)
-	session, err := routers.stt.Start(context.Background(), sttrouter.Request{Target: "stream/chorus-asr", CustomerID: "acme"})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = session.Close() })
-	require.Equal(t, audiofloor.DefaultModel, session.Model())
+	_, err = routers.stt.Start(context.Background(), sttrouter.Request{Target: "stream/chorus-asr", CustomerID: "acme"})
+	require.Error(t, err, "stream/chorus-asr must not be startable as an STT target")
 	require.Zero(t, asked.Load(), "no agent, policy or decision")
 }
 
@@ -123,4 +123,79 @@ func TestTheAgentPrintsAFailureWithoutTheKeyItEchoed(t *testing.T) {
 
 	require.Equal(t, "llm failed: 502 Bad Gateway: upstream error\nrequest headers: [redacted]\n"+
 		"  lookup failed: 502 Bad Gateway: upstream error\nrequest headers: [redacted]\n", stderr.String())
+}
+
+// testAgentID is the agent whose channel the transcript tests open.
+const testAgentID = "front-desk"
+
+// agentChannelOf makes the agent's channel in a fresh Chat, saved for customer, or for none
+// when customer is "", and returns the options the agent opens its transcript with.
+func agentChannelOf(t *testing.T, customer string) (*chattest.Server, chatlog.Options) {
+	t.Helper()
+	chat := chattest.NewServer(t)
+	creator := "vision-agent"
+	data := &getstream.ChannelInput{CreatedByID: &creator}
+	if customer != "" {
+		data.Custom = map[string]any{conversation.CustomerField: customer}
+	}
+	_, err := chat.Client.Chat().GetOrCreateChannel(context.Background(), "agent", testAgentID, &getstream.GetOrCreateChannelRequest{Data: data})
+	require.NoError(t, err)
+	return chat, chatlog.Options{
+		AgentID: testAgentID, Agent: chatlog.User{ID: "vision-agent"}, Client: chat.Client, Logger: slog.New(slog.DiscardHandler),
+	}
+}
+
+// An agent channel the router saved for a customer is no reason to stop the agent: it warns
+// and runs without a transcript.
+func TestTheAgentRunsWithoutATranscriptWhenItsChannelIsSavedForACustomer(t *testing.T) {
+	chat, options := agentChannelOf(t, "customer-2")
+	var said bytes.Buffer
+
+	published, closeTranscript, err := openTranscript(context.Background(), options, newLogger(&said, slog.LevelWarn))
+
+	require.NoError(t, err)
+	require.Nil(t, published)
+	closeTranscript()
+	require.Contains(t, said.String(), `msg="not storing the transcript"`)
+	require.Contains(t, said.String(), "conversation: the channel belongs to another customer")
+	require.Empty(t, chat.Messages(testAgentID))
+}
+
+// Any other failure to open the transcript keeps stopping the agent.
+func TestTheAgentStopsWhenItsTranscriptCannotBeOpenedForAnotherReason(t *testing.T) {
+	chat, options := agentChannelOf(t, "")
+	chat.Fail(http.MethodPost, "/query")
+
+	published, _, err := openTranscript(context.Background(), options, slog.New(slog.DiscardHandler))
+
+	require.Error(t, err)
+	require.NotErrorIs(t, err, conversation.ErrChannelOfAnother)
+	require.Nil(t, published)
+}
+
+// A channel nobody saved for a customer is written as before.
+func TestTheAgentWritesIntoAChannelNoCustomerIsSavedOn(t *testing.T) {
+	chat, options := agentChannelOf(t, "")
+
+	published, closeTranscript, err := openTranscript(context.Background(), options, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	require.NotNil(t, published)
+	transcript, ok := published.(*chatlog.Log)
+	require.True(t, ok)
+	transcript.Reply("said by the agent")
+	closeTranscript()
+
+	require.Equal(t, []string{"said by the agent"}, chat.Messages(testAgentID))
+}
+
+// An agent that cannot build its transcript still runs, as before.
+func TestTheAgentRunsWithoutATranscriptItCannotBuild(t *testing.T) {
+	var said bytes.Buffer
+
+	published, closeTranscript, err := openTranscript(context.Background(), chatlog.Options{AgentID: testAgentID}, newLogger(&said, slog.LevelWarn))
+
+	require.NoError(t, err)
+	require.Nil(t, published)
+	closeTranscript()
+	require.Contains(t, said.String(), `msg="not storing the transcript"`)
 }

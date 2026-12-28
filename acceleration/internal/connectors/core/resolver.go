@@ -64,6 +64,10 @@ type Resolver interface {
 	// (Signal.At), zero when it does not say: a connection a consent connected after it
 	// holds a newer grant than the one the signal is about, and stays connected.
 	Revoke(ctx context.Context, ref ConnectionRef, why SignalKind, endedAt time.Time) error
+	// RevokeOfClient marks a connected connection as needing a reconnect only when its stored
+	// credentials were issued by the given OAuth client registration and client ID, regardless of
+	// when the grant was connected.
+	RevokeOfClient(ctx context.Context, ref ConnectionRef, why SignalKind, registration ClientRegistrationMethod, clientID string) error
 }
 
 // CredentialRequest is what one call asks of a credential.
@@ -121,4 +125,12 @@ type CredentialState struct {
 	// DefinitionRevision is the manifest revision the connection reads: the one the consent
 	// that stored Credentials ran on, which sets it. A refresh keeps it.
 	DefinitionRevision int
+	// Inputs are what the connection was created with. A write that moves DefinitionRevision
+	// keeps only the inputs that revision declares, since a build that refuses an undeclared
+	// input must still read the connection.
+	Inputs map[string]string
+	// Client is the OAuth client that Credentials were issued to. It is zero when no client is recorded.
+	// A consent or a credentials write whose scheme names its client sets it in the same commit that
+	// stores the new Credentials. Any other write keeps it.
+	Client OAuthClient
 }

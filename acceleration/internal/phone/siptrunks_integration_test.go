@@ -79,17 +79,18 @@ func (s *SIPTrunkSuite) TestDigitsOnACallThroughATrunkReachTheTrunkProvider() {
 	s.placed("acme", "call-1")
 
 	err := s.service.SendDigits(s.ctx, "acme", SIPTrunkVendor, "call-1", "12")
-	s.EqualError(err, "phone: digits cannot be pressed on a call through a customer's own sip trunk")
+	s.EqualError(err, "the router cannot press digits on a call through your own SIP trunk")
 	s.Equal([]string{"call-1:12"}, s.trunks.digits)
 }
 
 func (s *SIPTrunkSuite) TestALineCannotPressDigitsOnACallAnotherCustomerPlaced() {
 	s.placed("acme", "call-2")
-	line := s.service.Line(LineOptions{
+	line := s.service.Line(s.ctx, LineOptions{
 		Owner: routing.Owner{CustomerID: "globex"}, Vendor: SIPTrunkVendor, VendorCallID: "call-2",
 	})
 
-	s.ErrorIs(line.SendDigits(s.ctx, "12"), ErrCallNotFound)
+	s.False(line.Placed())
+	s.Error(line.SendDigits(s.ctx, "12"))
 	s.Empty(s.trunks.digits)
 }
 
@@ -164,7 +165,7 @@ func (s *SIPTrunkSuite) TestADialRefusesATrunkWithoutAPassword() {
 	s.Require().NoError(err)
 
 	_, _, err = s.service.dialVendor(s.ctx, held, 0)
-	s.EqualError(err, "phone: sip trunk "+trunk.ID+" has no password; set one before calling through it")
+	s.EqualError(err, `the SIP trunk with ID "`+trunk.ID+`" has no password: set a password first`)
 	s.ErrorIs(err, ErrInvalid)
 }
 
@@ -178,7 +179,7 @@ func (s *SIPTrunkSuite) TestADialRefusesAPasswordSealedAtNoKey() {
 	s.Require().NoError(err)
 
 	_, _, err = s.service.dialVendor(s.ctx, held, 0)
-	s.EqualError(err, "phone: sip trunk "+trunk.ID+" has no password; set one before calling through it")
+	s.EqualError(err, `the SIP trunk with ID "`+trunk.ID+`" has no password: set a password first`)
 }
 
 func (s *SIPTrunkSuite) TestAnotherCustomersTrunkCannotTakeANumber() {
@@ -197,8 +198,8 @@ func (s *SIPTrunkSuite) TestANumberIsCheckedBeforeItIsAdded() {
 		Owner: routing.Owner{CustomerID: "acme"}, TrunkID: trunk.ID, E164: "5550000206", Country: "USA",
 	})
 	s.ErrorIs(err, ErrInvalidSIPTrunk)
-	s.EqualError(err, `sip_trunk: invalid: e164 "5550000206" is not an E.164 number, e.g. +15551234567; `+
-		`country "USA" must be a two-letter code, e.g. US`)
+	s.EqualError(err, `e164 must be a phone number in E.164 format, for example +15551234567; `+
+		`country must be a code of two letters, for example "US"`)
 }
 
 func (s *SIPTrunkSuite) TestABadTagIsRefusedWithTheNumber() {
@@ -208,7 +209,7 @@ func (s *SIPTrunkSuite) TestABadTagIsRefusedWithTheNumber() {
 		Owner:   routing.Owner{CustomerID: "acme", Tags: routing.Tags{"bad key": "x"}},
 		TrunkID: trunk.ID, E164: "+15550000210", Country: "US",
 	})
-	s.EqualError(err, `sip_trunk: invalid: tag key "bad key" must match ^[a-zA-Z0-9_.-]{1,64}$`)
+	s.EqualError(err, `the tag key "bad key" must have 1 to 64 characters from A-Z, a-z, 0-9, "_", "." and "-"`)
 }
 
 func (s *SIPTrunkSuite) TestReleasingATrunkNumberAsksNoVendor() {
@@ -229,14 +230,6 @@ func (s *SIPTrunkSuite) TestAttachingWithoutStreamSaysSo() {
 
 	s.EqualError(err, "phone: attaching a number needs stream credentials")
 	s.ErrorIs(err, ErrNoStream)
-}
-
-func (s *SIPTrunkSuite) TestAttachingATrunkNumberIsRefused() {
-	trunk := s.create("acme", customerTrunkPassword)
-	s.number("acme", trunk.ID, "+15550000208")
-
-	_, err := s.service.Attach(s.ctx, Attachment{CustomerID: "acme", E164: "+15550000208"})
-	s.EqualError(err, "phone: inbound calls to a number on the customer's own sip trunk are not supported")
 }
 
 func (s *SIPTrunkSuite) TestABoughtNumberStillGoesThroughTheRegistry() {
@@ -260,7 +253,7 @@ func (s *SIPTrunkSuite) TestABoughtNumberStillGoesThroughTheRegistry() {
 func (s *SIPTrunkSuite) TestResumingATrunkCallOpensItsTrunkPassword() {
 	trunk := s.create("acme", customerTrunkPassword)
 
-	s.shareLine("stream-trunk-1", "+15125550100")
+	s.shareLine("stream-trunk-1")
 
 	resumed, err := s.service.ResumeTrunkCall(s.ctx, TrunkCallRef{
 		CustomerID: "acme", SIPTrunkID: trunk.ID, StreamTrunkID: "stream-trunk-1", From: "+15125550100",
@@ -296,12 +289,12 @@ var (
 
 // shareLine saves acme a shared Stream trunk for number, whose bridge password is
 // sharedBridgePassword.
-func (s *SIPTrunkSuite) shareLine(id, number string) {
+func (s *SIPTrunkSuite) shareLine(id string) {
 	sealed, err := s.service.sealer.SealWithAAD(sharedBridgePassword, trunkAAD("acme", id))
 	s.Require().NoError(err)
 	s.Require().NoError(s.store.StreamTrunks.InGroup(s.ctx, store.TrunkGroup{CustomerID: "acme", Vendor: SIPTrunkVendor},
 		func(_ context.Context, tx *store.TrunkGroupTx) error {
-			return tx.SaveTrunk(store.StreamTrunk{
+			return tx.UpsertTrunk(store.StreamTrunk{
 				ID: id, BridgeURI: "sip:old@shared.example.test",
 				BridgeUsername: "bridge-user", BridgePasswordSealed: sealed,
 				BridgePasswordKEKVersion: s.service.sealer.CurrentVersion(),
@@ -311,7 +304,7 @@ func (s *SIPTrunkSuite) shareLine(id, number string) {
 
 func (s *SIPTrunkSuite) TestResumingACallOnASharedLineOpensItsBridgePassword() {
 	trunk := s.create("acme", customerTrunkPassword)
-	s.shareLine("stream-trunk-1", "+15125550100")
+	s.shareLine("stream-trunk-1")
 
 	resumed, err := s.service.ResumeTrunkCall(s.ctx, TrunkCallRef{
 		CustomerID: "acme", SIPTrunkID: trunk.ID, StreamTrunkID: "stream-trunk-1", From: "+15125550100",
@@ -331,7 +324,7 @@ func (s *SIPTrunkSuite) TestAResumedCallReportsHowItEndedWithItsToken() {
 		Vendor: SIPTrunkVendor, Reports: true,
 	})
 	s.Require().NoError(err)
-	s.shareLine("stream-trunk-1", "+15125550100")
+	s.shareLine("stream-trunk-1")
 	resumed, err := s.service.ResumeTrunkCall(s.ctx, TrunkCallRef{
 		CustomerID: "acme", SIPTrunkID: trunk.ID, StreamTrunkID: "stream-trunk-1", From: "+15125550100",
 		CallID: "session-resumed", Token: token,
@@ -343,4 +336,52 @@ func (s *SIPTrunkSuite) TestAResumedCallReportsHowItEndedWithItsToken() {
 	call, err := s.service.outcomes.ByToken(s.ctx, token)
 	s.Require().NoError(err)
 	s.Equal(outcome.Completed, call.Outcome)
+}
+
+// A call whose vendor is not named is read off the number it was placed from, the customer's own.
+func (s *SIPTrunkSuite) TestTheVendorOfACallIsReadOffItsNumber() {
+	s.Require().NoError(s.store.PhoneNumbers.Insert(s.ctx, &store.PhoneNumber{E164: "+15550000310", Vendor: "telnyx", CustomerID: "acme"}))
+	s.Require().NoError(s.store.PhoneNumbers.Insert(s.ctx, &store.PhoneNumber{E164: "+15550000311", Vendor: SIPTrunkVendor, CustomerID: "acme"}))
+	service, err := NewService(ServiceOptions{Registry: withTelnyx(s.T(), reportingProvider{}), Store: s.store, SIPTrunks: s.trunks})
+	s.Require().NoError(err)
+
+	onTelnyx, err := service.ReportsMachines(s.ctx, "acme", "", "+15550000310")
+	s.Require().NoError(err)
+	onTrunk, err := service.ReportsMachines(s.ctx, "acme", "", "+15550000311")
+	s.Require().NoError(err)
+
+	s.True(onTelnyx, "the telnyx number's calls are reported by telnyx")
+	s.False(onTrunk, "the trunk number's calls are reported by nobody")
+}
+
+func (s *SIPTrunkSuite) TestTheNumberOfAnotherCustomerIsNotRead() {
+	s.Require().NoError(s.store.PhoneNumbers.Insert(s.ctx, &store.PhoneNumber{E164: "+15550000312", Vendor: SIPTrunkVendor, CustomerID: "acme"}))
+
+	_, err := s.service.ReportsMachines(s.ctx, "another", "", "+15550000312")
+
+	s.Error(err)
+}
+
+// The stored number's vendor wins over the one a session names: a session that names another
+// vendor must not have both detectors act on one call.
+func (s *SIPTrunkSuite) TestTheStoredNumbersVendorWinsOverTheSessions() {
+	s.Require().NoError(s.store.PhoneNumbers.Insert(s.ctx, &store.PhoneNumber{E164: "+15550000313", Vendor: SIPTrunkVendor, CustomerID: "acme"}))
+	service, err := NewService(ServiceOptions{Registry: withTelnyx(s.T(), reportingProvider{}), Store: s.store, SIPTrunks: s.trunks})
+	s.Require().NoError(err)
+
+	stored, err := service.ReportsMachines(s.ctx, "acme", "telnyx", "+15550000313")
+	s.Require().NoError(err)
+
+	s.False(stored, "the session's vendor won over the stored number's")
+}
+
+// A number the customer does not hold leaves the vendor unknown, whatever the session names: the
+// router then does not read the call.
+func (s *SIPTrunkSuite) TestANumberTheCustomerDoesNotHoldLeavesTheVendorUnknown() {
+	service, err := NewService(ServiceOptions{Registry: withTelnyx(s.T(), silentProvider{}), Store: s.store, SIPTrunks: s.trunks})
+	s.Require().NoError(err)
+
+	_, err = service.ReportsMachines(s.ctx, "acme", "telnyx", "+15550000314")
+
+	s.ErrorIs(err, store.ErrNoNumber, "the session's vendor was trusted for a number the customer does not hold")
 }

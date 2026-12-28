@@ -64,7 +64,11 @@ func (d *phoneDialer) Dial(ctx context.Context, dial Dial) (Dialed, error) {
 	// Checked before the phone rings: a session refused after the call is placed leaves the
 	// person on a line with nobody on it.
 	opening := campaignSpec(config, dial.Campaign, dial.Step, dial.Contact, phone.Placed{SessionID: dial.SessionID})
-	if err := opening.Normalize(); err != nil {
+	err = opening.Normalize()
+	if err == nil {
+		err = d.sessions.CheckVoiceModels(opening)
+	}
+	if err != nil {
 		d.logger.Warn("a campaign's agent config makes a session that cannot open", "campaign", dial.Campaign.ID, "error", err)
 		return Dialed{Result: Paused, Reason: reasonSessionRefused}, nil
 	}
@@ -202,6 +206,7 @@ func callOutcome(ctx context.Context, st *store.Store, customerID, callID string
 // everything, so the agent knows why it called and when the call is over.
 func campaignSpec(config store.AgentConfig, campaign store.Campaign, step Step, contact store.Contact, placed phone.Placed) session.Spec {
 	spec := session.FromConfig(config)
+	spec.Origin = session.OriginRouter
 	meet(&spec, placed)
 	spec.CampaignID = campaign.ID
 	spec.ContactID = contact.ID

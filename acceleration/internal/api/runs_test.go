@@ -159,6 +159,15 @@ func (s *RunsSuite) TestARunKeepsNoSession() {
 	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/sessions/"+run.SessionId, nil, nil))
 }
 
+func (s *RunsSuite) TestARunSaysWhyItsAnswerWasCutOff() {
+	cut := s.run(CreateRunRequest{ConfigId: s.config("capped/capped-model"), Input: "hello"})
+	whole := s.run(CreateRunRequest{ConfigId: s.config("echo/echo-model"), Input: "hello"})
+
+	s.Equal("First, unplug the", cut.FinalText)
+	s.Equal(llm.ReasonMaxOutputTokens, cut.IncompleteReason)
+	s.Empty(whole.IncompleteReason)
+}
+
 func (s *RunsSuite) TestAModelThatFailsIsAModelFailure() {
 	status, failure := s.runFails(CreateRunRequest{ConfigId: s.config("failing/failing-model"), Input: "hello"})
 
@@ -188,7 +197,7 @@ func (s *RunsSuite) TestARunWhoseSessionTheConfigCannotOpenIsAnInvalidConfigSayi
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal(codeInvalidConfig, failure.Code)
-	s.Contains(failure.Message, "at most 16 tags")
+	s.Contains(failure.Message, "the number of tags must be 16 or fewer")
 }
 
 func (s *RunsSuite) TestARunOnACustomModelThatFailsIsAnsweredByItsFallback() {
@@ -224,8 +233,8 @@ func (s *RunsSuite) TestARunWithAnImageTheScreenCannotReadIsRefusedAndSaysWhy() 
 	s.Equal(http.StatusBadRequest, status, "the same image is refused again, so a retry does not help")
 	s.Equal(ErrorTypeInvalidRequest, failure.Type)
 	s.Equal(codePromptInjection, failure.Code)
-	s.Equal("The agent did not answer: the run's input or a tool result has an image, and the prompt_injection screen can't read images. "+
-		"Send the run without images, or turn off prompt_injection in your policy.", failure.Message)
+	s.Equal("the prompt_injection screen cannot check images: remove the images from the input and the tool results, "+
+		"or turn off prompt_injection in your policy", failure.Message)
 }
 
 func (s *RunsSuite) TestARunTheScreenCouldNotCheckIsARetryableUnavailableNotARefusal() {
@@ -234,8 +243,8 @@ func (s *RunsSuite) TestARunTheScreenCouldNotCheckIsARetryableUnavailableNotARef
 	s.Equal(http.StatusServiceUnavailable, status, "nothing is known against the input, so a retry may pass")
 	s.Equal(ErrorTypeUnavailable, failure.Type)
 	s.Equal(codePromptInjectionUnchecked, failure.Code)
-	s.Contains(failure.Message, "try the request again")
-	s.NotContains(failure.Message, "reads as a prompt injection")
+	s.Contains(failure.Message, "send the request again")
+	s.NotContains(failure.Message, "found a prompt injection")
 }
 
 func (s *RunsSuite) TestASpentLimitIsAPaymentRequired() {
@@ -257,7 +266,7 @@ func (s *RunsSuite) TestASpentLimitIsAPaymentRequired() {
 	s.Equal(http.StatusPaymentRequired, status, "waiting does not refill a limit, so it is no 429 to retry")
 	s.Equal(ErrorTypePaymentRequired, failure.Type)
 	s.Equal(codeSpendLimitReached, failure.Code)
-	s.Contains(failure.Message, "the daily limit of $0.00 on app "+s.customerID())
+	s.Contains(failure.Message, `the daily limit of $0.00 on the app with ID "`+s.customerID()+`"`)
 }
 
 // An agent tagged with a team is refused by the team's limit, though nobody's token names it.
@@ -288,7 +297,7 @@ func (s *RunsSuite) TestATeamLimitRefusesTheAgentTaggedWithTheTeam() {
 
 	s.Equal(http.StatusPaymentRequired, status)
 	s.Equal(codeSpendLimitReached, failure.Code)
-	s.Contains(failure.Message, "on team support")
+	s.Contains(failure.Message, `on the team "support"`)
 	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/runs", CreateRunRequest{ConfigId: untagged.Id, Input: "hello"})
 	s.Equal(http.StatusOK, status, "an agent with no team is not the team's: %s", payload)
 }
@@ -394,7 +403,7 @@ func (s *RunsSuite) TestAnImageOnAHostThatDoesNotResolveIsUnavailableNamingNeith
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal(codeImageUnavailable, failure.Code)
-	s.Contains(failure.Message, "could not be fetched")
+	s.Contains(failure.Message, "it is not reachable")
 	s.NotContains(failure.Message, "photos.invalid")
 	s.NotContains(failure.Message, "lookup")
 	s.NotContains(failure.Message, "dial")
@@ -456,7 +465,7 @@ func (s *RunsSuite) TestAConfigThatDoesNotExistIsNotFound() {
 	status, failure := s.runFails(CreateRunRequest{ConfigId: s.utils.uuid(), Input: "hello"})
 
 	s.Equal(http.StatusNotFound, status)
-	s.Equal(codeAgentConfigNotFound, failure.Code)
+	s.Equal("not_found", failure.Code)
 }
 
 func (s *RunsSuite) TestOnlyTheAppsBackendMayRunAnAgent() {

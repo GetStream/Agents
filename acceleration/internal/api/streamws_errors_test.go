@@ -89,7 +89,7 @@ func errorFrames(t *testing.T, failure error) map[string]string {
 			return writeTTS(out, tts.Error{SynthesisID: "s1", Err: failure, Context: "stream"}, nil)
 		}),
 		"sts": sentOver(t, func(out *socket) error {
-			return writeSTS(out, sts.Error{ResponseID: "r1", Err: failure, Context: "stream"})
+			return writeSTS(out, sts.Error{ResponseID: "r1", Err: failure, Context: "stream"}, nil)
 		}),
 	}
 }
@@ -118,29 +118,34 @@ func TestAStreamSocketErrorARefusalSentIsTheRefusalInEveryFrame(t *testing.T) {
 func TestAStreamSocketErrorAVendorAnsweredSaysNothingOfIt(t *testing.T) {
 	answered := errors.New(`gemini: http 429: {"error":{"code":429,"message":"Resource has been exhausted","status":"RESOURCE_EXHAUSTED"}}`)
 	// gorilla's WriteJSON ends a message with a newline.
+	const internal = `"code":"internal_error","context":"stream","doc_url":"https://getstream.io/agents/docs/api/errors/#internal_error",` +
+		`"error":"something went wrong","error_type":"internal","fatal":false`
 	want := map[string]string{
-		"stt": `{"context":"stream","error":"something went wrong","fatal":false,"type":"error"}`,
-		"llm": `{"context":"stream","error":"something went wrong","fatal":false,"id":"r1","type":"error"}`,
-		"tts": `{"context":"stream","error":"something went wrong","fatal":false,"id":"s1","type":"error"}` + "\n",
-		"sts": `{"context":"stream","error":"something went wrong","fatal":false,"id":"r1","type":"error"}` + "\n",
+		"stt": `{` + internal + `,"type":"error"}`,
+		"llm": `{` + internal + `,"id":"r1","type":"error"}`,
+		"tts": `{` + internal + `,"id":"s1","type":"error"}` + "\n",
+		"sts": `{` + internal + `,"id":"r1","type":"error"}` + "\n",
 	}
 	require.Equal(t, want, errorFrames(t, answered))
 }
 
 func TestAStreamSocketThatIsRefusedNeverSaysACredentialInItsClose(t *testing.T) {
 	key := rand.Text()
-	_, closed := failedAndEnded(t, routing.Refused(errors.New(`routing: unknown target "wss://live.example/ws?key=`+key+`"`)))
+	sent, closed := failedAndEnded(t, routing.Refused(errors.New(`routing: unknown target "wss://live.example/ws?key=`+key+`"`)))
 
 	require.Equal(t, websocket.ClosePolicyViolation, closed.Code)
-	require.Equal(t, `routing: unknown target "wss://live.example/ws?key=[redacted]"`, closed.Text)
+	require.Equal(t, "invalid_request", closed.Text)
+	require.NotContains(t, sent, key)
+	require.Contains(t, sent, `routing: unknown target \"wss://live.example/ws?key=[redacted]\"`)
 }
 
 func TestAStreamSocketThatFailsAtItsVendorSaysNothingOfIt(t *testing.T) {
 	sent, closed := failedAndEnded(t, errors.New(`gemini: http 503: {"error":"backend unavailable"}`))
 
-	require.Equal(t, `{"error":"something went wrong","type":"error"}`+"\n", sent)
+	require.Equal(t, `{"code":"internal_error","doc_url":"https://getstream.io/agents/docs/api/errors/#internal_error",`+
+		`"error":"something went wrong","error_type":"internal","type":"error"}`+"\n", sent)
 	require.Equal(t, websocket.CloseInternalServerErr, closed.Code)
-	require.Equal(t, somethingWentWrong, closed.Text)
+	require.Equal(t, "internal_error", closed.Text)
 }
 
 func TestAStreamSocketThatFailsOnTheNetworkSaysNothingOfIt(t *testing.T) {
@@ -149,9 +154,10 @@ func TestAStreamSocketThatFailsOnTheNetworkSaysNothingOfIt(t *testing.T) {
 
 	sent, closed := failedAndEnded(t, failure)
 
-	require.Equal(t, `{"error":"something went wrong","type":"error"}`+"\n", sent)
+	require.Equal(t, `{"code":"unavailable","doc_url":"https://getstream.io/agents/docs/api/errors/#unavailable",`+
+		`"error":"something went wrong","error_type":"unavailable","type":"error"}`+"\n", sent)
 	require.Equal(t, websocket.CloseInternalServerErr, closed.Code)
-	require.Equal(t, somethingWentWrong, closed.Text)
+	require.Equal(t, "unavailable", closed.Text)
 	for socket, sent := range errorFrames(t, failure) {
 		t.Run(socket, func(t *testing.T) {
 			require.NotContains(t, sent, "vendor.invalid")
@@ -171,4 +177,29 @@ func TestAStreamSocketFailureFrameKeepsALongRefusalWholeWithoutItsKey(t *testing
 
 	require.NotContains(t, sent, key)
 	require.Contains(t, sent, long)
+}
+
+func TestSTTFrameIncludesWordLanguagesWhenPresentAndOmitsEmptyWords(t *testing.T) {
+	withoutWords, ok := sttFrame(stt.Transcript{
+		Text: "hello",
+		Mode: stt.ModeFinal,
+	})
+	require.True(t, ok)
+	_, hasWords := withoutWords["words"]
+	require.False(t, hasWords, "words should be omitted when the provider sends none")
+
+	withWords, ok := sttFrame(stt.Transcript{
+		Text:     "hola friend",
+		Mode:     stt.ModeFinal,
+		Language: "es",
+		Words: []stt.Word{
+			{Text: "hola", Confidence: 0.98, Language: "es"},
+			{Text: "friend", Confidence: 0.97, Language: "en"},
+		},
+	})
+	require.True(t, ok)
+	require.Equal(t, []frame{
+		{"text": "hola", "confidence": 0.98, "language": "es"},
+		{"text": "friend", "confidence": 0.97, "language": "en"},
+	}, withWords["words"])
 }

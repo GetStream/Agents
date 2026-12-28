@@ -3,29 +3,9 @@ package apierr
 import (
 	"errors"
 	"net/http"
-	"strings"
-)
 
-// Codes a failure is told apart by when its type alone does not say enough. Other codes of
-// this kind are still in internal/api.
-const (
-	codeMissingCustomer     = "missing_customer"
-	CodeNotConfigured       = "not_configured"
-	CodeAgentConfigNotFound = "agent_config_not_found"
-	CodeSessionNotFound     = "session_not_found"
-	CodeInvalidTimezone     = "invalid_timezone"
-	CodeCallUnanswered      = "call_unanswered"
-	codeToolNotConfigured   = "tool_not_configured"
-	// Admission's refusals about money.
-	CodeAccountSuspended    = "account_suspended"
-	CodeInsufficientCredits = "insufficient_credits"
-	CodeTopUpRequired       = "top_up_required"
-	CodeSystemLimitReached  = "system_limit_reached"
-	CodeSpendLimitReached   = "spend_limit_reached"
-	CodeUserLimitReached    = "user_limit_reached"
-	// CodeSpendCheckUnavailable is billable work refused while this router cannot share what it
-	// holds with the others.
-	CodeSpendCheckUnavailable = "spend_check_unavailable"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation/field"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 )
 
 // New is a failure of errorType with the code of its type. A failure a client
@@ -50,6 +30,11 @@ func Unauthenticated(message string) APIError {
 
 func Forbidden(message string) APIError {
 	return New(ErrorTypePermission, message)
+}
+
+// PermissionDenied refuses a device that lacks the permissions the message names.
+func PermissionDenied(message string) APIError {
+	return APIError{Type: ErrorTypePermission, Code: errcode.PermissionDenied, Message: message}
 }
 
 // PaymentRequired is work refused for money: the code says whose money and why.
@@ -91,21 +76,34 @@ func Unavailable(message string) APIError {
 }
 
 // NotConfigured is a feature this deployment does not offer: the caller asked for it, so
-// it is the request that cannot be served, whatever it says.
-func NotConfigured(message string) APIError {
-	return APIError{Type: ErrorTypeInvalidRequest, Code: CodeNotConfigured, Message: message}
+// it is the request that cannot be served, whatever it says. feature is the name of the missing
+// feature in snake_case (billing, sip_trunks). A caller uses it to select its behavior.
+func NotConfigured(feature, message string) APIError {
+	return APIError{Type: ErrorTypeInvalidRequest, Code: errcode.NotConfigured, Feature: feature, Message: message}
 }
 
 // ToolNotConfigured is a function a session under an agent config was asked to offer that
 // none of the config's tool groups names.
 func ToolNotConfigured(err error) APIError {
-	return APIError{Type: ErrorTypeInvalidRequest, Code: codeToolNotConfigured,
-		Message: strings.TrimPrefix(err.Error(), "session: ") + ": name it in a tool group under tools in agent.yaml or the agent config"}
+	return APIError{Type: ErrorTypeInvalidRequest, Code: errcode.ToolNotConfigured,
+		Message: err.Error() + ": add them to a tool group under tools in the agent config"}
 }
 
 // InvalidTimezone is a zone a request named that nobody knows.
 func InvalidTimezone(message string) APIError {
-	return APIError{Type: ErrorTypeInvalidRequest, Code: CodeInvalidTimezone, Message: message}
+	return APIError{Type: ErrorTypeInvalidRequest, Code: errcode.InvalidTimezone, Message: message}
+}
+
+// ValidationFailed is a request whose fields broke a rule checked before the handler runs.
+func ValidationFailed(message string) APIError {
+	return APIError{Type: ErrorTypeInvalidRequest, Code: errcode.ValidationFailed, Message: message}
+}
+
+// BodyFieldRefused is the 400 validation_failed for one field of the request body, when only a
+// stored value can say the field is wrong. path is the field's key in exception_fields.
+func BodyFieldRefused(refused *field.Error, path string) APIError {
+	return ValidationFailed(field.List(refused).Prefix("body").Error()).
+		WithExceptionFields(map[string]string{path: refused.Message})
 }
 
 // Internal is the answer to a failure that is not the caller's.

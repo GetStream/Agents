@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
@@ -74,6 +76,20 @@ const MaxResponseHeaderBytes = 1 << 20
 // httpsPort is what an https URL without a port connects to (RFC 9110 section 4.2.2).
 const httpsPort = 443
 
+// ErrNoPublicAddress is a URL whose shape is allowed but whose host has no public address: an
+// IP address that is not public, a name that does not resolve, or a name that resolves to an
+// address that is not public. The three are one error on purpose: telling a name that does not
+// resolve from one that resolves to a private address would let a caller probe the names the
+// router's resolver knows.
+var ErrNoPublicAddress = errors.New("egress: endpoint host has no public address")
+
+// noPublicAddress is ErrNoPublicAddress with the reason egress found, which only the log reads.
+type noPublicAddress string
+
+func (e noPublicAddress) Error() string { return string(e) }
+
+func (noPublicAddress) Is(target error) bool { return target == ErrNoPublicAddress }
+
 var (
 	errCrossHostRedirect = errors.New("egress: redirect to another host refused")
 	errMethodRedirect    = errors.New("egress: redirect that changes the request method refused")
@@ -114,6 +130,86 @@ func ValidatePublicHTTPSURL(ctx context.Context, raw string) error {
 // may be http and carry a query or fragment; its host passes the same checks.
 func ValidatePublicPageURL(ctx context.Context, raw string) error {
 	return defaultPolicy.validatePage(ctx, raw)
+}
+
+// ValidBaseURL reports whether raw is a lowercase http or https URL with an ASCII host, canonical port (1-65535), and clean path.
+// ValidBaseURL rejects userinfo, queries, fragments, backslashes, "%", controls, whitespace, empty labels, dot segments, interior "//", and invalid UTF-8, without DNS lookups.
+func ValidBaseURL(raw string) bool {
+	_, ok := parseBaseURL(raw, false)
+	return ok
+}
+
+// ValidHTTPSBaseURL reports whether raw is a lowercase https base URL matching ValidBaseURL.
+// It performs no DNS lookup.
+func ValidHTTPSBaseURL(raw string) bool {
+	_, ok := parseBaseURL(raw, true)
+	return ok
+}
+
+// ValidPublicHTTPSBaseURL enforces ValidHTTPSBaseURL rules and rejects local or non-public hosts without DNS lookups.
+// ValidPublicHTTPSBaseURL rejects localhost, *.localhost subdomains, numeric non-IP hosts, trailing-dot numeric hosts, and non-public IP literals.
+func ValidPublicHTTPSBaseURL(raw string) bool {
+	parsed, ok := parseBaseURL(raw, true)
+	if !ok || checkHost(parsed) != nil {
+		return false
+	}
+	host := strings.TrimRight(strings.ToLower(parsed.Hostname()), ".")
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return false
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return isPublic(ip)
+	}
+	return true
+}
+
+// parseBaseURL checks the syntax of an http or https base URL without resolving DNS names.
+func parseBaseURL(raw string, httpsOnly bool) (*url.URL, bool) {
+	if !utf8.ValidString(raw) || strings.ContainsAny(raw, "?#\\%") {
+		return nil, false
+	}
+	for _, r := range raw {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			return nil, false
+		}
+	}
+	if !strings.HasPrefix(raw, "https://") && (httpsOnly || !strings.HasPrefix(raw, "http://")) {
+		return nil, false
+	}
+	_, rest, _ := strings.Cut(raw, "://")
+	_, rawPath, _ := strings.Cut(rest, "/")
+	if trimmedPath := strings.TrimRight(rawPath, "/"); trimmedPath != "" {
+		for _, seg := range strings.Split(trimmedPath, "/") {
+			switch seg {
+			case "", ".", "..":
+				return nil, false
+			}
+		}
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.User != nil || strings.HasSuffix(parsed.Host, ":") {
+		return nil, false
+	}
+	host := parsed.Hostname()
+	if host == "" || strings.HasPrefix(host, ".") || strings.Contains(host, "..") || !isASCII(host) {
+		return nil, false
+	}
+	if rawPort := parsed.Port(); rawPort != "" && rawPort[0] == '0' {
+		return nil, false
+	}
+	if _, err := port(parsed); err != nil {
+		return nil, false
+	}
+	return parsed, true
+}
+
+func isASCII(s string) bool {
+	for _, r := range s {
+		if r > unicode.MaxASCII {
+			return false
+		}
+	}
+	return true
 }
 
 // NewClient is how connector traffic leaves the router. wrap adds what a scheme puts on
@@ -370,7 +466,7 @@ func (p policy) resolve(ctx context.Context, host string) ([]netip.Addr, error) 
 func (p policy) publicAddresses(ctx context.Context, host string) error {
 	if ip, err := netip.ParseAddr(host); err == nil {
 		if !isPublic(ip) {
-			return stack.Wrap(fmt.Errorf("egress: endpoint host is not publicly routable"))
+			return stack.Wrap(noPublicAddress("egress: endpoint host is not publicly routable"))
 		}
 		return nil
 	}
@@ -379,11 +475,11 @@ func (p policy) publicAddresses(ctx context.Context, host string) error {
 	}
 	ips, err := p.resolver.LookupNetIP(ctx, "ip", host)
 	if err != nil || len(ips) == 0 {
-		return stack.Wrap(fmt.Errorf("egress: endpoint host could not be resolved"))
+		return stack.Wrap(noPublicAddress("egress: endpoint host could not be resolved"))
 	}
 	for _, ip := range ips {
 		if !isPublic(ip) {
-			return stack.Wrap(fmt.Errorf("egress: endpoint host resolved to a non-public address"))
+			return stack.Wrap(noPublicAddress("egress: endpoint host resolved to a non-public address"))
 		}
 	}
 	return nil

@@ -22,10 +22,13 @@ type ResponseParams struct {
 	// ID correlates every event belonging to one response. Providers generate one when
 	// it is empty. It is not sent upstream.
 	ID string
-	// Purpose names the model's role in a call: reply (PurposeReply), flow or subagent.
+	// Purpose names the model's role in a call: reply (PurposeReply), flow, subagent or transfer (PurposeTransfer).
 	Purpose string
 	// TurnID is the caller exchange behind this request, including delegated work.
 	TurnID string
+	// LateAsReply has the router wait as long as for a reply before it asks another candidate too. The conversation's
+	// model needs that time for any request, since it can be slower than the flow controller's.
+	LateAsReply bool
 	// OnTiming reports this request when it settles, including failed attempts.
 	OnTiming func(CallTiming)
 	// Attributes are stored with the request's usage row. They are asked for when the row is
@@ -46,6 +49,9 @@ type ResponseParams struct {
 	// MaxOutputTokens caps the response, reasoning included. Zero leaves the provider's
 	// own default in place.
 	MaxOutputTokens int
+	// Timeout bounds the whole response, from the request to its last token. Zero leaves the
+	// provider's own limit in place, which is set for a caller who listens on a call.
+	Timeout time.Duration
 	// Temperature controls randomness. Nil leaves the provider's own default in place,
 	// which is not the same as zero.
 	Temperature *float64
@@ -75,10 +81,32 @@ type ResponseParams struct {
 	// Metadata is carried by the provider and returned with the response. It is for the
 	// caller's own bookkeeping and never reaches the model.
 	Metadata map[string]string
+	// Anthropic is what a caller relaying a Messages API request asked for that only
+	// Anthropic has. Every other provider ignores it.
+	Anthropic AnthropicParams
+}
+
+// PerTurnControlBeta is the anthropic-beta a socket caller sends to have its own system
+// messages kept as system turns.
+const PerTurnControlBeta = "per-turn-control-2026-07-01"
+
+// AnthropicParams are Messages API fields passed through as the caller sent them, for a
+// caller such as Claude Code whose prompts are written for them.
+type AnthropicParams struct {
+	// Betas are anthropic-beta header values. The driver sends only those it can read the
+	// stream of.
+	Betas []string
+	// Thinking and ContextManagement are the request's thinking and context_management
+	// objects. Nil sends none.
+	Thinking          map[string]any
+	ContextManagement map[string]any
 }
 
 // PurposeReply is the Purpose of the request that writes the agent's answer to a turn.
 const PurposeReply = "reply"
+
+// PurposeTransfer is the Purpose of the request that asks whether a person refuses a warm transfer.
+const PurposeTransfer = "transfer"
 
 // CallTiming is the time spent in one provider attempt.
 type CallTiming struct {
@@ -98,12 +126,14 @@ type CallTiming struct {
 	// capped as the requests table stores it (store.SafeLogText). Empty for a call that
 	// succeeded, and for one that ended with no error of its own to tell.
 	ErrorMessage string
-	// InputTokens, CachedInputTokens and OutputTokens are what the request read and wrote,
-	// and CostMicros what it was priced at, in millionths of a dollar. Zero for a request
-	// that failed before the provider answered.
+	// InputTokens, CachedInputTokens, CacheWriteTokens, OutputTokens and ReasoningTokens
+	// are what the request read and wrote, and CostMicros what it was priced at, in
+	// millionths of a dollar. Zero for a request that failed before the provider answered.
 	InputTokens       int64
 	CachedInputTokens int64
+	CacheWriteTokens  int64
 	OutputTokens      int64
+	ReasoningTokens   int64
 	CostMicros        int64
 }
 
@@ -145,6 +175,9 @@ func (p ResponseParams) Overwrite(over options.LLM) ResponseParams {
 // Capabilities rather than fixed here.
 type ReasoningParams struct {
 	Effort string
+	// MaxTokens caps the thinking alone, for a model that takes such a cap. Zero leaves the
+	// provider's own.
+	MaxTokens int
 }
 
 // TextFormat is the shape of the answer.

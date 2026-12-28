@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -11,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/suite"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 )
 
 // ManifestSuite runs the manifest model against the 12 stress-test manifests in
@@ -63,6 +66,149 @@ func minimal(extra string) []byte {
 	return []byte("id: example\nrevision: 1\nname: Example\nschemes: [oauth2_code]\n" + extra)
 }
 
+// A manifest that leaves owners out, or sets it to null, takes both owners, as every manifest did
+// before the field. Defect caught: a missing list read as "nobody", which would refuse every connection.
+func (s *ManifestSuite) TestAManifestWithoutOwnersTakesBothOwners() {
+	for _, extra := range []string{"", "owners:\n", "owners: null\n"} {
+		parsed, err := ParseManifest(minimal(extra))
+		s.Require().NoError(err, extra)
+
+		s.Nil(parsed.Owners, extra)
+		s.Equal([]string{"app", "user"}, parsed.AllowedOwners(), extra)
+		s.True(parsed.AllowsOwner("app"), extra)
+		s.True(parsed.AllowsOwner("user"), extra)
+		s.False(parsed.AllowsOwner("org"), extra)
+	}
+}
+
+func (s *ManifestSuite) TestAManifestListingOneOwnerTakesOnlyThatOwner() {
+	user, err := ParseManifest(minimal("owners: [user]\n"))
+	s.Require().NoError(err)
+	app, err := ParseManifest(minimal("owners: [app]\n"))
+	s.Require().NoError(err)
+
+	s.Equal([]string{"user"}, user.AllowedOwners())
+	s.True(user.AllowsOwner("user"))
+	s.False(user.AllowsOwner("app"))
+	s.Equal([]string{"app"}, app.AllowedOwners())
+	s.True(app.AllowsOwner("app"))
+	s.False(app.AllowsOwner("user"))
+}
+
+func (s *ManifestSuite) TestAManifestListingBothOwnersTakesBothInItsOrder() {
+	parsed, err := ParseManifest(minimal("owners: [user, app]\n"))
+	s.Require().NoError(err)
+
+	s.Equal([]string{"user", "app"}, parsed.AllowedOwners())
+	s.True(parsed.AllowsOwner("app"))
+	s.True(parsed.AllowsOwner("user"))
+}
+
+// AllowedOwners hands out a copy, so a caller that changes it changes no manifest.
+func (s *ManifestSuite) TestAllowedOwnersIsACopy() {
+	listed, err := ParseManifest(minimal("owners: [user]\n"))
+	s.Require().NoError(err)
+	both, err := ParseManifest(minimal(""))
+	s.Require().NoError(err)
+
+	listed.AllowedOwners()[0] = "app"
+	both.AllowedOwners()[0] = "user"
+
+	s.Equal([]string{"user"}, listed.AllowedOwners())
+	s.Equal([]string{"app", "user"}, both.AllowedOwners())
+}
+
+// A fixed binding uses the app's connection and a session binding the session user's own, so
+// each is refused only where the manifest leaves out that owner.
+func (s *ManifestSuite) TestOwnerComplaintRefusesTheBindingWhoseOwnerTheManifestLeavesOut() {
+	user, err := ParseManifest(minimal("owners: [user]\n"))
+	s.Require().NoError(err)
+	app, err := ParseManifest(minimal("owners: [app]\n"))
+	s.Require().NoError(err)
+	both, err := ParseManifest(minimal(""))
+	s.Require().NoError(err)
+
+	fixed, fixedOK := user.OwnerComplaint("chat", "inbox", "fixed")
+	session, sessionOK := app.OwnerComplaint("line", "sms", "session")
+
+	s.False(fixedOK)
+	s.Equal(`the connector with ID "chat" takes only connections with owner.type "user": `+
+		`set connection.type of the connector binding "inbox" to session`, fixed)
+	s.False(sessionOK)
+	s.Equal(`the connector with ID "line" takes only connections with owner.type "app": `+
+		`set connection.type of the connector binding "sms" to fixed and connection.connection_id to an app connection`, session)
+	for name, kept := range map[string]struct {
+		manifest  Manifest
+		selection string
+	}{
+		"a session binding of a user-only connector": {user, "session"},
+		"a fixed binding of an app-only connector":   {app, "fixed"},
+		"a fixed binding of a connector taking both": {both, "fixed"},
+		"a session binding of one taking both":       {both, "session"},
+	} {
+		message, ok := kept.manifest.OwnerComplaint("chat", "inbox", kept.selection)
+		s.True(ok, name)
+		s.Empty(message, name)
+	}
+}
+
+// An empty list would refuse every connection, so it is refused rather than read as "both".
+func (s *ManifestSuite) TestAnEmptyOwnersListIsRefused() {
+	_, err := ParseManifest(minimal("owners: []\n"))
+
+	s.ErrorContains(err, `manifest "example": owners: must list app, user or both: leave it out to allow both`)
+}
+
+func (s *ManifestSuite) TestAnOwnerThatIsNotAppOrUserIsRefused() {
+	for value, want := range map[string]string{
+		"[app, org]": `owners[1]: "org" is not one of [app user]`,
+		"[App]":      `owners[0]: "App" is not one of [app user]`,
+		`[""]`:       `owners[0]: "" is not one of [app user]`,
+		"[1]":        `owners[0]: "1" is not one of [app user]`,
+	} {
+		_, err := ParseManifest(minimal("owners: " + value + "\n"))
+
+		s.ErrorContains(err, want, value)
+	}
+}
+
+// owners is a list of names: a bare name or an object is not one.
+func (s *ManifestSuite) TestOwnersThatIsNotAListOfNamesIsRefused() {
+	for _, value := range []string{"app", "{app: true}", "[{type: app}]", "[[app]]"} {
+		_, err := ParseManifest(minimal("owners: " + value + "\n"))
+
+		s.ErrorContains(err, "cannot unmarshal", value)
+	}
+}
+
+func (s *ManifestSuite) TestAnOwnerListedTwiceIsRefused() {
+	_, err := ParseManifest(minimal("owners: [app, user, app]\n"))
+
+	s.ErrorContains(err, `owners[2]: "app" is listed twice`)
+	s.NotContains(err.Error(), "owners[0]")
+	s.NotContains(err.Error(), "owners[1]")
+}
+
+// A stored manifest keeps owners in its JSON and reads it back, and one without owners has no
+// owners key, so its JSON is the bytes it was stored with.
+func (s *ManifestSuite) TestOwnersIsStoredOnlyWhenTheManifestListsThem() {
+	listed, err := ParseManifest(minimal("owners: [app]\n"))
+	s.Require().NoError(err)
+	both, err := ParseManifest(minimal(""))
+	s.Require().NoError(err)
+
+	stored, err := json.Marshal(listed)
+	s.Require().NoError(err)
+	var read Manifest
+	s.Require().NoError(json.Unmarshal(stored, &read))
+	plain, err := json.Marshal(both)
+	s.Require().NoError(err)
+
+	s.Contains(string(stored), `"owners":["app"]`)
+	s.Equal([]string{"app"}, read.Owners)
+	s.NotContains(string(plain), "owners")
+}
+
 func (s *ManifestSuite) TestASetupPageIsHTTPSAndEveryStepHasATitleAndADescription() {
 	parsed, err := ParseManifest(minimal("setup:\n  url: https://example.com/apps\n  steps:\n    - title: Create an app\n      description: Make one.\n"))
 	s.Require().NoError(err)
@@ -72,6 +218,21 @@ func (s *ManifestSuite) TestASetupPageIsHTTPSAndEveryStepHasATitleAndADescriptio
 	s.ErrorContains(err, `setup.url: "http://example.com/apps" is not an https URL`)
 	_, err = ParseManifest(minimal("setup:\n  steps:\n    - title: Create an app\n"))
 	s.ErrorContains(err, "setup.steps[0]: a step needs a title and a description")
+}
+
+// An endpoint whose template names an input points where the connection's value says, as
+// Metabase's {host}; a fixed one, or one that names only a vars entry, does not.
+func (s *ManifestSuite) TestAnEndpointTakesAnInputOnlyWhenItsTemplateNamesOne() {
+	parsed, err := ParseManifest([]byte("id: example\nrevision: 1\nname: Example\nschemes: [oauth2_code]\n" +
+		"inputs:\n  - name: host\n    pattern: \"[a-z.]+\"\n  - name: region\n    enum: [eu, us]\n" +
+		"vars:\n  login:\n    from: region\n    values: {eu: login.eu.example.com, us: login.us.example.com}\n" +
+		"endpoints:\n  mcp: https://{host}/mcp\n  issuer: https://{login}/oauth\n  token: https://example.com/token\n"))
+	s.Require().NoError(err)
+
+	s.True(parsed.EndpointTakesInput("mcp"))
+	s.False(parsed.EndpointTakesInput("issuer"), "a vars entry is the manifest's, whatever input picks it")
+	s.False(parsed.EndpointTakesInput("token"))
+	s.False(parsed.EndpointTakesInput("revoke"), "no such endpoint")
 }
 
 // A manifest without setup marshals as it did before the field existed, so the seeder finds
@@ -87,24 +248,24 @@ func (s *ManifestSuite) TestAManifestWithoutSetupMarshalsWithoutIt() {
 // A source that says nothing may write, and a tool that writes sends data out; only
 // outbound: false says otherwise.
 func (s *ManifestSuite) TestASourceSendsDataOutUnlessItSaysOutboundFalse() {
-	endpoints := "endpoints:\n  mcp: https://example.com/mcp\nsources:\n  - kind: mcp\n    endpoint: mcp\n"
+	endpoints := "endpoints:\n  mcp: https://example.com/mcp\ntool_sources:\n  - kind: mcp\n    endpoint: mcp\n"
 	for written, sends := range map[string]bool{"": true, "    outbound: true\n": true, "    outbound: false\n": false} {
 		parsed, err := ParseManifest(minimal("sensitive: true\n" + endpoints + written))
 		s.Require().NoError(err)
 
 		s.True(parsed.Sensitive)
-		s.Equal(sends, MCPSource(parsed.Sources).SendsOut(), written)
+		s.Equal(sends, MCPSource(parsed.ToolSources).SendsOut(), written)
 	}
 }
 
 // A source that offers tools that write beside ones that read sends out only the ones it does
 // not list in read_only_tools, and a source that says outbound: false sends out none.
 func (s *ManifestSuite) TestASourceSendsOutEveryToolItDoesNotListAsReadOnly() {
-	endpoints := "endpoints:\n  mcp: https://example.com/mcp\nsources:\n  - kind: mcp\n    endpoint: mcp\n" +
+	endpoints := "endpoints:\n  mcp: https://example.com/mcp\ntool_sources:\n  - kind: mcp\n    endpoint: mcp\n" +
 		"    read_only_tools: [read_doc]\n"
 	parsed, err := ParseManifest(minimal(endpoints))
 	s.Require().NoError(err)
-	source := MCPSource(parsed.Sources)
+	source := MCPSource(parsed.ToolSources)
 
 	s.False(source.SendsOutTool("read_doc"))
 	s.True(source.SendsOutTool("update_doc"))
@@ -112,7 +273,7 @@ func (s *ManifestSuite) TestASourceSendsOutEveryToolItDoesNotListAsReadOnly() {
 
 	parsed, err = ParseManifest(minimal(endpoints + "    outbound: false\n"))
 	s.Require().NoError(err)
-	s.False(MCPSource(parsed.Sources).SendsOutTool("update_doc"))
+	s.False(MCPSource(parsed.ToolSources).SendsOutTool("update_doc"))
 }
 
 // A tool granted by name does not say which source it comes from, so a manifest sends it out
@@ -133,26 +294,26 @@ func (s *ManifestSuite) TestAManifestSendsOutAToolAnyOfItsSourcesMaySend() {
 		"not listed by the first source":    {[]SourceRule{writes, reads}, true},
 		"read only in every source":         {[]SourceRule{reads, closed}, false},
 	} {
-		s.Equal(test.sends, Manifest{Sources: test.sources}.SendsOutTool("read_doc"), name)
+		s.Equal(test.sends, Manifest{ToolSources: test.sources}.SendsOutTool("read_doc"), name)
 	}
 }
 
 func (s *ManifestSuite) TestAnEmptyReadOnlyToolIsRejected() {
-	_, err := ParseManifest(minimal("endpoints:\n  mcp: https://example.com/mcp\nsources:\n  - kind: mcp\n" +
+	_, err := ParseManifest(minimal("endpoints:\n  mcp: https://example.com/mcp\ntool_sources:\n  - kind: mcp\n" +
 		"    endpoint: mcp\n    read_only_tools: [read_doc, \"\"]\n"))
-	s.ErrorContains(err, "sources[0].read_only_tools[1]: is empty")
+	s.ErrorContains(err, "tool_sources[0].read_only_tools[1]: is empty")
 }
 
 func (s *ManifestSuite) TestAReadOnlyToolNamedTwiceIsRejected() {
-	_, err := ParseManifest(minimal("endpoints:\n  mcp: https://example.com/mcp\nsources:\n  - kind: mcp\n" +
+	_, err := ParseManifest(minimal("endpoints:\n  mcp: https://example.com/mcp\ntool_sources:\n  - kind: mcp\n" +
 		"    endpoint: mcp\n    read_only_tools: [read_doc, read_doc]\n"))
-	s.ErrorContains(err, `sources[0].read_only_tools[1]: "read_doc" is named twice`)
+	s.ErrorContains(err, `tool_sources[0].read_only_tools[1]: "read_doc" is named twice`)
 }
 
 // readsAsConnection is a connector at revision 1 with a source that lists a tool that only
 // reads, as bigquery.yaml revision 2 did.
 const readsAsConnection = "endpoints:\n  mcp: https://example.com/mcp\nscopes:\n  list: [read]\n" +
-	"sources:\n  - kind: mcp\n    endpoint: mcp\n    read_only_tools: [list_tables, run_select]\n"
+	"tool_sources:\n  - kind: mcp\n    endpoint: mcp\n    read_only_tools: [list_tables, run_select]\n"
 
 // revisedFrom is the pinned manifest with old replaced by new, at revision 2.
 func (s *ManifestSuite) revisedFrom(old, new string) Manifest {
@@ -216,14 +377,70 @@ func (s *ManifestSuite) TestARevisionChangingOnlyWhatTheCatalogShowsReadsAsTheOn
 	s.True(s.pinned().ReadsAsConnection(later))
 }
 
+// An input's label and description and the provider app's text only the catalog shows too
+// (AI-2915); the input's name, pattern and default still count.
+func (s *ManifestSuite) TestARevisionChangingOnlyAnInputsOrTheProviderAppsTextReadsAsTheOneBefore() {
+	const input = "inputs:\n  - name: shop\n    pattern: \"[a-z]+\"\n"
+	pinned, err := ParseManifest(minimal(input))
+	s.Require().NoError(err)
+	labelled := ProviderAppText{IDLabel: "App ID", IDDescription: "Where the id is.", SecretLabel: "App Secret", SecretDescription: "Where the secret is."}
+	later := pinned
+	later.Revision, later.ProviderApp = 2, labelled
+	later.Inputs = []Input{{Name: "shop", Pattern: "[a-z]+", Label: "Shop", Description: "The shop's name."}}
+
+	s.True(pinned.ReadsAsConnection(later))
+	s.True(later.ReadsAsConnection(pinned))
+	s.Equal("Shop", later.Inputs[0].Label, "the comparison changes neither manifest")
+	s.Equal(labelled, later.ProviderApp)
+
+	later.Inputs[0].Pattern = "[a-z0-9]+"
+	s.False(pinned.ReadsAsConnection(later))
+}
+
+// registeredBy is the pinned manifest with client.registration methods, and the same at
+// revision 2 with later.
+func (s *ManifestSuite) registeredBy(methods, later []ClientRegistrationMethod) (Manifest, Manifest) {
+	pinned := s.pinned()
+	pinned.Client.Registration = methods
+	revised := pinned
+	revised.Revision, revised.Client.Registration = 2, later
+	return pinned, revised
+}
+
+// A connection keeps the client its grant came from, so a later revision that only adds a way
+// to register one reads the same, in any order.
+func (s *ManifestSuite) TestARevisionThatOnlyAddsAClientRegistrationReadsAsTheOneBefore() {
+	pinned, later := s.registeredBy([]ClientRegistrationMethod{ClientOperator, ClientDCR},
+		[]ClientRegistrationMethod{ClientCustomer, ClientDCR, ClientOperator})
+
+	s.True(pinned.ReadsAsConnection(later))
+	s.Equal([]ClientRegistrationMethod{ClientCustomer, ClientDCR, ClientOperator}, later.Client.Registration,
+		"the comparison changes neither manifest")
+}
+
+func (s *ManifestSuite) TestARevisionThatDropsAClientRegistrationReadsOtherwise() {
+	pinned, later := s.registeredBy([]ClientRegistrationMethod{ClientOperator, ClientCustomer},
+		[]ClientRegistrationMethod{ClientOperator})
+
+	s.False(pinned.ReadsAsConnection(later))
+}
+
+func (s *ManifestSuite) TestARevisionThatReplacesAClientRegistrationReadsOtherwise() {
+	pinned, later := s.registeredBy([]ClientRegistrationMethod{ClientOperator, ClientDCR},
+		[]ClientRegistrationMethod{ClientOperator, ClientCustomer})
+
+	s.False(pinned.ReadsAsConnection(later))
+}
+
 // readsAsConnectionIgnores is every field ReadsAsConnection leaves out, by name. Any other
-// field of Manifest or SourceRule counts, so one added later counts until it is named here
+// field of Manifest, Input, SourceRule or ToolRule counts, so one added later counts until it is named here
 // with the check that reads it.
 var readsAsConnectionIgnores = map[string]bool{
-	"Revision": true, "BrokenRevisions": true, "Sensitive": true,
-	"Category": true, "Description": true, "Setup": true,
-	"SourceRule.Outbound": true, "SourceRule.ReadOnlyTools": true,
-	"SandboxRule.Reads": true, "ReplyRule.Flags": true,
+	"Revision": true, "BrokenRevisions": true, "Sensitive": true, "Owners": true,
+	"Category": true, "Description": true, "Setup": true, "ProviderApp": true,
+	"Input.Label": true, "Input.Description": true,
+	"SourceRule.Outbound": true, "SourceRule.ReadOnlyTools": true, "SourceRule.MaskedCaptures": true,
+	"ToolRule.ApprovedDigests": true, "SandboxRule.Reads": true, "ReplyRule.Flags": true,
 }
 
 // filled is a non-zero value of t, every field of a struct set.
@@ -258,16 +475,16 @@ func filled(t reflect.Type) reflect.Value {
 	return v
 }
 
-// Every field of a manifest, and of each source, counts for a connection unless named in
+// Every field of a manifest, of each input and of each source, counts for a connection unless named in
 // readsAsConnectionIgnores: a connection reads the rest from its pinned revision (headers
 // sources/mcp/source.go, refresh schemes/oauth2cc/scheme.go, channel channelbridge/bridge.go,
 // sandbox per google_drive.yaml revision 5).
 func (s *ManifestSuite) TestEveryFieldCountsForAConnectionUnlessItIsNamedAsIgnored() {
-	base := Manifest{Sources: []SourceRule{{}}}
+	base := Manifest{ToolSources: []SourceRule{{}}}
 	seen := map[string]bool{}
 	check := func(name string, change func(*Manifest)) {
 		seen[name] = true
-		changed := Manifest{Sources: []SourceRule{{}}}
+		changed := Manifest{ToolSources: []SourceRule{{}}}
 		change(&changed)
 		s.Equal(readsAsConnectionIgnores[name], base.ReadsAsConnection(changed), name)
 		s.Equal(readsAsConnectionIgnores[name], changed.ReadsAsConnection(base), name)
@@ -286,8 +503,33 @@ func (s *ManifestSuite) TestEveryFieldCountsForAConnectionUnlessItIsNamedAsIgnor
 		f := st.Field(i)
 		s.Require().True(f.IsExported(), f.Name)
 		check("SourceRule."+f.Name, func(m *Manifest) {
-			reflect.ValueOf(&m.Sources[0]).Elem().Field(i).Set(filled(f.Type))
+			reflect.ValueOf(&m.ToolSources[0]).Elem().Field(i).Set(filled(f.Type))
 		})
+	}
+	// A tool rule of a later revision that needs no scope only approves digests, so each case
+	// starts from a rule that needs one.
+	tt := reflect.TypeFor[ToolRule]()
+	for i := range tt.NumField() {
+		f := tt.Field(i)
+		name := "ToolRule." + f.Name
+		seen[name] = true
+		rule := func() Manifest {
+			return Manifest{ToolSources: []SourceRule{{Tools: []ToolRule{{NeedsScopes: []string{"read"}}}}}}
+		}
+		base, changed := rule(), rule()
+		reflect.ValueOf(&changed.ToolSources[0].Tools[0]).Elem().Field(i).Set(filled(f.Type))
+		s.Equal(readsAsConnectionIgnores[name], base.ReadsAsConnection(changed), name)
+		s.Equal(readsAsConnectionIgnores[name], changed.ReadsAsConnection(base), name)
+	}
+	it := reflect.TypeFor[Input]()
+	for i := range it.NumField() {
+		f := it.Field(i)
+		name := "Input." + f.Name
+		seen[name] = true
+		base, changed := Manifest{Inputs: []Input{{}}}, Manifest{Inputs: []Input{{}}}
+		reflect.ValueOf(&changed.Inputs[0]).Elem().Field(i).Set(filled(f.Type))
+		s.Equal(readsAsConnectionIgnores[name], base.ReadsAsConnection(changed), name)
+		s.Equal(readsAsConnectionIgnores[name], changed.ReadsAsConnection(base), name)
 	}
 	sb := reflect.TypeFor[SandboxRule]()
 	for i := range sb.NumField() {
@@ -322,14 +564,14 @@ func (s *ManifestSuite) TestReadsAsConnectionLeavesBothManifestsAsTheyWere() {
 	pinned.ReadsAsConnection(later)
 
 	s.Equal(s.pinned(), pinned)
-	s.Equal([]string{"list_tables"}, later.Sources[0].ReadOnlyTools)
+	s.Equal([]string{"list_tables"}, later.ToolSources[0].ReadOnlyTools)
 
 	reads := []SandboxRead{{Host: "api.example.com", Method: "POST", Path: "/search"}}
 	sandboxed := Manifest{Sandbox: &SandboxRule{Env: "EXAMPLE_TOKEN", Hosts: []string{"api.example.com"}, Reads: reads}}
 	s.True(sandboxed.ReadsAsConnection(Manifest{Sandbox: &SandboxRule{Env: "EXAMPLE_TOKEN", Hosts: []string{"api.example.com"}}}))
 	s.Equal(reads, sandboxed.Sandbox.Reads)
 
-	flags := map[string]bool{"preview": false}
+	flags := BodyFlags{"preview": false}
 	flagged := Manifest{Channel: &ChannelRule{Reply: ReplyRule{URL: "https://api.example.com/reply", Flags: flags}}}
 	s.True(flagged.ReadsAsConnection(Manifest{Channel: &ChannelRule{Reply: ReplyRule{URL: "https://api.example.com/reply"}}}))
 	s.Equal(flags, flagged.Channel.Reply.Flags)
@@ -338,13 +580,45 @@ func (s *ManifestSuite) TestReadsAsConnectionLeavesBothManifestsAsTheyWere() {
 // A manifest that says neither marshals as it did before the fields existed, so the seeder
 // finds a stored built-in unchanged (store.sameManifest).
 func (s *ManifestSuite) TestAManifestWithoutSensitiveOrOutboundMarshalsWithoutThem() {
-	parsed, err := ParseManifest(minimal("endpoints:\n  mcp: https://example.com/mcp\nsources:\n  - kind: mcp\n    endpoint: mcp\n"))
+	parsed, err := ParseManifest(minimal("endpoints:\n  mcp: https://example.com/mcp\ntool_sources:\n  - kind: mcp\n    endpoint: mcp\n"))
 	s.Require().NoError(err)
 	raw, err := json.Marshal(parsed)
 	s.Require().NoError(err)
 	s.NotContains(string(raw), "sensitive")
 	s.NotContains(string(raw), "outbound")
 	s.NotContains(string(raw), "read_only_tools")
+}
+
+func (s *ManifestSuite) TestRevokeTokenAcceptsEmptyAndAccessAndCopiesOnResolve() {
+	plain, err := ParseManifest(minimal(""))
+	s.Require().NoError(err)
+	s.Empty(plain.RevokeToken)
+	plainJSON, err := json.Marshal(plain)
+	s.Require().NoError(err)
+	s.NotContains(string(plainJSON), "revoke_token")
+	plainResolved, err := plain.Resolve("oauth2_code", nil, nil)
+	s.Require().NoError(err)
+	s.Empty(plainResolved.RevokeToken)
+
+	access, err := ParseManifest(minimal("revoke_token: access\n"))
+	s.Require().NoError(err)
+	s.Equal(RevokeTokenAccess, access.RevokeToken)
+	accessJSON, err := json.Marshal(access)
+	s.Require().NoError(err)
+	s.Contains(string(accessJSON), `"revoke_token":"access"`)
+	var decoded Manifest
+	s.Require().NoError(json.Unmarshal(accessJSON, &decoded))
+	s.Equal(RevokeTokenAccess, decoded.RevokeToken)
+	accessResolved, err := access.Resolve("oauth2_code", nil, nil)
+	s.Require().NoError(err)
+	s.Equal(RevokeTokenAccess, accessResolved.RevokeToken)
+}
+
+func (s *ManifestSuite) TestRevokeTokenRefusesUnknownValues() {
+	for _, value := range []string{"refresh", "Access", "all", "1"} {
+		_, err := ParseManifest(minimal("revoke_token: " + value + "\n"))
+		s.ErrorContains(err, `manifest "example": revoke_token: "`+value+`" is not one of [access]`, value)
+	}
 }
 
 func (s *ManifestSuite) TestAManifestNamesItsEarlierBrokenRevisionsWithAReason() {
@@ -436,7 +710,7 @@ func (s *ManifestSuite) TestSalesforceSandboxUsesTheSandboxHosts() {
 
 func (s *ManifestSuite) TestSalesforceRefusesAnEnvironmentOutsideTheEnum() {
 	_, err := s.load("salesforce").Resolve("oauth2_code", map[string]string{"environment": "staging"}, nil)
-	s.ErrorContains(err, `input "environment": "staging" is not one of [production sandbox]`)
+	s.ErrorContains(err, `inputs.environment must be "production" or "sandbox"`)
 }
 
 func (s *ManifestSuite) TestSalesforceAPIBaseIsTheInstanceURLOnceCaptured() {
@@ -488,9 +762,11 @@ func (s *ManifestSuite) TestACallbackWithoutARequiredValueNamesTheRule() {
 	s.ErrorContains(err, "capture realm_id: callback_query has no realmId")
 }
 
+const nonURLPlaceholder = "1/../../other"
+
 func (s *ManifestSuite) TestACapturedValueCannotAddAPathSegment() {
-	_, err := s.load("quickbooks").Resolve("oauth2_code", nil, map[string]string{"realm_id": "1/../../other"})
-	s.ErrorContains(err, `{metadata.realm_id}: "1/../../other" has characters outside RFC 3986 unreserved`)
+	_, err := s.load("quickbooks").Resolve("oauth2_code", nil, map[string]string{"realm_id": nonURLPlaceholder})
+	s.ErrorContains(err, `{metadata.realm_id}: "`+nonURLPlaceholder+`" has characters outside RFC 3986 unreserved`)
 }
 
 // A dot segment is all unreserved characters, so it gets past the character check, and a
@@ -673,12 +949,12 @@ func (s *ManifestSuite) TestZohoRegionPicksTheAccountsHost() {
 
 func (s *ManifestSuite) TestZohoNeedsARegion() {
 	_, err := s.load("zoho").Resolve("oauth2_code", nil, nil)
-	s.ErrorContains(err, `input "region" is required`)
+	s.ErrorContains(err, `inputs.region must not be empty`)
 }
 
 func (s *ManifestSuite) TestShopifyRefusesAShopOutsideMyshopify() {
 	_, err := s.load("shopify").Resolve("oauth2_code", map[string]string{"shop": "example.com"}, nil)
-	s.ErrorContains(err, `input "shop": "example.com" does not match`)
+	s.ErrorContains(err, `inputs.shop must match the pattern`)
 }
 
 func (s *ManifestSuite) TestShopifyAccountIsTheShopAndItsCallbackGoesThroughTheHook() {
@@ -731,12 +1007,12 @@ func (s *ManifestSuite) TestGitHubInstallationIDIsUnverifiedUntilConfirmed() {
 
 func (s *ManifestSuite) TestASchemeTheManifestDoesNotListIsRefused() {
 	_, err := s.load("twilio").Resolve("oauth2_code", map[string]string{"account_sid": "AC" + strings.Repeat("0", 32)}, nil)
-	s.ErrorContains(err, `scheme "oauth2_code" is not one of [basic]`)
+	s.ErrorContains(err, `the connector with ID "twilio" has no auth scheme "oauth2_code"`)
 }
 
 func (s *ManifestSuite) TestAnUndeclaredVarIsRejectedWithItsName() {
 	_, err := ParseManifest(minimal("endpoints:\n  token: https://{regoin}.example.com/token\n"))
-	s.ErrorContains(err, "endpoints.token: {regoin} is not a declared input, a vars entry or a captured name")
+	s.ErrorContains(err, `endpoints.token: must not have the placeholder "{regoin}"`)
 }
 
 func (s *ManifestSuite) TestAMetadataVarThatIsNotCapturedIsRejected() {
@@ -824,6 +1100,233 @@ func (s *ManifestSuite) TestAnInputWithoutAnEnumOrAPatternIsRejected() {
 	s.ErrorContains(err, `inputs[0]: input "host" needs an enum or a pattern`)
 }
 
+// optionalInputs is a required region beside an optional account id, the shape of WhatsApp's
+// phone_number_id and waba_id.
+const optionalInputs = "inputs:\n  - name: region\n    enum: [eu, us]\n" +
+	"  - name: account\n    pattern: \"[0-9]{1,32}\"\n    optional: true\n"
+
+// A connection made without an optional input has no value for it, not an empty one, so a
+// later reader can tell a connection without the account from one with it.
+func (s *ManifestSuite) TestAnOptionalInputTheConnectionDoesNotGiveIsLeftOut() {
+	m, err := ParseManifest(minimal(optionalInputs))
+	s.Require().NoError(err)
+
+	resolved, err := m.Resolve("oauth2_code", map[string]string{"region": "eu"}, nil)
+
+	s.Require().NoError(err)
+	s.Equal(map[string]string{"region": "eu"}, resolved.Inputs)
+}
+
+func (s *ManifestSuite) TestAnOptionalInputThatIsGivenIsKept() {
+	m, err := ParseManifest(minimal(optionalInputs))
+	s.Require().NoError(err)
+
+	resolved, err := m.Resolve("oauth2_code", map[string]string{"region": "eu", "account": "102290129340398"}, nil)
+
+	s.Require().NoError(err)
+	s.Equal(map[string]string{"region": "eu", "account": "102290129340398"}, resolved.Inputs)
+}
+
+// Optional says only that the value may be absent: one that is sent, empty included, still has
+// to match the pattern or the enum.
+func (s *ManifestSuite) TestAnOptionalInputThatIsGivenIsCheckedLikeAnyOther() {
+	m, err := ParseManifest(minimal(optionalInputs +
+		"  - name: plan\n    enum: [basic, pro]\n    optional: true\n"))
+	s.Require().NoError(err)
+
+	for value, want := range map[string]string{
+		"12a":                               `inputs.account must match the pattern "[0-9]{1,32}"`,
+		"":                                  `inputs.account must match the pattern "[0-9]{1,32}"`,
+		"../123":                            `inputs.account must match the pattern "[0-9]{1,32}"`,
+		"123 456":                           `inputs.account must match the pattern "[0-9]{1,32}"`,
+		"123456789012345678901234567890123": `inputs.account must match the pattern`,
+	} {
+		_, err := m.Resolve("oauth2_code", map[string]string{"region": "eu", "account": value}, nil)
+		s.ErrorContains(err, want, value)
+	}
+	_, err = m.Resolve("oauth2_code", map[string]string{"region": "eu", "plan": "free"}, nil)
+	s.ErrorContains(err, `inputs.plan must be "basic" or "pro"`)
+}
+
+// The control: an input that is not optional is still required beside one that is.
+func (s *ManifestSuite) TestARequiredInputBesideAnOptionalOneIsStillRequired() {
+	m, err := ParseManifest(minimal(optionalInputs))
+	s.Require().NoError(err)
+
+	_, err = m.Resolve("oauth2_code", map[string]string{"account": "102290129340398"}, nil)
+
+	s.ErrorContains(err, `inputs.region must not be empty`)
+}
+
+// A default fills the value whenever the connection gives none, so the input is never absent.
+func (s *ManifestSuite) TestAnOptionalInputCannotHaveADefault() {
+	_, err := ParseManifest(minimal("inputs:\n  - name: region\n    enum: [eu, us]\n    default: eu\n    optional: true\n"))
+	s.ErrorContains(err, `inputs[0].optional: input "region" has a default, so it is never absent`)
+}
+
+// A template, an identity and a vars entry each need a value on every connection, so none of
+// them may name an input a connection can leave out.
+func (s *ManifestSuite) TestAnEndpointCannotNameAnOptionalInput() {
+	_, err := ParseManifest(minimal(optionalInputs + "endpoints:\n  token: https://example.com/{account}/token\n"))
+	s.ErrorContains(err, "endpoints.token: {account} is an optional input, and a connection made without it has no value here: remove optional or the placeholder")
+}
+
+func (s *ManifestSuite) TestAnEndpointMayNameARequiredInputBesideAnOptionalOne() {
+	_, err := ParseManifest(minimal(optionalInputs + "endpoints:\n  token: https://example.com/{region}/token\n"))
+	s.NoError(err)
+}
+
+func (s *ManifestSuite) TestAnIdentityCannotNameAnOptionalInput() {
+	_, err := ParseManifest(minimal(optionalInputs + "identity: [account]\n"))
+	s.ErrorContains(err, `identity[0]: "account" is optional, and an account id cannot be`)
+}
+
+func (s *ManifestSuite) TestAVarCannotComeFromAnOptionalInput() {
+	_, err := ParseManifest(minimal("inputs:\n  - name: env\n    enum: [prod, test]\n    optional: true\n" +
+		"vars:\n  host:\n    from: env\n    values:\n      prod: example.com\n      test: test.example.com\n"))
+	s.ErrorContains(err, `vars.host.from: "env" is optional, and a connection made without it has no value for this entry: remove optional or the entry`)
+}
+
+// schemeEndpoints is a manifest where client credentials take tokens on a host each connection
+// gives, as Salesforce's do, and oauth2_code keeps the login host.
+func schemeEndpoints(extra string) []byte {
+	return []byte("id: example\nrevision: 1\nname: Example\nschemes: [oauth2_code, oauth2_client_credentials]\n" +
+		"inputs:\n  - name: org\n    pattern: '[a-z]+\\.example\\.com'\n    optional: true\n" +
+		"endpoints:\n  token: https://login.example.com/token\n  resource: https://mcp.example.com/mcp\n" +
+		"  mcp: https://mcp.example.com/mcp\n" + extra)
+}
+
+const orgTokens = "scheme_endpoints:\n  oauth2_client_credentials:\n    token: https://{org}/token\n" +
+	"    mcp: https://mcp.example.com/mcp\ntool_sources:\n  - kind: mcp\n    endpoint: mcp\n"
+
+// A scheme's own set replaces endpoints whole: a role it leaves out, such as resource, is not
+// taken from endpoints. The other scheme's connection gets endpoints as written.
+func (s *ManifestSuite) TestASchemesOwnEndpointsAreAllItsConnectionGets() {
+	m, err := ParseManifest(schemeEndpoints(orgTokens))
+	s.Require().NoError(err)
+
+	credentials, err := m.Resolve("oauth2_client_credentials", map[string]string{"org": "acme.example.com"}, nil)
+	s.Require().NoError(err)
+	code, err := m.Resolve("oauth2_code", nil, nil)
+	s.Require().NoError(err)
+
+	s.Equal(map[string]string{"token": "https://acme.example.com/token", "mcp": "https://mcp.example.com/mcp"}, credentials.Endpoints)
+	s.Equal(map[string]string{"token": "https://login.example.com/token", "resource": "https://mcp.example.com/mcp",
+		"mcp": "https://mcp.example.com/mcp"}, code.Endpoints)
+	s.Equal(map[string]string{}, code.Inputs)
+}
+
+// The optional input a scheme's own endpoints name is required for a connection of that scheme,
+// so the connection is refused when it is created rather than at its first token.
+func (s *ManifestSuite) TestAConnectionWithoutTheInputItsSchemesEndpointsNameIsRefused() {
+	m, err := ParseManifest(schemeEndpoints(orgTokens))
+	s.Require().NoError(err)
+
+	_, err = m.Resolve("oauth2_client_credentials", nil, nil)
+
+	s.EqualError(err, `inputs.org is required when auth_scheme is "oauth2_client_credentials"`)
+}
+
+func (s *ManifestSuite) TestSchemeEndpointsOfASchemeTheManifestDoesNotHaveAreRefused() {
+	_, err := ParseManifest(schemeEndpoints("scheme_endpoints:\n  bearer:\n    mcp: https://mcp.example.com/mcp\n"))
+	s.ErrorContains(err, `scheme_endpoints.bearer: "bearer" is not in schemes`)
+}
+
+// A scheme's endpoints follow the same rules as endpoints, except that they may name an optional input.
+func (s *ManifestSuite) TestASchemeEndpointIsCheckedAsAnEndpointIs() {
+	for extra, want := range map[string]string{
+		"    Token: https://{org}/token\n":       `scheme_endpoints.oauth2_client_credentials.Token: "Token" is not a lowercase identifier`,
+		"    token: http://{org}/token\n":        `scheme_endpoints.oauth2_client_credentials.token: must start with https://`,
+		"    token: https://{tenant}/token\n":    `scheme_endpoints.oauth2_client_credentials.token: must not have the placeholder "{tenant}"`,
+		"    token: https://login.{org}/token\n": "",
+	} {
+		_, err := ParseManifest(schemeEndpoints("scheme_endpoints:\n  oauth2_client_credentials:\n" + extra))
+		if want == "" {
+			s.NoError(err, extra)
+			continue
+		}
+		s.ErrorContains(err, want, extra)
+	}
+}
+
+// A scheme's endpoints may name a captured value as endpoints may, under the same rule.
+func (s *ManifestSuite) TestASchemeEndpointMayNameACapturedValueUnderTheRuleOfEndpoints() {
+	set := "scheme_endpoints:\n  oauth2_client_credentials:\n    token: https://{org}/token\n    api_base: \"{metadata.instance_url}\"\n" +
+		"capture:\n  - name: instance_url\n    from: token_response\n    path: $.instance_url\n"
+	_, err := ParseManifest(schemeEndpoints(set + "    host_suffixes: [.example.com]\n"))
+	s.NoError(err)
+	_, err = ParseManifest(schemeEndpoints(set))
+	s.ErrorContains(err, `scheme_endpoints.oauth2_client_credentials.api_base: {metadata.instance_url} is the whole origin, so capture "instance_url" needs host_suffixes`)
+}
+
+// A connection of the scheme reads its tools at the source's endpoint, so the scheme's set must
+// have that role too.
+func (s *ManifestSuite) TestASourceEndpointMissingFromASchemesEndpointsIsRefused() {
+	_, err := ParseManifest(schemeEndpoints("scheme_endpoints:\n  oauth2_client_credentials:\n    token: https://{org}/token\n" +
+		"tool_sources:\n  - kind: mcp\n    endpoint: mcp\n"))
+	s.ErrorContains(err, `tool_sources[0].endpoint: "mcp" is not declared in scheme_endpoints.oauth2_client_credentials`)
+}
+
+// A source endpoint missing from two schemes is reported for each scheme, not only the first.
+func (s *ManifestSuite) TestASourceEndpointMissingFromEverySchemeIsReportedForEach() {
+	_, err := ParseManifest(schemeEndpoints("scheme_endpoints:\n  oauth2_client_credentials:\n    token: https://{org}/token\n" +
+		"  oauth2_code:\n    token: https://login.example.com/token\n" +
+		"tool_sources:\n  - kind: mcp\n    endpoint: mcp\n"))
+	s.ErrorContains(err, `"mcp" is not declared in scheme_endpoints.oauth2_client_credentials`)
+	s.ErrorContains(err, `"mcp" is not declared in scheme_endpoints.oauth2_code`)
+}
+
+// The set of every scheme is checked, not only the first one by name.
+func (s *ManifestSuite) TestASchemeEndpointsOfEverySchemeAreChecked() {
+	_, err := ParseManifest(schemeEndpoints("scheme_endpoints:\n  oauth2_client_credentials:\n    token: https://{org}/token\n" +
+		"  oauth2_code:\n    token: http://login.example.com/token\n"))
+	s.ErrorContains(err, `scheme_endpoints.oauth2_code.token: must start with https://`)
+	_, err = ParseManifest(schemeEndpoints("scheme_endpoints:\n  oauth2_client_credentials:\n    token: https://{org}/token\n" +
+		"  oauth2_jwt_bearer:\n    token: https://login.example.com/token\n"))
+	s.ErrorContains(err, `scheme_endpoints.oauth2_jwt_bearer: "oauth2_jwt_bearer" is not in schemes`)
+}
+
+// Every role of a scheme's endpoints is checked, not only the first one by name.
+func (s *ManifestSuite) TestASchemeEndpointsEveryRoleIsChecked() {
+	_, err := ParseManifest(schemeEndpoints("scheme_endpoints:\n  oauth2_client_credentials:\n    mcp: https://mcp.example.com/mcp\n    token: http://{org}/token\n"))
+	s.ErrorContains(err, `scheme_endpoints.oauth2_client_credentials.token: must start with https://`)
+}
+
+// The check reads every placeholder of every role: zone is the second placeholder of the first
+// role, tier is named only by a role in the middle, and org is the only one the last role names.
+func (s *ManifestSuite) TestEveryInputASchemesEndpointsNameIsRequired() {
+	m, err := ParseManifest([]byte("id: example\nrevision: 1\nname: Example\nschemes: [oauth2_code, oauth2_client_credentials]\n" +
+		"inputs:\n  - name: org\n    pattern: '[a-z]+\\.example\\.com'\n    optional: true\n  - name: zone\n    pattern: '[a-z]+'\n    optional: true\n  - name: tier\n    pattern: '[a-z]+'\n    optional: true\n" +
+		"endpoints:\n  token: https://login.example.com/token\n  mcp: https://mcp.example.com/mcp\n" +
+		"scheme_endpoints:\n  oauth2_client_credentials:\n    api: https://{org}/{zone}\n    token: https://login.example.com/token\n" +
+		"    mcp: https://mcp.example.com/mcp\n    mid: https://login.example.com/{tier}\n    web: https://{org}/web\n"))
+	s.Require().NoError(err)
+
+	_, err = m.Resolve("oauth2_client_credentials", map[string]string{"zone": "eu", "tier": "gold"}, nil)
+	s.EqualError(err, `inputs.org is required when auth_scheme is "oauth2_client_credentials"`)
+	_, err = m.Resolve("oauth2_client_credentials", map[string]string{"org": "acme.example.com", "tier": "gold"}, nil)
+	s.EqualError(err, `inputs.zone is required when auth_scheme is "oauth2_client_credentials"`)
+	_, err = m.Resolve("oauth2_client_credentials", map[string]string{"org": "acme.example.com", "zone": "eu"}, nil)
+	s.EqualError(err, `inputs.tier is required when auth_scheme is "oauth2_client_credentials"`)
+	_, err = m.Resolve("oauth2_client_credentials", map[string]string{"org": "acme.example.com", "zone": "eu", "tier": "gold"}, nil)
+	s.NoError(err)
+}
+
+// The source's endpoint must be in the set of every scheme, not only the first one by name.
+func (s *ManifestSuite) TestASourceEndpointMissingFromALaterSchemesEndpointsIsRefused() {
+	_, err := ParseManifest(schemeEndpoints("scheme_endpoints:\n  oauth2_client_credentials:\n    token: https://{org}/token\n    mcp: https://mcp.example.com/mcp\n" +
+		"  oauth2_code:\n    token: https://login.example.com/token\ntool_sources:\n  - kind: mcp\n    endpoint: mcp\n"))
+	s.ErrorContains(err, `tool_sources[0].endpoint: "mcp" is not declared in scheme_endpoints.oauth2_code`)
+}
+
+// An input that is not optional marshals as it did before the field existed, so the seeder
+// finds every stored built-in with inputs unchanged (store.sameManifest).
+func (s *ManifestSuite) TestAnInputThatIsNotOptionalMarshalsWithoutIt() {
+	raw, err := json.Marshal(Input{Name: "region", Enum: []string{"eu"}})
+	s.Require().NoError(err)
+	s.JSONEq(`{"name":"region","enum":["eu"]}`, string(raw))
+}
+
 func (s *ManifestSuite) TestAHookNameThatIsNotAStringIsRejected() {
 	_, err := ParseManifest(minimal("hooks:\n  before_complete: 5\n"))
 	s.ErrorContains(err, "a hook name must be a string, not !!int")
@@ -847,7 +1350,7 @@ func (s *ManifestSuite) TestAnUnknownCaptureSourceIsRejected() {
 // toolSource is a manifest with two scopes and an mcp source whose tools are extra.
 func toolSource(extra string) []byte {
 	return minimal("endpoints:\n  mcp: https://mcp.example.com/mcp\nscopes:\n  list: [chat:write, channels:read]\n" +
-		"sources:\n  - kind: mcp\n    endpoint: mcp\n    tools:\n" + extra)
+		"tool_sources:\n  - kind: mcp\n    endpoint: mcp\n    tools:\n" + extra)
 }
 
 func (s *ManifestSuite) TestTheScopesAToolNeedsReachTheResolvedManifest() {
@@ -857,7 +1360,7 @@ func (s *ManifestSuite) TestTheScopesAToolNeedsReachTheResolvedManifest() {
 	resolved, err := m.Resolve("oauth2_code", nil, nil)
 
 	s.Require().NoError(err)
-	s.Equal([]SourceRule{{Kind: "mcp", Endpoint: "mcp", Tools: []ToolRule{{Name: "list_channels", NeedsScopes: []string{"channels:read"}}}}}, resolved.Sources)
+	s.Equal([]SourceRule{{Kind: "mcp", Endpoint: "mcp", Tools: []ToolRule{{Name: "list_channels", NeedsScopes: []string{"channels:read"}}}}}, resolved.ToolSources)
 }
 
 // TestAToolMayNeedAScopeTheManifestNeverAsksFor: the source leaves such a tool out (AI-1394),
@@ -869,7 +1372,7 @@ func (s *ManifestSuite) TestAToolMayNeedAScopeTheManifestNeverAsksFor() {
 	resolved, err := m.Resolve("oauth2_code", nil, nil)
 
 	s.Require().NoError(err)
-	s.Equal([]ToolRule{{Name: "delete_channel", NeedsScopes: []string{"channels:read", "channels:manage"}}}, resolved.Sources[0].Tools)
+	s.Equal([]ToolRule{{Name: "delete_channel", NeedsScopes: []string{"channels:read", "channels:manage"}}}, resolved.ToolSources[0].Tools)
 }
 
 // TestUnaskedScopesAreTheOnesScopesListLeavesOut: what both the mcp source and a config save
@@ -878,18 +1381,91 @@ func (s *ManifestSuite) TestUnaskedScopesAreTheOnesScopesListLeavesOut() {
 	m, err := ParseManifest(toolSource("      - name: delete_channel\n        needs_scopes: [channels:read, channels:manage]\n" +
 		"      - name: list_channels\n        needs_scopes: [channels:read]\n"))
 	s.Require().NoError(err)
-	rule := m.Sources[0]
+	rule := m.ToolSources[0]
 
 	s.Equal([]string{"channels:manage"}, rule.UnaskedScopes(m.Scopes, "delete_channel"))
 	s.Empty(rule.UnaskedScopes(m.Scopes, "list_channels"), "every scope it needs is asked for")
 	s.Empty(rule.UnaskedScopes(m.Scopes, "post_message"), "the manifest does not name it")
 }
 
+// A subset asks for the listed scopes it names, in the list's order, and drops a scope the
+// list does not hold.
+func (s *ManifestSuite) TestANarrowedPolicyAsksForTheSubsetInTheListsOrder() {
+	policy := ScopePolicy{List: []string{"search:read", "chat:write", "files:read"}, Separator: ","}
+
+	narrowed := policy.Narrowed([]string{"files:read", "admin", "search:read"})
+
+	s.Equal(ScopePolicy{List: []string{"search:read", "files:read"}, Separator: ","}, narrowed)
+	s.Equal([]string{"search:read", "chat:write", "files:read"}, policy.List, "the policy it was made from is unchanged")
+}
+
+// A consent refuses such a subset (consents.askedScopes), so it never falls back to every scope.
+func (s *ManifestSuite) TestASubsetThatNamesNoListedScopeLeavesNothingToAskFor() {
+	policy := ScopePolicy{List: []string{"search:read", "chat:write"}, Narrowable: true}
+
+	s.Empty(policy.Narrowed([]string{"admin"}).List)
+	s.Empty(policy.Asked([]string{"admin"}).List)
+}
+
+func (s *ManifestSuite) TestANarrowablePolicyAsksForTheAppsSubset() {
+	policy := ScopePolicy{List: []string{"search:read", "chat:write"}, Narrowable: true}
+
+	s.Equal([]string{"chat:write"}, policy.Asked([]string{"chat:write"}).List)
+	s.Equal(policy, policy.Asked(nil), "no subset asks for every scope")
+}
+
+func (s *ManifestSuite) TestAPolicyThatIsNotNarrowableAsksForItsListWhateverTheSubset() {
+	policy := ScopePolicy{List: []string{"search:read", "chat:write"}}
+
+	s.Equal(policy, policy.Asked([]string{"chat:write"}))
+	s.Equal(policy, policy.Offered([]string{"chat:write"}, []string{"chat:write"}))
+}
+
+// An app that asks for no subset is offered every tool the list covers, whatever the grant.
+func (s *ManifestSuite) TestWithoutASubsetTheGrantCutsNoTool() {
+	policy := ScopePolicy{List: []string{"search:read", "chat:write"}, Narrowable: true}
+
+	s.Equal(policy, policy.Offered(nil, []string{"chat:write"}))
+}
+
+// A grant can hold more than the subset, so the tools follow the scopes both hold.
+func (s *ManifestSuite) TestASubsetOffersTheScopesItAndTheGrantBothHold() {
+	policy := ScopePolicy{List: []string{"search:read", "chat:write", "files:read"}, Narrowable: true}
+
+	offered := policy.Offered([]string{"search:read", "chat:write"}, []string{"files:read", "chat:write", "search:read.im"})
+
+	s.Equal([]string{"chat:write"}, offered.List)
+}
+
+// A connection with no stored grant is unknown, not one granted nothing, so only the subset
+// cuts its tools.
+func (s *ManifestSuite) TestASubsetWithNoStoredGrantOffersTheSubset() {
+	policy := ScopePolicy{List: []string{"search:read", "chat:write"}, Narrowable: true}
+
+	s.Equal([]string{"chat:write"}, policy.Offered([]string{"chat:write"}, nil).List)
+}
+
+func (s *ManifestSuite) TestNarrowableReachesTheResolvedManifest() {
+	m, err := ParseManifest(minimal("scopes:\n  list: [chat:write]\n  narrowable: true\n"))
+	s.Require().NoError(err)
+
+	resolved, err := m.Resolve("oauth2_code", nil, nil)
+
+	s.Require().NoError(err)
+	s.True(resolved.Scopes.Narrowable)
+}
+
+func (s *ManifestSuite) TestANarrowablePolicyWithoutAListIsRejected() {
+	_, err := ParseManifest(minimal("scopes:\n  narrowable: true\n"))
+
+	s.ErrorContains(err, "scopes.narrowable: must be false if scopes.list is empty")
+}
+
 // coveredSource is a manifest asking for files.readonly and files.all, whose create_file needs
 // files.own, which files.all covers; more YAML under scopes.covered_by in extra.
 func coveredSource(extra string) []byte {
 	return minimal("endpoints:\n  mcp: https://mcp.example.com/mcp\nscopes:\n  list: [files.readonly, files.all]\n" +
-		"  covered_by:\n" + extra + "sources:\n  - kind: mcp\n    endpoint: mcp\n    tools:\n" +
+		"  covered_by:\n" + extra + "tool_sources:\n  - kind: mcp\n    endpoint: mcp\n    tools:\n" +
 		"      - name: create_file\n        needs_scopes: [files.own]\n")
 }
 
@@ -924,7 +1500,7 @@ func (s *ManifestSuite) TestAScopeNoEntryCoversIsMetOnlyByItself() {
 func (s *ManifestSuite) TestAToolWhoseScopeAnAskedScopeCoversIsAsked() {
 	m, err := ParseManifest(coveredSource("    files.own: [files.all]\n"))
 	s.Require().NoError(err)
-	rule := m.Sources[0]
+	rule := m.ToolSources[0]
 
 	s.Empty(rule.UnaskedScopes(m.Scopes, "create_file"))
 	m.Scopes.CoveredBy = nil
@@ -938,7 +1514,7 @@ func (s *ManifestSuite) TestACoveringScopeTheManifestNeverAsksForIsAccepted() {
 	s.Require().NoError(err)
 
 	s.True(m.Scopes.Meets([]string{"files.everything"}, "files.own"))
-	s.Equal([]string{"files.own"}, m.Sources[0].UnaskedScopes(m.Scopes, "create_file"), "no consent asks for it")
+	s.Equal([]string{"files.own"}, m.ToolSources[0].UnaskedScopes(m.Scopes, "create_file"), "no consent asks for it")
 }
 
 func (s *ManifestSuite) TestACoveredByEntryForAScopeNoToolNeedsIsRejected() {
@@ -990,7 +1566,7 @@ func (s *ManifestSuite) TestAnEmptyOrNullCoveredByIsNoEntry() {
 	s.Require().NoError(err)
 	for _, value := range []string{"{}", "null"} {
 		m, err := ParseManifest([]byte(strings.Replace(string(toolSource("      - name: send\n        needs_scopes: [chat:write]\n")),
-			"sources:", "  covered_by: "+value+"\nsources:", 1)))
+			"tool_sources:", "  covered_by: "+value+"\ntool_sources:", 1)))
 		s.Require().NoError(err, value)
 		got, err := json.Marshal(m)
 		s.Require().NoError(err)
@@ -1013,17 +1589,17 @@ func (s *ManifestSuite) TestTheMCPSourceIsTheFirstOfThatKind() {
 
 func (s *ManifestSuite) TestAToolNamedTwiceIsRejected() {
 	_, err := ParseManifest(toolSource("      - name: send\n        needs_scopes: [chat:write]\n      - name: send\n        needs_scopes: [chat:write]\n"))
-	s.ErrorContains(err, `sources[0].tools[1].name: "send" is named twice`)
+	s.ErrorContains(err, `tool_sources[0].tools[1].name: "send" is named twice`)
 }
 
 func (s *ManifestSuite) TestAToolNeedingNoScopeIsRejected() {
 	_, err := ParseManifest(toolSource("      - name: send\n        needs_scopes: []\n"))
-	s.ErrorContains(err, "sources[0].tools[0].needs_scopes: is required")
+	s.ErrorContains(err, "tool_sources[0].tools[0].needs_scopes: is required")
 }
 
 // headerSource is a manifest with an mcp source whose headers are extra.
 func headerSource(extra string) []byte {
-	return minimal("endpoints:\n  mcp: https://mcp.example.com/mcp\nsources:\n  - kind: mcp\n    endpoint: mcp\n    headers:\n" + extra)
+	return minimal("endpoints:\n  mcp: https://mcp.example.com/mcp\ntool_sources:\n  - kind: mcp\n    endpoint: mcp\n    headers:\n" + extra)
 }
 
 func (s *ManifestSuite) TestASourcesHeadersReachTheResolvedManifest() {
@@ -1033,27 +1609,27 @@ func (s *ManifestSuite) TestASourcesHeadersReachTheResolvedManifest() {
 	resolved, err := m.Resolve("oauth2_code", nil, nil)
 
 	s.Require().NoError(err)
-	s.Equal(map[string]string{"X-MCP-Toolsets": "default,actions"}, resolved.Sources[0].Headers)
+	s.Equal(map[string]string{"X-MCP-Toolsets": "default,actions"}, resolved.ToolSources[0].Headers)
 }
 
 func (s *ManifestSuite) TestASourceCannotSetAHeaderTheCredentialTheConnectionOrMCPWrites() {
 	for _, name := range []string{"Authorization", "Proxy-Authorization", "cookie", "Host", "Content-Length", "Connection", "Proxy-Connection", "Keep-Alive", "TE", "Trailer", "Transfer-Encoding", "Upgrade", "Accept", "Content-Type", "Last-Event-ID", "Mcp-Session-Id", "MCP-Protocol-Version", "Mcp-Method"} {
 		_, err := ParseManifest(headerSource("      " + name + ": x\n"))
-		s.ErrorContains(err, "sources[0].headers."+name+": is written by the credential, the HTTP connection or the MCP transport", name)
+		s.ErrorContains(err, "tool_sources[0].headers."+name+": is written by the credential, the HTTP connection or the MCP transport", name)
 	}
 }
 
 func (s *ManifestSuite) TestASourceHeaderNamedTwiceInAnotherCaseIsRejected() {
 	_, err := ParseManifest(headerSource("      X-Toolsets: a\n      x-toolsets: b\n"))
-	s.ErrorContains(err, "sources[0].headers.x-toolsets: is named twice, in another case")
+	s.ErrorContains(err, "tool_sources[0].headers.x-toolsets: is named twice, in another case")
 }
 
 func (s *ManifestSuite) TestASourceHeaderNeedsAHeaderNameAndAOneLineValue() {
 	_, err := ParseManifest(headerSource("      \"X Toolsets\": a\n"))
-	s.ErrorContains(err, `sources[0].headers.X Toolsets: "X Toolsets" is not a header name`)
+	s.ErrorContains(err, `tool_sources[0].headers.X Toolsets: "X Toolsets" is not a header name`)
 	for _, value := range []string{`""`, `"a\r\nX-Injected: b"`, `" a"`, `"a\tb"`, `"a  b"`} {
 		_, err = ParseManifest(headerSource("      X-Toolsets: " + value + "\n"))
-		s.ErrorContains(err, "sources[0].headers.X-Toolsets: is not visible ASCII words separated by single spaces", value)
+		s.ErrorContains(err, "tool_sources[0].headers.X-Toolsets: is not visible ASCII words separated by single spaces", value)
 	}
 }
 
@@ -1099,6 +1675,93 @@ func (s *ManifestSuite) TestAManifestWithoutACapOnCallsInFlightMarshalsWithoutIt
 func (s *ManifestSuite) TestAnUnknownFieldIsRejected() {
 	_, err := ParseManifest(minimal("scope_separator: \",\"\n"))
 	s.ErrorContains(err, "field scope_separator not found")
+}
+
+// toolSources is one mcp source, as the YAML of minimal's manifest writes it under a field name.
+func toolSources(field string) string {
+	return "endpoints:\n  mcp: https://example.com/mcp\n" + field + ":\n  - kind: mcp\n    endpoint: mcp\n"
+}
+
+func (s *ManifestSuite) TestAManifestWithTheOldNameSourcesReadsAsOneWithToolSources() {
+	current, err := ParseManifest(minimal(toolSources("tool_sources")))
+	s.Require().NoError(err)
+	s.Equal([]SourceRule{{Kind: SourceKindMCP, Endpoint: "mcp"}}, current.ToolSources)
+
+	old, err := ParseManifest(minimal(toolSources("sources")))
+	s.Require().NoError(err)
+	s.Equal(current, old)
+}
+
+func (s *ManifestSuite) TestAManifestWithBothSourcesAndToolSourcesIsRefused() {
+	for name, extra := range map[string]string{
+		"both lists":         toolSources("tool_sources") + "sources:\n  - kind: mcp\n    endpoint: mcp\n",
+		"an empty new list":  toolSources("sources") + "tool_sources: []\n",
+		"an empty old list":  toolSources("tool_sources") + "sources: []\n",
+		"the old name first": toolSources("sources") + "tool_sources:\n  - kind: mcp\n    endpoint: mcp\n",
+	} {
+		_, err := ParseManifest(minimal(extra))
+		s.EqualError(err, "manifest: sources and tool_sources are both set: sources is the old name, so keep only tool_sources", name)
+	}
+}
+
+func (s *ManifestSuite) TestAnOldNameThatIsNotAListIsRefused() {
+	for name, extra := range map[string]string{
+		"a string":  "sources: mcp\n",
+		"an object": "sources: {kind: mcp}\n",
+	} {
+		_, err := ParseManifest(minimal(extra))
+		s.ErrorContains(err, "cannot unmarshal", name)
+	}
+	// A null is no list, as a null tool_sources is.
+	m, err := ParseManifest(minimal("sources: null\n"))
+	s.Require().NoError(err)
+	s.Nil(m.ToolSources)
+}
+
+// A manifest is stored under the JSON key sources, so a router from before the rename, an older pod in a rolling
+// deploy or a rollback, reads its tool sources. That router's Manifest is this one with ToolSources named Sources and
+// tagged json:"sources"; every other field is the same, so the one field is the shape to check.
+func (s *ManifestSuite) TestAStoredManifestReadsWithItsToolSourcesOnARouterFromBeforeTheRename() {
+	current := s.load("github")
+	s.Require().NotEmpty(current.ToolSources)
+	stored, err := json.Marshal(current)
+	s.Require().NoError(err)
+
+	var before struct {
+		Sources []SourceRule `json:"sources"`
+	}
+	s.Require().NoError(json.Unmarshal(stored, &before))
+	s.Equal(current.ToolSources, before.Sources)
+	s.NotContains(string(stored), "tool_sources")
+}
+
+func (s *ManifestSuite) TestAStoredManifestWithTheNewNameToolSourcesReadsAsOneWithSources() {
+	current := s.load("github")
+	stored, err := json.Marshal(current)
+	s.Require().NoError(err)
+	s.Require().Contains(string(stored), `"sources":[`)
+
+	var renamed Manifest
+	s.Require().NoError(json.Unmarshal([]byte(strings.Replace(string(stored), `"sources":`, `"tool_sources":`, 1)), &renamed))
+	s.Equal(current, renamed)
+}
+
+func (s *ManifestSuite) TestAStoredManifestWithBothSourcesAndToolSourcesIsRefused() {
+	source := `[{"kind":"mcp","endpoint":"mcp"}]`
+	for name, raw := range map[string]string{
+		"both lists":        `{"id":"example","tool_sources":` + source + `,"sources":` + source + `}`,
+		"an empty new list": `{"id":"example","tool_sources":[],"sources":` + source + `}`,
+		"an empty old list": `{"id":"example","tool_sources":` + source + `,"sources":[]}`,
+	} {
+		var m Manifest
+		s.EqualError(json.Unmarshal([]byte(raw), &m),
+			"sources and tool_sources are both set: sources is the old name, so keep only tool_sources", name)
+	}
+	// A null is no list, so it names nothing twice.
+	var m Manifest
+	s.Require().NoError(json.Unmarshal([]byte(`{"id":"example","tool_sources":`+source+`,"sources":null}`), &m))
+	s.Equal([]SourceRule{{Kind: SourceKindMCP, Endpoint: "mcp"}}, m.ToolSources)
+	s.Error(json.Unmarshal([]byte(`{"id":"example","sources":"mcp"}`), &m), "a string")
 }
 
 func (s *ManifestSuite) TestAManifestStoredAsJSONReadsBackTheSame() {
@@ -1285,4 +1948,311 @@ func (s *ManifestSuite) TestAManifestWithoutSandboxMarshalsAndResolvesWithoutIt(
 	resolved, err := parsed.Resolve("oauth2_code", nil, nil)
 	s.Require().NoError(err)
 	s.Nil(resolved.Sandbox)
+}
+
+// credential_check may carry a fixed query string, both plain and after a path placeholder,
+// and in scheme_endpoints too.
+func (s *ManifestSuite) TestCredentialCheckMayCarryAFixedQueryString() {
+	plain, err := ParseManifest(minimal("endpoints:\n  credential_check: https://api.example.com/v1/retailers?postal_code=94107&country_code=US\n"))
+	s.Require().NoError(err)
+	resolved, err := plain.Resolve("oauth2_code", nil, nil)
+	s.Require().NoError(err)
+	s.Equal("https://api.example.com/v1/retailers?postal_code=94107&country_code=US", resolved.Endpoints[CredentialCheck])
+
+	withPath, err := ParseManifest(minimal("inputs:\n  - name: account\n    pattern: '[0-9]+'\n" +
+		"endpoints:\n  credential_check: https://api.example.com/v1/{account}/profile?fields=id\n"))
+	s.Require().NoError(err)
+	resolved, err = withPath.Resolve("oauth2_code", map[string]string{"account": "42"}, nil)
+	s.Require().NoError(err)
+	s.Equal("https://api.example.com/v1/42/profile?fields=id", resolved.Endpoints[CredentialCheck])
+
+	perScheme, err := ParseManifest(schemeEndpoints("scheme_endpoints:\n  oauth2_client_credentials:\n" +
+		"    mcp: https://mcp.example.com/mcp\n    credential_check: https://{org}/check?scope=read\n" +
+		"tool_sources:\n  - kind: mcp\n    endpoint: mcp\n"))
+	s.Require().NoError(err)
+	resolved, err = perScheme.Resolve("oauth2_client_credentials", map[string]string{"org": "acme.example.com"}, nil)
+	s.Require().NoError(err)
+	s.Equal("https://acme.example.com/check?scope=read", resolved.Endpoints[CredentialCheck])
+}
+
+// Endpoints other than credential_check refuse a query string at Resolve, both when written in
+// the template and when a vars entry would add one.
+func (s *ManifestSuite) TestOtherEndpointsRefuseAQueryString() {
+	for role, raw := range map[string]string{
+		"mcp":      "https://mcp.example.com/mcp?a=1",
+		"token":    "https://api.example.com/token?a=1",
+		"api_base": "https://api.example.com/v1?",
+	} {
+		parsed, err := ParseManifest(minimal("endpoints:\n  " + role + ": " + raw + "\n"))
+		s.Require().NoError(err, role)
+		_, err = parsed.Resolve("oauth2_code", nil, nil)
+		s.ErrorContains(err, "endpoints."+role, role)
+		s.ErrorContains(err, "is not an https URL without userinfo, query or fragment", role)
+	}
+
+	viaVar, err := ParseManifest(minimal("inputs:\n  - name: env\n    enum: [prod]\n" +
+		"vars:\n  path:\n    from: env\n    values: {prod: 'check?a=1'}\n" +
+		"endpoints:\n  token: https://api.example.com/{path}\n"))
+	s.Require().NoError(err)
+	_, err = viaVar.Resolve("oauth2_code", map[string]string{"env": "prod"}, nil)
+	s.ErrorContains(err, "endpoints.token")
+	s.ErrorContains(err, "is not an https URL without userinfo, query or fragment")
+}
+
+// A tool source cannot point at credential_check, because credential_check may carry a fixed
+// query string and a tool source's base URL must not.
+func (s *ManifestSuite) TestAToolSourceCannotNameCredentialCheck() {
+	for _, kind := range []string{SourceKindMCP, SourceKindHTTP} {
+		extra := "endpoints:\n  credential_check: https://api.example.com/check?a=1\n" +
+			"tool_sources:\n  - kind: " + kind + "\n    endpoint: credential_check\n"
+		if kind == SourceKindHTTP {
+			extra += "    http_tools:\n      - name: list\n        description: List items.\n        method: GET\n        path: /items\n"
+		}
+		_, err := ParseManifest(minimal(extra))
+		s.ErrorContains(err, `tool_sources[0].endpoint: "credential_check" is only for credential checks, not a tool source`, kind)
+	}
+}
+
+// A vars entry cannot add a query string to credential_check or alter the fixed query string
+// written in the template.
+func (s *ManifestSuite) TestCredentialCheckRefusesAVarThatAddsOrChangesTheQueryString() {
+	for name, tc := range map[string]struct {
+		template string
+		val      string
+		want     string
+	}{
+		"adds query to plain template": {
+			template: "https://api.example.com/{path}",
+			val:      "'check?a=1'",
+			want:     "changed the template's query string",
+		},
+		"smuggles query before fixed query": {
+			template: "https://api.example.com/{path}?postal_code=94107&country_code=US",
+			val:      "'retailers?evil=1'",
+			want:     "changed the template's query string",
+		},
+		"smuggles bare question mark before fixed query": {
+			template: "https://api.example.com/{path}?postal_code=94107&country_code=US",
+			val:      "'retailers?'",
+			want:     "changed the template's query string",
+		},
+		"plain var with fixed query passes": {
+			template: "https://api.example.com/{path}?postal_code=94107&country_code=US",
+			val:      "'retailers'",
+		},
+	} {
+		viaVar, err := ParseManifest(minimal("inputs:\n  - name: env\n    enum: [prod]\n" +
+			"vars:\n  path:\n    from: env\n    values: {prod: " + tc.val + "}\n" +
+			"endpoints:\n  credential_check: " + tc.template + "\n"))
+		s.Require().NoError(err, name)
+
+		resolved, err := viaVar.Resolve("oauth2_code", map[string]string{"env": "prod"}, nil)
+		if tc.want == "" {
+			s.Require().NoError(err, name)
+			s.Equal("https://api.example.com/retailers?postal_code=94107&country_code=US", resolved.Endpoints[CredentialCheck], name)
+			continue
+		}
+		s.ErrorContains(err, "endpoints.credential_check", name)
+		s.ErrorContains(err, tc.want, name)
+	}
+}
+
+// A placeholder after ? in credential_check is refused so no connection input or captured value
+// can sit in the query string, and a captured value directly before ? is still refused as in the host.
+func (s *ManifestSuite) TestCredentialCheckRefusesAPlaceholderInItsQueryString() {
+	for name, body := range map[string]string{
+		"input": "inputs:\n  - name: account\n    pattern: '[0-9]+'\n" +
+			"endpoints:\n  credential_check: https://api.example.com/check?account={account}\n",
+		"capture": "capture:\n  - name: account\n    from: token_response\n    path: $.account\n" +
+			"endpoints:\n  credential_check: https://api.example.com/check?account={metadata.account}\n",
+		"var": "inputs:\n  - name: env\n    enum: [prod]\n" +
+			"vars:\n  code:\n    from: env\n    values: {prod: US}\n" +
+			"endpoints:\n  credential_check: https://api.example.com/check?country={code}\n",
+	} {
+		_, err := ParseManifest(minimal(body))
+		s.ErrorContains(err, "is in the query string: a query string must be fixed", name)
+	}
+
+	_, err := ParseManifest(minimal("capture:\n  - name: region\n    from: token_response\n    path: $.region\n" +
+		"endpoints:\n  credential_check: https://{metadata.region}?a=1\n"))
+	s.ErrorContains(err, "endpoints.credential_check: {metadata.region} is in the host")
+}
+
+// credential_check still refuses an empty trailing ?, a fragment, and userinfo.
+func (s *ManifestSuite) TestCredentialCheckRefusesAnEmptyQueryOrFragmentOrUserinfo() {
+	_, err := ParseManifest(minimal("endpoints:\n  credential_check: https://api.example.com/check?\n"))
+	s.ErrorContains(err, "endpoints.credential_check: must not end with an empty query")
+
+	for _, raw := range []string{
+		"https://api.example.com/check?a=1#top",
+		"https://api.example.com/check#",
+	} {
+		_, err := ParseManifest(minimal("endpoints:\n  credential_check: " + raw + "\n"))
+		s.ErrorContains(err, "endpoints.credential_check: must not have a fragment", raw)
+	}
+
+	withUserinfo, err := ParseManifest(minimal("endpoints:\n  credential_check: https://user:pass@api.example.com/check?a=1\n"))
+	s.Require().NoError(err)
+	_, err = withUserinfo.Resolve("oauth2_code", nil, nil)
+	s.ErrorContains(err, "endpoints.credential_check")
+	s.ErrorContains(err, "is not an https URL without userinfo or fragment")
+
+	for name, val := range map[string]string{
+		"trailing question mark": "'check?'",
+		"empty fragment":         "'check?a=1#'",
+		"fragment":               "'check?a=1#top'",
+	} {
+		viaVar, err := ParseManifest(minimal("inputs:\n  - name: env\n    enum: [prod]\n" +
+			"vars:\n  path:\n    from: env\n    values: {prod: " + val + "}\n" +
+			"endpoints:\n  credential_check: https://api.example.com/{path}\n"))
+		s.Require().NoError(err, name)
+		_, err = viaVar.Resolve("oauth2_code", map[string]string{"env": "prod"}, nil)
+		s.ErrorContains(err, "endpoints.credential_check", name)
+		s.ErrorContains(err, "is not an https URL without userinfo or fragment", name)
+	}
+}
+
+func (s *ManifestSuite) TestRenderAndHTTPSUnderRedactAndBoundURLs() {
+	longLabel := strings.Repeat("a", quote.Limit+40)
+	longHost := "https://" + longLabel + ".example"
+	longSF := "https://" + longLabel + ".salesforce.com"
+	validSFOrigin := "https://example-org.my.salesforce.com"
+	validSFID := "https://login.salesforce.com/id/1"
+	sf := s.load("salesforce")
+	resolved, err := sf.Resolve("oauth2_code", nil, nil)
+	s.Require().NoError(err)
+
+	cases := map[string]struct {
+		instance string
+		id       string
+		want     string
+	}{
+		"invalidWithUserinfo": {"https://user:pass@example-org.my.salesforce.com:8443/p?tok=secret-val", validSFID, `capture instance_url: "https://example-org.my.salesforce.com:8443" is not an https URL without userinfo, port, query or fragment`},
+		"opaque":              {"data:text/plain;base64,secret-val", validSFID, `capture instance_url: "<url>" is not an https URL without userinfo, port, query or fragment`},
+		"schemeRelative":      {"//example-org.my.salesforce.com/p?tok=secret-val", validSFID, `capture instance_url: "<url>" is not an https URL without userinfo, port, query or fragment`},
+		"originWithPath":      {"https://example-org.my.salesforce.com/services/secret-val", validSFID, `capture instance_url: "https://example-org.my.salesforce.com" is not an https origin of a host alone`},
+		"originLong":          {longSF + "/services/secret-val", validSFID, `capture instance_url: "` + longSF[:quote.Limit] + `" is not an https origin of a host alone`},
+		"dotSegment":          {validSFOrigin, "https://login.salesforce.com/id/../secret-val", `capture identity_url: "https://login.salesforce.com" has a dot segment in its path (RFC 3986 section 3.3)`},
+		"dotLong":             {validSFOrigin, longSF + "/id/../secret-val", `capture identity_url: "` + longSF[:quote.Limit] + `" has a dot segment in its path (RFC 3986 section 3.3)`},
+		"ipAddress":           {validSFOrigin, "https://127.0.0.1/id/secret-val", `capture identity_url: "https://127.0.0.1" is an IP address, not a host name`},
+		"ipLongZone":          {validSFOrigin, "https://[fe80::1%25" + longLabel + "]", `capture identity_url: "<url>" is an IP address, not a host name`},
+		"wrongSuffix":         {validSFOrigin, "https://evil.example/id/secret-val", `capture identity_url: "https://evil.example" is not under [.salesforce.com]`},
+		"oversizedHost":       {validSFOrigin, longHost + "/id/secret-val", `capture identity_url: "` + longHost[:quote.Limit] + `" is not under [.salesforce.com]`},
+	}
+	for name, raw := range unsafeHostTestCases {
+		cases["unsafeHost_"+name] = struct {
+			instance string
+			id       string
+			want     string
+		}{raw, validSFID, `capture instance_url: "<url>" is not an https origin of a host alone`}
+	}
+	for name, tc := range cases {
+		token, err := json.Marshal(map[string]string{"instance_url": tc.instance, "id": tc.id})
+		s.Require().NoError(err, name)
+		_, err = resolved.Apply(nil, token)
+		s.EqualError(err, tc.want, name)
+	}
+
+	qb := s.load("quickbooks")
+	checkRealm := func(name, value, want string) {
+		_, err = qb.Resolve("oauth2_code", nil, map[string]string{"realm_id": value})
+		s.ErrorContains(err, fmt.Sprintf(`{metadata.realm_id}: %q has characters outside RFC 3986 unreserved`, want), name)
+	}
+	for name, tc := range map[string]struct {
+		value string
+		want  string
+	}{
+		"validURL":         {"https://evil.example/cb?tok=secret-val", "https://evil.example"},
+		"spacedQuery":      {"https://evil.example/cb?a=b c&tok=secret-val", "https://evil.example"},
+		"spacedHost":       {"https://bad host/cb?tok=secret-val", "<url>"},
+		"schemeRelative":   {"//evil.example/cb?tok=secret-val", "<url>"},
+		"relativePath":     {"/cb?tok=secret-val", "<url>"},
+		"opaqueURL":        {"data:text/plain;base64,qb-secret", "<url>"},
+		"ipv6ZoneURL":      {"https://[fe80::1%25qb-zone]/cb?tok=secret-val", "<url>"},
+		"nbspHostURL":      {"https://qb.example\u00a0secret/cb?tok=secret-val", "<url>"},
+		"invalidParse":     {":bad", ":bad"},
+		"nonURLDiagnostic": {nonURLPlaceholder, nonURLPlaceholder},
+	} {
+		checkRealm(name, tc.value, tc.want)
+	}
+	for name, value := range map[string]string{
+		"singleSlashHTTPS":  "https:/evil.example/cb?tok=secret-val",
+		"singleSlashHTTP":   "http:/evil.example/cb?tok=secret-val",
+		"opaqueNullByte":    "data:text/plain;base64,secret-val\x00",
+		"opaqueNewline":     "mailto:user@example.com?tok=secret-val\n",
+		"schemeNullByte":    "https:evil.example/cb?tok=secret-val\x00",
+		"leadingSpacePath":  "   /cb?tok=secret-val",
+		"leadingSpaceSlash": "   https:/evil.example/cb?tok=secret-val",
+		"embeddedScheme":    "prefix https://evil.example/cb?tok=secret-val",
+		"mixedScheme":       "H2+.-:secret-val",
+		"upperScheme":       "A:secret-val",
+		"lowerUpperScheme":  "aB:secret-val",
+		"upperLowerScheme":  "Ab:secret-val",
+		"digitScheme":       "a9:secret-val",
+		"plusScheme":        "a+:secret-val",
+		"dotScheme":         "a.:secret-val",
+		"dashScheme":        "a-:secret-val",
+	} {
+		checkRealm(name, value, "<url>")
+	}
+	for name, value := range map[string]string{
+		"numericPrefixColon": "123:456",
+		"spacedPrefixColon":  "foo bar:baz",
+	} {
+		checkRealm(name, value, value)
+	}
+	longBad := strings.Repeat("!", quote.Limit+40)
+	_, err = qb.Resolve("oauth2_code", nil, map[string]string{"realm_id": longBad})
+	s.ErrorContains(err, `{metadata.realm_id}: "`+longBad[:quote.Limit]+`" has characters outside RFC 3986 unreserved`)
+
+	for name, tc := range map[string]struct {
+		extra string
+		want  string
+	}{
+		"allowQueryUserinfo": {
+			extra: "endpoints:\n  credential_check: https://user:pass@api.example.com/check/secret-path?tok=secret-val\n",
+			want:  `manifest "example": endpoints.credential_check: "https://api.example.com" is not an https URL without userinfo or fragment`,
+		},
+		"allowQueryUserinfoLong": {
+			extra: "endpoints:\n  credential_check: https://user:pass@" + longLabel + ".example/check\n",
+			want:  fmt.Sprintf(`manifest "example": endpoints.credential_check: %q is not an https URL without userinfo or fragment`, longHost[:quote.Limit]),
+		},
+		"noQueryUserinfo": {
+			extra: "endpoints:\n  token: https://user:pass@api.example.com/token/secret-path\n",
+			want:  `manifest "example": endpoints.token: "https://api.example.com" is not an https URL without userinfo, query or fragment`,
+		},
+		"noQueryUserinfoLong": {
+			extra: "endpoints:\n  token: https://user:pass@" + longLabel + ".example/token\n",
+			want:  fmt.Sprintf(`manifest "example": endpoints.token: %q is not an https URL without userinfo, query or fragment`, longHost[:quote.Limit]),
+		},
+		"allowQueryChanged": {
+			extra: "inputs:\n  - name: env\n    enum: [prod]\nvars:\n  path:\n    from: env\n    values: {prod: 'retailers?tok=secret-val'}\nendpoints:\n  credential_check: https://api.example.com/{path}?postal_code=94107\n",
+			want:  `manifest "example": endpoints.credential_check: "https://api.example.com" changed the template's query string`,
+		},
+		"allowQueryChangedSpaceAndLong": {
+			extra: "inputs:\n  - name: env\n    enum: [prod]\nvars:\n  path:\n    from: env\n    values: {prod: 'check a?tok=secret-val'}\nendpoints:\n  credential_check: " + longHost + "/{path}?postal_code=94107\n",
+			want:  fmt.Sprintf(`manifest "example": endpoints.credential_check: %q changed the template's query string`, longHost[:quote.Limit]),
+		},
+		"noQueryAdded": {
+			extra: "inputs:\n  - name: env\n    enum: [prod]\nvars:\n  path:\n    from: env\n    values: {prod: 'token?tok=secret-val'}\nendpoints:\n  token: https://api.example.com/{path}\n",
+			want:  `manifest "example": endpoints.token: "https://api.example.com" is not an https URL without userinfo, query or fragment`,
+		},
+		"noQueryAddedLong": {
+			extra: "inputs:\n  - name: env\n    enum: [prod]\nvars:\n  path:\n    from: env\n    values: {prod: 'token?tok=secret-val'}\nendpoints:\n  token: " + longHost + "/{path}\n",
+			want:  fmt.Sprintf(`manifest "example": endpoints.token: %q is not an https URL without userinfo, query or fragment`, longHost[:quote.Limit]),
+		},
+		"invalidRendered": {
+			extra: "inputs:\n  - name: env\n    enum: [prod]\nvars:\n  path:\n    from: env\n    values: {prod: '%zz?tok=secret-val'}\nendpoints:\n  token: https://api.example.com/{path}\n",
+			want:  `manifest "example": endpoints.token: "<url>" is not an https URL without userinfo, query or fragment`,
+		},
+	} {
+		parsed, err := ParseManifest(minimal(tc.extra))
+		s.Require().NoError(err, name)
+		var inputs map[string]string
+		if len(parsed.Inputs) > 0 {
+			inputs = map[string]string{"env": "prod"}
+		}
+		_, err = parsed.Resolve("oauth2_code", inputs, nil)
+		s.EqualError(err, tc.want, name)
+	}
 }

@@ -7,12 +7,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -33,8 +35,10 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/resolver"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2cc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/slackapps"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/verifiers/hmacheader"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -60,6 +64,12 @@ type AuthorizationsSuite struct {
 	RouterSuite
 	provider *fakeprovider.Server
 	scheme   *oauth2code.Scheme
+	// grantReads holds or fails the read of a custom connector's grants, as onGrantRead says.
+	grantReads *grantReads
+	// beforeQuery runs a test's act before one query.
+	beforeQuery *beforeQuery
+	// afterSelect runs a test callback once after a matching SELECT query to inject a concurrent step.
+	afterSelect *afterSelect
 	// logged is what the router logged, for the lines a consent that ends otherwise leaves.
 	logged *lockedLog
 	// endpointRefused, when set, is why the scheme refuses every endpoint.
@@ -81,14 +91,20 @@ func TestAuthorizationsSuite(t *testing.T) {
 func (s *AuthorizationsSuite) SetupSuite() {
 	s.provider = fakeprovider.New(s.T(), fakeprovider.CommaScopes)
 	s.provider.AllowRedirect(consentPublicURL + ConnectorCallbackPath)
-	environment := map[string]string{"FAKE_MCP_CLIENT_ID": s.provider.ClientID, "FAKE_MCP_CLIENT_SECRET": s.provider.ClientSecret}
+	// GOOGLE_MCP_* is the operator's Google client, which a connection made on a Google
+	// revision that listed operator still refreshes with (AI-4913).
+	environment := map[string]string{
+		"FAKE_MCP_CLIENT_ID": s.provider.ClientID, "FAKE_MCP_CLIENT_SECRET": s.provider.ClientSecret,
+		"GOOGLE_MCP_CLIENT_ID": s.provider.ClientID, "GOOGLE_MCP_CLIENT_SECRET": s.provider.ClientSecret,
+		"FAKE_MCP_SIGNING_SECRET": eventsSecret,
+	}
 	scheme, err := oauth2code.New(oauth2code.Config{
 		HTTP: s.provider.Client(),
 		// Built at each call, since the store and the sealer exist only once the router suite
 		// has started.
-		Clients: func(ctx context.Context, ref core.ConnectionRef, m core.ResolvedManifest, registration core.ClientRegistrationMethod) (oauth2code.Client, bool, error) {
+		Clients: s.afterReadingAClient(func(ctx context.Context, ref core.ConnectionRef, m core.ResolvedManifest, registration core.ClientRegistrationMethod) (oauth2code.Client, bool, error) {
 			return ConnectorClients(s.store, s.sealer, s.clientKeys.Load(), func(name string) string { return environment[name] })(ctx, ref, m, registration)
-		},
+		}),
 		PublicEndpoint: func(ctx context.Context, raw string) error {
 			if refused := s.endpointRefused.Load(); refused != nil {
 				return *refused
@@ -102,19 +118,26 @@ func (s *AuthorizationsSuite) SetupSuite() {
 	// request reaches Slack: a consent that cannot start never creates an app.
 	s.slackApps, err = slackapps.New(slackapps.Config{HTTP: s.provider.Client()})
 	s.Require().NoError(err)
+	// hmac_header verifies Slack connector events at the fake provider, on Stream's route and on the app's own route.
+	verifier := hmacheader.New()
 	s.connectors = core.Registry{
 		Schemes: map[string]core.Scheme{oauth2code.Name: scheme},
 		Hooks: map[string]core.Hook{refusingHook: func(context.Context, *core.HookContext) error {
 			return errors.New("the test hook refuses every callback")
 		}},
+		Verifiers: map[string]core.Verifier{verifier.Name(): verifier},
 	}
+	s.eventSecrets = ConnectorEventSecrets(func(name string) string { return environment[name] })
 	s.publicURL, s.dashboardURL = consentPublicURL, consentDashboard
 	// So a reconnect's MCP events can be seen restored (TestAReconnectRestoresTheEventSubscriptionsItsBindingsDeclare).
 	s.mcpEventsOn = true
 	s.logged = &lockedLog{}
 	s.logs = s.logged
 	s.definitionReads = &definitionReads{}
-	s.queryHooks = append(s.queryHooks, s.definitionReads)
+	s.grantReads = &grantReads{}
+	s.beforeQuery = &beforeQuery{}
+	s.afterSelect = &afterSelect{}
+	s.queryHooks = append(s.queryHooks, s.definitionReads, s.grantReads, s.beforeQuery, s.afterSelect)
 	s.RouterSuite.SetupSuite()
 }
 
@@ -147,7 +170,7 @@ func (s *AuthorizationsSuite) TestAConsentWhoseEndpointIsRefusedLogsWhy() {
 
 	s.Equal(http.StatusInternalServerError, status)
 	s.NotContains(string(body), reason)
-	s.Contains(s.logged.String(), "is not an https URL of a public host that resolves: "+reason)
+	s.Contains(s.logged.String(), "must be an https URL of a public host that has a DNS record: "+reason)
 }
 
 func (s *AuthorizationsSuite) TestARevokeWhoseEndpointIsRefusedLogsWhy() {
@@ -157,7 +180,7 @@ func (s *AuthorizationsSuite) TestARevokeWhoseEndpointIsRefusedLogsWhy() {
 
 	s.Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/connections/"+id, nil, nil))
 
-	s.Contains(s.logged.line(s.T(), revokeFailed, id), "is not an https URL of a public host that resolves: "+reason)
+	s.Contains(s.logged.line(s.T(), revokeFailed, id), "must be an https URL of a public host that has a DNS record: "+reason)
 }
 
 func (s *AuthorizationsSuite) TestAliceCannotStartAConsentForBobsConnection() {
@@ -167,10 +190,12 @@ func (s *AuthorizationsSuite) TestAliceCannotStartAConsentForBobsConnection() {
 		"/v1/agents/connections", userOwned(s.connector(""), bob), &bobs))
 
 	status, answered := s.serverClient.actingFor(alice).call(http.MethodPost, "/v1/agents/connections/"+bobs.ID+"/authorizations", nil)
-	_, missing := s.serverClient.actingFor(alice).call(http.MethodPost, "/v1/agents/connections/"+s.utils.uuid()+"/authorizations", nil)
+	unknown := s.utils.uuid()
+	_, missing := s.serverClient.actingFor(alice).call(http.MethodPost, "/v1/agents/connections/"+unknown+"/authorizations", nil)
 
 	s.Equal(http.StatusNotFound, status)
-	s.Equal(withoutDuration(missing), withoutDuration(answered), "the same answer as a connection that does not exist")
+	s.Equal(strings.ReplaceAll(withoutDuration(missing), unknown, bobs.ID), withoutDuration(answered),
+		"the same answer as a connection that does not exist")
 	s.Equal(http.StatusCreated, s.serverClient.actingFor(bob).do(http.MethodPost,
 		"/v1/agents/connections/"+bobs.ID+"/authorizations", nil, nil), "Bob's backend still may")
 }
@@ -389,8 +414,8 @@ func (s *AuthorizationsSuite) TestAProviderErrorCodeThatEchoesTheCallbackIsKeptC
 	reason := s.get(id).LastValidation.Error
 
 	s.NotContains(reason, state)
-	s.True(strings.HasPrefix(reason, "The provider refused the consent with bad_[redacted]_xxx"), reason)
-	s.Less(len(reason), len("The provider refused the consent with : no.")+core.DescriptionBytes+8)
+	s.True(strings.HasPrefix(reason, `the provider refused the consent with the error "bad_[redacted]_xxx`), reason)
+	s.Less(len(reason), len(`the provider refused the consent with the error "": no`)+core.DescriptionBytes+8)
 	s.Contains(s.logged.line(s.T(), "a consent did not complete", id), " provider_code=bad_[redacted]_xxx")
 	s.False(strings.Contains(s.logged.String(), state), "the state is not logged")
 }
@@ -434,7 +459,7 @@ func (s *AuthorizationsSuite) TestAConsentTheProviderRefusedLeavesItsReasonAsThe
 	s.Require().NotNil(got.LastValidation)
 	s.Equal(ConnectionValidationStatus(validationFailed), got.LastValidation.Status)
 	s.Equal("connector_consent_refused", got.LastValidation.Code)
-	s.Equal("The provider refused the consent with invalid_scope: scope refused for [redacted] and [redacted] at https://idp.example.",
+	s.Equal(`the provider refused the consent with the error "invalid_scope": scope refused for [redacted] and [redacted] at https://idp.example`,
 		got.LastValidation.Error)
 	s.WithinDuration(time.Now(), got.LastValidation.CheckedAt, time.Minute)
 }
@@ -451,9 +476,9 @@ func (s *AuthorizationsSuite) TestAConsentRefusedAsAnUnauthorizedClientNamesTheA
 
 	got := s.get(id).LastValidation
 	s.Require().NotNil(got)
-	s.Equal("The provider refused the consent with unauthorized_client: This MCP client is not authorized for your company. "+
-		"Please ask your Gong technical admin to authorize it. The provider does not let this client sign in for your organization: "+
-		"an admin at the provider may need to allow it, with the redirect URI https://router.example/v1/agents/connectors/oauth/callback.", got.Error)
+	s.Equal(`the provider refused the consent with the error "unauthorized_client": This MCP client is not authorized for your company. `+
+		`Please ask your Gong technical admin to authorize it: ask an admin at the provider to allow this client `+
+		`with the redirect URI "https://router.example/v1/agents/connectors/oauth/callback"`, got.Error)
 }
 
 // TestARefusedReconnectKeepsTheConnectedGrantsLastValidation: a connected connection keeps its
@@ -492,6 +517,8 @@ func (s *AuthorizationsSuite) TestAConsentWhoseConnectionCannotBeReadIsLogged() 
 	s.Equal(http.StatusFound, finished.StatusCode)
 	s.Equal(s.landing(id, consentFailed), finished.Header.Get("Location"))
 	line := s.logged.line(s.T(), "could not read the connection a consent finished for", id)
+	s.Contains(line, "level=ERROR")
+	s.Contains(line, "app_id="+s.customerID())
 	s.Contains(line, " connector="+connector+" ")
 	s.Contains(line, " error=")
 	for _, sent := range []string{callback.Query().Get("state"), callback.Query().Get("code")} {
@@ -547,9 +574,7 @@ func (s *AuthorizationsSuite) TestAnExpiredConsentIsRefused() {
 	alice := s.browser()
 	started := s.start(id)
 	callback := s.consent(alice.handOff(started))
-	_, err := s.store.GlobalDB().ExecContext(context.Background(),
-		"UPDATE connector_authorization_attempts SET expires_at = now() - interval '1 second' WHERE id = ?", started.ID)
-	s.Require().NoError(err)
+	s.expireConsent(started.ID)
 
 	expired := alice.finish(callback)
 
@@ -729,12 +754,13 @@ func (s *AuthorizationsSuite) TestAReconnectForAnotherAccountKeepsTheOldGrantAnd
 }
 
 // TestAnOwnersOwnConsentConnectsWhereTheManifestChecksTheEmail is AI-1543's Done when, first
-// half: the owner's backend said their email, and the account that consents has it.
+// half: the owner's backend said their email in the authorization request, and the account that
+// consents has it.
 func (s *AuthorizationsSuite) TestAnOwnersOwnConsentConnectsWhereTheManifestChecksTheEmail() {
 	alice := s.data.createUser()
-	id := s.ownersConnection(s.ownerChecked("owner_email: true\n"), alice, strings.ToUpper(s.provider.Email()))
+	id := s.ownersConnection(s.ownerChecked("owner_email: true\n"), alice)
 
-	s.Equal(s.landing(id, consentConnected), s.finishAs(alice, id))
+	s.Equal(s.landing(id, consentConnected), s.finishAsWithEmail(alice, id, strings.ToUpper(s.provider.Email())))
 	stored, err := s.store.ConnectorConnections.Get(context.Background(), s.customerID(), id)
 	s.Require().NoError(err)
 	s.Equal(store.ConnectionConnected, stored.Status)
@@ -747,38 +773,108 @@ func (s *AuthorizationsSuite) TestAnOwnersOwnConsentConnectsWhereTheManifestChec
 // provider there. The fake's account stays put (no SwitchAccount), since it outlives the test.
 func (s *AuthorizationsSuite) TestAnotherPersonFinishingAnOwnersConsentIsRefusedAndStoresNothing() {
 	alice := s.data.createUser()
-	id := s.ownersConnection(s.ownerChecked("owner_email: true\n"), alice, "alice@fake.example")
+	id := s.ownersConnection(s.ownerChecked("owner_email: true\n"), alice)
 
-	s.Equal(s.landing(id, consentAccountMismatch), s.finishAs(alice, id))
+	s.Equal(s.landing(id, consentAccountMismatch), s.finishAsWithEmail(alice, id, "alice@fake.example"))
 	s.assertNothingStored(id)
 	s.Contains(s.logged.String(), "the account that consented is not the one the app's user signs in with")
 }
 
 func (s *AuthorizationsSuite) TestAConsentIsRefusedWhenTheAppSaidNoEmailForTheOwner() {
 	alice := s.data.createUser()
-	id := s.ownersConnection(s.ownerChecked("owner_email: true\n"), alice, "")
+	id := s.ownersConnection(s.ownerChecked("owner_email: true\n"), alice)
 
 	s.Equal(s.landing(id, consentAccountMismatch), s.finishAs(alice, id))
 	s.assertNothingStored(id)
-	s.Contains(s.logged.String(), "the app has not said which email its user signs in with (X-Stream-User-Email)")
+	s.Contains(s.logged.String(), "the app has not said which email its user signs in with (email)")
 }
 
-// TestAChatConsentIsCheckedAgainstTheSameEmail: a consent a session's tool call begins for its
-// caller (ConnectorConsents) finishes at the same callback, against the email the backend said.
-func (s *AuthorizationsSuite) TestAChatConsentIsCheckedAgainstTheSameEmail() {
+// TestAChatConsentIsCheckedAgainstTheEmailTheBackendsTokenNamed: a consent a session's tool call
+// begins for its caller (ConnectorConsents) finishes at the same callback, against the email the
+// app's backend said in the token of any request it made for that user. The test makes no
+// authorization request, and writes nothing to the store.
+func (s *AuthorizationsSuite) TestAChatConsentIsCheckedAgainstTheEmailTheBackendsTokenNamed() {
 	alice := s.data.createUser()
 	connector := s.ownerChecked("owner_email: true\n")
-	s.Require().Equal(http.StatusOK, s.serverClient.actingFor(alice).withEmail("alice@fake.example").do(http.MethodGet,
-		"/v1/agents/connections?owner_type=user", nil, nil))
+	s.backendActsFor(alice, s.provider.Email())
 
+	finished := s.finishChatConsent(alice, connector)
+
+	s.Equal(consentConnected, finished.status)
+}
+
+// TestAChatConsentIsRefusedWhenTheBackendNamedAnotherEmail: the token's email is what the consent
+// is checked against, so an account with another one does not connect.
+func (s *AuthorizationsSuite) TestAChatConsentIsRefusedWhenTheBackendNamedAnotherEmail() {
+	alice := s.data.createUser()
+	connector := s.ownerChecked("owner_email: true\n")
+	s.backendActsFor(alice, "alice@fake.example")
+
+	finished := s.finishChatConsent(alice, connector)
+
+	s.Equal(consentAccountMismatch, finished.status)
+	s.assertNothingStored(finished.connection)
+}
+
+// TestAnEmailInAnEndUsersOwnTokenIsNotKept: a device can write what it likes into its token's
+// claims, so only a server token's email is believed.
+func (s *AuthorizationsSuite) TestAnEmailInAnEndUsersOwnTokenIsNotKept() {
+	alice := s.data.createUser()
+	connector := s.ownerChecked("owner_email: true\n")
+	device := s.signedInClaims(auth.TokenClaims{Kind: auth.KindAuthenticated, UserID: alice.userID, Email: s.provider.Email()}, user)
+	device.querySessions(SessionQuery{})
+
+	finished := s.finishChatConsent(alice, connector)
+
+	s.Equal(consentAccountMismatch, finished.status)
+	s.assertNothingStored(finished.connection)
+}
+
+// backendActsFor is the app's backend making a request for user, its token saying the email
+// the user signs in with.
+func (s *AuthorizationsSuite) backendActsFor(user *testClient, email string) {
+	backend := s.signedInClaims(auth.TokenClaims{Kind: auth.KindServer, UserID: user.userID, Email: email}, server)
+	s.Require().Equal(http.StatusOK, backend.do(http.MethodGet, "/v1/agents/connections", nil, nil))
+}
+
+type chatConsent struct {
+	connection string
+	status     string
+}
+
+// finishChatConsent is a session's tool call beginning a consent for owner, and whoever is signed
+// in at the provider finishing it: the connection and the status the callback landed on.
+func (s *AuthorizationsSuite) finishChatConsent(owner *testClient, connector string) chatConsent {
 	consent, err := ConnectorConsents(s.store, s.connectors, s.sealer, nil, s.publicURL)(context.Background(),
-		session.ConsentRequest{CustomerID: s.customerID(), ConnectorID: connector, UserID: alice.userID})
+		session.ConsentRequest{CustomerID: s.customerID(), ConnectorID: connector, UserID: owner.userID})
 	s.Require().NoError(err)
 	b := s.browser()
 	finished := b.finish(s.consent(b.handOff(Authorization{ID: consent.AuthorizationID, LaunchURL: consent.LaunchURL, HandoffToken: consent.HandoffToken})))
+	location := finished.Header.Get("Location")
+	for _, status := range []string{consentConnected, consentAccountMismatch} {
+		if location == s.landing(consent.ConnectionID, status) {
+			return chatConsent{connection: consent.ConnectionID, status: status}
+		}
+	}
+	s.FailNow("the callback landed somewhere else", location)
+	return chatConsent{}
+}
 
-	s.Equal(s.landing(consent.ConnectionID, consentAccountMismatch), finished.Header.Get("Location"))
-	s.assertNothingStored(consent.ConnectionID)
+// TestTheEmailAnAuthorizationRequestNamedIsTheOneTheConsentIsCheckedAgainst: the consent keeps the
+// email its request named, so an address recorded for the user while the consent is open does not
+// replace it.
+func (s *AuthorizationsSuite) TestTheEmailAnAuthorizationRequestNamedIsTheOneTheConsentIsCheckedAgainst() {
+	alice := s.data.createUser()
+	id := s.ownersConnection(s.ownerChecked("owner_email: true\n"), alice)
+	var started Authorization
+	s.Require().Equal(http.StatusCreated, s.serverClient.actingFor(alice).do(http.MethodPost,
+		"/v1/agents/connections/"+id+"/authorizations", AuthorizationRequest{Email: s.provider.Email()}, &started))
+	s.backendActsFor(alice, "changed-meanwhile@fake.example")
+
+	b := s.browser()
+	finished := b.finish(s.consent(b.handOff(started)))
+
+	s.Equal(s.landing(id, consentConnected), finished.Header.Get("Location"))
 }
 
 // TestAReconnectIsCheckedByItsAccountNotTheEmail: the email is checked on the first consent
@@ -786,12 +882,10 @@ func (s *AuthorizationsSuite) TestAChatConsentIsCheckedAgainstTheSameEmail() {
 // (TestAReconnectForAnotherAccountKeepsTheOldGrantAndSaysSo), whatever email is said since.
 func (s *AuthorizationsSuite) TestAReconnectIsCheckedByItsAccountNotTheEmail() {
 	alice := s.data.createUser()
-	id := s.ownersConnection(s.ownerChecked("owner_email: true\n"), alice, s.provider.Email())
-	s.Require().Equal(s.landing(id, consentConnected), s.finishAs(alice, id))
-	s.Require().Equal(http.StatusOK, s.serverClient.actingFor(alice).withEmail("alice.new@fake.example").do(http.MethodGet,
-		"/v1/agents/connections?owner_type=user", nil, nil))
+	id := s.ownersConnection(s.ownerChecked("owner_email: true\n"), alice)
+	s.Require().Equal(s.landing(id, consentConnected), s.finishAsWithEmail(alice, id, s.provider.Email()))
 
-	s.Equal(s.landing(id, consentConnected), s.finishAs(alice, id))
+	s.Equal(s.landing(id, consentConnected), s.finishAsWithEmail(alice, id, "alice.new@fake.example"))
 }
 
 // TestAnAppOwnedConnectionIsNotCheckedAgainstAnyonesEmail: an app's own connection has no
@@ -810,73 +904,9 @@ func (s *AuthorizationsSuite) TestAnAppOwnedConnectionIsNotCheckedAgainstAnyones
 // email said. Its expected answer is base's (a103c19ab), probed on the base build.
 func (s *AuthorizationsSuite) TestAConnectorThatDoesNotCheckTheEmailConnectsAnyAccount() {
 	alice := s.data.createUser()
-	id := s.ownersConnection(s.connector(""), alice, "")
+	id := s.ownersConnection(s.connector(""), alice)
 
 	s.Equal(s.landing(id, consentConnected), s.finishAs(alice, id))
-}
-
-func (s *AuthorizationsSuite) TestOnlyTheBackendSaysTheEmailItsUserSignsInWith() {
-	alice := s.data.createUser()
-	device := *alice
-	device.header = alice.header.Clone()
-	device.header.Set(auth.EmailHeader, "alice@fake.example")
-	device.querySessions(SessionQuery{})
-	s.Equal("", s.userEmail(alice), "an end user's device says nothing")
-
-	backend := s.serverClient.actingFor(alice)
-	s.Require().Equal(http.StatusOK, backend.withEmail(" alice@fake.example ").do(http.MethodGet, "/v1/agents/connections?owner_type=user", nil, nil))
-	s.Equal("alice@fake.example", s.userEmail(alice))
-	s.Require().Equal(http.StatusOK, backend.withEmail("alice@other.example").do(http.MethodGet, "/v1/agents/connections?owner_type=user", nil, nil))
-	s.Equal("alice@other.example", s.userEmail(alice), "the latest")
-	s.Require().Equal(http.StatusOK, backend.do(http.MethodGet, "/v1/agents/connections?owner_type=user", nil, nil))
-	s.Equal("alice@other.example", s.userEmail(alice), "a request saying none keeps it")
-}
-
-// TestABackendSayingTheSameEmailAgainCostsNoWrite counts writes through the row: after the
-// first request the row is changed behind the router's back, so a later request that writes
-// puts the backend's address back.
-func (s *AuthorizationsSuite) TestABackendSayingTheSameEmailAgainCostsNoWrite() {
-	alice := s.data.createUser()
-	backend := s.serverClient.actingFor(alice).withEmail("alice@fake.example")
-	s.Require().Equal(http.StatusOK, backend.do(http.MethodGet, "/v1/agents/connections?owner_type=user", nil, nil))
-	s.Require().Equal("alice@fake.example", s.userEmail(alice))
-	s.Require().NoError(s.store.Users.SetEmail(context.Background(), s.customerID(), alice.userID, "behind@fake.example"))
-
-	for range 3 {
-		s.Require().Equal(http.StatusOK, backend.do(http.MethodGet, "/v1/agents/connections?owner_type=user", nil, nil))
-	}
-	// A request saying no email between them is not a change of address.
-	s.Require().Equal(http.StatusOK, backend.withEmail("").do(http.MethodGet, "/v1/agents/connections?owner_type=user", nil, nil))
-	s.Require().Equal(http.StatusOK, backend.do(http.MethodGet, "/v1/agents/connections?owner_type=user", nil, nil))
-
-	s.Equal("behind@fake.example", s.userEmail(alice), "no request after the first wrote")
-}
-
-func (s *AuthorizationsSuite) TestAnEmailChangedBackIsWrittenAgain() {
-	alice := s.data.createUser()
-	backend := s.serverClient.actingFor(alice)
-	for _, email := range []string{"alice@fake.example", "alice@other.example", "alice@fake.example"} {
-		s.Require().Equal(http.StatusOK, backend.withEmail(email).do(http.MethodGet, "/v1/agents/connections?owner_type=user", nil, nil))
-		s.Equal(email, s.userEmail(alice))
-	}
-}
-
-func (s *AuthorizationsSuite) TestTheSameEmailForTwoUsersIsWrittenForEach() {
-	alice, bob := s.data.createUser(), s.data.createUser()
-	for _, user := range []*testClient{alice, bob} {
-		s.Require().Equal(http.StatusOK, s.serverClient.actingFor(user).withEmail("shared@fake.example").do(http.MethodGet, "/v1/agents/connections?owner_type=user", nil, nil))
-		s.Equal("shared@fake.example", s.userEmail(user))
-	}
-}
-
-// TestABackendSayingNoEmailWritesNone is the control: its expected answer is base's
-// (2c083b25), probed on the base build.
-func (s *AuthorizationsSuite) TestABackendSayingNoEmailWritesNone() {
-	alice := s.data.createUser()
-	for _, email := range []string{"", "   "} {
-		s.Require().Equal(http.StatusOK, s.serverClient.actingFor(alice).withEmail(email).do(http.MethodGet, "/v1/agents/connections?owner_type=user", nil, nil))
-		s.Equal("", s.userEmail(alice))
-	}
 }
 
 // TestAPendingConnectionMadeBeforeAFixConnectsOnTheFixedRevision is Slack's revisions 4 and 5
@@ -939,6 +969,181 @@ func (s *AuthorizationsSuite) TestAReconnectOnARevisionThatDroppedACaptureConnec
 	s.NotContains(connection.Metadata, "app_id")
 }
 
+// storedOrg is the org input a sign-in beside client credentials stored.
+const storedOrg = "acme.example.com"
+
+// signInBesideCredentials is a connection by sign-in to a connector that also takes client
+// credentials on the host of its org input, as salesforce.yaml revision 4 did. The connection
+// stored org, and is connected on revision 2.
+func (s *AuthorizationsSuite) signInBesideCredentials() (connector, id string) {
+	connector = s.connector("inputs:\n  - name: org\n    pattern: '[a-z]+\\.example\\.com'\n    optional: true\n")
+	s.revise(connector, func(manifest *core.Manifest) {
+		manifest.Schemes = append(manifest.Schemes, oauth2cc.Name)
+		manifest.SchemeEndpoints = map[string]map[string]string{oauth2cc.Name: {
+			"token": "https://{org}/token", "mcp": manifest.Endpoints["mcp"]}}
+	})
+	sent := appOwned(connector, "org", storedOrg)
+	sent["auth_scheme"] = oauth2code.Name
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", sent, &created))
+	s.connect(created.ID)
+	return connector, created.ID
+}
+
+// A sign-in that stored org stays current when the latest revision drops client credentials and
+// org, as salesforce.yaml revision 5 dropped my_domain. Its consent moves it to that revision,
+// stores its inputs without org, and it still gets a credential. A build from before this change
+// reads the moved connection too. On base the list showed outdated and the consent answered 500.
+func (s *AuthorizationsSuite) TestAConsentOnARevisionThatDroppedAnInputTheConnectionStoredConnects() {
+	connector, id := s.signInBesideCredentials()
+	s.revise(connector, func(manifest *core.Manifest) {
+		manifest.Schemes, manifest.SchemeEndpoints, manifest.Inputs = []string{oauth2code.Name}, nil, nil
+	})
+	var listed ConnectionPage
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connections?owner_type=app&connector_id="+connector, nil, &listed))
+	s.Require().Len(listed.Items, 1)
+	s.Require().Equal(ConnectionDefinitionStatus(store.DefinitionCurrent), listed.Items[0].DefinitionStatus)
+
+	s.connect(id)
+
+	connection := s.get(id)
+	s.Equal(3, connection.DefinitionRevision)
+	s.Equal(ConnectionDefinitionStatus(store.DefinitionCurrent), connection.DefinitionStatus)
+	s.Empty(connection.Inputs, "the move keeps only the inputs revision 3 declares")
+	s.NoError(s.resolvesOnAnOlderBuild(id))
+	_, err := s.resolver.Resolve(context.Background(), core.ConnectionRef{CustomerID: s.customerID(), ConnectionID: id}, core.CredentialRequest{})
+	s.NoError(err)
+}
+
+// A consent that moves a connection to a revision that still declares its inputs keeps them all,
+// as on base.
+func (s *AuthorizationsSuite) TestAConsentOnARevisionThatKeepsTheConnectionsInputsKeepsThem() {
+	connector, id := s.signInBesideCredentials()
+	s.revise(connector, func(manifest *core.Manifest) {
+		manifest.Schemes, manifest.SchemeEndpoints = []string{oauth2code.Name}, nil
+	})
+
+	s.connect(id)
+
+	connection := s.get(id)
+	s.Equal(3, connection.DefinitionRevision)
+	s.Equal(map[string]string{"org": storedOrg}, connection.Inputs)
+}
+
+// resolvesOnAnOlderBuild resolves the stored connection id as a build from before ResolveStored
+// does, with Manifest.Resolve, which refuses an input the revision does not declare.
+func (s *RouterSuite) resolvesOnAnOlderBuild(id string) error {
+	connection, err := s.store.ConnectorConnections.Get(context.Background(), s.customerID(), id)
+	s.Require().NoError(err)
+	definition, err := s.store.ConnectorDefinitions.Get(context.Background(), s.customerID(), connection.ConnectorID, connection.DefinitionRevision)
+	s.Require().NoError(err)
+	_, err = definition.Manifest.Resolve(connection.AuthScheme, connection.Inputs, connection.Metadata)
+	return err
+}
+
+// schemeRemovedRefusal is the answer to a consent for connection id of connector, by sign-in,
+// once the latest revision takes only client credentials.
+func schemeRemovedRefusal(connector, id string) string {
+	return fmt.Sprintf(`the connector with ID %q no longer takes the auth_scheme "oauth2_code" of the connection with ID %q: `+
+		`create a new connection with auth_scheme "oauth2_client_credentials"`, connector, id)
+}
+
+// A consent for a sign-in on a connector whose latest revision takes only client credentials
+// answers 409 and says which scheme a new connection takes. That create works on a deployment
+// with the scheme, and the old connection stays on its revision. Defect caught: the consent
+// answered 500.
+func (s *AuthorizationsSuite) TestAConsentOnARevisionThatDroppedTheConnectionsSchemeSaysToCreateANewConnection() {
+	connector, id := s.signInBesideCredentials()
+	s.revise(connector, func(manifest *core.Manifest) { manifest.Schemes = []string{oauth2cc.Name} })
+
+	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+id+"/authorizations", nil)
+
+	s.Require().Equal(http.StatusConflict, status, string(body))
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(body, &answered))
+	s.Equal(codeAuthSchemeRemoved, answered.Error.Code)
+	s.Equal(schemeRemovedRefusal(connector, id), answered.Error.Message)
+	s.Equal(2, s.get(id).DefinitionRevision)
+	clientCredentials, err := oauth2cc.New(oauth2cc.Config{HTTP: s.provider.Client()})
+	s.Require().NoError(err)
+	s.connectors.Schemes[oauth2cc.Name] = clientCredentials
+	s.T().Cleanup(func() { delete(s.connectors.Schemes, oauth2cc.Name) })
+	sent := appOwned(connector, "org", storedOrg)
+	sent["auth_scheme"] = oauth2cc.Name
+	status, body = s.serverClient.call(http.MethodPost, "/v1/agents/connections", sent)
+	s.Require().Equal(http.StatusCreated, status, string(body))
+	var created Connection
+	s.Require().NoError(json.Unmarshal(body, &created))
+	s.Equal(3, created.DefinitionRevision)
+}
+
+// A consent from the chat for the user's own sign-in gets the same refusal as the API.
+func (s *AuthorizationsSuite) TestAChatConsentOnARevisionThatDroppedTheConnectionsSchemeSaysToCreateANewConnection() {
+	connector, _ := s.signInBesideCredentials()
+	alice := s.data.createUser()
+	sent := userOwned(connector, alice)
+	sent["auth_scheme"] = oauth2code.Name
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.actingFor(alice).do(http.MethodPost, "/v1/agents/connections", sent, &created))
+	s.revise(connector, func(manifest *core.Manifest) { manifest.Schemes = []string{oauth2cc.Name} })
+
+	_, err := ConnectorConsents(s.store, s.connectors, s.sealer, nil, s.publicURL)(context.Background(), session.ConsentRequest{
+		CustomerID: s.customerID(), ConnectorID: connector, UserID: alice.userID, ConnectionID: created.ID})
+
+	refusal, refused := errors.AsType[APIError](err)
+	s.Require().True(refused, "%v", err)
+	s.ErrorIs(err, session.ErrAuthSchemeRemoved)
+	s.NotErrorIs(err, store.ErrNoConnectorDefinition)
+	s.Equal(codeAuthSchemeRemoved, refusal.Code)
+	s.Equal(schemeRemovedRefusal(connector, created.ID), refusal.Message)
+}
+
+// TestAChatConsentWithoutAConnectionAnswersNotFoundWhenTheConnectorIsMissing checks that a missing
+// connector returns a 404 APIError instead of store.ErrNoConnectorDefinition.
+func (s *AuthorizationsSuite) TestAChatConsentWithoutAConnectionAnswersNotFoundWhenTheConnectorIsMissing() {
+	_, err := ConnectorConsents(s.store, s.connectors, s.sealer, nil, s.publicURL)(context.Background(), session.ConsentRequest{
+		CustomerID: s.customerID(), ConnectorID: "missing_" + s.utils.uuid(), UserID: s.data.createUser().userID})
+
+	refusal, refused := errors.AsType[APIError](err)
+	s.Require().True(refused, "%v", err)
+	s.Equal(ErrorTypeNotFound, refusal.Type)
+	s.Equal("not_found", refusal.Code)
+}
+
+// TestAChatConsentReturnsDatabaseFailureWhenReadingConnectorDefinitionFails checks that a database
+// error from reading the latest connector definition is returned unchanged rather than mapped to 404.
+func (s *AuthorizationsSuite) TestAChatConsentReturnsDatabaseFailureWhenReadingConnectorDefinitionFails() {
+	connector := s.connector("")
+	alice := s.data.createUser()
+	s.failFirstQueries(definitionsTable, 1)
+
+	_, err := ConnectorConsents(s.store, s.connectors, s.sealer, nil, s.publicURL)(context.Background(), session.ConsentRequest{
+		CustomerID: s.customerID(), ConnectorID: connector, UserID: alice.userID})
+
+	s.Require().Error(err)
+	_, refused := errors.AsType[APIError](err)
+	s.False(refused, "%v", err)
+	s.ErrorIs(err, context.DeadlineExceeded)
+}
+
+// TestAChatConsentKeepsExistingOwnerConflictWhenSchemeIsStillAllowed checks that an existing
+// connection with a valid scheme still gets a 409 conflict when the connector drops user owners.
+func (s *AuthorizationsSuite) TestAChatConsentKeepsExistingOwnerConflictWhenSchemeIsStillAllowed() {
+	connector := s.connector("")
+	alice := s.data.createUser()
+	s.ownersConnection(connector, alice)
+	s.revise(connector, func(manifest *core.Manifest) { manifest.Owners = []string{store.OwnerApp} })
+
+	_, err := ConnectorConsents(s.store, s.connectors, s.sealer, nil, s.publicURL)(context.Background(), session.ConsentRequest{
+		CustomerID: s.customerID(), ConnectorID: connector, UserID: alice.userID})
+
+	refusal, refused := errors.AsType[APIError](err)
+	s.Require().True(refused, "%v", err)
+	s.NotErrorIs(err, session.ErrAuthSchemeRemoved)
+	s.Equal(ErrorTypeConflict, refusal.Type)
+	s.Equal("conflict", refusal.Code)
+}
+
 // TestAReconnectThatDoesNotConnectKeepsTheRevision: the old grant, kept after a consent for
 // another account or a denied one, is still read with the revision it was made on.
 func (s *AuthorizationsSuite) TestAReconnectThatDoesNotConnectKeepsTheRevision() {
@@ -989,6 +1194,134 @@ func (s *AuthorizationsSuite) TestAConnectionOnABrokenRevisionGetsNoCredentialUn
 	s.Empty(fixed.DefinitionBrokenReason)
 	_, err := s.resolver.Resolve(context.Background(), ref, core.CredentialRequest{})
 	s.NoError(err)
+}
+
+// TestAConnectionOnAGoogleRevisionThatListedTheOperatorStillRefreshes: BigQuery's revision 4
+// listed the operator's client (env GOOGLE) and revision 5 lists only the app's own (AI-4913).
+// A connection consented on 4 keeps refreshing with the operator's client once 5 is the latest,
+// since the resolver reads the revision the connection pins; a reconnect runs on 5 and has no
+// client, since the app has none of its own.
+func (s *AuthorizationsSuite) TestAConnectionOnAGoogleRevisionThatListedTheOperatorStillRefreshes() {
+	connector := "bigquery" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	revision4, err := os.ReadFile("../store/testdata/bigquery-revision-4.yaml")
+	s.Require().NoError(err)
+	s.builtinGoogleAtFake(connector, string(revision4))
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(connector), &created))
+	s.connect(created.ID)
+	s.Equal(&ConnectionClient{Registration: ConnectorClientRegistrationMethod(core.ClientOperator), ClientID: s.provider.ClientID},
+		s.get(created.ID).Client)
+	revision5, err := fs.ReadFile(providers.FS, "bigquery.yaml")
+	s.Require().NoError(err)
+	s.builtinGoogleAtFake(connector, string(revision5))
+	ref := core.ConnectionRef{CustomerID: s.customerID(), ConnectionID: created.ID}
+	refreshes := s.provider.Hits(fakeprovider.PathToken)
+
+	_, err = s.resolver.Resolve(context.Background(), ref, core.CredentialRequest{})
+
+	// A refresh that read revision 5's client has none, and leaves the connection needing a
+	// new consent without asking the provider.
+	s.Require().NoError(err)
+	s.Equal(refreshes+1, s.provider.Hits(fakeprovider.PathToken), "the refresh asked the provider")
+	kept := s.get(created.ID)
+	s.Equal(ConnectionStatus(store.ConnectionConnected), kept.Status, "the refresh read the client of the latest revision")
+	s.Equal(4, kept.DefinitionRevision)
+	s.Equal(ConnectionDefinitionStatus(store.DefinitionOutdated), kept.DefinitionStatus)
+
+	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+created.ID+"/authorizations", nil)
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(codeNoOAuthClient, answered.Error.Code)
+	s.Contains(answered.Error.Message, `the connector with ID "`+connector+`" has no OAuth client: set your own OAuth client with PUT`)
+}
+
+// TestAGoogleConsentOnAnAppWithoutItsOwnClientIsNoOAuthClient: BigQuery as it ships, on an app
+// with no client of its own, refuses the consent with no_oauth_client although the operator's
+// Google client is set, which it no longer takes (AI-4913).
+func (s *AuthorizationsSuite) TestAGoogleConsentOnAnAppWithoutItsOwnClientIsNoOAuthClient() {
+	connector := "bigquery" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	shipped, err := fs.ReadFile(providers.FS, "bigquery.yaml")
+	s.Require().NoError(err)
+	s.builtinGoogleAtFake(connector, string(shipped))
+	authorizes := s.provider.Hits(fakeprovider.PathAuthorize)
+
+	status, failure := s.consentFailure(connector)
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(codeNoOAuthClient, failure.Code)
+	s.Contains(failure.Message, "has no OAuth client: set your own OAuth client")
+	s.Contains(failure.Message, "PUT /v1/agents/connectors/"+connector+"/oauth-client")
+	s.Equal(authorizes, s.provider.Hits(fakeprovider.PathAuthorize))
+}
+
+// builtinGoogleAtFake seeds a revision of BigQuery's manifest, raw, as the built-in connector:
+// its client block as written, and its endpoints at the fake, whose issuer is no discovery
+// document, so the authorize and token endpoints are named. The refresh margin is longer than
+// the fake's access token, so every resolve refreshes. The sandbox block, the file's last, is
+// cut: the built-ins this seeds stay in the suites' shared database, and
+// TestNoOtherConnectorShowsASandbox allows a sandbox only on the connectors that ship one.
+func (s *AuthorizationsSuite) builtinGoogleAtFake(connector, raw string) {
+	raw, _, found := strings.Cut(raw, "\nsandbox:\n")
+	s.Require().True(found)
+	raw += "\n"
+	for from, to := range map[string]string{
+		"\nid: bigquery\n": "\nid: " + connector + "\n",
+		"  mcp: https://bigquery.googleapis.com/mcp\n": "  authorize: " + s.provider.URL + fakeprovider.PathAuthorize + "\n" +
+			"  token: " + s.provider.URL + fakeprovider.PathToken + "\n" +
+			"  mcp: " + s.provider.URL + fakeprovider.PathMCP + "\n",
+		"  issuer: https://accounts.google.com\n":           "",
+		"  resource: https://bigquery.googleapis.com/mcp\n": "",
+		"\nrefresh:\n": "\nrefresh:\n  margin: 24h\n",
+	} {
+		s.Require().Equal(1, strings.Count(raw, from), from)
+		raw = strings.Replace(raw, from, to, 1)
+	}
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(),
+		fstest.MapFS{connector + ".yaml": {Data: []byte(raw)}}))
+}
+
+// optionalAccount is an optional input, the shape of WhatsApp's waba_id, for a fake built-in.
+const optionalAccount = "inputs:\n  - name: account\n    pattern: \"[0-9]{1,32}\"\n    optional: true\n"
+
+// A connection made without an optional input consents, resolves a credential, and a later
+// consent moves it to a newer revision with its inputs as they were: each of these reads the
+// connection through the manifest, which has to take the absent value.
+func (s *AuthorizationsSuite) TestAConnectionWithoutAnOptionalInputConsentsOnEveryRevision() {
+	connector := "fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	s.builtinAtFake(connector, 1, optionalAccount)
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(connector), &created))
+	s.Empty(created.Inputs)
+
+	s.connect(created.ID)
+	ref := core.ConnectionRef{CustomerID: s.customerID(), ConnectionID: created.ID}
+	_, err := s.resolver.Resolve(context.Background(), ref, core.CredentialRequest{})
+	s.Require().NoError(err)
+	s.builtinAtFake(connector, 2, optionalAccount+"  - name: region\n    enum: [eu, us]\n    optional: true\n")
+	s.connect(created.ID)
+
+	moved := s.get(created.ID)
+	s.Equal(2, moved.DefinitionRevision)
+	s.Empty(moved.Inputs)
+	s.Equal(ConnectionStatus(store.ConnectionConnected), moved.Status)
+	_, err = s.resolver.Resolve(context.Background(), ref, core.CredentialRequest{})
+	s.NoError(err)
+}
+
+// The same connection made with the value keeps it through the consent.
+func (s *AuthorizationsSuite) TestAConnectionWithAnOptionalInputKeepsItThroughAConsent() {
+	connector := "fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	s.builtinAtFake(connector, 1, optionalAccount)
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections",
+		appOwned(connector, "account", "102290129340398"), &created))
+
+	s.connect(created.ID)
+
+	connected := s.get(created.ID)
+	s.Equal(map[string]string{"account": "102290129340398"}, connected.Inputs)
+	s.Equal(ConnectionStatus(store.ConnectionConnected), connected.Status)
 }
 
 func (s *AuthorizationsSuite) TestABeforeCompleteHookThatRefusesKeepsTheCodeFromTheProvider() {
@@ -1092,7 +1425,7 @@ func (s *AuthorizationsSuite) TestAForcedConnectorDeleteRevokesItsConnectionsGra
 	s.putClient(connector, s.provider.ClientSecret)
 	s.connect(created.ID)
 
-	s.Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"?force=true", nil, nil))
+	s.Equal(http.StatusNoContent, s.deleteConnector(connector, true))
 
 	var sealed []byte
 	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
@@ -1119,8 +1452,7 @@ func (s *AuthorizationsSuite) TestACustomConnectorNamingTheOperatorsClientGetsNo
 	status, failure := s.consentFailure(connector)
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(invalidRequest("the provider's consent could not be started: "+oauth2code.ErrNoClient.Error()+
-		" (client.registration [operator])").Message, failure.Message)
+	s.Equal(`the connector with ID "`+connector+`" has no OAuth client`, failure.Message)
 	s.Equal(authorizes, s.provider.Hits(fakeprovider.PathAuthorize))
 	s.Equal(tokens, s.provider.Hits(fakeprovider.PathToken))
 }
@@ -1161,6 +1493,610 @@ func (s *AuthorizationsSuite) TestDeletingABuiltInsConnectionRevokesWithTheOpera
 	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
 }
 
+// An app that put its own Slack app for slack signs its users in through it, so Slack shows
+// that app on the consent screen.
+func (s *AuthorizationsSuite) TestASlackConsentGoesThroughTheAppsOwnSlackApp() {
+	connector := s.slackBuiltInAtFake()
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPut, oauthClientPath(connector), ConnectorOAuthClientRequest{
+		ClientID: "synthetic-apps-slack-client", ClientSecret: "synthetic-apps-slack-secret",
+		ProviderAppID: "A" + strings.ToUpper(strings.ReplaceAll(s.utils.uuid(), "-", "")), SigningSecret: "synthetic-signing",
+	}, nil))
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(connector), &created))
+
+	authorize, err := url.Parse(s.browser().handOff(s.start(created.ID)))
+
+	s.Require().NoError(err)
+	s.Equal("synthetic-apps-slack-client", authorize.Query().Get("client_id"))
+}
+
+// An app with no Slack app of its own is asked for one at Connect, although Stream's Slack app is
+// in the environment: Slack's MCP server takes only Marketplace and internal apps, and Stream's
+// app installs only in Stream's workspace.
+func (s *AuthorizationsSuite) TestASlackConsentWithoutTheAppsOwnSlackAppIsNoOAuthClient() {
+	s.provider.Use(fakeprovider.CommaScopes, fakeprovider.SlackUserToken)
+	connector := s.slackBuiltInAtFake()
+	authorizes := s.provider.Hits(fakeprovider.PathAuthorize)
+
+	status, failure := s.consentFailure(connector)
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(ErrorDetail{Type: ErrorTypeInvalidRequest, Code: codeNoOAuthClient, DocURL: "https://getstream.io/agents/docs/api/errors/#no_oauth_client",
+		Message: `the connector with ID "` + connector + `" has no OAuth client: ` +
+			"set your own OAuth client with PUT /v1/agents/connectors/" + connector + "/oauth-client (client_id, client_secret, " +
+			`provider_app_id, signing_secret), and add the redirect URI "` + consentPublicURL + ConnectorCallbackPath + `" to the client`},
+		failure)
+	s.Equal(authorizes, s.provider.Hits(fakeprovider.PathAuthorize))
+}
+
+// streamsSlackAppReason is why the shipped slack.yaml marks revisions 5 to 7 broken.
+const streamsSlackAppReason = "logged in through Stream's own Slack app, which installs only in Stream's Slack workspace"
+
+// A connection made on revision 7 took Stream's Slack app, which revision 7 lists alone, and the
+// shipped slack.yaml marks 7 broken. It gets no credential, so nothing is refreshed with Stream's
+// client, and it shows as broken. Its login again needs the app's own Slack app and moves it to the
+// latest revision. The fake manifest lists customer too, since provider_app needs it, and the
+// connection takes the operator's client because the app has put none.
+func (s *AuthorizationsSuite) TestASlackConnectionOnRevisionSevenIsRefusedUntilItLogsInThroughTheAppsOwnSlackApp() {
+	s.provider.Use(fakeprovider.CommaScopes, fakeprovider.SlackUserToken)
+	connector := "slackfake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	s.seedSlackRevisionAtFake(connector, 7, "[operator, customer]")
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(connector), &created))
+	s.connect(created.ID)
+	s.Equal(&ConnectionClient{Registration: ConnectorClientRegistrationMethod(core.ClientOperator), ClientID: s.provider.ClientID},
+		s.get(created.ID).Client)
+	s.seedSlackRevisionAtFake(connector, 15, "")
+	ref := core.ConnectionRef{CustomerID: s.customerID(), ConnectionID: created.ID}
+	refreshes := s.provider.Hits(fakeprovider.PathToken)
+
+	_, err := s.resolver.Resolve(s.T().Context(), ref, core.CredentialRequest{})
+
+	s.Require().ErrorIs(err, resolver.ErrNotConnected)
+	s.EqualError(err, `revision 7 of the connector "`+connector+`" is broken: reconnect the connection`)
+	s.Equal(refreshes, s.provider.Hits(fakeprovider.PathToken), "nothing was refreshed with Stream's client")
+	kept := s.get(created.ID)
+	s.Equal(ConnectionStatus(store.ConnectionConnected), kept.Status)
+	s.Equal(7, kept.DefinitionRevision)
+	s.Equal(ConnectionDefinitionStatus(store.DefinitionBroken), kept.DefinitionStatus)
+	s.Equal(streamsSlackAppReason, kept.DefinitionBrokenReason)
+
+	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+created.ID+"/authorizations", nil)
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(ErrorDetail{Type: ErrorTypeInvalidRequest, Code: codeNoOAuthClient, DocURL: "https://getstream.io/agents/docs/api/errors/#no_oauth_client",
+		Message: `the connector with ID "` + connector + `" has no OAuth client: ` +
+			"set your own OAuth client with PUT /v1/agents/connectors/" + connector + "/oauth-client (client_id, client_secret, " +
+			`provider_app_id, signing_secret), and add the redirect URI "` + consentPublicURL + ConnectorCallbackPath + `" to the client`},
+		answered.Error)
+
+	s.putClient(connector, s.provider.ClientSecret)
+	s.connect(created.ID)
+
+	moved := s.get(created.ID)
+	s.Equal(15, moved.DefinitionRevision)
+	s.Equal(ConnectionDefinitionStatus(store.DefinitionCurrent), moved.DefinitionStatus)
+	s.Empty(moved.DefinitionBrokenReason)
+	s.Equal(&ConnectionClient{Registration: ConnectorClientRegistrationMethod(core.ClientCustomer), ClientID: s.provider.ClientID}, moved.Client)
+	refreshes = s.provider.Hits(fakeprovider.PathToken)
+	_, err = s.resolver.Resolve(s.T().Context(), ref, core.CredentialRequest{})
+	s.Require().NoError(err)
+	s.Equal(refreshes+1, s.provider.Hits(fakeprovider.PathToken), "the refresh asked the provider")
+}
+
+// Revision 9 lists the app's own Slack app too, so revision 14 does not mark it. A connection made
+// on 9 through Stream's client keeps refreshing with it and shows as outdated, not broken. A login
+// again needs the app's own client and moves it to the latest revision.
+func (s *AuthorizationsSuite) TestASlackConnectionOnRevisionNineStillRefreshesWithStreamsClient() {
+	s.provider.Use(fakeprovider.CommaScopes, fakeprovider.SlackUserToken)
+	connector := "slackfake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	s.seedSlackRevisionAtFake(connector, 9, "[operator, customer]")
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(connector), &created))
+	s.connect(created.ID)
+	s.Equal(&ConnectionClient{Registration: ConnectorClientRegistrationMethod(core.ClientOperator), ClientID: s.provider.ClientID},
+		s.get(created.ID).Client)
+	s.seedSlackRevisionAtFake(connector, 15, "")
+	ref := core.ConnectionRef{CustomerID: s.customerID(), ConnectionID: created.ID}
+	refreshes := s.provider.Hits(fakeprovider.PathToken)
+
+	_, err := s.resolver.Resolve(s.T().Context(), ref, core.CredentialRequest{})
+
+	s.Require().NoError(err)
+	s.Equal(refreshes+1, s.provider.Hits(fakeprovider.PathToken), "the refresh asked the provider")
+	kept := s.get(created.ID)
+	s.Equal(ConnectionStatus(store.ConnectionConnected), kept.Status)
+	s.Equal(9, kept.DefinitionRevision)
+	s.Equal(ConnectionDefinitionStatus(store.DefinitionOutdated), kept.DefinitionStatus)
+	s.Empty(kept.DefinitionBrokenReason)
+	s.Equal(&ConnectionClient{Registration: ConnectorClientRegistrationMethod(core.ClientOperator), ClientID: s.provider.ClientID}, kept.Client)
+
+	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+created.ID+"/authorizations", nil)
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(codeNoOAuthClient, answered.Error.Code)
+
+	s.putClient(connector, s.provider.ClientSecret)
+	s.connect(created.ID)
+
+	moved := s.get(created.ID)
+	s.Equal(15, moved.DefinitionRevision)
+	s.Equal(&ConnectionClient{Registration: ConnectorClientRegistrationMethod(core.ClientCustomer), ClientID: s.provider.ClientID}, moved.Client)
+}
+
+// A connection made on revision 9 through the app's own Slack app refreshes with that client after
+// revision 14, which marks only 5 to 7.
+func (s *AuthorizationsSuite) TestASlackConnectionOnRevisionNineThroughTheAppsOwnSlackAppStillRefreshes() {
+	s.provider.Use(fakeprovider.CommaScopes, fakeprovider.SlackUserToken)
+	connector := "slackfake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	s.seedSlackRevisionAtFake(connector, 9, "[operator, customer]")
+	s.putClient(connector, s.provider.ClientSecret)
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(connector), &created))
+	s.connect(created.ID)
+	s.Equal(&ConnectionClient{Registration: ConnectorClientRegistrationMethod(core.ClientCustomer), ClientID: s.provider.ClientID},
+		s.get(created.ID).Client)
+	s.seedSlackRevisionAtFake(connector, 15, "")
+	ref := core.ConnectionRef{CustomerID: s.customerID(), ConnectionID: created.ID}
+	refreshes := s.provider.Hits(fakeprovider.PathToken)
+
+	_, err := s.resolver.Resolve(s.T().Context(), ref, core.CredentialRequest{})
+
+	s.Require().NoError(err)
+	s.Equal(refreshes+1, s.provider.Hits(fakeprovider.PathToken), "the refresh asked the provider")
+	kept := s.get(created.ID)
+	s.Equal(9, kept.DefinitionRevision)
+	s.Equal(ConnectionDefinitionStatus(store.DefinitionOutdated), kept.DefinitionStatus)
+}
+
+// An app-owned slack connection made on revision 7 shows as broken and gets no credential. It gets
+// no consent either, since slack now takes only user connections: the app deletes it, and the
+// person creates a user connection.
+func (s *AuthorizationsSuite) TestAnAppConnectionToSlackOnABrokenRevisionShowsBrokenAndGetsNoConsent() {
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.T().Context(), providers.FS))
+	seven, err := os.ReadFile("../store/testdata/slack-revision-7.yaml")
+	s.Require().NoError(err)
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.T().Context(), fstest.MapFS{"slack.yaml": {Data: seven}}))
+	old := store.ConnectorConnection{CustomerID: s.customerID(), ConnectorID: "slack", DefinitionRevision: 7,
+		OwnerType: store.OwnerApp, AuthScheme: oauth2code.Name}
+	s.Require().NoError(s.store.ConnectorConnections.Insert(s.T().Context(), s.connectors, &old))
+	ref := core.ConnectionRef{CustomerID: s.customerID(), ConnectionID: old.ID}
+	credentials, err := pgsealed.New(s.store, s.sealer)
+	s.Require().NoError(err)
+	s.Require().NoError(credentials.Update(s.T().Context(), ref, func(state *core.CredentialState, _ func() error) (bool, error) {
+		state.Credentials = core.StoredCredentials{Scheme: oauth2code.Name, Version: 1, Payload: []byte(`{}`)}
+		state.Status = store.ConnectionConnected
+		return true, nil
+	}))
+
+	shown := s.get(old.ID)
+	_, refused := s.resolver.Resolve(s.T().Context(), ref, core.CredentialRequest{})
+	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+old.ID+"/authorizations", nil)
+
+	s.Equal(ConnectionStatus(store.ConnectionConnected), shown.Status)
+	s.Equal(ConnectionDefinitionStatus(store.DefinitionBroken), shown.DefinitionStatus)
+	s.Equal(streamsSlackAppReason, shown.DefinitionBrokenReason)
+	s.Require().ErrorIs(refused, resolver.ErrNotConnected)
+	s.EqualError(refused, `revision 7 of the connector "slack" is broken: reconnect the connection`)
+	s.Equal(http.StatusConflict, status, string(payload))
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
+	s.Equal(ownerConflict("slack", "user"), answered.Error)
+	s.Zero(s.attempts())
+}
+
+// Deleting a slack revision 15 user connection posts its access token to auth.revoke, so
+// subsequent MCP and auth.revoke calls using the copied token fail.
+func (s *AuthorizationsSuite) TestDeletingASlackConnectionRevokesItsAccessTokenAtAuthRevoke() {
+	connector, _, _, tokens, sent := s.newSlackRevokeFixture(true, false)
+	alice := s.data.createUser()
+	id := s.ownersConnection(connector, alice)
+	s.Require().Equal(s.landing(id, consentConnected), s.finishAs(alice, id))
+	stored, manifest := s.held(id)
+	firstAccess := tokens()[0]
+	s.Require().Equal(http.StatusOK, s.mcpStatus(stored, manifest))
+	revoked := len(s.provider.Revoked())
+
+	s.Require().Equal(http.StatusNoContent, s.serverClient.actingFor(alice).do(http.MethodDelete, "/v1/agents/connections/"+id, nil, nil))
+
+	s.Equal([]string{firstAccess}, sent())
+	s.Equal([]string{"access_token"}, s.provider.Revoked()[revoked:])
+	s.Equal(http.StatusUnauthorized, s.mcpStatus(stored, manifest))
+	var refused *core.OutcomeError
+	s.Require().ErrorAs(s.scheme.Revoke(s.T().Context(), stored, manifest), &refused)
+	var tokenErr *oauth2code.TokenError
+	s.Require().ErrorAs(refused, &tokenErr)
+	s.Equal(http.StatusOK, tokenErr.Status)
+	s.Equal("invalid_auth", tokenErr.Code)
+	s.Empty(s.logged.lines(revokeFailed, id))
+}
+
+// Deleting a slack revision 15 connection whose auth.revoke answers HTTP 200 invalid_auth logs
+// the failure and still completes the delete.
+func (s *AuthorizationsSuite) TestDeletingASlackConnectionLogsHTTP200InvalidAuthFromAuthRevoke() {
+	connector, _, _, _, _ := s.newSlackRevokeFixture(true, false)
+	alice := s.data.createUser()
+	id := s.ownersConnection(connector, alice)
+	s.Require().Equal(s.landing(id, consentConnected), s.finishAs(alice, id))
+	stored, manifest := s.held(id)
+	s.Require().NoError(s.scheme.Revoke(s.T().Context(), stored, manifest))
+
+	s.Require().Equal(http.StatusNoContent, s.serverClient.actingFor(alice).do(http.MethodDelete, "/v1/agents/connections/"+id, nil, nil))
+
+	s.Equal(http.StatusNotFound, s.serverClient.actingFor(alice).do(http.MethodGet, "/v1/agents/connections/"+id, nil, nil))
+	line := s.logged.line(s.T(), revokeFailed, id)
+	s.assertRevokeLogLevel(line, false)
+	s.assertRevokeHTTPStatus(line, http.StatusOK)
+	s.Contains(line, "invalid_auth")
+	s.assertRevokeAppFields(line)
+}
+
+func (s *AuthorizationsSuite) TestDeletingASlackConnectionLogsHTTP200TokenRevokedAtWarn() {
+	s.provider.Use(fakeprovider.CommaScopes, fakeprovider.SlackUserToken)
+	srv := s.newRevokeResponseServer(http.StatusOK, s.revokeHeaders(true, false), `{"ok":false,"error":"token_revoked"}`)
+	connector := "slackfake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	s.seedSlackUserAtFake(connector, s.provider.URL+fakeprovider.PathToken, srv.URL+fakeprovider.PathRevoke, true)
+	s.putClient(connector, s.provider.ClientSecret)
+	alice := s.data.createUser()
+	id := s.ownersConnection(connector, alice)
+	s.Require().Equal(s.landing(id, consentConnected), s.finishAs(alice, id))
+
+	s.Require().Equal(http.StatusNoContent, s.serverClient.actingFor(alice).do(http.MethodDelete, "/v1/agents/connections/"+id, nil, nil))
+
+	line := s.logged.line(s.T(), revokeFailed, id)
+	s.assertRevokeLogLevel(line, false)
+	s.assertRevokeHTTPStatus(line, http.StatusOK)
+	s.Contains(line, "token_revoked")
+	s.assertRevokeAppFields(line)
+}
+
+func (s *AuthorizationsSuite) TestReconnectingASlackConnectionLogsInvalidAuthAtWarn() {
+	connector, _, _, _, _ := s.newSlackRevokeFixture(true, false)
+	alice := s.data.createUser()
+	id := s.ownersConnection(connector, alice)
+	s.Require().Equal(s.landing(id, consentConnected), s.finishAs(alice, id))
+	stored, manifest := s.held(id)
+	s.Require().NoError(s.scheme.Revoke(s.T().Context(), stored, manifest))
+
+	s.Require().Equal(s.landing(id, consentConnected), s.finishAs(alice, id))
+	secondStored, secondManifest := s.held(id)
+
+	line := s.logged.line(s.T(), revokeFailed, id)
+	s.assertRevokeLogLevel(line, false)
+	s.assertRevokeHTTPStatus(line, http.StatusOK)
+	s.Contains(line, "invalid_auth")
+	s.Contains(line, "after=reconnect")
+	s.Equal(http.StatusOK, s.mcpStatus(secondStored, secondManifest))
+}
+
+func (s *AuthorizationsSuite) TestPuttingCredentialsOnASlackConnectionLogsInvalidAuthAtWarn() {
+	connector, _, _, _, _ := s.newSlackRevokeFixture(true, false)
+	alice := s.data.createUser()
+	id := s.ownersConnection(connector, alice)
+	s.Require().Equal(s.landing(id, consentConnected), s.finishAs(alice, id))
+	stored, manifest := s.held(id)
+	s.Require().NoError(s.scheme.Revoke(s.T().Context(), stored, manifest))
+
+	status, body := s.putOAuthCredentialsAs(alice, id, s.getAs(alice, id).Revision, "xoxp-new-"+s.utils.uuid(), "")
+	s.Require().Equal(http.StatusOK, status, string(body))
+
+	line := s.logged.line(s.T(), revokeFailed, id)
+	s.assertRevokeLogLevel(line, false)
+	s.assertRevokeHTTPStatus(line, http.StatusOK)
+	s.Contains(line, "invalid_auth")
+	s.Contains(line, "after=reconnect")
+	s.assertRevokeAppFields(line)
+}
+
+// Reconnecting a slack revision 15 user connection when Slack issues a new access token revokes
+// the replaced access token while keeping the new token working and writing no grant_revoked row.
+func (s *AuthorizationsSuite) TestReconnectingASlackConnectionRevokesTheReplacedAccessToken() {
+	connector, _, _, tokens, sent := s.newSlackRevokeFixture(true, false)
+	alice := s.data.createUser()
+	id := s.ownersConnection(connector, alice)
+	s.Require().Equal(s.landing(id, consentConnected), s.finishAs(alice, id))
+	firstStored, firstManifest := s.held(id)
+	firstAccess := tokens()[0]
+	revoked := len(s.provider.Revoked())
+
+	s.Require().Equal(s.landing(id, consentConnected), s.finishAs(alice, id))
+	secondStored, secondManifest := s.held(id)
+	s.Require().NotEqual(firstAccess, tokens()[1])
+
+	s.Equal([]string{firstAccess}, sent())
+	s.Equal([]string{"access_token"}, s.provider.Revoked()[revoked:])
+	s.Equal(http.StatusUnauthorized, s.mcpStatus(firstStored, firstManifest))
+	s.Equal(http.StatusOK, s.mcpStatus(secondStored, secondManifest))
+	rows := s.connectorAudit(id)
+	s.Require().Len(rows, 2)
+	s.Equal(ConnectorAuditAction(store.AuditGrantCreated), rows[0].Action)
+	s.Equal(ConnectorAuditAction(store.AuditGrantCreated), rows[1].Action)
+	s.Empty(s.logged.lines(revokeFailed, id))
+}
+
+// Reconnecting a slack revision 15 user connection when Slack reuses the same access token skips
+// revocation so the active token keeps working.
+func (s *AuthorizationsSuite) TestReconnectingASlackConnectionWithReusedAccessTokenSkipsRevoke() {
+	connector, _, _, _, sent := s.newSlackRevokeFixture(true, true)
+	alice := s.data.createUser()
+	id := s.ownersConnection(connector, alice)
+	s.Require().Equal(s.landing(id, consentConnected), s.finishAs(alice, id))
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+
+	s.Require().Equal(s.landing(id, consentConnected), s.finishAs(alice, id))
+	secondStored, secondManifest := s.held(id)
+
+	s.Empty(sent())
+	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal(http.StatusOK, s.mcpStatus(secondStored, secondManifest))
+}
+
+// Reconnecting a slack revision 15 user connection as another Slack user refuses with
+// account_mismatch and revokes only the newly issued access token.
+func (s *AuthorizationsSuite) TestReconnectingASlackConnectionAsAnotherUserRevokesOnlyTheNewAccessToken() {
+	connector, _, _, tokens, sent := s.newSlackRevokeFixture(true, false)
+	alice := s.data.createUser()
+	id := s.ownersConnection(connector, alice)
+	s.Require().Equal(s.landing(id, consentConnected), s.finishAs(alice, id))
+	firstStored, firstManifest := s.held(id)
+	revoked := len(s.provider.Revoked())
+	s.provider.SwitchAccount()
+
+	s.Equal(s.landing(id, consentAccountMismatch), s.finishAs(alice, id))
+
+	s.Equal([]string{tokens()[1]}, sent())
+	s.Equal([]string{"access_token"}, s.provider.Revoked()[revoked:])
+	s.Equal(http.StatusOK, s.mcpStatus(firstStored, firstManifest))
+	s.Empty(s.logged.lines(revokeFailed, id))
+}
+
+// Deleting a user who holds a slack revision 15 connection posts its access token to auth.revoke.
+func (s *AuthorizationsSuite) TestDeletingAUserWithASlackConnectionRevokesItsAccessToken() {
+	connector, _, _, tokens, sent := s.newSlackRevokeFixture(true, false)
+	alice := s.data.createUser()
+	id := s.ownersConnection(connector, alice)
+	s.Require().Equal(s.landing(id, consentConnected), s.finishAs(alice, id))
+	stored, manifest := s.held(id)
+	firstAccess := tokens()[0]
+	revoked := len(s.provider.Revoked())
+
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/users/"+alice.userID+"/connections", nil, nil))
+
+	s.Equal([]string{firstAccess}, sent())
+	s.Equal([]string{"access_token"}, s.provider.Revoked()[revoked:])
+	s.Equal(http.StatusUnauthorized, s.mcpStatus(stored, manifest))
+	s.Empty(s.logged.lines(revokeFailed, id))
+}
+
+// Removing the app's own Slack OAuth client revokes its slack revision 15 connection's access
+// token before deleting the client and moves the connection to needs_reauthorization.
+func (s *AuthorizationsSuite) TestRemovingTheAppsSlackClientRevokesItsConnectionsAccessToken() {
+	connector, _, _, tokens, sent := s.newSlackRevokeFixture(true, false)
+	alice := s.data.createUser()
+	id := s.ownersConnection(connector, alice)
+	s.Require().Equal(s.landing(id, consentConnected), s.finishAs(alice, id))
+	stored, manifest := s.held(id)
+	firstAccess := tokens()[0]
+	revoked := len(s.provider.Revoked())
+
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
+
+	s.Equal([]string{firstAccess}, sent())
+	s.Equal([]string{"access_token"}, s.provider.Revoked()[revoked:])
+	s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.getAs(alice, id).Status)
+	s.Equal(http.StatusUnauthorized, s.mcpStatus(stored, manifest))
+	s.Empty(s.logged.lines(revokeFailed, id))
+}
+
+// A slack connection pinned to revision 14 skips revocation on delete and on its upgrade
+// reconnect to revision 15, then revokes its access token when deleted after moving to revision 15.
+func (s *AuthorizationsSuite) TestASlackConnectionOnRevision14DoesNotRevokeUntilReconnectedToRevision15() {
+	connector, tokenURL, revokeURL, tokens, sent := s.newSlackRevokeFixture(false, false)
+	alice := s.data.createUser()
+	keptOn14 := s.ownersConnection(connector, alice)
+	s.Require().Equal(s.landing(keptOn14, consentConnected), s.finishAs(alice, keptOn14))
+	keptStored, keptManifest := s.held(keptOn14)
+	bob := s.data.createUser()
+	upgraded := s.ownersConnection(connector, bob)
+	s.Require().Equal(s.landing(upgraded, consentConnected), s.finishAs(bob, upgraded))
+	s.seedSlackUserAtFake(connector, tokenURL, revokeURL, true)
+
+	s.Equal(14, s.getAs(alice, keptOn14).DefinitionRevision)
+	s.Equal(ConnectionDefinitionStatus(store.DefinitionOutdated), s.getAs(alice, keptOn14).DefinitionStatus)
+	s.Require().Equal(http.StatusNoContent, s.serverClient.actingFor(alice).do(http.MethodDelete, "/v1/agents/connections/"+keptOn14, nil, nil))
+	s.Empty(sent())
+	s.Equal(http.StatusOK, s.mcpStatus(keptStored, keptManifest))
+
+	s.Require().Equal(s.landing(upgraded, consentConnected), s.finishAs(bob, upgraded))
+	s.Empty(sent(), "the replaced grant was pinned to revision 14")
+	s.Equal(15, s.getAs(bob, upgraded).DefinitionRevision)
+	s.Equal(ConnectionDefinitionStatus(store.DefinitionCurrent), s.getAs(bob, upgraded).DefinitionStatus)
+	upgradedStored, upgradedManifest := s.held(upgraded)
+	upgradedAccess := tokens()[len(tokens())-1]
+	revoked := len(s.provider.Revoked())
+
+	s.Require().Equal(http.StatusNoContent, s.serverClient.actingFor(bob).do(http.MethodDelete, "/v1/agents/connections/"+upgraded, nil, nil))
+
+	s.Equal([]string{upgradedAccess}, sent())
+	s.Equal([]string{"access_token"}, s.provider.Revoked()[revoked:])
+	s.Equal(http.StatusUnauthorized, s.mcpStatus(upgradedStored, upgradedManifest))
+}
+
+// newSlackRevokeFixture configures fakeprovider in Slack user-token mode, seeds a Slack built-in
+// that keeps owners: [user], and returns recorders for issued access tokens and revoked tokens.
+func (s *AuthorizationsSuite) newSlackRevokeFixture(revoking, reuseAccess bool) (
+	connector, tokenURL, revokeURL string,
+	issued func() []string,
+	sent func() []string,
+) {
+	s.provider.Use(fakeprovider.CommaScopes, fakeprovider.SlackUserToken)
+	var mu sync.Mutex
+	var issuedTokens, sentTokens []string
+	tokenSrv := s.newRewritingTokenServer(func(attempt int, token map[string]any) {
+		mu.Lock()
+		defer mu.Unlock()
+		if reuseAccess && attempt > 1 && len(issuedTokens) > 0 {
+			token[oauth2code.SuppliedAccessToken] = issuedTokens[0]
+		}
+		access, _ := token[oauth2code.SuppliedAccessToken].(string)
+		issuedTokens = append(issuedTokens, access)
+	})
+	revokeSrv := s.newProxyingRevokeServer(func(token string, _ *http.Request) (int, bool) {
+		mu.Lock()
+		sentTokens = append(sentTokens, token)
+		mu.Unlock()
+		return 0, true
+	})
+	connector = "slackfake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	tokenURL, revokeURL = tokenSrv.URL+fakeprovider.PathToken, revokeSrv.URL+fakeprovider.PathRevoke
+	s.seedSlackUserAtFake(connector, tokenURL, revokeURL, revoking)
+	s.putClient(connector, s.provider.ClientSecret)
+	issued = func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), issuedTokens...)
+	}
+	sent = func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), sentTokens...)
+	}
+	return connector, tokenURL, revokeURL, issued, sent
+}
+
+// seedSlackUserAtFake seeds providers/slack.yaml under id with owners: [user] kept, endpoints at
+// the fake, and client.env set to FAKE. revoking=false seeds revision 14 without revocation fields.
+func (s *AuthorizationsSuite) seedSlackUserAtFake(id, tokenURL, revokeURL string, revoking bool) {
+	raw, err := fs.ReadFile(providers.FS, "slack.yaml")
+	s.Require().NoError(err)
+	manifest := string(raw)
+	for from, to := range map[string]string{
+		"\nid: slack\n": "\nid: " + id + "\n",
+		"authorize: https://slack.com/oauth/v2_user/authorize": "authorize: " + s.provider.URL + fakeprovider.PathAuthorize,
+		"token: https://slack.com/api/oauth.v2.user.access":    "token: " + tokenURL,
+		"revoke: https://slack.com/api/auth.revoke":            "revoke: " + revokeURL,
+		"mcp: https://mcp.slack.com/mcp":                       "mcp: " + s.provider.URL + fakeprovider.PathMCP,
+		"resource: https://mcp.slack.com\n":                    "resource: " + s.provider.URL + fakeprovider.PathMCP + "\n",
+		"env: SLACK\n":                                         "env: FAKE\n",
+	} {
+		s.Require().Equal(1, strings.Count(manifest, from), from)
+		manifest = strings.Replace(manifest, from, to, 1)
+	}
+	revision := 15
+	if !revoking {
+		revision = 14
+		for _, line := range []string{"revoke_on_delete: true\n", "revoke_token: access\n"} {
+			s.Require().Equal(1, strings.Count(manifest, line), line)
+			manifest = strings.Replace(manifest, line, "", 1)
+		}
+	}
+	seedBuiltInAs(s.T(), s.store, manifest, id, revision, "")
+}
+
+// seedSlackRevisionAtFake seeds providers/slack.yaml as the given revision of the built-in id,
+// with its endpoints at the fake and a refresh margin that makes every resolve refresh.
+func (s *AuthorizationsSuite) seedSlackRevisionAtFake(id string, revision int, registration string) {
+	file := s.slackFileAtFake(id)
+	s.Require().Equal(1, strings.Count(file, "\nrefresh:\n"))
+	file = strings.Replace(file, "\nrefresh:\n", "\nrefresh:\n  margin: 24h\n", 1)
+	seedBuiltInAs(s.T(), s.store, file, id, revision, registration)
+}
+
+// An app with no HubSpot client of its own is asked for one at Connect, although Stream's client
+// is in the environment: HubSpot's own page has each customer create the connector in its own account.
+func (s *AuthorizationsSuite) TestAHubSpotConsentWithoutTheAppsOwnHubSpotClientIsNoOAuthClient() {
+	connector := s.hubspotBuiltInAtFake()
+	authorizes := s.provider.Hits(fakeprovider.PathAuthorize)
+
+	status, failure := s.consentFailure(connector)
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(ErrorDetail{Type: ErrorTypeInvalidRequest, Code: codeNoOAuthClient, DocURL: "https://getstream.io/agents/docs/api/errors/#no_oauth_client",
+		Message: `the connector with ID "` + connector + `" has no OAuth client: ` +
+			"set your own OAuth client with PUT /v1/agents/connectors/" + connector + "/oauth-client (client_id, client_secret), " +
+			`and add the redirect URI "` + consentPublicURL + ConnectorCallbackPath + `" to the client`},
+		failure)
+	s.Equal(authorizes, s.provider.Hits(fakeprovider.PathAuthorize))
+}
+
+// The control: an app that put its own HubSpot client consents with it, as before.
+func (s *AuthorizationsSuite) TestAHubSpotConsentGoesThroughTheAppsOwnHubSpotClient() {
+	connector := s.hubspotBuiltInAtFake()
+	s.putClient(connector, s.provider.ClientSecret)
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(connector), &created))
+
+	s.connect(created.ID)
+
+	connected := s.get(created.ID)
+	s.Equal(ConnectionStatus(store.ConnectionConnected), connected.Status)
+	s.Equal(&ConnectionClient{Registration: ConnectorClientRegistrationMethod(core.ClientCustomer), ClientID: s.provider.ClientID}, connected.Client)
+}
+
+// A connection made on revision 3 keeps refreshing with Stream's client, because it pins that revision.
+// A reconnect runs on revision 4, needs the app's own client, and moves the connection to revision 4.
+func (s *AuthorizationsSuite) TestAHubSpotConnectionOnRevisionThreeStillRefreshesWithStreamsClient() {
+	connector := s.hubspotFakeID()
+	s.seedHubSpotRevisionAtFake(connector, 3)
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(connector), &created))
+	s.connect(created.ID)
+	s.Equal(&ConnectionClient{Registration: ConnectorClientRegistrationMethod(core.ClientOperator), ClientID: s.provider.ClientID},
+		s.get(created.ID).Client)
+	s.seedHubSpotAtFake(connector, s.hubspotFileAtFake(connector))
+	ref := core.ConnectionRef{CustomerID: s.customerID(), ConnectionID: created.ID}
+	refreshes := s.provider.Hits(fakeprovider.PathToken)
+
+	_, err := s.resolver.Resolve(context.Background(), ref, core.CredentialRequest{})
+
+	s.Require().NoError(err)
+	s.Equal(refreshes+1, s.provider.Hits(fakeprovider.PathToken), "the refresh asked the provider")
+	kept := s.get(created.ID)
+	s.Equal(ConnectionStatus(store.ConnectionConnected), kept.Status)
+	s.Equal(3, kept.DefinitionRevision)
+	s.Equal(ConnectionDefinitionStatus(store.DefinitionOutdated), kept.DefinitionStatus)
+	s.Equal(&ConnectionClient{Registration: ConnectorClientRegistrationMethod(core.ClientOperator), ClientID: s.provider.ClientID}, kept.Client)
+
+	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+created.ID+"/authorizations", nil)
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(codeNoOAuthClient, answered.Error.Code)
+	s.Contains(answered.Error.Message, `the connector with ID "`+connector+`" has no OAuth client: set your own OAuth client with PUT`)
+
+	s.putClient(connector, s.provider.ClientSecret)
+	s.connect(created.ID)
+
+	moved := s.get(created.ID)
+	s.Equal(4, moved.DefinitionRevision)
+	s.Equal(&ConnectionClient{Registration: ConnectorClientRegistrationMethod(core.ClientCustomer), ClientID: s.provider.ClientID}, moved.Client)
+}
+
+// Connections made on revisions 1 and 2 keep refreshing with Stream's client too: the latest
+// revision must not list them as broken.
+func (s *AuthorizationsSuite) TestAHubSpotConnectionOnRevisionOneOrTwoStillRefreshesWithStreamsClient() {
+	for _, revision := range []int{1, 2} {
+		name := fmt.Sprintf("revision %d", revision)
+		connector := s.hubspotFakeID()
+		s.seedHubSpotRevisionAtFake(connector, revision)
+		var created Connection
+		s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(connector), &created), name)
+		s.connect(created.ID)
+		s.seedHubSpotAtFake(connector, s.hubspotFileAtFake(connector))
+		refreshes := s.provider.Hits(fakeprovider.PathToken)
+
+		_, err := s.resolver.Resolve(context.Background(), core.ConnectionRef{CustomerID: s.customerID(), ConnectionID: created.ID}, core.CredentialRequest{})
+
+		s.Require().NoError(err, name)
+		s.Equal(refreshes+1, s.provider.Hits(fakeprovider.PathToken), name)
+		kept := s.get(created.ID)
+		s.Equal(ConnectionStatus(store.ConnectionConnected), kept.Status, name)
+		s.Equal(revision, kept.DefinitionRevision, name)
+	}
+}
+
 func (s *AuthorizationsSuite) TestAConsentForAConnectorTakingTheAppsOwnClientUsesTheOneItPut() {
 	connector := s.connectorRegistering("customer", "")
 	var created Connection
@@ -1179,24 +2115,20 @@ func (s *AuthorizationsSuite) TestAConsentForAConnectorTakingTheAppsOwnClientUse
 // TestAConsentWithoutAClientNamesEveryWayToGiveSlackBotOne (AI-1357, WWSD platform feedback
 // #4): slack_bot lists the operator's app, the app's own and the one the router creates
 // (providers/slack_bot.yaml), and the suite has no operator's app for it, so its consent cannot
-// start. The answer names both PUTs the app can make, what each takes, and a code of its own
-// whose doc_url explains it.
+// start. The answer names both PUTs the app can make, what each takes, and a code of its own.
 func (s *AuthorizationsSuite) TestAConsentWithoutAClientNamesEveryWayToGiveSlackBotOne() {
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
 
 	status, failure := s.consentFailure("slack_bot")
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal("the provider's consent could not be started: oauth2code: no OAuth client available for this connector "+
-		"(client.registration [operator customer managed]); "+
-		"put the app's own OAuth client with PUT /v1/agents/connectors/slack_bot/oauth-client, giving its client_id and "+
-		"client_secret, and the app's provider_app_id and signing_secret, which its events are verified with; "+
-		"the client must list the redirect URI "+consentPublicURL+ConnectorCallbackPath+"; "+
-		"or have the router create the app with PUT /v1/agents/connectors/slack_bot/provider-app, giving the app's name "+
-		"and the refresh token of an app configuration token a workspace admin generates in Slack's app settings", failure.Message)
+	s.Equal(`the connector with ID "slack_bot" has no OAuth client: `+
+		"set your own OAuth client with PUT /v1/agents/connectors/slack_bot/oauth-client (client_id, client_secret, "+
+		`provider_app_id, signing_secret), and add the redirect URI "`+consentPublicURL+ConnectorCallbackPath+`" to the client; `+
+		"or let the router create the app with PUT /v1/agents/connectors/slack_bot/provider-app (name, config_refresh_token)",
+		failure.Message)
 	s.Equal(codeNoOAuthClient, failure.Code)
 	s.Equal(ErrorType(ErrorTypeInvalidRequest), failure.Type)
-	s.Equal("https://getstream.io/agents/docs/api/errors/#no_oauth_client", failure.DocURL)
 }
 
 // Defect: a consent refused for want of an OAuth client logged as a bare no_oauth_client, so the
@@ -1309,7 +2241,7 @@ func (s *AuthorizationsSuite) TestAConsentRefusedBeforeTheProviderLogsWhy() {
 		return line
 	}
 
-	s.Contains(refuse(map[string]any{"return_url": "ftp://x"}), ` error="the return_url is not one a consent may return to" `)
+	s.Contains(refuse(map[string]any{"return_url": "ftp://x"}), ` error="the return_url is not a URL that a consent can return to" `)
 	s.Contains(refuse(nil), ` error="the auth_scheme needs no consent" `)
 	delete(s.connectors.Schemes, "bearer")
 	s.Contains(refuse(nil), ` error="this deployment does not have the auth_scheme" `)
@@ -1383,10 +2315,10 @@ func (s *AuthorizationsSuite) TestAProxyRefusalLogsItsConnectorAndNoMessage() {
 	status, answer := s.serverClient.with(RequestIDHeader, id).call(http.MethodGet, "/v1/agents/connections/"+connection+"/proxy/x", nil)
 
 	s.Equal(http.StatusConflict, status)
-	s.Require().Contains(string(answer), "connect it before calling the provider")
+	s.Require().Contains(string(answer), "connect it first")
 	line := s.logged.accessLine(s.T(), id)
 	s.Contains(line, " connector=custom_fake")
-	s.NotContains(line, "connect it before calling the provider")
+	s.NotContains(line, "connect it first")
 }
 
 // TestAConsentWithoutAClientNamesOnlyTheWaysItsConnectorLists (AI-1357): a connector that
@@ -1398,10 +2330,9 @@ func (s *AuthorizationsSuite) TestAConsentWithoutAClientNamesOnlyTheWaysItsConne
 	status, failure := s.consentFailure(connector)
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal("the provider's consent could not be started: oauth2code: no OAuth client available for this connector "+
-		"(client.registration [customer]); put the app's own OAuth client with PUT /v1/agents/connectors/"+connector+
-		"/oauth-client, giving its client_id and client_secret; the client must list the redirect URI "+
-		consentPublicURL+ConnectorCallbackPath, failure.Message)
+	s.Equal(`the connector with ID "`+connector+`" has no OAuth client: set your own OAuth client with PUT /v1/agents/connectors/`+
+		connector+`/oauth-client (client_id, client_secret), and add the redirect URI "`+
+		consentPublicURL+ConnectorCallbackPath+`" to the client`, failure.Message)
 	s.Equal(codeNoOAuthClient, failure.Code)
 }
 
@@ -1416,10 +2347,10 @@ func (s *AuthorizationsSuite) TestAConsentWhoseRegistrationIsRefusedNamesTheApps
 	status, failure := s.consentFailure(connector)
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal("the provider's consent could not be started: oauth2code: register: HTTP 400: invalid_client_metadata: "+
-		"scope is required; put the app's own OAuth client with PUT /v1/agents/connectors/"+connector+
-		"/oauth-client, giving its client_id and client_secret; the client must list the redirect URI "+
-		consentPublicURL+ConnectorCallbackPath, failure.Message)
+	s.Equal("the provider did not register an OAuth client: invalid_client_metadata: "+
+		"scope is required: set your own OAuth client with PUT /v1/agents/connectors/"+connector+
+		`/oauth-client (client_id, client_secret), and add the redirect URI "`+
+		consentPublicURL+ConnectorCallbackPath+`" to the client`, failure.Message)
 	s.Equal(codeNoOAuthClient, failure.Code)
 }
 
@@ -1432,7 +2363,7 @@ func (s *AuthorizationsSuite) TestAConsentWhoseRegistrationIsRefusedSaysWhyWhere
 	status, failure := s.consentFailure(connector)
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal("the provider's consent could not be started: oauth2code: register: HTTP 400: invalid_client_metadata: "+
+	s.Equal("the provider did not register an OAuth client: invalid_client_metadata: "+
 		"scope is required", failure.Message)
 	s.Equal(string(ErrorTypeInvalidRequest), failure.Code)
 }
@@ -1470,15 +2401,21 @@ func (s *AuthorizationsSuite) TestAConsentWithoutAClientNamesNoProviderAppWhereT
 	s.Contains(failure.Message, "oauth-client")
 }
 
-// TestAChatConsentWithoutAClientNamesProviderAppOnlyOnHTTPS (AI-1357): ConnectorConsents, the
-// consent a session's tool call begins, decides the same as the API's own: PUT provider-app
-// answers not_configured without an https ROUTER_PUBLIC_URL (setConnectorProviderApp), so an
-// http one is not told to use it.
+// A chat consent without a client names PUT provider-app only on an https ROUTER_PUBLIC_URL. The test
+// drops owners from slack_bot, since a chat consent makes a user connection.
 func (s *AuthorizationsSuite) TestAChatConsentWithoutAClientNamesProviderAppOnlyOnHTTPS() {
-	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
-	request := session.ConsentRequest{CustomerID: s.customerID(), ConnectorID: "slack_bot", UserID: "chat-user"}
+	raw, err := fs.ReadFile(providers.FS, "slack_bot.yaml")
+	s.Require().NoError(err)
+	id := "custom_slackbot" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	file := strings.Replace(withoutOwners(s.T(), string(raw)), "\nid: slack_bot\n", "\nid: "+id+"\n", 1)
+	copied, err := core.ParseManifest([]byte(file))
+	s.Require().NoError(err)
+	s.Require().Equal(id, copied.ID)
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), copied)
+	s.Require().NoError(err)
+	request := session.ConsentRequest{CustomerID: s.customerID(), ConnectorID: id, UserID: "chat-user"}
 
-	_, err := ConnectorConsents(s.store, s.connectors, s.sealer, nil, "https://router.example")(context.Background(), request)
+	_, err = ConnectorConsents(s.store, s.connectors, s.sealer, nil, "https://router.example")(context.Background(), request)
 	s.Require().Error(err)
 	s.Contains(err.Error(), "provider-app", "an https public URL")
 
@@ -1502,6 +2439,103 @@ func (s *AuthorizationsSuite) TestAChatConsentIsLoggedByItsReasonNotWhatTheProvi
 	s.Equal("the provider did not register an OAuth client", core.LoggedError(err))
 }
 
+// TestAChatConsentAtAServerThatIsNoMCPServerLogsTheHostAndTheCause (AI-4852): a consent begun
+// from the chat has no access line, so the session's Warn line (core.LoggedError) logs the
+// endpoint that did not answer and why, while the session is given only the answer an API caller
+// gets.
+func (s *AuthorizationsSuite) TestAChatConsentAtAServerThatIsNoMCPServerLogsTheHostAndTheCause() {
+	server := s.notAnMCPServer()
+	connector := "custom_fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	manifest, err := core.ParseManifest([]byte(discoveringManifest(connector, "", server.URL+"/mcp")))
+	s.Require().NoError(err)
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+	s.Require().NoError(err)
+	request := session.ConsentRequest{CustomerID: s.customerID(), ConnectorID: connector, UserID: "chat-user"}
+
+	_, err = ConnectorConsents(s.store, s.connectors, s.sealer, nil, s.publicURL)(context.Background(), request)
+
+	s.Require().Error(err)
+	host := strings.TrimPrefix(server.URL, "https://")
+	s.Equal(fmt.Sprintf("the host %q did not send the OAuth metadata "+
+		"of an MCP server: check the host and make sure that its MCP server runs", host), err.Error())
+	s.Equal("the server the app named answered with no usable OAuth metadata: "+
+		"oauth2code: no usable protected resource metadata for "+server.URL, core.LoggedError(err),
+		"the endpoint is logged as its host (AI-4862)")
+}
+
+// TestAConsentAtACustomConnectorWithATokenInItsPathLogsOnlyItsHost (AI-4862): a custom MCP
+// connector's URL can carry a token in its path. A discovery failure there is logged with the
+// endpoint's host, on the access line and on the Warn line of a consent begun from the chat,
+// and the answers are as they were.
+func (s *AuthorizationsSuite) TestAConsentAtACustomConnectorWithATokenInItsPathLogsOnlyItsHost() {
+	server := s.notAnMCPServer()
+	token := "tok" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	connector := "custom_fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	manifest, err := core.ParseManifest([]byte(discoveringManifest(connector, "", server.URL+"/mcp/s/"+token+"/mcp")))
+	s.Require().NoError(err)
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+	s.Require().NoError(err)
+	answer := fmt.Sprintf("the host %q did not send the OAuth metadata "+
+		"of an MCP server: check the host and make sure that its MCP server runs", strings.TrimPrefix(server.URL, "https://"))
+	id := s.utils.uuid()
+
+	status, payload := s.refusedConsent(connector, id)
+
+	s.Equal(http.StatusBadRequest, status)
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal([]byte(payload), &answered), payload)
+	s.Equal(answer, answered.Error.Message)
+	line := s.logged.accessLine(s.T(), id)
+	s.Contains(line, ` error="oauth2code: no usable protected resource metadata for `+server.URL+`" `)
+	s.NotContains(line, token)
+
+	request := session.ConsentRequest{CustomerID: s.customerID(), ConnectorID: connector, UserID: "chat-user"}
+	_, err = ConnectorConsents(s.store, s.connectors, s.sealer, nil, s.publicURL)(context.Background(), request)
+
+	s.Require().Error(err)
+	s.Equal(answer, err.Error())
+	s.Equal("the server the app named answered with no usable OAuth metadata: "+
+		"oauth2code: no usable protected resource metadata for "+server.URL, core.LoggedError(err))
+}
+
+func (s *AuthorizationsSuite) TestAConsentWhoseCodeExchangeFailsLogsOnlyItsHost() {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}))
+	s.T().Cleanup(server.Close)
+	token := "tok" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	connector := "custom_fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	raw := strings.Replace(
+		s.fakeManifest(connector, 1, "customer", ""),
+		"token: "+s.provider.URL+fakeprovider.PathToken,
+		"token: "+server.URL+"/token/s/"+token+"/exchange",
+		1,
+	)
+	manifest, err := core.ParseManifest([]byte(raw))
+	s.Require().NoError(err)
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+	s.Require().NoError(err)
+	s.putClient(connector, s.provider.ClientSecret)
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(connector), &created))
+
+	alice := s.browser()
+	callback := s.consent(alice.handOff(s.start(created.ID)))
+	response := alice.get(callback.String())
+
+	s.Equal(http.StatusFound, response.StatusCode)
+	s.Equal(s.landing(created.ID, consentFailed), response.Header.Get("Location"))
+	s.Len(response.Header.Values("Set-Cookie"), 1)
+	s.Equal(ConnectionStatus(store.ConnectionPending), s.get(created.ID).Status)
+	line := s.logged.line(s.T(), "a consent did not complete", created.ID)
+	s.Contains(line, ` error="oauth2code: token: Post \"`+server.URL+`\": EOF"`)
+	s.NotContains(line, token)
+	s.NotContains(s.logged.String(), token)
+}
+
 // TestAConsentWithoutAClientForAPublicClientAsksForNoSecret (AI-1357): PUT oauth-client
 // refuses a client_secret for auth_method none, so the answer asks for the client_id alone.
 func (s *AuthorizationsSuite) TestAConsentWithoutAClientForAPublicClientAsksForNoSecret() {
@@ -1509,7 +2543,7 @@ func (s *AuthorizationsSuite) TestAConsentWithoutAClientForAPublicClientAsksForN
 
 	_, failure := s.consentFailure(connector)
 
-	s.Contains(failure.Message, "giving its client_id; the client must list")
+	s.Contains(failure.Message, "/oauth-client (client_id), and add the redirect URI")
 	s.NotContains(failure.Message, "client_secret")
 }
 
@@ -1561,7 +2595,150 @@ func (s *AuthorizationsSuite) TestAConsentItsOwnManifestCannotStartIsRefused() {
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal("invalid_request", failure.Code)
-	s.Equal("the provider's consent could not be started: the authorization server does not support PKCE S256", failure.Message)
+	s.Equal("the router cannot start the consent: the authorization server does not support PKCE S256", failure.Message)
+}
+
+// notAnMCPServer is a web server that is no MCP server: a page at its root, and 404 at every
+// well-known URL. httptest servers share one certificate, so the scheme's client trusts it.
+func (s *AuthorizationsSuite) notAnMCPServer() *httptest.Server {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			_, _ = w.Write([]byte("<html>Welcome</html>"))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	s.T().Cleanup(server.Close)
+	return server
+}
+
+// discoveringManifest is a connector in Metabase's shape (providers/metabase.yaml): no pinned
+// OAuth endpoint, a client registered per consent, and the MCP endpoint mcp, from which the
+// rest is discovered.
+func discoveringManifest(id, inputs, mcp string) string {
+	return "id: " + id + "\nrevision: 1\nname: Fake\n" + inputs + "endpoints:\n  mcp: " + mcp +
+		"\nschemes: [oauth2_code]\nclient:\n  registration: [dcr]\ntool_sources:\n  - kind: mcp\n    endpoint: mcp\n"
+}
+
+// tenantInput is an input the MCP endpoint of a fake built-in names, as Metabase's names host.
+// An input takes no ':', so the fake's host and port stay fixed and the input is a path segment.
+const tenantInput = "inputs:\n  - name: tenant\n    pattern: \"[a-z]+\"\n"
+
+// TestAConsentAtAServerTheAppNamedThatIsNoMCPServerIsRefusedNamingIt: Metabase's host is the
+// app's input, so a host that answers with no MCP metadata is the app's to correct (a wrong
+// host, or an MCP server that is off): a 400 naming the host and none of what failed, where it
+// was a 500 internal_error.
+func (s *AuthorizationsSuite) TestAConsentAtAServerTheAppNamedThatIsNoMCPServerIsRefusedNamingIt() {
+	server := s.notAnMCPServer()
+	connector := "fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), fstest.MapFS{connector + ".yaml": {
+		Data: []byte(discoveringManifest(connector, tenantInput, server.URL+"/{tenant}/mcp"))}}))
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections",
+		appOwned(connector, "tenant", "acme"), &created))
+
+	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+created.ID+"/authorizations", nil)
+
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal("invalid_request", answered.Error.Code)
+	s.Equal(fmt.Sprintf("the host %q did not send the OAuth metadata "+
+		"of an MCP server: check the host and make sure that its MCP server runs", strings.TrimPrefix(server.URL, "https://")), answered.Error.Message)
+	s.NotContains(string(payload), "well-known")
+}
+
+// TestAConsentWhoseTypedHostNamesAnIssuerThatDoesNotAnswerStaysAnInternalError: the host the
+// app typed answers, and names an authorization server that does not. The app typed no issuer,
+// so the failure is not its to fix, and stays a 500 that says nothing of it.
+func (s *AuthorizationsSuite) TestAConsentWhoseTypedHostNamesAnIssuerThatDoesNotAnswerStaysAnInternalError() {
+	var server *httptest.Server
+	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/.well-known/oauth-protected-resource/acme/mcp" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"resource": server.URL + "/acme/mcp",
+				"authorization_servers": []string{server.URL + "/issuer"}})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	s.T().Cleanup(server.Close)
+	connector := "fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), fstest.MapFS{connector + ".yaml": {
+		Data: []byte(discoveringManifest(connector, tenantInput, server.URL+"/{tenant}/mcp"))}}))
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections",
+		appOwned(connector, "tenant", "acme"), &created))
+
+	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+created.ID+"/authorizations", nil)
+
+	s.Equal(http.StatusInternalServerError, status, string(payload))
+	s.Contains(string(payload), `"code":"internal_error"`)
+	s.NotContains(string(payload), "issuer")
+}
+
+// TestAConsentAtACustomConnectorThatIsNoMCPServerIsRefusedNamingIt: a custom connector's
+// endpoint is the app's own, so it is refused as an input's is.
+func (s *AuthorizationsSuite) TestAConsentAtACustomConnectorThatIsNoMCPServerIsRefusedNamingIt() {
+	server := s.notAnMCPServer()
+	connector := "custom_fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	manifest, err := core.ParseManifest([]byte(discoveringManifest(connector, "", server.URL+"/mcp")))
+	s.Require().NoError(err)
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+	s.Require().NoError(err)
+
+	status, failure := s.consentFailure(connector)
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal("invalid_request", failure.Code)
+	s.Contains(failure.Message, strconv.Quote(strings.TrimPrefix(server.URL, "https://"))+" did not send "+
+		"the OAuth metadata of an MCP server: check the host and make sure that its MCP server runs")
+}
+
+// TestAConsentAtACustomConnectorWhoseIssuerDoesNotAnswerNamesItAsAnIssuer: a custom connector's
+// MCP server answers its metadata and names an authorization server that does not. The
+// connector is the app's, so it is refused, and the answer calls the failing host what it is.
+func (s *AuthorizationsSuite) TestAConsentAtACustomConnectorWhoseIssuerDoesNotAnswerNamesItAsAnIssuer() {
+	var server *httptest.Server
+	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/.well-known/oauth-protected-resource/mcp" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"resource": server.URL + "/mcp",
+				"authorization_servers": []string{server.URL + "/issuer"}})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	s.T().Cleanup(server.Close)
+	connector := "custom_fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	manifest, err := core.ParseManifest([]byte(discoveringManifest(connector, "", server.URL+"/mcp")))
+	s.Require().NoError(err)
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+	s.Require().NoError(err)
+
+	status, failure := s.consentFailure(connector)
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal("invalid_request", failure.Code)
+	s.Contains(failure.Message, strconv.Quote(strings.TrimPrefix(server.URL, "https://"))+" did not send "+
+		"the OAuth metadata of an OAuth authorization server: check the host")
+	s.NotContains(failure.Message, "MCP server")
+}
+
+// TestAConsentAtABuiltInsOwnServerThatDoesNotAnswerStaysAnInternalError, the control: a
+// built-in whose MCP endpoint names no input is Stream's to fix, not the app's, so the same
+// failure is still a 500 that says nothing of it.
+func (s *AuthorizationsSuite) TestAConsentAtABuiltInsOwnServerThatDoesNotAnswerStaysAnInternalError() {
+	server := s.notAnMCPServer()
+	connector := "fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), fstest.MapFS{connector + ".yaml": {
+		Data: []byte(discoveringManifest(connector, "", server.URL+"/mcp"))}}))
+
+	status, failure := s.consentFailure(connector)
+
+	s.Equal(http.StatusInternalServerError, status)
+	s.Equal("internal_error", failure.Code)
+	s.Equal(somethingWentWrong, failure.Message)
 }
 
 // TestAConsentWhoseOAuthClientReadFailsSaysNothingOfTheDatabase (AI-3575): the app's client
@@ -1587,11 +2764,12 @@ func (s *AuthorizationsSuite) TestAConsentWhoseOAuthClientReadFailsSaysNothingOf
 // its answer is the one base d3df090e gave (probed with this connector and the suite's own
 // discovery-less fake provider).
 func (s *AuthorizationsSuite) TestAConsentWithoutAClientTheAppCannotGiveAnswersAsBefore() {
-	status, failure := s.consentFailure(s.connectorRegistering("cimd", ""))
+	connector := s.connectorRegistering("cimd", "")
+
+	status, failure := s.consentFailure(connector)
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal("the provider's consent could not be started: oauth2code: no OAuth client available for this connector "+
-		"(client.registration [cimd])", failure.Message)
+	s.Equal(`the connector with ID "`+connector+`" has no OAuth client`, failure.Message)
 	s.Equal("invalid_request", failure.Code)
 }
 
@@ -1661,7 +2839,7 @@ func (s *AuthorizationsSuite) TestAConsentAndARefreshSendTheAppsClientSecretSeal
 	record := &store.ConnectorOAuthClient{CustomerID: s.customerID(), ConnectorID: connector, Registration: core.ClientCustomer,
 		ClientID: s.provider.ClientID}
 	record.SecretSealed, record.KEKVersion, record.SecretDataKeyVersion, err = sealOAuthSecret(ctx, s.sealer, keys,
-		clientSecretOf(*record), s.provider.ClientSecret, oauthClientAAD(s.customerID(), connector))
+		newClientSecretRecord(*record), s.provider.ClientSecret, oauthClientAAD(s.customerID(), connector))
 	s.Require().NoError(err)
 	s.Require().NotNil(record.SecretDataKeyVersion, "the secret went under the router's key")
 	_, err = s.store.ConnectorOAuthClients.Upsert(ctx, record)
@@ -1810,7 +2988,7 @@ capture:
     from: token_response
     path: $.authed_user.id
 identity: [team_id, user_id]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 ` + extra
@@ -1823,29 +3001,66 @@ func (s *AuthorizationsSuite) builtinAtFake(id string, revision int, extra strin
 		fstest.MapFS{id + ".yaml": {Data: []byte(s.fakeManifest(id, revision, "operator", extra))}}))
 }
 
-// revise stores the next revision of the app's own connector, changed by change.
-func (s *AuthorizationsSuite) revise(connector string, change func(*core.Manifest)) {
-	latest, err := s.store.ConnectorDefinitions.Latest(context.Background(), s.customerID(), connector)
+// slackAtFake stores the built-in Slack manifest as a custom connector of the test's app, with its endpoints at the fake and the fake's client as the app's own.
+// It drops the provider_app text and the channel block after it, which the consent never reads, and the broken revisions, which name revisions the custom connector does not have.
+func (s *AuthorizationsSuite) slackAtFake() string {
+	id := "custom_slack" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	manifest, _, found := strings.Cut(s.slackFileAtFake(id), "\nprovider_app:\n")
+	s.Require().True(found)
+	manifest = brokenRevisionsBlock.ReplaceAllString(manifest, "")
+	parsed, err := core.ParseManifest([]byte(manifest))
 	s.Require().NoError(err)
-	manifest := latest.Manifest
-	change(&manifest)
-	revised, err := s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), parsed)
 	s.Require().NoError(err)
-	s.Require().Equal(latest.Revision+1, revised.Revision)
+	return s.withFakeClient(id)
 }
 
-// slackAtFake stores the built-in Slack manifest (providers/slack.yaml) as a connector of the
-// test's app, with its endpoints at the fake and the fake's client as the app's own: its scopes,
-// capture and identity are the built-in's own. The channel block is left out, since the
-// consent does not read it, and so are the broken revisions, which name the built-in's
-// earlier revisions and not the custom one's.
-func (s *AuthorizationsSuite) slackAtFake() string {
+// slackBuiltInAtFake seeds the built-in slack manifest as a built-in of another id, with its
+// endpoints at the fake. Stream's client is the fake's own, read from the FAKE variables.
+func (s *AuthorizationsSuite) slackBuiltInAtFake() string {
+	id := "slackfake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(),
+		fstest.MapFS{id + ".yaml": {Data: []byte(s.slackFileAtFake(id))}}))
+	return id
+}
+
+// brokenRevisionsBlock is the broken_revisions list of a manifest file, with its entries.
+var brokenRevisionsBlock = regexp.MustCompile(`(?m)^broken_revisions:\n(?:  .*\n)+`)
+
+// seedBuiltInAs seeds a built-in manifest file (slack.yaml, hubspot.yaml) as the built-in id at the
+// given revision. A registration that is not "" replaces client.registration, so a test can seed a
+// revision that listed the operator. A revision may mark only earlier ones broken, so when the file
+// marks this revision or a later one, the copy is seeded without its broken_revisions.
+func seedBuiltInAs(t testing.TB, st *store.Store, file, id string, revision int, registration string) {
+	manifest, err := core.ParseManifest([]byte(file))
+	require.NoError(t, err)
+	for marked := range manifest.Broken() {
+		if marked >= revision {
+			require.Len(t, brokenRevisionsBlock.FindAllString(file, -1), 1)
+			file = brokenRevisionsBlock.ReplaceAllLiteralString(file, "")
+			break
+		}
+	}
+	for _, rewrite := range []struct{ pattern, with string }{
+		{`(?m)^id: .*$`, "id: " + id},
+		{`(?m)^revision: \d+$`, fmt.Sprintf("revision: %d", revision)},
+	} {
+		pattern := regexp.MustCompile(rewrite.pattern)
+		require.Len(t, pattern.FindAllString(file, -1), 1, rewrite.pattern)
+		file = pattern.ReplaceAllLiteralString(file, rewrite.with)
+	}
+	if registration != "" {
+		file = regexp.MustCompile(`registration: \[[^\]]*\]`).ReplaceAllLiteralString(file, "registration: "+registration)
+	}
+	require.NoError(t, st.ConnectorDefinitions.Seed(t.Context(), fstest.MapFS{id + ".yaml": {Data: []byte(file)}}))
+}
+
+// slackFileAtFake is providers/slack.yaml under the given id, with its endpoints at the fake and
+// client.env set to FAKE. It has no owners line, so these tests can make app connections to it.
+func (s *AuthorizationsSuite) slackFileAtFake(id string) string {
 	raw, err := fs.ReadFile(providers.FS, "slack.yaml")
 	s.Require().NoError(err)
-	manifest, _, found := strings.Cut(string(raw), "\nchannel:\n")
-	s.Require().True(found)
-	manifest = regexp.MustCompile(`(?m)^broken_revisions:\n(  .*\n)+`).ReplaceAllString(manifest, "")
-	id := "custom_slack" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	manifest := withoutOwners(s.T(), string(raw))
 	for from, to := range map[string]string{
 		"\nid: slack\n": "\nid: " + id + "\n",
 		"authorize: https://slack.com/oauth/v2_user/authorize": "authorize: " + s.provider.URL + fakeprovider.PathAuthorize,
@@ -1854,20 +3069,65 @@ func (s *AuthorizationsSuite) slackAtFake() string {
 		"mcp: https://mcp.slack.com/mcp":                       "mcp: " + s.provider.URL + fakeprovider.PathMCP,
 		"resource: https://mcp.slack.com\n":                    "resource: " + s.provider.URL + fakeprovider.PathMCP + "\n",
 		"env: SLACK\n":                                         "env: FAKE\n",
-		"registration: [operator]\n":                           "registration: [customer]\n",
 	} {
 		s.Require().Equal(1, strings.Count(manifest, from), from)
 		manifest = strings.Replace(manifest, from, to, 1)
 	}
-	parsed, err := core.ParseManifest([]byte(manifest))
+	return manifest
+}
+
+// hubspotFileAtFake is providers/hubspot.yaml under the given id, with its endpoints at the fake, a
+// refresh margin that makes every resolve refresh and, when the file has one, client.env set to FAKE.
+func (s *AuthorizationsSuite) hubspotFileAtFake(id string) string {
+	raw, err := fs.ReadFile(providers.FS, "hubspot.yaml")
 	s.Require().NoError(err)
-	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), parsed)
-	s.Require().NoError(err)
-	return s.withFakeClient(id)
+	manifest := string(raw)
+	for from, to := range map[string]string{
+		"\nid: hubspot\n": "\nid: " + id + "\n",
+		"  mcp: https://mcp.hubspot.com\n": "  mcp: " + s.provider.URL + fakeprovider.PathMCP + "\n  authorize: " +
+			s.provider.URL + fakeprovider.PathAuthorize + "\n  token: " + s.provider.URL + fakeprovider.PathToken + "\n  resource: " +
+			s.provider.URL + fakeprovider.PathMCP + "\n",
+		"\ntool_sources:\n": "\nrefresh:\n  margin: 24h\ntool_sources:\n",
+	} {
+		s.Require().Equal(1, strings.Count(manifest, from), from)
+		manifest = strings.Replace(manifest, from, to, 1)
+	}
+	// A manifest that names client.env must name the fake's, so the fake's client stands for Stream's.
+	return strings.Replace(manifest, "  env: HUBSPOT\n", "  env: FAKE\n", 1)
+}
+
+// seedHubSpotAtFake seeds a hubspotFileAtFake file as a built-in.
+func (s *AuthorizationsSuite) seedHubSpotAtFake(id, file string) {
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), fstest.MapFS{id + ".yaml": {Data: []byte(file)}}))
+}
+
+// hubspotBuiltInAtFake seeds the built-in hubspot manifest as a built-in of another id, at the
+// fake. Stream's client is the fake's own, read from the FAKE variables, which the manifest at
+// the latest revision does not name.
+func (s *AuthorizationsSuite) hubspotBuiltInAtFake() string {
+	id := s.hubspotFakeID()
+	s.seedHubSpotAtFake(id, s.hubspotFileAtFake(id))
+	return id
+}
+
+// hubspotFakeID is a new id for a built-in at the fake that takes hubspot's manifest.
+func (s *AuthorizationsSuite) hubspotFakeID() string {
+	return "hubspotfake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+}
+
+// seedHubSpotRevisionAtFake seeds an earlier revision (1 to 3) of hubspot as the built-in id: the
+// latest file with the operator back in client.registration and client.env named, which is what
+// those revisions said.
+func (s *AuthorizationsSuite) seedHubSpotRevisionAtFake(id string, revision int) {
+	file := s.hubspotFileAtFake(id)
+	const authMethod = "auth_method: client_secret_post\n"
+	s.Require().Equal(1, strings.Count(file, authMethod))
+	file = strings.Replace(file, authMethod, authMethod+"  env: FAKE\n", 1)
+	seedBuiltInAs(s.T(), s.store, file, id, revision, "[operator, customer]")
 }
 
 // ownerChecked stores a connector of the test's app at the fake that reads who consented from
-// the id_token (fakeprovider.OpenID), as nessy.yaml does, with extra appended, and turns the
+// the id_token (fakeprovider.OpenID), as an internal connector does, with extra appended, and turns the
 // fake's id_token on.
 func (s *AuthorizationsSuite) ownerChecked(extra string) string {
 	s.provider.Use(fakeprovider.OpenID)
@@ -1898,7 +3158,7 @@ capture:
     path: $.email_verified
     optional: true
 identity: [sub]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 ` + extra))
@@ -1910,13 +3170,9 @@ sources:
 	return s.withFakeClient(id)
 }
 
-// ownersConnection is owner's connection to connector, made by the app's backend acting for
-// them, which says email is the one they sign in with unless it is empty.
-func (s *AuthorizationsSuite) ownersConnection(connector string, owner *testClient, email string) string {
+// ownersConnection is owner's connection to connector, made by the app's backend acting for them.
+func (s *AuthorizationsSuite) ownersConnection(connector string, owner *testClient) string {
 	backend := s.serverClient.actingFor(owner)
-	if email != "" {
-		backend = backend.withEmail(email)
-	}
 	var created Connection
 	s.Require().Equal(http.StatusCreated, backend.do(http.MethodPost, "/v1/agents/connections", userOwned(connector, owner), &created))
 	return created.ID
@@ -1925,11 +3181,28 @@ func (s *AuthorizationsSuite) ownersConnection(connector string, owner *testClie
 // finishAs is owner's backend starting a consent for their connection, and whoever is signed
 // in at the provider finishing it in a browser: where the callback sent the browser.
 func (s *AuthorizationsSuite) finishAs(owner *testClient, id string) string {
+	return s.finishAsWithEmail(owner, id, "")
+}
+
+// finishAsWithEmail is finishAs passing email in the AuthorizationRequest body when non-empty.
+func (s *AuthorizationsSuite) finishAsWithEmail(owner *testClient, id, email string) string {
+	b, callback := s.startedAsWithEmail(owner, id, email)
+	return b.finish(callback).Header.Get("Location")
+}
+
+// startedAsWithEmail is owner's backend starting a consent for their connection, passing email in the
+// AuthorizationRequest body when non-empty, and the browser and callback of whoever is signed in at the provider
+// approving it.
+func (s *AuthorizationsSuite) startedAsWithEmail(owner *testClient, id, email string) (*browser, *url.URL) {
+	var body any
+	if email != "" {
+		body = AuthorizationRequest{Email: email}
+	}
 	var started Authorization
 	s.Require().Equal(http.StatusCreated, s.serverClient.actingFor(owner).do(http.MethodPost,
-		"/v1/agents/connections/"+id+"/authorizations", nil, &started))
+		"/v1/agents/connections/"+id+"/authorizations", body, &started))
 	b := s.browser()
-	return b.finish(s.consent(b.handOff(started))).Header.Get("Location")
+	return b, s.consent(b.handOff(started))
 }
 
 // assertNothingStored is a connection a consent left as it was made: pending, with no
@@ -1942,20 +3215,6 @@ func (s *AuthorizationsSuite) assertNothingStored(id string) {
 	s.Empty(stored.AccountID)
 	s.Empty(stored.Metadata)
 	s.Empty(s.connectorAudit(id))
-}
-
-func (s *AuthorizationsSuite) userEmail(user *testClient) string {
-	email, err := s.store.Users.GetEmail(context.Background(), s.customerID(), user.userID)
-	s.Require().NoError(err)
-	return email
-}
-
-// withEmail is c saying the user it acts for signs in with email (auth.EmailHeader).
-func (c *testClient) withEmail(email string) *testClient {
-	named := *c
-	named.header = c.header.Clone()
-	named.header.Set(auth.EmailHeader, email)
-	return &named
 }
 
 // start is the app's backend starting a consent.
@@ -1999,6 +3258,12 @@ func (s *AuthorizationsSuite) consent(authorize string) *url.URL {
 func (s *AuthorizationsSuite) get(id string) Connection {
 	var connection Connection
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connections/"+id, nil, &connection))
+	return connection
+}
+
+func (s *AuthorizationsSuite) getAs(owner *testClient, id string) Connection {
+	var connection Connection
+	s.Require().Equal(http.StatusOK, s.serverClient.actingFor(owner).do(http.MethodGet, "/v1/agents/connections/"+id, nil, &connection))
 	return connection
 }
 
@@ -2093,6 +3358,22 @@ func (l *lockedLog) lines(message, connection string) []string {
 	return found
 }
 
+// linesOfConnector are the lines of l with message that name connector.
+func (l *lockedLog) linesOfConnector(message, connector string) []string {
+	var found []string
+	for line := range strings.Lines(l.String()) {
+		if strings.Contains(line, `msg="`+message+`"`) && strings.Contains(line, " connector="+connector+" ") {
+			found = append(found, line)
+		}
+	}
+	return found
+}
+
+// gaveUpReading are the lines of l that say a delete of connector gave up reading its grants.
+func (l *lockedLog) gaveUpReading(connector string) []string {
+	return l.linesOfConnector("a connector delete gave up reading the connector's grants", connector)
+}
+
 // accessLine is the access line of the request sent under requestID. It is logged once the answer
 // is written, so it is waited for.
 func (l *lockedLog) accessLine(t *testing.T, requestID string) string {
@@ -2160,7 +3441,7 @@ func (s *AuthorizationsWithoutAPublicURLSuite) TestAConsentIsRefusedWhenItStarts
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/connections/"+created.ID+"/authorizations", nil)
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal("this deployment is not set up to start consents", failure,
+	s.Equal("this deployment cannot start consents", failure,
 		"nothing of the public URL, which only the operator sets")
 	var attempts int
 	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
@@ -2194,5 +3475,5 @@ func (s *AuthorizationsWithoutAPublicURLSuite) TestThereIsNoClientMetadataDocume
 	status, failure := s.unauthenticatedClient.failure(http.MethodGet, ConnectorClientMetadataPath, nil)
 
 	s.Equal(http.StatusNotFound, status)
-	s.Equal("no client metadata document", failure, "anyone may ask, and only the operator sets the public URL")
+	s.Equal("this deployment has no client metadata document", failure, "anyone may ask, and only the operator sets the public URL")
 }

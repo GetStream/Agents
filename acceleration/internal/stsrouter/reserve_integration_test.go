@@ -58,7 +58,7 @@ func TestAConversationWhoseLeaseIsRefusedStopsAtItsNextTurn(t *testing.T) {
 	// No credit: the lease of its first minute is refused, as a renewal is once money runs out.
 	owner := money.Owner(t, 0)
 	recorder := money.Recorder(routing.STS, prices)
-	provider := newStubSTS()
+	provider := toolFreeSTS{newStubSTS()}
 	session := newSession(context.Background(), provider, config, owner, recorder, recorder.For(routing.LLM), nil)
 	t.Cleanup(func() { _ = session.Close() })
 
@@ -68,6 +68,7 @@ func TestAConversationWhoseLeaseIsRefusedStopsAtItsNextTurn(t *testing.T) {
 	require.ErrorIs(t, heard, policy.ErrNoCredits, "a voice model replies to every turn, so the turn is refused")
 	require.ErrorIs(t, typed, policy.ErrNoCredits)
 	require.ErrorIs(t, session.Answer("call-1", "done", nil), policy.ErrNoCredits, "a tool's answer is a turn too")
+	require.ErrorIs(t, session.AnswerWithoutTools("call-1", "done", nil), policy.ErrNoCredits, "so is one that calls no tool")
 	require.Empty(t, provider.answers)
 	require.Empty(t, provider.heard, "the provider heard nothing")
 	require.Empty(t, provider.typed)

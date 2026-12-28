@@ -189,6 +189,19 @@ type Binding struct {
 type ToolGrant struct {
 	Name         string
 	SchemaDigest string
+	// Approval is what Stream approved for the tool besides SchemaDigest. Only a grant whose digest
+	// is the connection's pin has one, since a digest that an agent config wrote is for its admin to change.
+	Approval ToolApproval
+}
+
+// ToolApproval is what a built-in's latest revision approved for one tool (Manifest.Approval).
+type ToolApproval struct {
+	// Digests are the schema digests Stream approved.
+	Digests []string
+	// Masks are old and new pairs, as strings.NewReplacer takes them: a value of the connection
+	// that the provider writes into the tool's description, and the placeholder that replaces
+	// it before the tool's digest is compared with Digests.
+	Masks []string
 }
 
 // ToolSpec is one discovered tool, in the source's own naming.
@@ -217,4 +230,9 @@ type Connection struct {
 	Inputs    map[string]string
 	Metadata  map[string]string
 	Status    string
+	// GrantedScopes are the scopes the provider granted at the last consent, empty when unknown.
+	GrantedScopes []string
+	// ScopeSubset is the scopes the app asks its users for at the connector, nil when it asks
+	// for every scope (ScopePolicy.Offered).
+	ScopeSubset []string
 }

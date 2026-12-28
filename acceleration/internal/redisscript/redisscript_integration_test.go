@@ -100,6 +100,46 @@ func (s *ScriptSuite) TestABatchOfAScriptRedisLacksRunsEveryCallOnceAndLoadsIt()
 	s.Equal(int64(11), got)
 }
 
+// along is a command that adds by to key n beside the script.
+func (s *ScriptSuite) along(n, by int) rueidis.Completed {
+	return s.redis.B().Incrby().Key(s.prefix + ":" + strconv.Itoa(n)).Increment(int64(by)).Build()
+}
+
+// answers are the integers results hold, in order.
+func (s *ScriptSuite) answers(results []rueidis.RedisResult) []int64 {
+	got := make([]int64, len(results))
+	for i, result := range results {
+		value, err := result.AsInt64()
+		s.Require().NoError(err, "answer %d", i)
+		got[i] = value
+	}
+	return got
+}
+
+func (s *ScriptSuite) TestAScriptRedisHasRunsAlongOtherCommandsInOneRoundTrip() {
+	s.Require().NoError(s.script.Exec(s.ctx, s.redis, s.incr(0, 1).Keys, s.incr(0, 1).Args).Error())
+
+	var results []rueidis.RedisResult
+	trips := s.sent(func() {
+		results = s.script.ExecAlong(s.ctx, s.redis, s.incr(1, 10).Keys, s.incr(1, 10).Args, s.along(2, 20), s.along(1, 5))
+	})
+
+	s.Equal(int64(1), trips)
+	s.Equal([]int64{10, 20, 15}, s.answers(results))
+}
+
+func (s *ScriptSuite) TestAScriptRedisLacksRunsOnceAndTheCommandsAlongItRunOnce() {
+	var results []rueidis.RedisResult
+	trips := s.sent(func() {
+		results = s.script.ExecAlong(s.ctx, s.redis, s.incr(1, 10).Keys, s.incr(1, 10).Args, s.along(2, 20))
+	})
+
+	s.Equal(int64(2), trips, "the batch, then the script Redis lacked")
+	s.Equal([]int64{10, 20}, s.answers(results))
+	s.Equal([]int64{10, 21}, s.answers(s.script.ExecAlong(s.ctx, s.redis, s.incr(1, 0).Keys, s.incr(1, 0).Args, s.along(2, 1))),
+		"neither the script nor the command along it ran twice")
+}
+
 // roundTrips counts what a client sends Redis: a command, or a pipeline of them, is one.
 type roundTrips struct{ sent atomic.Int64 }
 

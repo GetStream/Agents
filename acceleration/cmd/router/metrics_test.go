@@ -59,6 +59,28 @@ func (s *MetricsSuite) scrape() (*http.Response, error) {
 	return http.DefaultClient.Do(request)
 }
 
+// TestMetricsAreServedOnceAHeldAddressIsFreed: a router taking over finds the address held by the one before it, and
+// must keep trying until that one lets it go.
+func (s *MetricsSuite) TestMetricsAreServedOnceAHeldAddressIsFreed() {
+	held, err := net.Listen("tcp", s.addr)
+	s.Require().NoError(err)
+	stop, _ := serveMetrics(s.addr, false, slog.New(slog.DiscardHandler))
+	s.T().Cleanup(stop)
+
+	time.Sleep(100 * time.Millisecond)
+	s.Require().NoError(held.Close())
+
+	// serveMetrics tries again every 5 s.
+	s.Require().Eventually(func() bool {
+		response, err := s.scrape()
+		if err != nil {
+			return false
+		}
+		_ = response.Body.Close()
+		return response.StatusCode == http.StatusOK
+	}, 15*time.Second, 50*time.Millisecond, "metrics were not served once the address was free")
+}
+
 func (s *MetricsSuite) TestMetricsAreServedAsOpenMetrics() {
 	stop, _ := serveMetrics(s.addr, false, slog.New(slog.DiscardHandler))
 	s.T().Cleanup(stop)

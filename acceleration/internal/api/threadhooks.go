@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -13,12 +14,13 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/controller"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routes"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -49,7 +51,8 @@ const threadTurnLease = askTimeout + 30*time.Second
 //	the bridge's inbound worker wrote it               AnswerQueued, on the worker's attempt
 //	  claim (thread channel, turn, Stream message id)    claimed before: nothing
 //	  the rest below, off the worker's slot
-//	message.new, no source, in agent:thread-<uuid>     receiveMessageEvent
+//	message.new, no router's mark,
+//	  in agent:thread-<uuid>                           receiveMessageEvent
 //	  linkedThread: channel_threads row, this app's
 //	  bridged (channelbridge.BridgedField): nothing      the worker answers it
 //	  answerThread, off the request
@@ -92,7 +95,7 @@ func (s *Server) linkedThread(ctx context.Context, origin hookOrigin, channelID 
 // turn, on whichever router, opens the conversation again from the channel, with every reply
 // in it.
 func (s *Server) answerThread(ctx context.Context, origin hookOrigin, thread store.ChannelThread, event messageEvent) {
-	ctx, cancel := context.WithTimeout(ctx, askTimeout)
+	ctx, cancel := context.WithTimeout(ctx, s.askTimeout)
 	defer cancel()
 
 	// Stream may deliver one message.new more than once, and each would be another reply.
@@ -154,7 +157,7 @@ func (s *Server) AnswerQueued(ctx context.Context, thread store.ChannelThread, w
 	}
 	origin := hookOrigin{customer: thread.CustomerID, app: thread.StreamAppPK}
 	return func() {
-		turn, cancel := context.WithTimeout(context.WithoutCancel(ctx), askTimeout)
+		turn, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.askTimeout)
 		defer cancel()
 		s.answerClaimed(turn, origin, thread, event)
 	}, nil
@@ -191,17 +194,17 @@ func (s *Server) answerHosted(ctx context.Context, origin hookOrigin, cid, custo
 	// texting line, which no model is told. So each person goes under "Speaker N". The people in
 	// a channel of a type an agent config answers in are the customer's own Stream users, whom a
 	// tool may need to name: each goes under their name and user id (agent.WithWriter).
-	attributed := routing.WithAttribution(context.WithoutCancel(ctx), chatHookAttribution(customer, event))
+	attributed := routing.WithAttribution(context.WithoutCancel(ctx), chatHookAttribution(event))
 	written := agent.WithAuthor(attributed, event.Message.User.ID)
 	if event.ChannelType != chatlog.ChannelType {
 		written = agent.WithWriter(attributed, event.Message.User.ID, conversation.AuthorName(event.Message.User.Name))
 	}
-	turn, cancelTurn := context.WithTimeout(written, askTimeout)
+	turn, cancelTurn := context.WithTimeout(written, s.askTimeout)
 	defer cancelTurn()
 
 	// A session a caller opened on the channel through the API answers there; otherwise this
 	// router opens one for the turn. It is found by its conversation, not by its agent id,
-	// which any caller may name (threadConversation).
+	// which any caller may name (session.Manager.resolveThreadChannel).
 	found, running := s.sessions.ByConversationWhere(cid, origin.owns)
 	opened := false
 	var err error
@@ -256,6 +259,27 @@ func (s *Server) answerHosted(ctx context.Context, origin hookOrigin, cid, custo
 	for found.Busy() && turn.Err() == nil {
 		time.Sleep(threadTurnPoll)
 	}
+	if event.ChannelType == chatlog.ChannelType {
+		s.noticeFailedTurn(found, followUpID)
+	}
+}
+
+// noticeFailedTurn has the bridge send the person in a thread channel's external thread, such as
+// a Slack thread, FailedTurnNotice when the turn answering their message failed (NoticeOwed):
+// the bridge sends only a reply that finished, so they would see nothing. It goes out as the
+// failed reply would have, under its message id, which the bridge claims once, and in the
+// background (channelbridge.Reply), so a slow provider does not hold the thread's turn.
+func (s *Server) noticeFailedTurn(found *session.Session, followUpID string) {
+	state, _, _ := found.FollowUpReply(followUpID)
+	if !conversation.NoticeOwed(state, found.FollowUpFailure(followUpID)) {
+		return
+	}
+	notice := found.FollowUpFinished(followUpID)
+	if notice.MessageID == "" {
+		return
+	}
+	notice.Text, notice.Files = conversation.FailedTurnNotice, nil
+	s.channelBridge.Reply(notice)
 }
 
 // messagePhotos is what a message tells the model: text, which is what was written with it,
@@ -281,13 +305,13 @@ func (s *Server) messagePhotos(ctx context.Context, sees bool, text string, even
 			continue
 		}
 		// The host alone: a photo's URL may carry the signature that lets anyone fetch it.
-		s.logger.Warn("could not fetch a photo of a message", "channel", event.ChannelID, "photo", index, "host", hostOf(photo.URL))
+		s.logger.Warn("could not fetch a photo of a message", "channel", event.ChannelID, "photo", index, "host", parseHost(photo.URL))
 	}
 	return withPhotoNote(text, images, unfetchedPhoto, unfetchedPhotoWithMore), images
 }
 
-// hostOf is the host of the URL raw, or nothing for one that does not parse.
-func hostOf(raw string) string {
+// parseHost is the host of the URL raw, or nothing for one that does not parse.
+func parseHost(raw string) string {
 	if parsed, err := url.Parse(raw); err == nil {
 		return parsed.Host
 	}
@@ -365,10 +389,11 @@ func (s *Server) threadSession(ctx context.Context, origin hookOrigin, thread st
 		return nil, errors.New("the customer no longer writes in the app the hook came from")
 	}
 	spec := threadSpec(config, thread)
-	spec.Attribution = chatHookAttribution(thread.CustomerID, event)
+	spec.Attribution = chatHookAttribution(event)
 	if person, personal := threadPerson(thread); personal && event.Message.User.ID == person {
 		spec.ThreadPerson, spec.ThreadChannel, spec.ThreadDelivery = person, thread.ChannelID, personalThreads[thread.ConnectorID]
 	}
+	spec.Origin = session.OriginRouter
 	return s.sessions.Create(conversation.RouterOpensThread(ctx, spec.ConversationID), spec)
 }
 
@@ -422,7 +447,7 @@ func (s *Server) threadElsewhere(ctx context.Context, handOver func(context.Cont
 // threadTurnPeerPath is where a channel bridge worker hands a message it wrote into a thread
 // channel to a node of the shard the thread is answered in (AnswerQueued). Served by hand and
 // named in no spec, as chatInboundPeerPath.
-const threadTurnPeerPath = "/internal/thread/answer"
+const threadTurnPeerPath = routes.ThreadTurnPeerPath
 
 // threadTurnPeerRequest is a message the bridge wrote into a thread channel, as one node hands
 // it to another.
@@ -450,21 +475,21 @@ func (s *Server) handThreadTurnToPeer(ctx context.Context, address string, threa
 // peer is answered as no such route, because only the deployment's own worker wrote the message.
 func (s *Server) answerThreadTurnForPeer(w http.ResponseWriter, r *http.Request) {
 	if !node.Forwarded(r.Context()) {
-		writeError(w, notFound("no such route"))
+		writeError(w, notFound("the route does not exist"))
 		return
 	}
 	var handed threadTurnPeerRequest
 	if json.NewDecoder(r.Body).Decode(&handed) != nil {
-		writeError(w, invalidRequest("the thread's message could not be read"))
+		writeError(w, invalidRequest("the router cannot read the thread message"))
 		return
 	}
 	if s.store == nil {
-		writeError(w, notFound("no such thread"))
+		writeError(w, threadNotFound(handed.ChannelID))
 		return
 	}
 	thread, err := s.store.ChannelThreads.Get(r.Context(), handed.ChannelID)
 	if errors.Is(err, store.ErrNoChannelThread) {
-		writeError(w, notFound("no such thread"))
+		writeError(w, threadNotFound(handed.ChannelID))
 		return
 	}
 	if err != nil {
@@ -475,13 +500,18 @@ func (s *Server) answerThreadTurnForPeer(w http.ResponseWriter, r *http.Request)
 	turn, err := s.AnswerQueued(r.Context(), thread, handed.Written)
 	if err != nil {
 		s.logger.Error("could not take the turn of a thread's message a peer handed over", "channel", thread.ChannelID, "error", err)
-		writeError(w, unavailable("the thread's message could not be answered here"))
+		writeError(w, unavailable("the router cannot answer the thread message now: try again later"))
 		return
 	}
 	if turn != nil {
 		go turn()
 	}
 	w.WriteHeader(http.StatusOK)
+}
+
+// threadNotFound is the error for a thread channel that the router does not have.
+func threadNotFound(channelID string) APIError {
+	return notFound(fmt.Sprintf("the thread with ID %q does not exist", quote.Value(channelID)))
 }
 
 // threadSpec is the persistent text session held on a thread channel, as the Router's own.
@@ -536,10 +566,4 @@ func (s *Server) heldOnThread(ctx context.Context, found session.Found) (bool, e
 		return false, nil
 	}
 	return err == nil, err
-}
-
-// threadConversation is in package controller, so that a controller can call it. This method calls it with the
-// server's own store and logger, so the callers in this package do not pass those.
-func (s *Server) threadConversation(ctx context.Context, customerID string, spec *session.Spec) context.Context {
-	return controller.ThreadConversation(ctx, s.store, s.logger, customerID, spec)
 }

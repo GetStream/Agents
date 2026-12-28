@@ -11,6 +11,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/scheduling"
@@ -24,10 +25,10 @@ const (
 	updateScheduledTool   = "update_scheduled_task"
 	cancelScheduledTool   = "cancel_scheduled_task"
 	scheduledTaskNotFound = "scheduled_task_not_found"
-	tooManyTasks          = "too_many_tasks"
-	conflictCode          = "conflict"
-	taskChanged           = "task_changed"
-	serverSideOnly        = "server_side_only"
+	tooManyTasks          = errcode.TooManyTasks
+	conflictCode          = errcode.Conflict
+	taskChanged           = errcode.TaskChanged
+	serverSideOnly        = errcode.ServerSideOnly
 	unknownConfig         = "unknown_config"
 	scheduledTurnCode     = "scheduled_turn"
 )
@@ -196,6 +197,10 @@ const repeatingScheduleUnavailable = "Repeating schedules require interactive ap
 func (r *scheduleRunner) approveRepeating(ctx context.Context, title string, call llm.ToolCall) (bool, []llm.ContentPart, error) {
 	if agent.ScheduledCall(ctx) {
 		return false, refusal(scheduledTurnCode, armedByTask), nil
+	}
+	if !r.approvals.mayApprove(ctx, r.spec, false) {
+		parts, _ := cannotApprove(call)
+		return false, parts, nil
 	}
 	allowed, parts, _, err := r.approvals.hold(ctx, r.spec, title, repeatingScheduleUnavailable, call)
 	return allowed, parts, err

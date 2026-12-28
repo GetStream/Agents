@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -32,8 +33,11 @@ type audioFloor struct {
 	mu sync.Mutex
 	// streams holds each participant's, or nil for one that could not be kept.
 	streams map[string]*audiofloor.Stream
-	// floors holds the floor of each participant whose words another transcriber writes
-	// (rules).
+	// left counts each participant's leaves, so heard can drop a frame that was let through
+	// before a leave.
+	left map[string]int
+	// floors holds each participant's chorus-asr floor (rules), whose rolling Opus buffer is
+	// reused instead of encoding a second time.
 	floors map[string]*audiofloor.Transcriber
 	// checked are the rulings the transcriber's pause checks made, acting, each until the
 	// flow controller asks about its words, and settled the candidates they were found for.
@@ -98,6 +102,7 @@ func newAudioFloor(client *audiofloor.Client, mode audiofloor.Mode, endOfTurn au
 		hearer:  audiofloor.NewHearer(client, endOfTurn, logger),
 		logger:  logger,
 		streams: map[string]*audiofloor.Stream{},
+		left:    map[string]int{},
 		floors:  map[string]*audiofloor.Transcriber{},
 		settled: map[string]harness.Decided{},
 		held:    map[string][]turnCheck{},
@@ -247,6 +252,8 @@ func (v *audioFloor) acting() harness.Hearer {
 // ruledFirst is the Hearer of an agent that acts on the model.
 type ruledFirst struct{ v *audioFloor }
 
+var errNoFloorAudio = errors.New("agent: no audio for chorus-asr")
+
 func (r ruledFirst) Hear(ctx context.Context, turn harness.FlowTurn) (harness.Decided, error) {
 	r.v.mu.Lock()
 	ruled, ok := r.v.settled[turn.ID]
@@ -254,6 +261,11 @@ func (r ruledFirst) Hear(ctx context.Context, turn harness.FlowTurn) (harness.De
 	r.v.mu.Unlock()
 	if ok {
 		return ruled, nil
+	}
+	if len(turn.Audio.Data) == 0 {
+		// Deliberately sent without audio (e.g. a guardrailed stopped request routed to the
+		// text flow controller); skip chorus-asr so its error metric is not polluted.
+		return harness.Decided{}, errNoFloorAudio
 	}
 	return r.v.hearer.Hear(ctx, turn)
 }
@@ -285,9 +297,9 @@ func (v *audioFloor) keep(participant string, ruled audiofloor.Ruled) {
 // pause, and its ruling stands once the agent has gone quiet, as asking again with the floor
 // free would wait for the turn's end a second time; a check with the floor free heard nothing
 // of the agent's speech, so with the agent talking since there is none.
-func (v *audioFloor) findRuled(said, participant string, speaking bool, turnID string) {
+func (v *audioFloor) findRuled(said, participant string, utterance int64, floorEnded, speaking bool, turnID string) {
 	v.mu.Lock()
-	claimed, record := v.findRuledLocked(said, participant, speaking, turnID), v.record
+	claimed, record := v.findRuledLocked(said, participant, utterance, floorEnded, speaking, turnID), v.record
 	v.mu.Unlock()
 	if record != nil {
 		for _, check := range claimed {
@@ -296,12 +308,12 @@ func (v *audioFloor) findRuled(said, participant string, speaking bool, turnID s
 	}
 }
 
-// claimWords has the checks chorus-asr's own transcriber held for the utterance whose words
-// turn is join it, whether or not a check's ruling is the turn's: an utterance that ran to its
-// limit ends with no ruling to reuse. A floor that rules beside another transcriber numbers its
-// utterances apart from that transcriber's words, which are claimed by their ruling alone
-// (findRuled). Words still coming over the agent are no turn.
-func (v *audioFloor) claimWords(participant string, utterance int64, turn *harness.FlowTurn) {
+// claimWords has the checks the floor held for the utterance whose words turn is join it,
+// whether or not a check's ruling is the turn's: an utterance that ran to its limit or fell
+// back ends with no ruling to reuse. Turns from an external transcriber while the floor is
+// stepped aside (floorEnded == false) use that transcriber's numbering and claim none.
+// Words still coming over the agent are no turn.
+func (v *audioFloor) claimWords(participant string, utterance int64, floorEnded bool, turn *harness.FlowTurn) {
 	if utterance == 0 || turn.Unfinished {
 		return
 	}
@@ -310,7 +322,7 @@ func (v *audioFloor) claimWords(participant string, utterance int64, turn *harne
 	utterance = max(utterance, -utterance)
 	v.mu.Lock()
 	var claimed []store.FloorCheck
-	if v.floors[participant] == nil {
+	if v.floors[participant] == nil || floorEnded {
 		claimed = v.claimLocked(participant, utterance, turn.ID)
 	}
 	record := v.record
@@ -324,13 +336,23 @@ func (v *audioFloor) claimWords(participant string, utterance int64, turn *harne
 
 // findRuledLocked finds the ruling for findRuled, and returns the checks of the utterance it
 // ruled on, which have joined the turn.
-func (v *audioFloor) findRuledLocked(said, participant string, speaking bool, turnID string) []store.FloorCheck {
-	said = strings.ToLower(words(said))
-	for i, r := range v.checked {
+func (v *audioFloor) findRuledLocked(said, participant string, utterance int64, floorEnded, speaking bool, turnID string) []store.FloorCheck {
+	// When a floor is registered for participant, only turns produced by that floor
+	// (floorEnded == true) carry its utterance numbers and rulings; external-STT turns arriving
+	// while the floor is stepped aside must not inherit a stale floor ruling.
+	if v.floors[participant] != nil && !floorEnded {
+		return nil
+	}
+	normUtterance := max(utterance, -utterance)
+	for i := len(v.checked) - 1; i >= 0; i-- {
+		r := v.checked[i]
 		if r.participant != participant || (speaking && !r.ruled.Speaking) || time.Since(r.at) > ruledFor {
 			continue
 		}
-		if heard := strings.ToLower(words(r.ruled.Words)); heard == "" || !strings.HasSuffix(said, heard) {
+		if normUtterance != 0 && r.ruled.Utterance != 0 && normUtterance != r.ruled.Utterance {
+			continue
+		}
+		if words(r.ruled.Words) == "" || !endsWith(said, r.ruled.Words) {
 			continue
 		}
 		v.checked = slices.Delete(v.checked, i, i+1)
@@ -343,21 +365,43 @@ func (v *audioFloor) findRuledLocked(said, participant string, speaking bool, tu
 	return nil
 }
 
-// heard keeps a frame of a participant's audio, and has their floor hear it, if another
-// transcriber writes their words (rules). It runs once per frame.
-func (v *audioFloor) heard(inbound InboundAudio) {
+// leaves is how many times a participant has left, for heard.
+func (v *audioFloor) leaves(participant string) int {
+	if v == nil {
+		return 0
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.left[participant]
+}
+
+// heard keeps one frame of a participant's audio and has their floor hear it. It runs once per
+// frame. leaves is the leave count read before listen let the frame through.
+func (v *audioFloor) heard(inbound InboundAudio, leaves int) {
 	if v == nil || inbound.Audio.SampleRate != audiofloor.SampleRate || inbound.Audio.Channels != 1 {
 		return
 	}
 	v.mu.Lock()
+	// The participant left after listen let this frame through and forget has run, so a stream
+	// opened now would keep them until the call ends.
+	if v.left[inbound.Participant.ID] != leaves {
+		v.mu.Unlock()
+		return
+	}
 	floor := v.floors[inbound.Participant.ID]
+	var stream *audiofloor.Stream
+	if floor == nil {
+		stream = v.streamLocked(inbound.Participant.ID)
+	}
 	v.mu.Unlock()
 	if floor != nil {
 		if err := floor.ProcessAudio(inbound.Audio, inbound.Participant); err != nil {
 			v.logger.Debug("the chorus-asr floor missed a frame", "participant", inbound.Participant.ID, "error", err)
 		}
+		// The floor already encodes every frame into its rolling stream; avoid running a second
+		// Opus encoder on the same audio.
+		return
 	}
-	stream := v.stream(inbound.Participant.ID)
 	if stream == nil {
 		return
 	}
@@ -366,8 +410,7 @@ func (v *audioFloor) heard(inbound InboundAudio) {
 	}
 }
 
-// rules opens a floor of chorus-asr's own for a participant whose words session's transcriber
-// writes, asking about their pauses for asker as chorus-asr's transcriber would
+// rules opens a chorus-asr floor for a participant whose words session's transcriber writes,
 // (audiofloor.NewFloor): it hears their audio (heard), and their words as that transcriber
 // writes them (Agent.consumeSTT), and asks it for its final when it ends an utterance, where
 // it can be told. Nil is one that could not be opened, whose turns that transcriber ends as
@@ -402,9 +445,9 @@ func (v *audioFloor) drop(participant string, floor *audiofloor.Transcriber) {
 	_ = floor.Close()
 }
 
-func (v *audioFloor) stream(participant string) *audiofloor.Stream {
-	v.mu.Lock()
-	defer v.mu.Unlock()
+// streamLocked returns a participant's stream, and opens it on first hearing them. The caller
+// holds v.mu.
+func (v *audioFloor) streamLocked(participant string) *audiofloor.Stream {
 	stream, ok := v.streams[participant]
 	if !ok {
 		var err error
@@ -416,8 +459,19 @@ func (v *audioFloor) stream(participant string) *audiofloor.Stream {
 	return stream
 }
 
-// forget lets go of what was kept for a participant who has left: their audio and its
-// encoder, and any ruling on their words still waiting for the flow controller. A call that
+// forgetChecks lets go of the pause checks and rulings on the words of a participant who has
+// left. A check or ruling that comes in after this still decides their last turn.
+func (v *audioFloor) forgetChecks(participant string) {
+	if v == nil {
+		return
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	delete(v.held, participant)
+	v.checked = slices.DeleteFunc(v.checked, func(r ruledWords) bool { return r.participant == participant })
+}
+
+// forget lets go of the audio of a participant who has left, and its encoder. A call that
 // people come and go from would otherwise keep every one of them until it ended.
 func (v *audioFloor) forget(participant string) {
 	if v == nil {
@@ -425,10 +479,9 @@ func (v *audioFloor) forget(participant string) {
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	v.left[participant]++
 	delete(v.streams, participant)
 	delete(v.floors, participant)
-	delete(v.held, participant)
-	v.checked = slices.DeleteFunc(v.checked, func(r ruledWords) bool { return r.participant == participant })
 }
 
 // listen gives turn what the model hears: the participant's last 16 s, and the customer's
@@ -437,15 +490,22 @@ func (v *audioFloor) forget(participant string) {
 // turn names the participant by ID, which the model's checks of them are counted by:
 // Participant is how the flow controller's prompt calls them, and two callers may be called
 // alike.
-func (v *audioFloor) listen(turn *harness.FlowTurn, participant, said string, utterance int64, tools []harness.Tool) {
+func (v *audioFloor) listen(turn *harness.FlowTurn, participant, said string, utterance int64, floorEnded bool, tools []harness.Tool) {
 	if v == nil {
 		return
 	}
 	turn.ParticipantID = participant
 	turn.Tools = customerTools(tools)
-	v.findRuled(said, participant, turn.Speaking, turn.ID)
-	v.claimWords(participant, utterance, turn)
-	if stream := v.stream(participant); stream != nil {
+	v.findRuled(said, participant, utterance, floorEnded, turn.Speaking, turn.ID)
+	v.claimWords(participant, utterance, floorEnded, turn)
+	v.mu.Lock()
+	floor := v.floors[participant]
+	stream := v.streams[participant]
+	v.mu.Unlock()
+	if floor != nil {
+		turn.Audio = floor.LastAudio(audiofloor.Window)
+	}
+	if len(turn.Audio.Data) == 0 && stream != nil {
 		turn.Audio = stream.Last(audiofloor.Window)
 	}
 }
@@ -505,10 +565,13 @@ func transcriptOf(participant stt.Participant, ruled audiofloor.Ruled) stt.Trans
 // model has not ended: a silence is the line's, which the agent may fill with a check-in, only
 // once nobody is talking. Their words come at a pause or at the turn's end, and with interims
 // off or the words so far unstable, a caller counting slowly was checked in on mid-count.
-func (p pauseAsker) Hearing(stt.Participant) {
+func (p pauseAsker) Hearing(participant stt.Participant) {
 	p.a.mu.Lock()
-	defer p.a.mu.Unlock()
 	p.a.lastHeardAt = time.Now()
+	p.a.mu.Unlock()
+	if p.a.converse != nil && p.a.converse.cadence != nil {
+		p.a.converse.cadence.Speaking(participant, 0)
+	}
 }
 
 // Speaking says the agent is talking, as Moment tells the model.
@@ -527,21 +590,27 @@ func (p pauseAsker) Speaking() bool {
 // stop. Whether the caller had heard any of the agent's answer when they began says whether
 // a stop's words are spent on it (answerHeardBefore). Any non-interrupting outcome lifts an
 // active soft playout pause immediately.
-func (p pauseAsker) Overheard(participant stt.Participant, ruled audiofloor.Ruled) {
+func (p pauseAsker) Overheard(participant stt.Participant, ruled audiofloor.Ruled) bool {
 	a := p.a
 	left, ok := a.droppingEcho(transcriptOf(participant, ruled), "a check over the agent")
 	if !ok {
-		a.resumePlayout()
-		return
+		a.resumePlayoutFor(participant.ID)
+		return false
 	}
 	if !takesFloor(left) {
 		a.logger.Debug("a check over the agent ruled on a murmur, which is no reason to stop",
 			"participant", participant.ID, "text", left, "floor", ruled.Ruling.Floor)
-		a.resumePlayout()
-		return
+		a.resumePlayoutFor(participant.ID)
+		return false
+	}
+	if a.isShortEchoPrefix(transcriptOf(participant, ruled), left) {
+		a.logger.Debug("a check over the agent ruled on a two-word echo prefix, waiting for more words",
+			"participant", participant.ID, "text", left, "floor", ruled.Ruling.Floor)
+		a.resumePlayoutFor(participant.ID)
+		return false
 	}
 	state := a.floor()
-	if state.Quiet && state.Speaking != "" && a.speechPending() {
+	if state.Quiet && state.PlayoutPending {
 		state.Quiet = false
 	}
 	// The reply held for the caller's lone greeting answers it, and a stop on it would cut
@@ -550,25 +619,27 @@ func (p pauseAsker) Overheard(participant stt.Participant, ruled audiofloor.Rule
 		greetsAlone(unrepeated(left, a.converse.cadence.Repeating(participant.ID))) {
 		a.logger.Debug("a check over the agent ruled on a greeting the held reply answers, which is no reason to stop",
 			"participant", participant.ID, "text", left, "floor", ruled.Ruling.Floor)
-		a.resumePlayout()
-		return
+		a.resumePlayoutFor(participant.ID)
+		return false
 	}
 	actions := a.converse.Overheard(ruled.Ruling, participant, left, ruled.Utterance, a.answerHeardBefore(ruled.Began), state)
-	if !slices.ContainsFunc(actions, func(act Action) bool {
+	acted := slices.ContainsFunc(actions, func(act Action) bool {
 		return act.Kind == ActInterrupt || act.Kind == ActShorten
-	}) {
-		a.resumePlayout()
+	})
+	if !acted {
+		a.resumePlayoutFor(participant.ID)
 	}
 	a.act(actions)
+	return acted
 }
 
-func (p pauseAsker) PausePlayout()  { p.a.pausePlayout() }
-func (p pauseAsker) ResumePlayout() { p.a.resumePlayout() }
+func (p pauseAsker) PausePlayout(participant string)  { p.a.pausePlayout(participant) }
+func (p pauseAsker) ResumePlayout(participant string) { p.a.resumePlayoutFor(participant) }
 
 // maxPlayoutPause bounds how long playout can stay muted waiting on a floor check.
 const maxPlayoutPause = 800 * time.Millisecond
 
-func (a *Agent) pausePlayout() {
+func (a *Agent) pausePlayout(participant string) {
 	playout, ok := a.options.Edge.(PausablePlayout)
 	if !ok || !a.actsOnChorusASR() {
 		return
@@ -579,6 +650,16 @@ func (a *Agent) pausePlayout() {
 	now := time.Now()
 	a.mu.Lock()
 	turnID := a.speakingTurn
+	if a.playoutPaused {
+		if participant != "" && !a.closed && !a.switching.Load() && !a.interrupting && turnID != "" && turnID == a.playoutPausedTurn {
+			if a.playoutHolds == nil {
+				a.playoutHolds = map[string]struct{}{}
+			}
+			a.playoutHolds[participant] = struct{}{}
+		}
+		a.mu.Unlock()
+		return
+	}
 	eligible := a.canSoftPauseLocked(turnID)
 	a.mu.Unlock()
 	if !eligible {
@@ -600,28 +681,42 @@ func (a *Agent) pausePlayout() {
 	a.playoutPaused = true
 	a.playoutPausedTurn = turnID
 	a.playoutPausedFrom = now
+	if participant != "" {
+		if a.playoutHolds == nil {
+			a.playoutHolds = map[string]struct{}{}
+		}
+		a.playoutHolds[participant] = struct{}{}
+	}
 	if ctx := a.ctx; ctx != nil {
 		pausedAt := now
 		a.running.Add(1)
 		a.playoutPauseTimer = time.AfterFunc(maxPlayoutPause, func() {
 			goroutine.Go(ctx, func() {
 				defer a.running.Done()
-				a.resumePlayoutAt(pausedAt)
+				a.resumePlayoutAt("", true, pausedAt)
 			})
 		})
 	}
 	a.mu.Unlock()
-	a.logger.Debug("muted agent playout on caller speech onset", "turn", turnID)
+	a.logger.Debug("muted agent playout on caller speech onset", "turn", turnID, "participant", participant)
 }
 
 func (a *Agent) canSoftPauseLocked(turnID string) bool {
+	if _, abandoned := a.abandoned[turnID]; abandoned {
+		return false
+	}
 	return !a.closed && !a.switching.Load() && !a.interrupting && !a.playoutPaused &&
-		turnID != "" && !strings.HasPrefix(turnID, backchannelPrefix) && a.unheard.turnID != turnID
+		turnID != "" && a.speakingTurn == turnID && !strings.HasPrefix(turnID, backchannelPrefix) && a.unheard.turnID != turnID &&
+		!a.introduction.started()
 }
 
-func (a *Agent) resumePlayout() { a.resumePlayoutAt(time.Time{}) }
+func (a *Agent) resumePlayout() { a.resumePlayoutAt("", true, time.Time{}) }
 
-func (a *Agent) resumePlayoutAt(pausedAt time.Time) {
+func (a *Agent) resumePlayoutFor(participant string) {
+	a.resumePlayoutAt(participant, false, time.Time{})
+}
+
+func (a *Agent) resumePlayoutAt(participant string, force bool, pausedAt time.Time) {
 	a.playoutMu.Lock()
 	defer a.playoutMu.Unlock()
 
@@ -630,6 +725,15 @@ func (a *Agent) resumePlayoutAt(pausedAt time.Time) {
 	if !a.playoutPaused || (!pausedAt.IsZero() && !a.playoutPausedFrom.Equal(pausedAt)) {
 		a.mu.Unlock()
 		return
+	}
+	if !force {
+		if participant != "" {
+			delete(a.playoutHolds, participant)
+		}
+		if len(a.playoutHolds) > 0 {
+			a.mu.Unlock()
+			return
+		}
 	}
 	pausedTurn := a.playoutPausedTurn
 	_, pausedFrom := a.clearPlayoutPauseLocked(now)
@@ -655,6 +759,7 @@ func (a *Agent) clearPlayoutPauseLocked(now time.Time) (paused bool, pausedFrom 
 			a.running.Done()
 		}
 	}
+	clear(a.playoutHolds)
 	if !a.playoutPaused {
 		return false, time.Time{}
 	}

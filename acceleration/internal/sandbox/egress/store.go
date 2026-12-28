@@ -162,9 +162,9 @@ func (r Record) hostLabel(host string) string {
 	return otherHost
 }
 
-// owner is the key the proxy counts the sandbox's tunnels and kept certificates by: its Sandbox.
-// A record that a router of an earlier release wrote has no Sandbox, so its run's credential is
-// the key, as it was in that release.
+// owner is the key the proxy counts the sandbox's tunnels, kept certificates and kept request bodies by: its
+// Sandbox. A record that a router of an earlier release wrote has no Sandbox, so its run's credential is the key, as
+// it was in that release.
 func (r Record) owner(credential string) string {
 	if r.Sandbox == "" {
 		return credential

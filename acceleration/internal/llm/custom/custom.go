@@ -10,11 +10,13 @@ package custom
 import (
 	"errors"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/openai/openai-go/v3/option"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/openai"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/openaicompat"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/openweights"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -28,8 +30,9 @@ const ProviderName = "custom"
 // candidate; one that sent its headers and then nothing, as vLLM does while it reads the
 // prompt, fails the turn mid-stream, which does not. It is generous because the weights may run on a CPU, where
 // a 7B model takes tens of seconds to read an agent's few thousand tokens of instructions and
-// tools before its first word; past a minute the endpoint is hung rather than slow, and
-// waiting out the whole two minute response timeout only adds silence.
+// tools before its first word; past a minute the endpoint is hung rather than slow. It also
+// bounds a written reply, which may take far longer as a whole (llm.ResponseParams.Timeout):
+// that is time to finish a reply, not to start one.
 const firstTokenTimeout = 60 * time.Second
 
 // answerTokens is the reply cap when the caller set none, for a model whose thinking is
@@ -74,7 +77,7 @@ func New(options Options) (*openaicompat.LLM, error) {
 		APIKey:       options.APIKey,
 		Keyless:      true,
 		BaseURL:      options.BaseURL,
-		Capabilities: openweights.Capabilities(options.Model, false, ""),
+		Capabilities: capabilities(options.Model, options.BaseURL),
 		// The endpoint renders whatever chat template the weights came with, and Mistral's
 		// refuse anything but one system message first and turns that alternate.
 		StrictRoles: true,
@@ -88,6 +91,23 @@ func New(options Options) (*openaicompat.LLM, error) {
 	})
 }
 
+// capabilities is what the model accepts: its open family's, or, for one of OpenAI's reasoning
+// models on OpenAI's own API, the one effort chat completions takes with function tools there.
+// OpenAI refuses tools at any effort but none on /v1/chat/completions, and its default for
+// gpt-6-luna is not none, so the effort is always sent, as the Responses provider sends it.
+func capabilities(model, baseURL string) llm.Capabilities {
+	family := openai.CapabilitiesFor(model)
+	if llm.HostOf(baseURL) != "api.openai.com" || !slices.Contains(family.ReasoningEfforts, "none") {
+		return openweights.Capabilities(model, false, "")
+	}
+	return llm.Capabilities{
+		ReasoningEfforts: []string{"none"},
+		DefaultEffort:    "none",
+		JSONSchema:       family.JSONSchema,
+		InputModalities:  family.InputModalities,
+	}
+}
+
 // requestFields adds the caller's reply cap to the family's thinking switch. It goes as
 // max_tokens, the field vLLM, llama.cpp, SGLang and Ollama all read: Ollama ignores the newer
 // max_completion_tokens, which is all a capped request sends otherwise. A request the caller
@@ -95,13 +115,16 @@ func New(options Options) (*openaicompat.LLM, error) {
 //
 // The thinking switch, chat_template_kwargs for Qwen, is only sent to a family that has one,
 // and a template that does not read it ignores it: Qwen 2.5's renders the same either way,
-// and Qwen 3's would think before every answer without it.
+// and Qwen 3's would think before every answer without it. A model with no switch of its own
+// that still takes an effort (capabilities) is sent it as chat completions' reasoning_effort.
 func requestFields(model string) func(llm.ResponseParams, string) map[string]any {
 	thinking := openweights.RequestFields(model, false)
 	return func(params llm.ResponseParams, effort string) map[string]any {
 		fields := map[string]any{}
 		if thinking != nil {
 			fields = thinking(params, effort)
+		} else if effort != "" {
+			fields["reasoning_effort"] = effort
 		}
 		if params.MaxOutputTokens > 0 {
 			fields["max_tokens"] = params.MaxOutputTokens

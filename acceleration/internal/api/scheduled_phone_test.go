@@ -713,6 +713,44 @@ func (s *ScheduledTasksSuite) TestACallThatWasPlacedIsNotGivenBackWhenItFails() 
 	s.Len(s.sink.to(rung), 1, "an attempt after the one that rang rings nobody")
 }
 
+// deliversACallStoredWithSTT delivers a call whose agent config holds stt as it is, as a config
+// saved before the stt was checked, and asserts that nobody was rung and the call was given back.
+func (s *ScheduledTasksSuite) deliversACallStoredWithSTT(stt string) {
+	s.deliversACallStoredWith(func(models *store.AgentModels) { models.STT = stt })
+}
+
+// deliversACallStoredWith is deliversACallStoredWithSTT for any change of the config's models.
+func (s *ScheduledTasksSuite) deliversACallStoredWith(change func(*store.AgentModels)) {
+	s.placingCalls()
+	task := s.silentTask([]string{"phone"})
+	ctx := context.Background()
+	config, err := s.store.AgentConfigs.Get(ctx, task.CustomerID, task.ConfigID)
+	s.Require().NoError(err)
+	change(&config.Models)
+	s.Require().NoError(s.store.AgentConfigs.Update(ctx, &config))
+	rung := s.numberRungFor(task)
+
+	run, err := s.deliverNow(task, time.Now(), "")
+
+	failure := s.failure(err)
+	s.Equal(scheduling.ReasonFailed, failure.Reason)
+	s.True(failure.Final, "every attempt would be refused the same session")
+	s.Empty(s.sink.to(rung), "nobody was rung")
+	s.Empty(run.SessionID, "the call nobody was rung on was given back")
+}
+
+func (s *ScheduledTasksSuite) TestACallWhoseConfigNamesAnSTTThatDoesNotExistIsNotPlaced() {
+	s.deliversACallStoredWithSTT(madeUpSTT)
+}
+
+func (s *ScheduledTasksSuite) TestACallWhoseConfigNamesABatchSTTIsNotPlaced() {
+	s.deliversACallStoredWithSTT("batch/" + batchModel)
+}
+
+func (s *ScheduledTasksSuite) TestACallWhoseConfigNamesATTSThatDoesNotExistIsNotPlaced() {
+	s.deliversACallStoredWith(func(models *store.AgentModels) { models.TTS = madeUpTTS })
+}
+
 func (s *ScheduledTasksSuite) TestACallBusyBeforeItsSessionOpensIsNotAnswered() {
 	s.placingCalls()
 	reported := make(chan error, 1)
@@ -756,6 +794,35 @@ func (s *ScheduledTasksSuite) placesACall(detect *bool) string {
 	return to
 }
 
+// The router refuses the call before a vendor is asked, so the caller does not get a 503 call_not_confirmed.
+func (s *ScheduledTasksSuite) TestACallToACountryTheVendorsDoNotCallIsRefused() {
+	s.placingCalls()
+	from := s.lineNumber()
+	s.seedSMSLine(from)
+
+	status, refusal := s.serverClient.failureDetail(http.MethodPost, "/v1/phone/calls", PlaceCallRequest{
+		From: from, To: "+358401234567",
+	})
+
+	s.Equal(http.StatusForbidden, status)
+	s.Equal("call_refused", refusal.Code)
+	s.Equal(`to must be a number in "US" or "CA", not in "FI"`, refusal.Message)
+}
+
+func (s *ScheduledTasksSuite) TestACallToACallingCodeOfNoCountryIsRefused() {
+	s.placingCalls()
+	from := s.lineNumber()
+	s.seedSMSLine(from)
+
+	status, refusal := s.serverClient.failureDetail(http.MethodPost, "/v1/phone/calls", PlaceCallRequest{
+		From: from, To: "+882345678901",
+	})
+
+	s.Equal(http.StatusForbidden, status)
+	s.Equal("call_refused", refusal.Code)
+	s.Equal(`to must be a number in "US" or "CA"`, refusal.Message)
+}
+
 // A call or a transfer that names none of the customer's numbers to dial from is the
 // caller's to fix: a 400 that says so, not the 500 of a failure of the router's own.
 func (s *ScheduledTasksSuite) TestACallOrATransferWithoutANumberToDialFromIsRefused() {
@@ -765,13 +832,13 @@ func (s *ScheduledTasksSuite) TestACallOrATransferWithoutANumberToDialFromIsRefu
 		From: "", To: s.lineNumber(),
 	})
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal("phone: a call needs one of your numbers to call from", failure)
+	s.Equal("from must not be empty", failure)
 
 	status, failure = s.serverClient.failure(http.MethodPost, "/v1/phone/calls/transfer", TransferCallRequest{
 		From: "", To: s.lineNumber(), SessionId: s.data.storedSession(),
 	})
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal("phone: a transfer needs one of your numbers to dial from", failure)
+	s.Equal("from must not be empty", failure)
 }
 
 func (s *ScheduledTasksSuite) TestACallThatAsksToDetectVoicemailGivesTheVendorWhereToReport() {

@@ -10,16 +10,17 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
 // ErrToolTaken is a tool named as one the session offers that is not its caller's: the
 // router's own, a connector's, a worker's or another agent's.
-var ErrToolTaken = errors.New("session: the session offers a tool by that name that is not its caller's")
+var ErrToolTaken = errors.New("the session already has a tool from another source with the name")
 
 // ErrCallerHasTool is a tool to add that the session's caller already has. A tool is changed
 // by removing it first, which waits for its calls, so no call runs half under each.
-var ErrCallerHasTool = errors.New("session: the session's caller already has a tool by that name")
+var ErrCallerHasTool = errors.New("the caller of the session already has the tool")
 
 // ErrNoCallerTool is a tool to withdraw that the session's caller does not have.
 var ErrNoCallerTool = errors.New("session: the session's caller has no tool by that name")
@@ -31,13 +32,13 @@ var ErrNoCallerTool = errors.New("session: the session's caller has no tool by t
 // them from the next turn.
 func (s *Session) AddTools(ctx context.Context, tools []harness.Tool) error {
 	if ungrouped := s.loading.ungrouped(tools); len(ungrouped) > 0 {
-		return stack.Wrap(fmt.Errorf("%w: %s", ErrToolNotConfigured, strings.Join(ungrouped, ", ")))
+		return stack.Wrap(fmt.Errorf("%w %q", ErrToolNotConfigured, quote.Value(strings.Join(ungrouped, ", "))))
 	}
 	return s.changeTools(ctx, func(declared []harness.Tool) ([]harness.Tool, error) {
 		next := slices.Clone(declared)
 		for _, tool := range tools {
 			if slices.ContainsFunc(next, named(tool.Name)) {
-				return nil, stack.Wrap(fmt.Errorf("%w: %s", ErrCallerHasTool, tool.Name))
+				return nil, stack.Wrap(fmt.Errorf("%w %q", ErrCallerHasTool, quote.Value(tool.Name)))
 			}
 			next = append(next, tool)
 		}
@@ -76,15 +77,15 @@ func (s *Session) changeTools(ctx context.Context, change func([]harness.Tool) (
 	}
 	defer moved()
 	if s.State() == Ended {
-		return stack.Wrap(errors.New("session: the session has ended"))
+		return stack.Wrap(errors.New("the session ended"))
 	}
 	next, err := change(s.declaredTools())
 	if err != nil {
 		return err
 	}
 	for _, tool := range next {
-		if slices.ContainsFunc(s.otherTools, named(tool.Name)) {
-			return stack.Wrap(fmt.Errorf("%w: %s", ErrToolTaken, tool.Name))
+		if slices.ContainsFunc(s.others(), named(tool.Name)) {
+			return stack.Wrap(fmt.Errorf("%w %q", ErrToolTaken, quote.Value(tool.Name)))
 		}
 	}
 	if err := s.current().SetTools(ctx, s.offering(next), func() {
@@ -146,14 +147,21 @@ func (s *Session) devicesTool(name string) bool {
 // offering is everything the session offers with declared as the caller's tools, which go
 // first as they did when it opened, each loaded as its group or connector binding says.
 func (s *Session) offering(declared []harness.Tool) harness.Tools {
-	return s.loading.arrange(slices.Concat(declared, s.otherTools))
+	return s.loading.arrange(slices.Concat(declared, s.others()))
 }
 
-// toolPolicy is next with the caller's tools that asked to be cancelled by an interruption,
-// read when a call is made since the caller's tools change while the session runs.
+// others are the tools the session offers besides its caller's, as they are now.
+func (s *Session) others() []harness.Tool {
+	s.labelMu.Lock()
+	defer s.labelMu.Unlock()
+	return s.otherTools
+}
+
+// toolPolicy is next with the caller's and the workers' tools that asked to be cancelled by an
+// interruption, read when a call is made since both change while the session runs.
 func (s *Session) toolPolicy(next func(string) agent.ToolPolicy) func(string) agent.ToolPolicy {
 	return func(name string) agent.ToolPolicy {
-		if policy := interruptible(s.declaredTools(), next); policy != nil {
+		if policy := interruptible(slices.Concat(s.declaredTools(), s.others()), next); policy != nil {
 			return policy(name)
 		}
 		if next != nil {
@@ -167,10 +175,10 @@ func (s *Session) toolPolicy(next func(string) agent.ToolPolicy) func(string) ag
 func toolDisplays(tools []harness.Tool) map[string]persistent.ToolDisplay {
 	displays := map[string]persistent.ToolDisplay{}
 	for _, tool := range tools {
-		display := persistent.ToolDisplay{Title: tool.DisplayTitle, Client: tool.Client}
+		display := persistent.ToolDisplay{Client: tool.Client}
 		if approval := tool.Approval; approval != nil {
 			display.Approval = &persistent.ToolApproval{
-				Title: approval.Title, Message: approval.Message, ReasonArgument: approval.ReasonArgument,
+				Title: tool.ApprovalTitle(), Message: approval.Message, ReasonArgument: approval.ReasonArgument,
 				AllowTitle: approval.AllowTitle, DeclineTitle: approval.DeclineTitle,
 			}
 		}

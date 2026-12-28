@@ -8,6 +8,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/sts/openairealtime"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
 
@@ -38,6 +39,86 @@ func (s *AgentSuite) TestAToolAskedForInASpokenTurnIsForWhoeverSpokeIt() {
 	case <-time.After(settleFor):
 		s.Fail("the tool never ran")
 	}
+}
+
+// senderTool records who sent the typed turn of each call it runs, nil for a call of a turn
+// nobody typed.
+func senderTool(seen chan *routing.Caller) *stubToolRunner {
+	return &stubToolRunner{run: func(ctx context.Context, _ llm.ToolCall) ([]llm.ContentPart, error) {
+		var sent *routing.Caller
+		if sender, ok := SenderFrom(ctx); ok {
+			sent = &sender
+		}
+		seen <- sent
+		return llm.TextParts("order 12 ships tomorrow"), nil
+	}}
+}
+
+// A spoken turn has no sender. A zero sender on its call would read as an anonymous caller, who
+// may not answer approvals, so a signed-in user's spoken call would be refused at once.
+func (s *AgentSuite) TestAToolAskedForInASpokenTurnHasNoSender() {
+	s.ownsTools("")
+	s.join(true)
+	seen := make(chan *routing.Caller, 1)
+	s.agent.options.ToolRunner = senderTool(seen)
+	s.model.reply = []string{"Let me check the order."}
+	s.asksFor("lookup_order", `{"order":"12"}`)
+	jean := stt.Participant{ID: "jean-phone", UserID: "jean", Name: "Jean"}
+
+	s.speak(jean)
+	s.says(jean, "where is my order")
+
+	select {
+	case sender := <-seen:
+		s.Nil(sender, "a spoken turn's call carried a sender")
+	case <-time.After(settleFor):
+		s.Fail("the tool never ran")
+	}
+}
+
+// A typed turn's call carries who sent it, so the session decides by them whether the call may
+// wait for an approval.
+func (s *AgentSuite) TestAToolAskedForInATypedTurnCarriesItsSender() {
+	s.ownsTools("")
+	s.joinText()
+	seen := make(chan *routing.Caller, 1)
+	s.agent.options.ToolRunner = senderTool(seen)
+	s.asksFor("lookup_order", `{"order":"12"}`)
+	guest := routing.Caller{UserID: "alice", Verified: true, Guest: true}
+
+	_, err := s.agent.RespondTo(routing.WithCaller(s.ctx, guest), "where is my order", nil, options.LLM{})
+	s.Require().NoError(err)
+
+	select {
+	case sender := <-seen:
+		s.Equal(&guest, sender)
+	case <-time.After(settleFor):
+		s.Fail("the tool never ran")
+	}
+}
+
+// A speech-to-speech agent keeps who typed its turn for that turn's calls, as a cascaded one does,
+// until the caller is heard again.
+func (s *AgentSuite) TestANativeToolCallCarriesTheSenderOfItsTypedTurn() {
+	peer, runner := s.joinNativeLookingUp(openairealtime.OpenAI, 0)
+	seen := make(chan *routing.Caller, 2)
+	runner.mu.Lock()
+	runner.run = senderTool(seen).run
+	runner.mu.Unlock()
+	guest := routing.Caller{UserID: "alice", Verified: true, Guest: true}
+
+	_, err := s.agent.RespondTo(routing.WithCaller(s.ctx, guest), "where is my order", nil, options.LLM{})
+	s.Require().NoError(err)
+	s.nativeFrame(peer, "conversation.item.create")
+	s.nativeFrame(peer, "response.create")
+	s.chainNativeCalls(peer, 1, 1)
+	s.nativeSend(peer, `{"type":"input_audio_buffer.speech_started"}`)
+	s.stoppedSpeaking(peer)
+	s.chainNativeCalls(peer, 2, 2)
+
+	s.Require().Len(seen, 2)
+	s.Equal(&guest, <-seen, "the typed turn's call")
+	s.Nil(<-seen, "the call after the caller spoke kept the typed turn's sender")
 }
 
 // AI-3464: in a channel of a type an agent config answers in, a tool call is for the person who

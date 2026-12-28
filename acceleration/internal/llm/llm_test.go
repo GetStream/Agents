@@ -37,6 +37,25 @@ func (s *LLMSuite) TestAPromptIsSplitByWhatItCarried() {
 	s.Equal(int64(imageTokens), composed.Video)
 }
 
+// Only MostBilled counts a picture at its provider's own figure. Every other estimate, such as the shares
+// of a prompt or the usage of a response the provider never reported, keeps 765 tokens and 85 at low detail.
+func (s *LLMSuite) TestComposeCountsAPictureAt765TokensAndALowDetailOneAt85() {
+	s.Equal(Composition{Images: 765 + 85, Video: 765}, Compose(threePictures()))
+}
+
+func (s *LLMSuite) TestAResponseTheProviderNeverReportedIsEstimatedAtTheSameCountOfAPicture() {
+	s.Equal(pricing.Quantities{pricing.InputTokens: 1615, pricing.OutputTokens: 0}, Estimate(threePictures(), Response{}))
+}
+
+func threePictures() ResponseParams {
+	jpeg := []byte{0xff, 0xd8, 0xff}
+	return ResponseParams{Input: []Message{{Role: User, Parts: []ContentPart{
+		{Image: &ImagePart{MIME: "image/jpeg", Data: jpeg}},
+		{Image: &ImagePart{MIME: "image/jpeg", Data: jpeg, Detail: "low"}},
+		{Image: &ImagePart{MIME: "image/jpeg", Data: jpeg, Video: true}},
+	}}}}
+}
+
 func (s *LLMSuite) TestAScaledPromptSumsToWhatTheProviderCounted() {
 	scaled := Composition{Instructions: 3, Messages: 3, Images: 3}.Scaled(100)
 
@@ -432,7 +451,7 @@ func (s *LLMSuite) TestStreamKeepsTheLastUsageItWasTold() {
 	s.EqualValues(4, usage.InputTokensDetails.CacheWriteTokens)
 	s.EqualValues(64, usage.OutputTokens)
 	s.EqualValues(47, usage.OutputTokensDetails.ReasoningTokens)
-	s.EqualValues(79, usage.TotalTokens, "a provider that reports no total gets one")
+	s.Zero(usage.TotalTokens, "the total stays 0 for a provider that reports no total")
 }
 
 func (s *LLMSuite) TestClosingAStreamAbandonsTheResponseButStillReportsWhatItCost() {
@@ -680,7 +699,7 @@ func (s *LLMSuite) TestCapabilitiesRefuseAnEffortTheModelDoesNotAccept() {
 	err := model.Validate(ResponseParams{Reasoning: ReasoningParams{Effort: "xhigh"}})
 
 	s.Require().Error(err)
-	s.Contains(err.Error(), "none, low, medium", "the caller is told what is valid")
+	s.Contains(err.Error(), `["none" "low" "medium"]`, "the caller is told what is valid")
 	s.NoError(model.Validate(ResponseParams{Reasoning: ReasoningParams{Effort: "low"}}))
 }
 
@@ -711,7 +730,7 @@ func (s *LLMSuite) TestCapabilitiesRefuseAToolChoiceTheModelWouldNotHonour() {
 	err := model.Validate(ResponseParams{ToolChoice: "required"})
 
 	s.Require().Error(err)
-	s.Contains(err.Error(), `"required" is not one of auto`)
+	s.Contains(err.Error(), `tool_choice "required" must be one of ["auto"]`)
 	s.NoError(model.Validate(ResponseParams{ToolChoice: "auto"}))
 	s.NoError(model.Validate(ResponseParams{}))
 	s.NoError(Capabilities{}.Validate(ResponseParams{ToolChoice: "required"}), "a model that lists none honours them all")
@@ -724,7 +743,7 @@ func (s *LLMSuite) TestCapabilitiesRefuseAConversationAndAPreviousResponseTogeth
 	})
 
 	s.Require().Error(err)
-	s.Contains(err.Error(), "not both")
+	s.Contains(err.Error(), "you cannot set both conversation and previous_response_id")
 }
 
 func (s *LLMSuite) TestAPreviousResponseIsRefusedByAModelThatKeepsNone() {
@@ -735,7 +754,7 @@ func (s *LLMSuite) TestAPreviousResponseIsRefusedByAModelThatKeepsNone() {
 	})
 
 	s.Require().Error(err)
-	s.Contains(err.Error(), "keeps no response")
+	s.Contains(err.Error(), "previous_response_id must not be set for this model")
 	s.NoError(Capabilities{Store: true}.Validate(ResponseParams{PreviousResponseID: "resp_1"}))
 }
 
@@ -746,7 +765,7 @@ func (s *LLMSuite) TestAConversationIsRefusedByAModelThatHoldsNone() {
 	})
 
 	s.Require().Error(err)
-	s.Contains(err.Error(), "holds no conversation")
+	s.Contains(err.Error(), "conversation must not be set for this model")
 	s.NoError(Capabilities{Conversations: true}.Validate(ResponseParams{Conversation: "conv_1"}))
 }
 

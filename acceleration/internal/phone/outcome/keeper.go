@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -23,14 +24,29 @@ type Keeper struct {
 	// the metric's labels stay a fixed set.
 	vendors []string
 	logger  *slog.Logger
+	// seeds holds one *sync.Once per vendor label, so each vendor's SIP response and post-dial delay series
+	// are set to 0 only once.
+	seeds sync.Map
 }
 
-// NewKeeper keeps calls in st, times what it is told without a time by now, and counts calls by
-// the vendors named, whose series it sets to 0 (seed).
+// NewKeeper makes a keeper that counts calls for the named vendors. When it names vendors, it sets their
+// outcome and short-call series, and those of other, to 0 (seedAtStart). The other series appear at a
+// vendor's first call, from Seed or from the first count.
+// now is the clock for a call placed and for events that come without a time.
 func NewKeeper(st *store.Store, now func() time.Time, vendors []string, logger *slog.Logger) *Keeper {
-	seed(vendors)
+	for _, vendor := range vendors {
+		seedAtStart(vendor)
+	}
+	// The session manager's keeper names no vendor and only reads calls, so it makes no series.
+	if len(vendors) > 0 {
+		seedAtStart(otherVendor)
+	}
 	return &Keeper{store: st, now: now, vendors: vendors, logger: logger}
 }
+
+// Seed sets the SIP response and post-dial delay series of vendor to 0, unless the keeper already did.
+// Call it as soon as a call of vendor is known, since increase() needs a 0 sample before the first count.
+func (k *Keeper) Seed(vendor string) { k.seeded(vendor) }
 
 // Placed keeps a call about to be dialled, as its leg, and returns its token, for the vendor's
 // status URL. The leg is dialled when it opens with the token.
@@ -73,6 +89,7 @@ func (k *Keeper) PlacedWithin(ctx context.Context, call Call, organization strin
 	if err := place(ctx, &row); err != nil {
 		return "", err
 	}
+	k.Seed(call.Vendor)
 	return row.Token, nil
 }
 
@@ -94,7 +111,7 @@ func (k *Keeper) Failed(ctx context.Context, token string) error {
 // Refused forgets a call the vendor was asked to dial and refused, as Failed does, and counts
 // it as refused. It has no row, so nothing else counts it.
 func (k *Keeper) Refused(ctx context.Context, token, vendor string) error {
-	callOutcomes.WithLabelValues(k.vendorLabel(vendor), outbound, refused).Inc()
+	callOutcomes.WithLabelValues(k.seeded(vendor), outbound, refused).Inc()
 	return k.Failed(ctx, token)
 }
 
@@ -102,7 +119,7 @@ func (k *Keeper) Refused(ctx context.Context, token, vendor string) error {
 // and counts it as failed: the router's own failure, as failed is for an arriving call the
 // router refused. It has no row, so nothing else counts it.
 func (k *Keeper) DialFailed(ctx context.Context, token, vendor string) error {
-	callOutcomes.WithLabelValues(k.vendorLabel(vendor), outbound, string(Failed)).Inc()
+	callOutcomes.WithLabelValues(k.seeded(vendor), outbound, string(Failed)).Inc()
 	return k.Failed(ctx, token)
 }
 
@@ -224,7 +241,7 @@ func (k *Keeper) decide(ctx context.Context, where store.PlacedWhere, e event) (
 func (k *Keeper) count(ctx context.Context, key Key, vendor, direction string, outcome Outcome, answered *time.Time,
 	ended time.Time) {
 	label := string(outcome)
-	vendor = k.vendorLabel(vendor)
+	vendor = k.seeded(vendor)
 	if answered != nil {
 		session, err := k.store.Sessions.Get(ctx, key.CustomerID, key.CallID)
 		switch {
@@ -250,7 +267,7 @@ func (k *Keeper) countTransfer(leg Leg, ended time.Time) {
 	if leg.AnsweredAt != nil {
 		label = Completed
 	}
-	vendor := k.vendorLabel(leg.Vendor)
+	vendor := k.seeded(leg.Vendor)
 	callOutcomes.WithLabelValues(vendor, transfer, string(label)).Inc()
 	if leg.AnsweredAt != nil && isShort(ended.Sub(*leg.AnsweredAt)) {
 		shortCalls.WithLabelValues(vendor, transfer).Inc()
@@ -263,6 +280,15 @@ func (k *Keeper) vendorLabel(vendor string) string {
 		return otherVendor
 	}
 	return vendor
+}
+
+// seeded returns the vendor label. The first time it sees a label, it sets that label's SIP response and
+// post-dial delay series to 0. A concurrent count for the same label waits until the seed is done.
+func (k *Keeper) seeded(vendor string) string {
+	label := k.vendorLabel(vendor)
+	once, _ := k.seeds.LoadOrStore(label, new(sync.Once))
+	once.(*sync.Once).Do(func() { seed(label) })
+	return label
 }
 
 func where(key Key) store.PlacedWhere {

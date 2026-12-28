@@ -14,6 +14,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -77,36 +79,55 @@ func (s *StreamAppsCLISuite) TestStreamAppsActsWithATokenUnderTheAppsDataKey() {
 	s.Equal(token, acted)
 }
 
-// TestARunningRouterKeepsAForwardedTokenUnderTheAppsDataKey: run() hands the data keys to the
-// Stream clients. With sealing on, the token the gateway forwards with a request is kept under
-// the app's data key. Clients without the data keys would keep it under the router's key.
-func (s *RouterStartSuite) TestARunningRouterKeepsAForwardedTokenUnderTheAppsDataKey() {
+// TestARunningRouterKeepsAMintedTokenUnderTheAppsDataKey: run() hands the data keys to the
+// Stream clients. With sealing on, the token the gateway mints for a request that holds none
+// is kept under the app's data key. Clients without the data keys would keep it under the
+// router's key.
+func (s *RouterStartSuite) TestARunningRouterKeepsAMintedTokenUnderTheAppsDataKey() {
 	stream := chattest.NewServer(s.T())
 	stream.SetAppFor("deploy-key", chattest.App{ID: 1})
+	app := 1_000_000_000 + rand.Int64N(8_000_000_000)
+	minted, err := forwardedToken()
+	s.Require().NoError(err)
+	var asked []string
+	var askedMu sync.Mutex
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		askedMu.Lock()
+		asked = append(asked, r.Method+" "+r.URL.Path)
+		askedMu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"api_key": "minted-key", "token": minted,
+			"expires_at": time.Now().Add(24 * time.Hour)})
+	}))
+	s.T().Cleanup(gateway.Close)
 	settings := s.settings
 	settings.Addr = freeAddress(s.T())
-	settings.Auth.Mode, settings.Auth.ProxyDeclaresKind = string(auth.Proxy), true
+	settings.Auth.Mode = string(auth.Proxy)
+	settings.Auth.SigningKeys = "v1:test-signing-key-at-least-32-bytes"
 	settings.Limits.Mode = config.LimitsOff
 	settings.Stream = config.Stream{APIKey: "deploy-key", APISecret: "deploy-secret", BaseURL: stream.URL,
-		Tenancy: config.TenancyApp, AppID: 1, MintURL: "http://gateway-internal:8082", MintToken: "the-routers-bearer"}
+		Tenancy: config.TenancyApp, AppID: 1, MintURL: gateway.URL, MintToken: "the-routers-bearer"}
 	setDevKEK(s.T(), "stream tokens wiring key")
 	serveFakeCloudKMS(s.T())
 	settings.Auth.AppKeysKMSKey, settings.Auth.AppKeysSeal = testKMSKey, true
 	s.start(settings)
-	app := 1_000_000_000 + rand.Int64N(8_000_000_000)
-	token, err := forwardedToken()
+	customer := streamapp.CustomerOf(app)
+	proxied, err := auth.SignTokenHS256("v1", "test-signing-key-at-least-32-bytes", auth.TokenClaims{
+		Kind: auth.KindServer, AppID: customer, OrganizationID: "org-" + customer, APIKey: "minted-key",
+		IssuedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour)})
 	s.Require().NoError(err)
 
-	request, err := http.NewRequest(http.MethodGet, "http://"+settings.Addr+"/v1/agents/skills", nil)
+	request, err := http.NewRequest(http.MethodPost, "http://"+settings.Addr+"/v1/agents/guests", strings.NewReader("{}"))
 	s.Require().NoError(err)
-	request.Header.Set(auth.AppHeader, streamapp.CustomerOf(app))
-	request.Header.Set(auth.AuthTypeHeader, auth.AuthTypeServer)
-	request.Header.Set(auth.ServerTokenHeader, token)
-	request.Header.Set(auth.ServerTokenKeyHeader, "forwarded-key")
+	request.Header.Set("Authorization", "Bearer "+proxied)
+	request.Header.Set("Content-Type", "application/json")
 	response, err := http.DefaultClient.Do(request)
 	s.Require().NoError(err)
 	s.Require().NoError(response.Body.Close())
+	s.Require().Equal(http.StatusCreated, response.StatusCode)
 
+	askedMu.Lock()
+	s.Contains(asked, "POST /internal/v1/apps/"+strconv.FormatInt(app, 10)+"/server-token", "the gateway was asked for a server token")
+	askedMu.Unlock()
 	kept, err := s.db.StreamAppTokens.Get(s.ctx, app)
 	s.Require().NoError(err)
 	s.Equal(new(1), kept.DataKeyVersion, "the token is kept under the app's data key")

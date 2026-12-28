@@ -19,7 +19,7 @@ func TestFieldsSuite(t *testing.T) {
 
 // A config with no greeting would fail on the nil pointer.
 func (s *FieldsSuite) TestNoGreetingIsStoredAsEmptyExactText() {
-	text, mode := GreetingOf(nil)
+	text, mode := ParseGreeting(nil)
 
 	s.Empty(text)
 	s.Equal("exact", mode)
@@ -29,11 +29,11 @@ func (s *FieldsSuite) TestNoGreetingIsStoredAsEmptyExactText() {
 func (s *FieldsSuite) TestAGreetingWithoutAModeIsSaidExactly() {
 	empty := schema.GreetingMode("")
 
-	text, mode := GreetingOf(&schema.Greeting{Text: "Hello"})
+	text, mode := ParseGreeting(&schema.Greeting{Text: "Hello"})
 	s.Equal("Hello", text)
 	s.Equal("exact", mode)
 
-	text, mode = GreetingOf(&schema.Greeting{Text: "Hello", Mode: &empty})
+	text, mode = ParseGreeting(&schema.Greeting{Text: "Hello", Mode: &empty})
 	s.Equal("Hello", text)
 	s.Equal("exact", mode)
 }
@@ -42,7 +42,7 @@ func (s *FieldsSuite) TestAGreetingWithoutAModeIsSaidExactly() {
 func (s *FieldsSuite) TestAGreetingKeepsTheModeSent() {
 	variation := schema.GreetingModeVariation
 
-	text, mode := GreetingOf(&schema.Greeting{Text: "Hello", Mode: &variation})
+	text, mode := ParseGreeting(&schema.Greeting{Text: "Hello", Mode: &variation})
 
 	s.Equal("Hello", text)
 	s.Equal("variation", mode)

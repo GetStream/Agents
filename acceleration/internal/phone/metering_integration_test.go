@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/rueidis"
 	"github.com/stretchr/testify/suite"
 	"github.com/uptrace/bun"
@@ -85,7 +87,11 @@ func (s *MeteringSuite) SetupTest() {
 
 // withSandbox builds the service over a fresh customer, a gate holding them to sandbox, and a
 // recorder written out before the test reads.
-func (s *MeteringSuite) withSandbox(sandbox dlc.Sandbox) {
+func (s *MeteringSuite) withSandbox(sandbox dlc.Sandbox) { s.withVendor("telnyx", sandbox) }
+
+// withVendor is withSandbox with a stub vendor called name, declared like telnyx.
+// A test that gives it a name of its own reads only series that no other test counted under.
+func (s *MeteringSuite) withVendor(name string, sandbox dlc.Sandbox) {
 	list, err := pricing.NewList("vendor", pricing.AllAtCost(prices.Vendor().Entries), slog.New(slog.DiscardHandler))
 	s.Require().NoError(err)
 	s.prices = list
@@ -94,15 +100,19 @@ func (s *MeteringSuite) withSandbox(sandbox dlc.Sandbox) {
 	s.clock = &meteringClock{at: time.Now().UTC().Truncate(time.Second)}
 	s.customer = "customer-" + uuid.NewString()
 	s.e164 = aNumber()
-	s.vendor = &stub{vendor: "telnyx", monthly: 1_000_000}
+	s.vendor = &stub{vendor: name, monthly: 1_000_000}
 	config, err := DefaultConfig()
 	s.Require().NoError(err)
+	if telnyx, _ := config.Lookup("telnyx"); name != "telnyx" {
+		telnyx.Vendor = name
+		config.Vendors = append(config.Vendors, telnyx)
+	}
 	registry := NewRegistry(config)
 	registry.Register(s.vendor.vendor, func() (Provider, error) { return s.vendor, nil })
 	s.registry = registry
 	declared, _ := config.Lookup(s.vendor.vendor)
-	for _, name := range declared.Credentials {
-		s.T().Setenv(name, "set")
+	for _, credential := range declared.Credentials {
+		s.T().Setenv(credential, "set")
 	}
 	deployment := chattest.NewServer(s.T())
 	s.deployment = deployment
@@ -164,6 +174,76 @@ func (s *MeteringSuite) arrived(callID string) {
 func (s *MeteringSuite) transfer(callID, human string) {
 	_, err := s.service.Transfer(s.ctx, TransferRequest{Owner: s.owner(), From: s.e164, To: human, CallID: callID})
 	s.Require().NoError(err)
+}
+
+// startSeries returns the suite vendor's router_phone_call_outcomes_total and router_phone_short_calls_total
+// series, keyed by metric, direction and outcome. A keeper makes these series at start.
+func (s *MeteringSuite) startSeries() map[string]float64 {
+	families, err := prometheus.DefaultGatherer.Gather()
+	s.Require().NoError(err)
+	got := map[string]float64{}
+	for _, family := range families {
+		if family.GetName() != "router_phone_call_outcomes_total" && family.GetName() != "router_phone_short_calls_total" {
+			continue
+		}
+		for _, metric := range family.GetMetric() {
+			labels := map[string]string{}
+			for _, pair := range metric.GetLabel() {
+				labels[pair.GetName()] = pair.GetValue()
+			}
+			if labels["vendor"] == s.vendor.vendor {
+				got[family.GetName()+" "+labels["direction"]+" "+labels["outcome"]] = metric.GetCounter().GetValue()
+			}
+		}
+	}
+	return got
+}
+
+// TestACallWhoseJoinAndLeaveComeBeforeItsArrivalIsCountedFromZero fails when an outcome or short-call series
+// is not made at start. Stream's join and leave can reach the router before the arrival, and one request then
+// opens, ends and counts the leg.
+func (s *MeteringSuite) TestACallWhoseJoinAndLeaveComeBeforeItsArrivalIsCountedFromZero() {
+	s.withVendor("seeded-"+uuid.NewString(), dlc.Sandbox{})
+	callID := "call-" + uuid.NewString()
+	before := s.startSeries()
+	s.Require().Len(before, 16, "13 outcomes and 3 short calls, at start")
+	for series, value := range before {
+		s.Zero(value, series)
+	}
+
+	s.joined(defaultCallType, callID, "caller-1", "15125550199")
+	s.clock.advance(3 * time.Second)
+	s.left(defaultCallType, callID, "caller-1")
+	s.clock.advance(time.Second)
+	s.arrived(callID)
+
+	want := maps.Clone(before)
+	want["router_phone_call_outcomes_total inbound completed"] = 1
+	want["router_phone_short_calls_total inbound "] = 1
+	s.Equal(want, s.startSeries())
+}
+
+// TestATransfersJoinAndLeaveComeBeforeItsCallIsCountedFromZero is the same check for a transfer's leg:
+// Stream's events can end that leg before the router's Transfer call opens it.
+func (s *MeteringSuite) TestATransfersJoinAndLeaveComeBeforeItsCallIsCountedFromZero() {
+	s.withVendor("seeded-"+uuid.NewString(), dlc.Sandbox{})
+	callID := "call-" + uuid.NewString()
+	before := s.startSeries()
+	s.Require().Len(before, 16, "13 outcomes and 3 short calls, at start")
+	for series, value := range before {
+		s.Zero(value, series)
+	}
+
+	s.joined(defaultCallType, callID, "human-1", "+15125550124")
+	s.clock.advance(40 * time.Second)
+	s.left(defaultCallType, callID, "human-1")
+	s.clock.advance(time.Second)
+	s.transfer(callID, "+15125550124")
+
+	want := maps.Clone(before)
+	want["router_phone_call_outcomes_total transfer completed"] = 1
+	want["router_phone_short_calls_total transfer "] = 1
+	s.Equal(want, s.startSeries())
 }
 
 func (s *MeteringSuite) TestTheCustomerWhoTransferredCanPressDigitsOnTheTransferLeg() {
@@ -706,7 +786,7 @@ func (s *MeteringSuite) TestRecordingAnEndedLegAgainBillsNothing() {
 	placed := s.place()
 	s.answered(placed.CallType, placed.CallID, "phone-1")
 	s.clock.advance(time.Minute)
-	ended, err := s.store.CallLegs.EndCall(s.ctx, everyApp, placed.CallType, placed.CallID, s.clock.now())
+	ended, err := s.store.CallLegs.EndCall(s.ctx, everyApp, placed.CallType, placed.CallID, s.clock.now(), s.clock.now())
 	s.Require().NoError(err)
 	s.Require().Len(ended, 1)
 
@@ -724,7 +804,7 @@ func (s *MeteringSuite) TestALegWhoseRowWasLostIsRecordedAgainByTheSweep() {
 	placed := s.place()
 	s.answered(placed.CallType, placed.CallID, "phone-1")
 	s.clock.advance(90 * time.Second)
-	_, err := s.store.CallLegs.EndCall(s.ctx, everyApp, placed.CallType, placed.CallID, s.clock.now())
+	_, err := s.store.CallLegs.EndCall(s.ctx, everyApp, placed.CallType, placed.CallID, s.clock.now(), s.clock.now())
 	s.Require().NoError(err)
 	s.clock.advance(10 * time.Minute)
 
@@ -799,6 +879,139 @@ func (s *MeteringSuite) TestALegWrittenAfterItsCallEndedEndsWithTheCall() {
 	s.True(minutes.Billable)
 }
 
+// A kept end time is not an event's: however late the leg is written, it ends with the call.
+func (s *MeteringSuite) TestALegWrittenLongAfterItsCallEndedIsBilledToTheEndOfTheCall() {
+	callID := "call-" + uuid.NewString()
+	s.failing.fail(`INSERT INTO "call_legs"`, openAttempts)
+	s.arrived(callID)
+	s.clock.advance(90 * time.Second)
+	made := s.clock.now()
+	s.clock.advance(time.Minute)
+	s.Require().NoError(s.service.EndLegs(s.ctx, everyApp, defaultCallType, callID, made))
+	s.clock.advance(eventLateness + time.Minute)
+
+	_, err := s.service.SweepLegs(s.ctx)
+
+	s.Require().NoError(err)
+	s.Empty(s.openLegs())
+	s.Equal(pricing.Quantities{pricing.CallSeconds: 90}, s.row(ModelCallMinutes).Meters)
+}
+
+// The store never ends a leg before its phone joined: such a leg ends when it is written.
+func (s *MeteringSuite) TestALegWhosePhoneJoinedAfterTheKeptEndEndsWhenItIsWritten() {
+	callID := "call-" + uuid.NewString()
+	s.failing.fail(`INSERT INTO "call_legs"`, openAttempts)
+	s.service.OpenLeg(s.ctx, s.owner(), store.CallLeg{CallType: defaultCallType, CallID: callID, StreamSessionID: "session-1",
+		Vendor: s.vendor.vendor, Direction: store.Outbound, LocalNumber: s.e164, RemoteNumber: transferredNumber}, false)
+	s.ended(defaultCallType, callID)
+	s.clock.advance(time.Minute)
+	s.joined(defaultCallType, callID, transferredSession, transferredNumber)
+	s.clock.advance(eventLateness + time.Minute)
+
+	_, err := s.service.SweepLegs(s.ctx)
+
+	s.Require().NoError(err)
+	s.Empty(s.openLegs())
+	s.Equal(pricing.Quantities{pricing.CallSeconds: int64((eventLateness + time.Minute) / time.Second)},
+		s.row(ModelCallMinutes).Meters)
+}
+
+func (s *MeteringSuite) TestAnEndOlderThanFifteenMinutesCountsAsNow() {
+	callID := "call-" + uuid.NewString()
+	s.arrived(callID)
+	s.clock.advance(20 * time.Minute)
+
+	s.Require().NoError(s.service.EndLegs(s.ctx, everyApp, defaultCallType, callID,
+		s.clock.now().Add(-eventLateness-time.Minute)))
+
+	s.Equal(pricing.Quantities{pricing.CallSeconds: 20 * 60}, s.row(ModelCallMinutes).Meters)
+}
+
+// failToEndACallWithALegToWrite opens a leg pinned to first, and one pinned to late that only the sweep
+// can write. The hook that ends the call 90 seconds later fails to end the legs, and Stream does not send
+// it again.
+func (s *MeteringSuite) failToEndACallWithALegToWrite(first, late int64, hook store.AppScope) string {
+	callID := "call-" + uuid.NewString()
+	s.service.OpenLeg(s.ctx, s.owner(), store.CallLeg{CallType: defaultCallType, CallID: callID, StreamSessionID: "session-1",
+		StreamAppPK: first, Vendor: s.vendor.vendor, Direction: store.Inbound, LocalNumber: s.e164, Country: "US"}, true)
+	s.failing.fail(`INSERT INTO "call_legs"`, openAttempts)
+	s.service.OpenLeg(s.ctx, s.owner(), store.CallLeg{CallType: defaultCallType, CallID: callID, StreamSessionID: "session-1",
+		StreamAppPK: late, Vendor: s.vendor.vendor, Direction: store.Outbound, LocalNumber: s.e164, RemoteNumber: transferredNumber}, false)
+	s.clock.advance(90 * time.Second)
+	s.failing.fail("SET ended_at = ", 1)
+	s.Require().Error(s.service.EndLegs(s.ctx, hook, defaultCallType, callID, time.Time{}))
+	return callID
+}
+
+// writeLateAfterAFailedEnd is failToEndACallWithALegToWrite, and the sweep that writes the leg.
+func (s *MeteringSuite) writeLateAfterAFailedEnd(first, late int64, hook store.AppScope) {
+	s.failToEndACallWithALegToWrite(first, late, hook)
+	s.clock.advance(10 * time.Minute)
+
+	_, err := s.service.SweepLegs(s.ctx)
+	s.Require().NoError(err)
+}
+
+func (s *MeteringSuite) TestALegPinnedToTheDeploymentsAppWrittenLateEndsTheUnpinnedPhoneOfItsCall() {
+	pin := s.service.apps.DeploymentApp()
+
+	s.writeLateAfterAFailedEnd(0, pin, store.AppScope{App: pin, Unpinned: true})
+
+	s.Empty(s.openLegs())
+	s.Equal(pricing.Quantities{pricing.CallSeconds: 90}, s.row(ModelCallMinutes).Meters)
+}
+
+func (s *MeteringSuite) TestAnUnpinnedLegWrittenLateEndsThePhonePinnedToTheDeploymentsApp() {
+	pin := s.service.apps.DeploymentApp()
+
+	s.writeLateAfterAFailedEnd(pin, 0, store.AppScope{App: pin, Unpinned: true})
+
+	s.Empty(s.openLegs())
+	s.Equal(pricing.Quantities{pricing.CallSeconds: 90}, s.row(ModelCallMinutes).Meters)
+}
+
+func (s *MeteringSuite) TestBothLegsOfACallEndWithItWhenOneIsWrittenLongAfter() {
+	pin := s.service.apps.DeploymentApp()
+	callID := s.failToEndACallWithALegToWrite(0, pin, store.AppScope{App: pin, Unpinned: true})
+	end := s.clock.now()
+	s.clock.advance(eventLateness + time.Minute)
+
+	_, err := s.service.SweepLegs(s.ctx)
+
+	s.Require().NoError(err)
+	s.bothLegsEndedAt(callID, end)
+}
+
+func (s *MeteringSuite) TestBothLegsOfACallEndWithItWhenOneIsWrittenAsTheRouterStopsLongAfter() {
+	pin := s.service.apps.DeploymentApp()
+	callID := s.failToEndACallWithALegToWrite(pin, 0, store.AppScope{App: pin, Unpinned: true})
+	end := s.clock.now()
+	s.clock.advance(eventLateness + time.Minute)
+
+	s.service.StopLegSweep(s.ctx)
+
+	s.bothLegsEndedAt(callID, end)
+}
+
+// bothLegsEndedAt asserts that the caller's leg and the transfer's ended at end.
+func (s *MeteringSuite) bothLegsEndedAt(callID string, end time.Time) {
+	legs := s.legsOf(callID)
+	s.Require().Len(legs, 2)
+	for direction, leg := range legs {
+		s.Require().NotNil(leg.EndedAt, direction)
+		s.Equal(end, leg.EndedAt.UTC(), direction)
+	}
+}
+
+// Two apps can each have a call with the same type and id.
+func (s *MeteringSuite) TestALegOfAnotherAppWrittenLateLeavesThePhoneOfTheDeploymentsApp() {
+	s.writeLateAfterAFailedEnd(0, 4242, store.AppScope{App: 4242})
+
+	open := s.openLegs()
+	s.Require().Len(open, 1)
+	s.Equal(store.Inbound, open[0].Direction)
+}
+
 // The legs the sweep still holds when the router stops get a last write, once the database is
 // back, and are billed as the sweep would have.
 func (s *MeteringSuite) TestALegKeptWhenTheRouterStopsIsWrittenOnceMore() {
@@ -869,10 +1082,10 @@ func (s *MeteringSuite) TestALegTheSweepEndedDoesNotCountTowardTheSandboxsMinute
 
 func (s *MeteringSuite) TestALegCarriesItsAppsOrganization() {
 	organization := "org-" + uuid.NewString()
-	_, err := s.store.GlobalDB().NewInsert().Model(&store.AppOrganization{
-		AppID: s.customer, OrganizationID: organization, SeenAt: time.Now().UTC(),
-	}).Exec(s.ctx)
-	s.Require().NoError(err)
+	s.Require().NoError(s.store.Organizations.Ensure(s.ctx, organization))
+	s.Require().NoError(s.store.Apps.Upsert(s.ctx, &store.App{
+		ID: s.customer, OrganizationID: organization, Name: s.customer,
+	}))
 
 	s.place()
 

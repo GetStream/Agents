@@ -11,9 +11,12 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -96,7 +99,20 @@ func (s *RecordingsSuite) TestARecordingWithNothingToTranscribeIsRefused() {
 		map[string]any{"source": map[string]any{}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "url or the audio")
+	s.Contains(failure, "source must have url or audio")
+}
+
+func (s *RecordingsSuite) TestARecordingWhosePriorityListIsTooLongIsRefusedWithTheLimit() {
+	providers := slices.Repeat([]string{"stub/stub-model"}, routing.MaxPriorityList+1)
+	for path, body := range map[string]map[string]any{
+		"/v1/stt/recordings": {"source": map[string]any{"url": "https://example.test/call.mp3"}, "options": map[string]any{"providers": providers}},
+		"/v1/tts/recordings": {"text": "hello", "options": map[string]any{"providers": providers}},
+	} {
+		status, failure := s.serverClient.failure(http.MethodPost, path, body)
+
+		s.Equal(http.StatusBadRequest, status, path)
+		s.Contains(failure, "providers must have 16 items or fewer", path)
+	}
 }
 
 func (s *RecordingsSuite) TestAnOutputFormatNobodyRendersIsRefusedBeforeTheJobRuns() {
@@ -108,6 +124,26 @@ func (s *RecordingsSuite) TestAnOutputFormatNobodyRendersIsRefusedBeforeTheJobRu
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(failure, "srt")
 	s.Contains(failure, "vtt")
+}
+
+func (s *RecordingsSuite) TestARecordingJobPinnedToALiveCallModelIsRefusedWithWhereToSendIt() {
+	status, failure := s.serverClient.failureDetail(http.MethodPost, "/v1/stt/recordings", map[string]any{
+		"source": map[string]any{"url": "https://example.test/call.mp3"}, "options": map[string]any{"target": "stub/stub-model"},
+	})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(errcode.InvalidRequest, failure.Code)
+	s.Contains(failure.Message, `the model "stub/stub-model" is for live calls: for a recording, use "en-recorded"`)
+}
+
+func (s *RecordingsSuite) TestAnInlineRecordingPinnedToALiveCallModelIsRefusedWithWhereToSendIt() {
+	status, failure := s.serverClient.failureDetail(http.MethodPost, "/v1/stt/recordings", map[string]any{
+		"inline": true, "source": map[string]any{"audio": "YXVkaW8="}, "options": map[string]any{"target": "stub/stub-model"},
+	})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(errcode.InvalidRequest, failure.Code)
+	s.Contains(failure.Message, `the model "stub/stub-model" is for live calls: for a recording, use "en-recorded"`)
 }
 
 func (s *RecordingsSuite) TestATextIsSpokenIntoOneFileAndReadBack() {
@@ -153,7 +189,7 @@ func (s *RecordingsSuite) TestASpeechJobWithNothingToSayIsRefused() {
 		map[string]any{"text": "   "})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "nothing to say")
+	s.Contains(failure, "must not be empty (body.text")
 }
 
 func (s *RecordingsSuite) TestARecordingNamingItsModelOutsideTheOptionsIsRefused() {
@@ -188,6 +224,7 @@ func (s *RecordingsSuite) TestAnInlineTranscriptionTheProviderFailedSaysSoInNone
 
 	s.Equal(RecordingStatusFailed, transcript.Status)
 	s.Equal(store.RecordingFailure, value(transcript.Error))
+	s.Equal(errcode.ModelFailed, value(transcript.ErrorCode), "a client uses the code to identify the failure")
 }
 
 func (s *RecordingsSuite) TestARecordingWithANullModelIsServedAsOneWithNone() {
@@ -388,7 +425,7 @@ func (s *RecordingsSuite) TestAudioAnsweredInlineHasToBeInTheRequest() {
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "no URL")
+	s.Contains(failure, "remove source.url and callback")
 }
 
 func (s *RecordingsSuite) TestAnotherAppsRecordingIsNotFound() {

@@ -271,16 +271,24 @@ func (s *MeteredSuite) TestARunningSandboxRunsOnWhileOtherWorkHoldsMoreThanItsOr
 	s.Equal([]string{"sandbox-1"}, server.Created())
 }
 
+// hitsTo keeps every hit Settings.LimitHits is told of.
+type hitsTo struct {
+	mu   *sync.Mutex
+	hits *[]policy.LimitHit
+}
+
+func (h hitsTo) Publish(hit policy.LimitHit) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	*h.hits = append(*h.hits, hit)
+}
+
 func (s *MeteredSuite) TestInShadowASandboxOfAnOrganizationWithNoCreditIsMadeAndCountedAsWouldRefuse() {
 	var mu sync.Mutex
 	var hits []policy.LimitHit
 	money := s.money(func(settings *policy.Settings) {
 		settings.Mode = config.LimitsShadow
-		settings.LimitHit = func(hit policy.LimitHit) {
-			mu.Lock()
-			defer mu.Unlock()
-			hits = append(hits, hit)
-		}
+		settings.LimitHits = hitsTo{mu: &mu, hits: &hits}
 	})
 	heard := func() []policy.LimitHit {
 		mu.Lock()
@@ -293,8 +301,9 @@ func (s *MeteredSuite) TestInShadowASandboxOfAnOrganizationWithNoCreditIsMadeAnd
 	owner := routing.Owner{CustomerID: fmt.Sprintf("app-%d", stamp), Attribution: routing.Attribution{OrganizationID: fmt.Sprintf("org-%d", stamp)}}
 	owner.SessionID = "session-" + uuid.NewString()
 	s.owner = owner
-	s.Require().NoError(money.Store.AppOrganizations.Upsert(s.ctx, &store.AppOrganization{AppID: owner.CustomerID, OrganizationID: owner.OrganizationID}))
-	money.Enforcer.Join(s.ctx, owner.CustomerID, owner.OrganizationID, usage.DefaultTier)
+	s.Require().NoError(money.Store.Organizations.Ensure(s.ctx, owner.OrganizationID))
+	s.Require().NoError(money.Store.Apps.Upsert(s.ctx, &store.App{ID: owner.CustomerID, OrganizationID: owner.OrganizationID, Name: owner.CustomerID}))
+	money.Enforcer.Join(s.ctx, owner.CustomerID, owner.OrganizationID)
 	s.Require().Eventually(func() bool {
 		_, err := money.Enforcer.Admit(s.ctx, owner)
 		return err == nil && len(heard()) > 0

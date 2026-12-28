@@ -66,7 +66,7 @@ func (s *CallStatusSuite) TestAPlanThatCannotBeServedIsLoggedNamingTheCallsApp()
 	}))
 
 	// Twilio takes its plan on the request that places the call, so it has none to serve.
-	s.Require().Equal(http.StatusNotFound, s.unauthenticatedClient.do(http.MethodGet, "/v1/phone/answer/"+token, nil, nil))
+	s.Require().Equal(http.StatusConflict, s.unauthenticatedClient.do(http.MethodGet, "/v1/phone/answer/"+token, nil, nil))
 
 	s.Regexp(loggedOneLine("ERROR", "could not answer a placed call", s.customerID()), s.logged.String())
 }

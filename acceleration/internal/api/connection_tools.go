@@ -17,10 +17,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	connectionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/connections/payload"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/credentialstores/pgsealed"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/resolver"
@@ -28,19 +30,21 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2cc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sensitive"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/toolchanges"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
 // errConnectionToolsOff is the answer to a validate on a deployment with no resolver or no
 // transports, which is what cmd/router builds with connectors off.
-var errConnectionToolsOff = notConfigured("connections cannot be validated: connectors are not enabled on this deployment")
+var errConnectionToolsOff = notConfigured("connectors", "this deployment cannot validate connections")
 
 // errCredentialKeyUnavailable is the answer when a connection's credentials could not be opened
 // because the key they are sealed under could not be used (pgsealed.ErrKeyUnavailable). The
 // connection is left as it is, and the request log has the cause.
-var errCredentialKeyUnavailable = unavailable("This connection's credentials could not be read because the " +
-	"key that protects them is unavailable. The connection is unchanged. Try again in a few minutes.")
+var errCredentialKeyUnavailable = unavailable("the key that protects the credentials of the connection is not " +
+	"available now: try again later")
 
 // keyFault is errCredentialKeyUnavailable when err is pgsealed.ErrKeyUnavailable, with err left
 // for the request log. Any other err is returned as it is.
@@ -55,45 +59,44 @@ func keyFault(ctx context.Context, err error) error {
 // errStaleRevision is the answer to a credentials write whose expected_revision the
 // connection has moved past. 409: the request conflicts with the state of the resource, which
 // the caller can read again and retry (RFC 9110 section 15.5.10).
-var errStaleRevision = conflict("the connection's credentials changed since expected_revision: read it again and retry")
+var errStaleRevision = conflict("the revision of the connection is different from expected_revision: read the connection again")
 
 // providerUnreachable is a validate's error when the provider did not answer.
-const providerUnreachable = "the provider could not be reached; validate again later"
+const providerUnreachable = "the provider did not answer: validate the connection again later"
+
+// credentialNotRenewed is the error of a validate when the provider failed to renew the
+// credential. A later validate can succeed.
+const credentialNotRenewed = "the provider could not renew the credential: validate the connection again later"
 
 // connectionFault is a validate's error when the router failed to get the connection's credential
 // for a reason the caller cannot correct, such as a store error. The request log has the cause.
-const connectionFault = "The router could not validate this connection because of an internal error. " +
-	"The connection is unchanged. Try again in a few minutes."
+const connectionFault = "the router cannot validate the connection because of an internal error: try again later"
 
 // ConnectionCredentials is what a credentials write sends. Values never come back: no
 // response carries them.
 type ConnectionCredentials struct {
-	ExpectedRevision int               `json:"expected_revision" minimum:"1" doc:"The connection's revision as last read. A connection that has moved past it is refused with a 409, so two writers never replace each other's credentials unseen."`
-	Values           map[string]string `json:"values,omitempty" doc:"What the connection's auth_scheme takes, write-only. api_key: api_key and header. bearer: token. none: nothing, which activates the connection. oauth2_client_credentials: client_id and client_secret, which are tried at the token endpoint at once. oauth2_code: a grant the provider already issued, as access_token, refresh_token (optional), expires_at (RFC 3339) and scope (the granted scopes joined as the connector's scopes are); its endpoints and client are the connector's, never the caller's."`
+	ExpectedRevision int               `json:"expected_revision" minimum:"1" doc:"The revision of the connection that you last read. It must be the current revision of the connection. Otherwise, the response is a 409."`
+	Values           map[string]string `json:"values,omitempty" doc:"The credentials for the auth_scheme of the connection. No response contains them. For api_key, set api_key and header. For bearer, set token. For none, set no values. For oauth2_client_credentials, set client_id and client_secret. For oauth2_code, set access_token, refresh_token, expires_at and scope."`
 }
 
 func (*ConnectionCredentials) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Description = "Credentials for a connection, under the revision the caller last read. An " +
-		"unknown field is refused rather than ignored."
+	schema.Description = "The credentials for a connection."
 	schema.AdditionalProperties = false
 	return schema
 }
 
 type putConnectionCredentialsRequest struct {
-	ID   string `path:"id" doc:"The connection, as returned when it was created."`
+	ID   string `path:"id" doc:"The ID of the connection."`
 	Body ConnectionCredentials
 }
 
-// ConnectionValidationStatus is what a validate found.
-type ConnectionValidationStatus string
-
 const (
-	validationConnected            = "connected"
-	validationPending              = "pending"
-	validationNeedsReauthorization = "needs_reauthorization"
-	validationNeedsScopes          = "needs_scopes"
-	validationNeedsReapproval      = "needs_reapproval"
-	validationFailed               = "failed"
+	validationConnected            = connectionpayload.ValidationConnected
+	validationPending              = connectionpayload.ValidationPending
+	validationNeedsReauthorization = connectionpayload.ValidationNeedsReauthorization
+	validationNeedsScopes          = connectionpayload.ValidationNeedsScopes
+	validationNeedsReapproval      = connectionpayload.ValidationNeedsReapproval
+	validationFailed               = connectionpayload.ValidationFailed
 )
 
 // codeScopeRequired is the code of a validate whose grant lacks a scope a tool needs: the
@@ -119,52 +122,38 @@ const codeCredentialRejected = "connector_credential_rejected"
 // section 4.1.2.1 error other than access_denied (Server.recordRefusal). New (AI-1379).
 const codeConsentRefused = "connector_consent_refused"
 
-func (ConnectionValidationStatus) Schema(registry huma.Registry) *huma.Schema {
-	return namedEnum(registry, "ConnectionValidationStatus",
-		"connected: the credential works and the tools were listed. pending: no credentials yet. "+
-			"needs_reauthorization: the provider no longer takes the credential, so only a reconnect "+
-			"helps, or, with code connector_credential_rejected, saving credentials again. needs_scopes: the tools were listed, and the grant lacks scopes they need; "+
-			"missing_scopes names them, and a consent that asks for them helps. needs_reapproval: the "+
-			"tools were listed, and the provider changed the schema of a tool sessions pinned for the "+
-			"connection's current grant, so sessions leave it out until it is approved again; "+
-			"changed_tools names them, and POST .../tools/approve approves them, as does a reconnect "+
-			"of an OAuth connection, which begins a new grant. failed: the provider "+
-			"could not be reached or listed nothing usable, or the provider refused a consent (code connector_consent_refused); error says why.",
-		validationConnected, validationPending, validationNeedsReauthorization, validationNeedsScopes,
-		validationNeedsReapproval, validationFailed)
-}
-
 // ConnectionValidationRequest is what a validate may be asked to check beyond the credential.
 type ConnectionValidationRequest struct {
-	Tools []string `json:"tools,omitempty" doc:"The tools to check the granted scopes against, by name: those an agent config will grant. Left out, every tool the connection offers."`
+	Tools []string `json:"tools,omitempty" doc:"The names of the tools to check the granted scopes for. Leave it out to check every tool the connection lists. A name may also be a tool that the provider lists only once the grant has its scopes. If the app set its scopes with PUT /v1/agents/connectors/{id}/scopes, leaving it out also checks those hidden tools. If you send an empty list, the router checks no tool."`
 }
 
 func (*ConnectionValidationRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Description = "What a validate checks the grant's scopes against. An unknown field is " +
-		"refused rather than ignored."
+	schema.Description = "The tools for which a validate checks the granted scopes."
 	schema.AdditionalProperties = false
 	return schema
 }
 
 type validateConnectionRequest struct {
-	ID   string `path:"id" doc:"The connection, as returned when it was created."`
+	ID   string `path:"id" doc:"The ID of the connection."`
 	Body *ConnectionValidationRequest
 }
 
 // ConnectionValidation is what a validate found.
 type ConnectionValidation struct {
-	ConnectionID  string                     `json:"connection_id"`
-	Status        ConnectionValidationStatus `json:"status"`
-	Code          string                     `json:"code,omitempty" doc:"What a program branches on when the status is not connected: connector_scope_required with needs_scopes; connector_tool_schema_changed with needs_reapproval; connector_credential_rejected with needs_reauthorization, for a bearer or api_key connection whose token or key the provider rejected, or that reads a connector revision marked broken, which only saving credentials (PUT .../credentials) fixes. More may be added."`
-	MissingScopes []string                   `json:"missing_scopes,omitempty" doc:"With needs_scopes: the scopes the checked tools need that the grant lacks, sorted."`
-	ChangedTools  []string                   `json:"changed_tools,omitempty" doc:"With needs_reapproval: the names of the tools whose schema at the provider differs from the one the connection's grant pinned, sorted. Sessions leave these tools out until they are approved again with POST .../tools/approve, or an OAuth connection reconnects. A pinned tool the provider no longer lists is not in this list. The name (instructions) means a custom connector's MCP server changed its instructions. Sessions leave them out of the agent's prompt until they are approved the same way."`
-	Error         string                     `json:"error,omitempty" doc:"Why the status is not connected, for a person to read."`
-	ToolsDigest   string                     `json:"tools_digest,omitempty" doc:"The digest of the tools the connection offers, as GET .../tools shows them. Absent until a validate listed them."`
-	CheckedAt     *time.Time                 `json:"checked_at,omitempty" doc:"When the tools were listed. Absent until a validate listed them."`
+	ConnectionID       string                        `json:"connection_id"`
+	Status             ConnectionValidationStatus    `json:"status"`
+	Code               string                        `json:"code,omitempty" doc:"The code for a status other than connected. With needs_scopes, the code is connector_scope_required. With needs_reapproval, the code is connector_tool_schema_changed. With needs_reauthorization, the code is connector_credential_rejected for a bearer, api_key or none connection: save the credentials again with PUT .../credentials."`
+	MissingScopes      []string                      `json:"missing_scopes,omitempty" doc:"The scopes that the checked tools need and that the grant does not have, sorted. Only with needs_scopes."`
+	ChangedTools       []string                      `json:"changed_tools,omitempty" doc:"The names of the pinned tools whose schema at the provider changed, sorted. A tool of a built-in connector that Stream approved at its new schema is not in the list. A tool that the validate pinned because take_tool_edits is true is not in the list either. It is present only with needs_reapproval. The name (instructions) means that the MCP server of a custom connector changed its instructions."`
+	ToolChanges        []ConnectionToolChange        `json:"tool_changes,omitempty" doc:"The pinned version and the listed version of each tool in changed_tools, sorted by name. The server instructions are not in this list: they are in instructions_change. This field is present only with needs_reapproval. It is not in last_validation. The digest of a tool of an HTTP source also covers its method, path, read_only, accepted and flags, which this answer does not show. If the two versions show the same description and input schema but different digests, the change is in one of those."`
+	InstructionsChange *ConnectionInstructionsChange `json:"instructions_change,omitempty" doc:"The pinned version and the listed version of the server instructions. This field is present only if changed_tools has the name (instructions). It is not in last_validation."`
+	Error              string                        `json:"error,omitempty" doc:"The reason for a status other than connected, for a person to read."`
+	ToolsDigest        string                        `json:"tools_digest,omitempty" doc:"The digest of the tool list in GET .../tools. It is absent if the validate did not list the tools."`
+	CheckedAt          *time.Time                    `json:"checked_at,omitempty" doc:"The time when the router listed the tools. It is absent if the validate did not list the tools."`
 }
 
 func (*ConnectionValidation) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Description = "Whether a connection's credential works, found by asking the provider for its tools."
+	schema.Description = "The result of a validate of a connection. The router asks the provider for the tools with the credential of the connection."
 	return schema
 }
 
@@ -172,37 +161,83 @@ type validationResponse struct {
 	Body ConnectionValidation
 }
 
+// ConnectionToolChange is a tool that sessions do not use until it is approved again.
+type ConnectionToolChange struct {
+	Name   string                `json:"name" doc:"The name of the tool, as in changed_tools."`
+	Pinned ConnectionToolVersion `json:"pinned" doc:"The tool as it was when it was pinned."`
+	Listed ConnectionToolVersion `json:"listed" doc:"The tool as the provider lists it now. POST .../tools/approve pins this version."`
+}
+
+func (*ConnectionToolChange) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
+	schema.Description = "A tool that the provider changed: the version that is pinned and the version that the provider lists now."
+	return schema
+}
+
+// ConnectionToolVersion is one version of a tool.
+type ConnectionToolVersion struct {
+	Description  *string        `json:"description,omitempty" doc:"The description of the tool. It is absent in pinned if the router did not keep the old text of the tool."`
+	InputSchema  map[string]any `json:"input_schema,omitempty" doc:"The JSON Schema of the arguments. It is absent if the tool has no input schema, in a version that the audit kept in part, and in pinned if the router did not keep the old text of the tool."`
+	SchemaDigest string         `json:"schema_digest" doc:"The SHA-256 digest of the tool definition."`
+}
+
+func (*ConnectionToolVersion) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
+	schema.Description = "One version of a tool: its description, its input schema and the digest of its definition."
+	return schema
+}
+
+// ConnectionInstructionsChange is the server instructions that sessions leave out of the prompt
+// until they are approved again.
+type ConnectionInstructionsChange struct {
+	Pinned ConnectionInstructionsVersion `json:"pinned" doc:"The instructions as they were when they were pinned."`
+	Listed ConnectionInstructionsVersion `json:"listed" doc:"The instructions that the server sends now. POST .../tools/approve pins this version."`
+}
+
+func (*ConnectionInstructionsChange) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
+	schema.Description = "The instructions of an MCP server after the server changed them: the version that is pinned and the version that the server sends now."
+	return schema
+}
+
+// ConnectionInstructionsVersion is one version of a server's instructions.
+type ConnectionInstructionsVersion struct {
+	Text   *string `json:"text,omitempty" doc:"The text of the instructions. It is absent in pinned if the router did not keep the old text."`
+	Digest string  `json:"digest" doc:"The digest of the instructions."`
+}
+
+func (*ConnectionInstructionsVersion) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
+	schema.Description = "One version of the instructions of an MCP server: its text and its digest."
+	return schema
+}
+
 // ConnectionTool is one tool a connection offered when it was last validated.
 type ConnectionTool struct {
-	Name         string         `json:"name" doc:"The tool's name at the provider. An agent config grants it by this name."`
+	Name         string         `json:"name" doc:"The name of the tool at the provider. An agent config grants the tool by this name."`
 	Description  string         `json:"description"`
-	InputSchema  map[string]any `json:"input_schema" doc:"The JSON Schema of its arguments."`
-	SchemaDigest string         `json:"schema_digest" doc:"The SHA-256 of its name, description and input schema. A grant pins it, so a tool whose schema changes is not offered until it is granted again."`
-	NeedsScopes  []string       `json:"needs_scopes,omitempty" doc:"The scopes a call of the tool needs, as the connector says. Absent when it says none."`
-	ReadOnly     bool           `json:"read_only" doc:"Whether the tool only reads, as the connector's latest revision says: every source of the connector lists it in read_only_tools or says outbound: false (a grant by name does not say which source a tool comes from). False too when the connector is gone. A binding may grant such a tool by name beside a sensitive connector without require_approval; any other tool there needs require_approval."`
+	InputSchema  map[string]any `json:"input_schema" doc:"The JSON Schema of the arguments."`
+	SchemaDigest string         `json:"schema_digest" doc:"The SHA-256 digest of the tool definition. If an agent config grants the tool without a schema_digest, a session pins the tool at this digest. If the digest changes, sessions do not use the tool until you approve it again. For a custom connector, a session of a connection with take_tool_edits set to true uses the new definition with no approval, unless an agent config sets the digest. For a tool of a built-in connector, Stream may have approved the new definition already. Then sessions keep using the tool and you do not approve it. If the description holds a value of the connection, such as the id of the signed-in user, Stream approves the digest with that value replaced, so the approved digest is not this one: a session that leaves the tool out logs it as masked_digests. A digest that an agent config sets is not covered by Stream's approval: save the config again with the new digest."`
+	NeedsScopes  []string       `json:"needs_scopes,omitempty" doc:"The scopes that the connector declares for a call of the tool."`
+	ReadOnly     bool           `json:"read_only" doc:"If true, the tool only reads data on the latest revision of the connector. For an HTTP tool, it also only reads on the connection's revision at this digest. For an MCP tool, it also only reads on the connection's revision if a later revision changes fields that the connection uses. Beside a sensitive connector, an agent config accepts such a tool without require_approval by name for MCP, or at the latest revision's schema_digest for HTTP."`
 }
 
 // ConnectionTools is the tools a connection offered when it was last validated.
 type ConnectionTools struct {
 	ConnectionID string                  `json:"connection_id"`
 	Tools        []ConnectionTool        `json:"tools"`
-	Instructions *ConnectionInstructions `json:"instructions,omitempty" doc:"What a custom connector's MCP server says about using its tools. Sessions add it to the agent's instructions only while it matches what the connection's current grant pinned. Absent for a built-in connector, and until a validate read it."`
-	Digest       string                  `json:"digest,omitempty" doc:"The digest of the whole list. Absent until a validate listed it."`
-	CheckedAt    *time.Time              `json:"checked_at,omitempty" doc:"When the list was read. Absent until a validate listed it."`
+	Instructions *ConnectionInstructions `json:"instructions,omitempty" doc:"The instructions of the MCP server of a custom connector for its tools. Sessions add them to the instructions of the agent only if their digest is the pinned digest. It is absent for a built-in connector, and before a validate reads the instructions."`
+	Digest       string                  `json:"digest,omitempty" doc:"The digest of the tool list. It is absent before a validate lists the tools."`
+	CheckedAt    *time.Time              `json:"checked_at,omitempty" doc:"The time when a validate last listed the tools. It is absent before a validate lists the tools."`
 }
 
 // ConnectionInstructions is what a custom connector's server said about using its tools when
 // the connection was last validated.
 type ConnectionInstructions struct {
-	Text   string `json:"text" doc:"The instructions, as the server sent them, without leading or trailing whitespace. Empty when it sent none."`
-	Digest string `json:"digest" doc:"The SHA-256 of the text. When the server changes its instructions, validate reports needs_reapproval with (instructions) in changed_tools. Approve the new text with POST .../tools/approve, sending the name (instructions) and this digest."`
+	Text   string `json:"text" doc:"The instructions from the server, without leading or trailing white space. It is empty if the server sent no instructions."`
+	Digest string `json:"digest" doc:"The digest of the instructions. If the server changes its instructions, a validate gives needs_reapproval with (instructions) in changed_tools, unless take_tool_edits of the connection is true. To approve the new text, set the name (instructions) and this digest in POST .../tools/approve."`
 }
 
 func (*ConnectionTools) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
 	// Not a page: it is one connection's snapshot, kept in its row and bounded by what one
 	// tools/list response may hold.
-	schema.Description = "The tools a connection offered when it was last validated, in one " +
-		"piece: the provider's own list, not a page of one."
+	schema.Description = "The tools of a connection, from the last validate that listed them."
 	return schema
 }
 
@@ -214,63 +249,67 @@ type connectionToolsResponse struct {
 // check them against the provider, and read back the tools it found. All three are
 // server-side only, like every connection operation: credentials are secret, and a user's
 // connection is the backend's to manage for the user it acts for.
-func (s *Server) registerConnectionTools(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerConnectionTools(route *apirouting.Router) {
+	route.Put("/agents/connections/{id}/credentials", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "putConnectionCredentials",
-		Method:      http.MethodPut,
-		Path:        "/v1/agents/connections/{id}/credentials",
-		Summary:     "Set a connection's credentials",
-		Description: "Stores the credentials a connection's scheme takes, sealed, and connects it: an " +
-			"API key, a bearer token, an OAuth client for client credentials, an OAuth grant the " +
-			"provider already issued, or nothing for a connector that needs none. expected_revision " +
-			"must be the connection's revision as last read; a connection that moved past it is a " +
-			"409. The values are never shown again. Who may set them is who may read the " +
-			"connection.\n\n" +
-			"A bearer or api_key connection given its token or key again, or a none connection " +
-			"given nothing again, moves to its connector's latest revision, as a consent moves an OAuth one, when that revision takes the " +
-			"connection's scheme and inputs. Otherwise it keeps its own revision, and a 400 says " +
-			"why when that one is marked broken.\n\n" +
-			"Server-side only: it needs a server-side token, so it cannot be reached from an " +
-			"end user's device.",
-		Responses: map[string]*huma.Response{"200": {Description: "The connection, connected"}},
+		Summary:     "Set the credentials of a connection",
+		Description: "Stores the credentials for the auth_scheme of the connection and connects it. " +
+			"expected_revision must be the current revision of the connection. Otherwise, the response is a 409. " +
+			"For oauth2_client_credentials, the router gets a token with the client at once. " +
+			"For oauth2_code, the values are a grant that the provider issued. refresh_token is optional. " +
+			"expires_at is a time in RFC 3339 format. scope has the granted scopes, with the scope separator of the connector. " +
+			"The endpoints and the client of the grant come from the connector. " +
+			"For a bearer, api_key or none connection, the save also moves the connection to the latest " +
+			"revision of the connector, if that revision accepts the auth_scheme and the inputs of the connection. " +
+			"If the revision of such a connection is broken and the latest revision does not accept the connection, " +
+			"the response is a 400. If the caller cannot read the connection, the response is a 404. " +
+			ownerNoLongerTakenDoc +
+			"A client device cannot call it.",
+		Responses: map[string]*huma.Response{"200": {Description: "The connected connection"}},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
-	}, s.putConnectionCredentials)
-	register(api, huma.Operation{
+	}, s.putConnectionCredentials))
+	route.Post("/agents/connections/{id}/validate", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "validateConnection",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/connections/{id}/validate",
 		Summary:     "Validate a connection",
-		Description: "Gets the connection's credential, renewing it when it must, and asks the " +
-			"provider for its tools, which GET .../tools then shows. A connection that needs a " +
-			"reconnect says so without the provider being asked. The granted scopes are then " +
-			"checked against what the tools need (all of them, or those the body names): a " +
-			"grant that lacks some is needs_scopes with code connector_scope_required and the " +
-			"missing scopes. The tools sessions pinned for the connection's current grant are then " +
-			"compared with the list: one listed at another schema is needs_reapproval with code " +
-			"connector_tool_schema_changed and the changed tools, and sessions keep leaving it out; " +
-			"a validate never pins a tool again, POST .../tools/approve does. needs_scopes comes first, since the consent it " +
-			"asks for begins a new grant, which approves the changed tools too. Who may validate " +
-			"it is who may read it.\n\n" +
-			"Server-side only: it needs a server-side token, so it cannot be reached from an " +
-			"end user's device.",
-		Responses: map[string]*huma.Response{"200": {Description: "What the validate found"}},
-		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.validateConnection)
-	register(api, huma.Operation{
+		Description: "Gets the credential of the connection and asks the provider for the tools of the connection. " +
+			"The router renews the credential if necessary. GET .../tools then shows the tools. " +
+			"If the connection is not connected, the router does not ask the provider. " +
+			"The router compares the granted scopes with the scopes that the tools need: all tools, or the tools in the body. " +
+			"If scopes are missing, the status is needs_scopes. " +
+			"The router also compares the pinned tools with the list. If a tool has a different schema, the status is " +
+			"needs_reapproval, and sessions do not use the tool. If both occur, the status is needs_scopes. " +
+			"A tool of a built-in connector that Stream approved at the schema listed now is no change: " +
+			"a session that pinned the tool uses it, and it is not in changed_tools. " +
+			"Stream approves a description that holds a value of the connection, such as the id of the signed-in user, " +
+			"with that value replaced, so GET .../tools can show another digest than the one Stream approved. " +
+			"A pinned tool that the provider does not list now is not in changed_tools. " +
+			"If the instructions of the MCP server changed, sessions do not add them to the prompt of the agent. " +
+			"If the connection is of a custom connector and its take_tool_edits is true, the validate pins the changed " +
+			"tools and instructions at the version listed now. They are not in changed_tools, and the connector audit " +
+			"records them as tool_edit_taken. With take_tool_edits on, the validate takes each changed tool it can. " +
+			"A validate takes a changed tool that the connection pinned " +
+			"even when an agent config sets its schema_digest. A session does not use a tool whose schema_digest " +
+			"an agent config sets until the config is saved with the new digest. " +
+			"Otherwise, a validate does not pin tools again: use POST .../tools/approve. " +
+			"After the approval, or after an OAuth connection connects again, sessions use the changed tools and instructions. " +
+			"If the caller cannot read the connection, the response is a 404. " +
+			ownerNoLongerTakenDoc +
+			"A client device cannot call it.",
+		Responses: map[string]*huma.Response{"200": {Description: "The result of the validate"}},
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
+			http.StatusConflict},
+	}, s.validateConnection))
+	route.Get("/agents/connections/{id}/tools", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listConnectionTools",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/connections/{id}/tools",
-		Summary:     "List a connection's tools",
-		Description: "The tools the connection offered when it was last validated, each with the " +
-			"schema digest an agent config's grant pins and whether it only reads. Empty until a validate listed them. Who " +
-			"may read them is who may read the connection.\n\n" +
-			"Server-side only: it needs a server-side token, so it cannot be reached from an " +
-			"end user's device.",
-		Responses: map[string]*huma.Response{"200": {Description: "The connection's tools"}},
+		Summary:     "List the tools of a connection",
+		Description: "Lists the tools of the connection from the last validate that listed them, with the " +
+			"schema digest and the read_only value of each tool. The list is empty before a validate lists the tools. " +
+			"If the caller cannot read the connection, the response is a 404. A client device cannot call it.",
+		Responses: map[string]*huma.Response{"200": {Description: "The tools of the connection"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.listConnectionTools)
-	s.registerToolApprovals(api)
+	}, s.listConnectionTools))
+	s.registerToolApprovals(route)
 }
 
 // putConnectionCredentials completes the connection's scheme with the values sent and stores
@@ -281,7 +320,7 @@ func (s *Server) putConnectionCredentials(ctx context.Context, request *putConne
 		return nil, err
 	}
 	if s.credentials == nil {
-		return nil, notConfigured("credentials cannot be stored: connectors are not enabled on this deployment")
+		return nil, notConfigured("connectors", "this deployment cannot store credentials")
 	}
 	sent := request.Body
 	// Checked before the scheme runs, so a stale write asks no token endpoint. Checked again
@@ -291,7 +330,16 @@ func (s *Server) putConnectionCredentials(ctx context.Context, request *putConne
 	}
 	scheme, found := s.connectors.Schemes[connection.AuthScheme]
 	if !found {
-		return nil, invalidRequest(fmt.Sprintf("auth_scheme %q is not one this deployment has", connection.AuthScheme))
+		return nil, invalidRequest(fmt.Sprintf("the auth_scheme %q of the connection is not available on this deployment", connection.AuthScheme))
+	}
+	// New credentials make the connection work again, so the connector must still take its owner.
+	// One read of the latest definition serves this check and the revision move below.
+	latest, err := s.store.ConnectorDefinitions.Latest(ctx, connection.CustomerID, connection.ConnectorID)
+	if err != nil {
+		return nil, unseenConnector(err, connection.ConnectorID)
+	}
+	if err := ownerTakenBy(latest, connection); err != nil {
+		return nil, err
 	}
 	// A token or key saved again is the static scheme's reconnect: no consent ever runs for one,
 	// so this write is what moves it to the connector's latest revision, off one marked broken
@@ -304,10 +352,6 @@ func (s *Server) putConnectionCredentials(ctx context.Context, request *putConne
 	var manifest core.ResolvedManifest
 	moved := false
 	if savedAgain {
-		latest, err := s.store.ConnectorDefinitions.Latest(ctx, connection.CustomerID, connection.ConnectorID)
-		if err != nil {
-			return nil, err
-		}
 		// The latest revision may no longer take the connection's scheme or inputs, which no
 		// write changes after create. A connection on a revision that still works keeps it, as
 		// before AI-1002; one on a broken revision has none it can read.
@@ -315,14 +359,13 @@ func (s *Server) putConnectionCredentials(ctx context.Context, request *putConne
 		if unfit == nil {
 			revision, manifest, moved = latest.Revision, latestManifest, true
 		} else {
-			reason, broken, err := s.store.ConnectorBrokenRevisions.Get(ctx, connection.ConnectorID, connection.DefinitionRevision)
+			_, broken, err := s.store.ConnectorBrokenRevisions.Get(ctx, connection.ConnectorID, connection.DefinitionRevision)
 			if err != nil {
 				return nil, err
 			}
 			if broken {
-				return nil, invalidRequest(fmt.Sprintf("revision %d of %s is marked broken (%s), and its latest "+
-					"revision %d does not take this connection (%s); create a new connection",
-					connection.DefinitionRevision, connection.ConnectorID, reason, latest.Revision, unfit))
+				return nil, invalidRequest(fmt.Sprintf("the connection with ID %q uses a broken revision of the connector %q: "+
+					"create a new connection", connection.ID, connection.ConnectorID))
 			}
 		}
 	}
@@ -333,16 +376,66 @@ func (s *Server) putConnectionCredentials(ctx context.Context, request *putConne
 			return nil, err
 		}
 	}
+	ref := core.ConnectionRef{CustomerID: connection.CustomerID, ConnectionID: connection.ID}
+	var previous core.CredentialState
+	var credentials core.StoredCredentials
+	exchanged := &atomic.Pointer[store.ConnectorOAuthClient]{}
+	// Take a shared lock on 846 for customer-client imports so concurrent imports run together
+	// while client deletes wait, and release it before reading back or revoking the old grant.
+	if connection.AuthScheme == oauth2code.Name && slices.Contains(manifest.Client.Registration, core.ClientCustomer) {
+		lockCtx, cancelLock := context.WithTimeout(ctx, s.oauthClientLockWait())
+		defer cancelLock()
+		var innerErr error
+		err := s.store.ConnectorOAuthClients.WithOAuthClientSharedLock(lockCtx, connection.CustomerID, connection.ConnectorID, func() error {
+			previous, credentials, innerErr = s.putConnectionCredentialsLocked(ctx, exchanged, connection, manifest, scheme, ref, sent, revision, savedAgain)
+			return nil
+		})
+		if err != nil {
+			if endErr := contextEnded(ctx); endErr != nil {
+				return nil, endErr
+			}
+			if contextEnded(lockCtx) != nil {
+				s.logger.WarnContext(ctx, oauthClientLockTimeoutLog,
+					"app_id", connection.CustomerID, "connection", connection.ID, "connector", connection.ConnectorID, "error", err)
+				return nil, unavailable(fmt.Sprintf("the OAuth client of the connector with ID %q is busy: try again", quote.Value(connection.ConnectorID)))
+			}
+			return nil, err
+		}
+		if innerErr != nil {
+			return nil, innerErr
+		}
+	} else {
+		var err error
+		previous, credentials, err = s.putConnectionCredentialsLocked(ctx, exchanged, connection, manifest, scheme, ref, sent, revision, savedAgain)
+		if err != nil {
+			return nil, err
+		}
+	}
+	// Read the committed connection before revoking so a slow revoke cannot push this read past the caller's deadline.
+	out, readErr := s.getConnection(ctx, &connectionRequest{ID: connection.ID})
+	if previous.Credentials.Scheme != "" &&
+		(previous.DefinitionRevision != latest.Revision || latest.Manifest.RevokeOnDelete) &&
+		!core.CredentialsShareToken(s.connectors.Schemes, previous.Credentials, credentials) {
+		// We revoke the previous grant here because nothing else can revoke a replaced grant later.
+		// A PUT of the app's client holds no lock 846, so it can store another client after the import read its client.
+		s.revokeAtProvider(withExchangedClient(ctx, exchanged), connection, previous, "reconnect")
+	}
+	return out, readErr
+}
+
+func (s *Server) putConnectionCredentialsLocked(ctx context.Context, exchanged *atomic.Pointer[store.ConnectorOAuthClient],
+	connection store.ConnectorConnection,
+	manifest core.ResolvedManifest, scheme core.Scheme, ref core.ConnectionRef, sent ConnectionCredentials,
+	revision int, savedAgain bool) (core.CredentialState, core.StoredCredentials, error) {
 	values := sent.Values
 	if values == nil {
 		values = map[string]string{}
 	}
-	ref := core.ConnectionRef{CustomerID: connection.CustomerID, ConnectionID: connection.ID}
-	credentials, account, err := scheme.Complete(ctx, core.CompleteInput{Ref: ref, Manifest: manifest, Supplied: values})
+	credentials, account, err := scheme.Complete(withExchangeClient(ctx, exchanged), core.CompleteInput{Ref: ref, Manifest: manifest, Supplied: values})
 	// When a key is not available (for example, KMS is down), keyFault gives a 503, because the
 	// same request can succeed later.
 	if errors.Is(err, pgsealed.ErrKeyUnavailable) {
-		return nil, keyFault(ctx, err)
+		return core.CredentialState{}, core.StoredCredentials{}, keyFault(ctx, err)
 	}
 	// These errors are not a refusal of the credentials:
 	//   - the router cannot reach the token endpoint,
@@ -351,27 +444,54 @@ func (s *Server) putConnectionCredentials(ctx context.Context, request *putConne
 	// Their text can contain hosts, addresses and SQL. The router returns them unchanged, and the
 	// caller gets a 500.
 	if _, unreached := errors.AsType[net.Error](err); unreached || store.Transient(err) || errors.Is(err, errClientUnreadable) {
-		return nil, err
+		return core.CredentialState{}, core.StoredCredentials{}, err
 	}
 	if err != nil {
-		if _, refused := errors.AsType[*core.EndpointError](err); refused {
+		if refused, ok := errors.AsType[*core.EndpointError](err); ok {
 			recordFailure(ctx, err, "")
+			return core.CredentialState{}, core.StoredCredentials{}, invalidRequest(refused.Error())
+		}
+		// The token endpoint refused the client or gave no token (oauth2cc). The caller gets the
+		// error code of the provider. The code shows what to correct at the provider. The request
+		// log has the cause.
+		if outcome, ok := errors.AsType[*core.OutcomeError](err); ok {
+			recordFailure(ctx, err, "")
+			reason, refused := tokenRefusal(err)
+			switch {
+			case !refused:
+				return core.CredentialState{}, core.StoredCredentials{}, invalidRequest("the provider did not give an access token: try again later")
+			case outcome.Outcome.Kind == core.OutcomeInvalidGrant:
+				return core.CredentialState{}, core.StoredCredentials{}, invalidRequest("the provider refused the client with " + reason +
+					": check client_id, client_secret and the settings of the client at the provider")
+			}
+			return core.CredentialState{}, core.StoredCredentials{}, invalidRequest("the provider refused the token request with " + reason +
+				": check the settings of the client at the provider")
+		}
+		if _, ok := errors.AsType[*oauth2code.DiscoveryError](err); ok {
+			recordFailure(ctx, err, "")
+			return core.CredentialState{}, core.StoredCredentials{}, invalidRequest(oauth2code.ErrNoAuthorizationServer.Error())
 		}
 		// A scheme's error names what is wrong, never the value (core AGENTS.md, «Secrets never
 		// print»; contracttest's TestAnErrorAboutAnUnusableValueDoesNotQuoteIt).
-		return nil, invalidRequest("the credentials were refused: " + err.Error())
+		return core.CredentialState{}, core.StoredCredentials{}, invalidRequest(err.Error())
 	}
 	stale := false
 	var committed *core.CredentialState
+	var previous core.CredentialState
 	// The tokens a write replaces, and those it stores, for a scheme that names them.
 	change := core.CredentialChange{Current: core.FingerprintsOf(s.connectors.Schemes, credentials)}
+	client, namesClient := core.ClientOf(s.connectors.Schemes, credentials)
 	err = s.credentials.Update(ctx, ref, func(state *core.CredentialState, _ func() error) (bool, error) {
+		// We clear the previous grant and stale flag on entry because a retry of this closure must start empty.
+		previous = core.CredentialState{}
+		stale = false
 		if state.Revision != sent.ExpectedRevision {
 			stale = true
 			return false, nil
 		}
 		// The credential store leaves the revision it committed here (core.CredentialStore).
 		committed = state
+		previous = *state
 		change.Previous = core.FingerprintsOf(s.connectors.Schemes, state.Credentials)
 		// A write that connects a connection that was not connected begins a grant, as a
 		// consent does (authorizations.go); one that replaces a connected one's keeps it.
@@ -379,6 +499,9 @@ func (s *Server) putConnectionCredentials(ctx context.Context, request *putConne
 			state.ConnectedAt = time.Now().UTC()
 		}
 		state.Credentials = credentials
+		if namesClient {
+			state.Client = client
+		}
 		state.Status = store.ConnectionConnected
 		state.LastError = ""
 		// A static credential learns no account; what an earlier consent found stays.
@@ -396,22 +519,23 @@ func (s *Server) putConnectionCredentials(ctx context.Context, request *putConne
 		// for the old one (store.ConnectorToolPin) are pinned again on the next session.
 		if savedAgain && state.DefinitionRevision != revision {
 			state.DefinitionRevision = revision
+			state.Inputs = declaredInputs(state.Inputs, manifest)
 			state.ConnectedAt = time.Now().UTC()
 		}
 		return true, nil
 	})
 	if errors.Is(err, store.ErrNoConnectorConnection) {
-		return nil, errNoSuchConnection
+		return core.CredentialState{}, core.StoredCredentials{}, connectionNotFound(connection.ID)
 	}
 	if err != nil {
-		return nil, keyFault(ctx, err)
+		return core.CredentialState{}, core.StoredCredentials{}, keyFault(ctx, err)
 	}
 	if stale {
-		return nil, errStaleRevision
+		return core.CredentialState{}, core.StoredCredentials{}, errStaleRevision
 	}
 	s.auditGrant(ctx, connection.CustomerID, connection.ID, connection.ConnectorID, connection.OwnerType,
 		store.AuditGrantCreated, store.AuditReasonCredentials, committed.Revision, "", change)
-	return s.getConnection(ctx, &connectionRequest{ID: connection.ID})
+	return previous, credentials, nil
 }
 
 // validateConnection checks the connection (checkConnection) and records what it found as the
@@ -429,25 +553,43 @@ func (s *Server) validateConnection(ctx context.Context, request *validateConnec
 	// The revision the validate checks: the credential's, or, when none was resolved, the
 	// connection's as read before, so a credential saved since is never shown with this result.
 	revision := connection.Revision
-	// The resolver refuses a connection that is not connected before anything is sent, and
-	// moves one whose renewal the provider refused; either way the row says what to do.
-	credential, err := s.connectorResolver.Resolve(ctx, ref, core.CredentialRequest{})
+	var credential core.AccessCredential
 	var response *validationResponse
 	moved := false
-	if err != nil {
-		response, err = s.validationAfter(ctx, connection, err, nil)
-	} else {
-		revision = credential.Revision
-		response, err = s.checkConnection(ctx, connection, credential, request.Body, answered)
-		if err == nil {
-			// The transport resolves its own credential on every request (core/transport.go), so
-			// one saved or renewed during the check may be what the provider saw and echoed, and
-			// storedError cuts out only credential. pgsealed moves the revision on any change of
-			// the stored credentials, so a revision that did not move means every request carried
-			// credential; one that moved keeps no provider text.
-			var current store.ConnectorConnection
-			current, err = s.store.ConnectorConnections.Get(ctx, connection.CustomerID, connection.ID)
-			moved = current.Revision != revision
+	// The validate reads the definition before the credential. The resolver serves a cached credential
+	// without reading the definition, so it would miss a connector the app can no longer see.
+	latest, err := s.store.ConnectorDefinitions.Latest(ctx, connection.CustomerID, connection.ConnectorID)
+	switch {
+	case errors.Is(err, store.ErrNoConnectorDefinition):
+		// An app without internal_connectors cannot see an internal connector, so the validate
+		// says it does not exist, as the other routes of the connection do.
+		response, err = failed(connection, apierr.ConnectorNotFound(quote.Value(connection.ConnectorID)).Message), nil
+	case err != nil:
+		return nil, err
+	default:
+		// A session and a consent refuse this connection, so a validate refuses it before it renews
+		// the credential.
+		if err := ownerTakenBy(latest, connection); err != nil {
+			return nil, err
+		}
+		// The resolver refuses a connection that is not connected before anything is sent, and
+		// moves one whose renewal the provider refused; either way the row says what to do.
+		credential, err = s.connectorResolver.Resolve(ctx, ref, core.CredentialRequest{})
+		if err != nil {
+			response, err = s.validationAfter(ctx, connection, err, nil)
+		} else {
+			revision = credential.Revision
+			response, err = s.checkConnection(ctx, connection, credential, request.Body, answered, latest.Manifest)
+			if err == nil {
+				// The transport resolves its own credential on every request (core/transport.go), so
+				// one saved or renewed during the check may be what the provider saw and echoed, and
+				// storedError cuts out only credential. pgsealed moves the revision on any change of
+				// the stored credentials, so a revision that did not move means every request carried
+				// credential; one that moved keeps no provider text.
+				var current store.ConnectorConnection
+				current, err = s.store.ConnectorConnections.Get(ctx, connection.CustomerID, connection.ID)
+				moved = current.Revision != revision
+			}
 		}
 	}
 	if err != nil {
@@ -468,7 +610,7 @@ func (s *Server) validateConnection(ctx context.Context, request *validateConnec
 	if status := answered.status(); record.Code == "" && status >= http.StatusBadRequest {
 		record.Code = strconv.Itoa(status)
 	}
-	if err := s.store.ConnectorConnections.PutValidation(ctx, connection.CustomerID, connection.ID, record); err != nil {
+	if err := s.store.ConnectorConnections.SetValidation(ctx, connection.CustomerID, connection.ID, record); err != nil {
 		return nil, err
 	}
 	return response, nil
@@ -476,15 +618,24 @@ func (s *Server) validateConnection(ctx context.Context, request *validateConnec
 
 // checkConnection lists the connection's tools through each of its sources with credential,
 // the one Resolve gave, stores the list, and compares the granted scopes with what the tools
-// need. answered is told the provider's answers.
+// need. answered is told the provider's answers. latest is the connector's latest manifest,
+// whose approved digests a changed tool is checked against.
 func (s *Server) checkConnection(ctx context.Context, connection store.ConnectorConnection, credential core.AccessCredential,
-	body *ConnectionValidationRequest, answered *lastAnswer) (*validationResponse, error) {
+	body *ConnectionValidationRequest, answered *lastAnswer, latest core.Manifest) (*validationResponse, error) {
 	ref := core.ConnectionRef{CustomerID: connection.CustomerID, ConnectionID: connection.ID}
 	scheme, found := s.connectors.Schemes[connection.AuthScheme]
 	if !found {
-		return nil, invalidRequest(fmt.Sprintf("auth_scheme %q is not one this deployment has", connection.AuthScheme))
+		return nil, invalidRequest(fmt.Sprintf("the auth_scheme %q of the connection is not available on this deployment", connection.AuthScheme))
 	}
-	manifest, err := s.connectionManifest(ctx, connection, connection.DefinitionRevision)
+	definition, err := s.store.ConnectorDefinitions.Get(ctx, connection.CustomerID, connection.ConnectorID, connection.DefinitionRevision)
+	if err != nil {
+		return nil, err
+	}
+	manifest, err := definitionManifest(definition, connection)
+	if err != nil {
+		return nil, err
+	}
+	subset, err := s.store.ConnectorScopeSubsets.Asked(ctx, connection.CustomerID, connection.ConnectorID, manifest.Scopes)
 	if err != nil {
 		return nil, err
 	}
@@ -497,45 +648,44 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 		Manifest:   manifest,
 		HTTP:       &client,
 	}
+	// The binding has no grant, so the router removes no tool because of the grant. The provider may still hide
+	// a tool until the grant has its scopes, and missingScopes reports those scopes as needs_scopes.
+	binding.Connection.ScopeSubset = subset
 	// The source's requests carry an Exchange, which redacts the provider's words for the log
 	// line of a refused credential, as a session's tool call does (session.dispatcher.send).
 	observed, exchange := core.WithExchange(ctx)
 	var specs []core.ToolSpec
+	mcpListed := core.MCPListed{}
 	// What a custom connector's server says about its tools goes into the agent's instructions
 	// (session.instructionsPinned), so it is stored beside the tools and checked against its pin.
 	var said []store.ConnectorTool
+	// A connector whose sources send nothing with the credential, such as a channel's, is
+	// checked by the read it names, so a token the provider refuses is caught now rather than at
+	// the first reply.
+	if refused, err := checkCredential(observed, &client, manifest, scheme); err != nil {
+		refused = refused && core.IsStatic(s.connectors.Schemes, connection.AuthScheme)
+		return s.afterRefusal(ctx, connection, credential, err, answered, exchange, refused)
+	}
 	for _, kind := range sourceKinds(manifest) {
 		source, found := s.connectors.ToolSources[kind]
 		if !found {
-			return failed(connection, fmt.Sprintf("this deployment has no %s tool source", kind)), nil
+			return failed(connection, fmt.Sprintf("this deployment has no tool source of the kind %q", kind)), nil
 		}
 		var listed []core.ToolSpec
 		var text string
 		instructed, says := source.(core.InstructedSource)
-		says = says && strings.HasPrefix(connection.ConnectorID, core.CustomPrefix)
+		says = says && connection.IsCustom()
 		if says {
 			listed, text, err = instructed.DiscoverInstructions(observed, binding)
 		} else {
 			listed, err = source.Discover(observed, binding)
 		}
 		if err != nil {
-			if refusedStatic(s.connectors.Schemes, connection.AuthScheme, answered.status()) {
-				// validationAfter answers a fixed sentence with none of the provider's words, so this line keeps them.
-				s.logger.Warn("a validate's credential was refused by the provider", "connection", connection.ID,
-					"connector", connection.ConnectorID, "provider_status", answered.status(),
-					"provider_message", core.LoggedMessage(err, exchange.Redact),
-					"provider_body", core.LoggedBody(exchange.ErrorBody()))
-				// The 401 path's move (core.Transports invalidates a refused credential nothing
-				// renews), so the row and the validate say the same: replace the token or key.
-				// Invalidate leaves a connection whose credentials changed since Resolve alone.
-				moveErr := s.connectorResolver.Invalidate(ctx, ref, credential, core.Outcome{Kind: core.OutcomeInvalidGrant})
-				if moveErr != nil {
-					return nil, moveErr
-				}
-			}
-			return s.validationAfter(ctx, connection, err, answered)
+			refused := refusedStatic(s.connectors.Schemes, connection.AuthScheme, answered.status())
+			return s.afterRefusal(ctx, connection, credential, err, answered, exchange, refused)
 		}
 		specs = append(specs, listed...)
+		mcpListed.Add(kind, listed)
 		if says {
 			said = append(said, store.ConnectorTool{Name: core.InstructionsPin, Description: text,
 				SchemaDigest: core.InstructionsDigest(text)})
@@ -546,7 +696,10 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 	if body != nil {
 		checked = body.Tools
 	}
-	missing, err := missingScopes(specs, checked, connection.GrantedScopes, manifest.Scopes)
+	if refusal := toolOutsideSubset(manifest, connection.ConnectorID, subset, checked); refusal != nil {
+		return nil, refusal
+	}
+	missing, err := missingScopes(specs, checked, connection.GrantedScopes, manifest, subset)
 	if err != nil {
 		return nil, invalidRequest(err.Error())
 	}
@@ -564,7 +717,7 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 	listedAt := time.Now().UTC().Truncate(time.Microsecond)
 	err = s.store.ConnectorConnections.SetTools(ctx, connection.CustomerID, connection.ID, tools, digest, listedAt)
 	if errors.Is(err, store.ErrNoConnectorConnection) {
-		return nil, errNoSuchConnection
+		return nil, connectionNotFound(connection.ID)
 	}
 	if err != nil {
 		return nil, err
@@ -574,7 +727,7 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 	// predate a consent that began the grant whose pins a session reads now.
 	resolved, err := s.store.ConnectorConnections.Get(ctx, connection.CustomerID, connection.ID)
 	if errors.Is(err, store.ErrNoConnectorConnection) {
-		return nil, errNoSuchConnection
+		return nil, connectionNotFound(connection.ID)
 	}
 	if err != nil {
 		return nil, err
@@ -584,43 +737,142 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 	if s.mcpEvents != nil {
 		err := s.mcpEvents.Reconcile(ctx, resolved)
 		if errors.Is(err, store.ErrNoConnectorConnection) {
-			return nil, errNoSuchConnection
+			return nil, connectionNotFound(connection.ID)
 		}
 		if err != nil {
 			return nil, err
 		}
 	}
-	// Read only: a session pins a tool (session.pinGrants), a validate never does, so a tool
-	// whose schema moved stays left out until it is approved again.
-	pins, err := s.store.ConnectorToolPins.Select(ctx, connection.ID, resolved.ConnectedAt)
+	// A session pins a tool when it first sees it (session.pinGrants). A changed tool is pinned
+	// again, by a validate or a session, only for a custom connection that takes its server's tool
+	// edits. Any other changed tool stays left out until it is approved again.
+	pins, err := s.store.ConnectorToolPins.SelectPins(ctx, connection.ID, resolved.ConnectedAt)
 	if err != nil {
 		return nil, err
 	}
 	for _, instructions := range said {
-		specs = append(specs, core.ToolSpec{Name: instructions.Name, SchemaDigest: instructions.SchemaDigest})
+		specs = append(specs, core.ToolSpec{Name: instructions.Name, Description: instructions.Description,
+			SchemaDigest: instructions.SchemaDigest})
 	}
-	changed := changedTools(specs, pins)
+	approved := func(spec core.ToolSpec) bool {
+		_, approved := latest.ApprovedSpec(mcpListed, spec.Name, resolved.Metadata)
+		return approved
+	}
+	changed := changedTools(specs, pinDigests(pins), approved)
+	toolchanges.Count(definition.Manifest, changed)
+	takes := resolved.TakesToolEdits()
+	// An approve or another validate can move a pin between the read and the write. The take
+	// then writes nothing, so the pins are read again and what is still changed is taken once more.
+	for attempt := 0; takes && attempt < 2 && len(changed) > 0; attempt++ {
+		taking := store.TakenTools(changed, specs, pins)
+		if len(taking) == 0 {
+			// Every changed name is a tool the server lists twice, and the copy listed last is pinned already.
+			changed = nil
+			break
+		}
+		err := s.store.ConnectorToolPins.TakeToolEdits(ctx, resolved, core.Correlation{RequestID: core.CorrelationOf(ctx).RequestID}, taking)
+		switch {
+		case err == nil:
+			changed = nil
+		case errors.Is(err, store.ErrConnectorToolPinMoved):
+			pins, err = s.store.ConnectorToolPins.SelectPins(ctx, connection.ID, resolved.ConnectedAt)
+			if err != nil {
+				return nil, err
+			}
+			changed = changedTools(specs, pinDigests(pins), approved)
+		case errors.Is(err, store.ErrToolEditsNotTaken):
+			// The app turned the setting off after the row was read: answer as with it off.
+			takes = false
+		case errors.Is(err, store.ErrNoConnectorConnection):
+			return nil, connectionNotFound(connection.ID)
+		default:
+			return nil, err
+		}
+	}
 	validation := ConnectionValidation{ConnectionID: connection.ID, Status: validationConnected,
 		ToolsDigest: digest, CheckedAt: &listedAt}
 	if len(missing) > 0 {
 		validation.Status, validation.Code, validation.MissingScopes = validationNeedsScopes, codeScopeRequired, missing
-		validation.Error = "the grant lacks scopes its tools need: " + strings.Join(missing, ", ") +
-			"; start a consent that asks for them"
+		validation.Error = `the grant of the connection does not have the scopes "` + strings.Join(missing, `", "`) +
+			`": start a consent that asks for them`
 	} else if len(changed) > 0 {
 		validation.Status, validation.Code, validation.ChangedTools = validationNeedsReapproval, codeToolSchemaChanged, changed
-		validation.Error = "the provider changed tools or instructions that sessions pinned for this grant, so they are not offered: " +
-			strings.Join(changed, ", ") + "; approve them with POST /v1/agents/connections/{id}/tools/approve"
+		validation.ToolChanges, validation.InstructionsChange = toolChanges(changed, specs, pins)
+		validation.Error = `the provider changed the pinned tools or instructions "` + strings.Join(changed, `", "`) +
+			`": approve them with POST /v1/agents/connections/{id}/tools/approve`
 	}
 	return &validationResponse{Body: validation}, nil
+}
+
+// afterRefusal is what a validate reports after a request it sent with credential failed with
+// err: when refused, the provider refused a static credential, which is moved to
+// needs_reauthorization first.
+func (s *Server) afterRefusal(ctx context.Context, connection store.ConnectorConnection, credential core.AccessCredential,
+	err error, answered *lastAnswer, exchange *core.Exchange, refused bool) (*validationResponse, error) {
+	if refused {
+		// validationAfter answers a fixed sentence with none of the provider's words, so this line keeps them.
+		s.logger.Warn("a validate's credential was refused by the provider", "connection", connection.ID,
+			"connector", connection.ConnectorID, "provider_status", answered.status(),
+			"provider_message", core.LoggedMessage(err, exchange.Redact),
+			"provider_body", core.LoggedBody(exchange.ErrorBody()))
+		// The 401 path's move (core.Transports invalidates a refused credential nothing
+		// renews), so the row and the validate say the same: replace the token or key.
+		// Invalidate leaves a connection whose credentials changed since Resolve alone.
+		ref := core.ConnectionRef{CustomerID: connection.CustomerID, ConnectionID: connection.ID}
+		moveErr := s.connectorResolver.Invalidate(ctx, ref, credential, core.Outcome{Kind: core.OutcomeInvalidGrant})
+		if moveErr != nil {
+			return nil, moveErr
+		}
+	}
+	return s.validationAfter(ctx, connection, err, answered)
+}
+
+// maxCheckedBytes is how much of the credential check's answer is read before the connection
+// is closed: only a refusal's is classified, and draining a small one lets its connection be
+// reused.
+const maxCheckedBytes = 64 << 10
+
+// checkCredential sends a GET to the manifest's credential_check endpoint with the connection's
+// client, when it names one, and fails unless the provider answers 2xx. Its answer says only
+// whether the provider took the credential. refused says it did not: a 401 (RFC 9110 section
+// 15.5.2, the request «lacks valid authentication credentials»), or any answer scheme's
+// Classify reads as a refused grant, such as a Bearer challenge naming invalid_token (RFC 6750
+// section 3.1) on a 400. Narrower than refusedStatic: the check's read is one the manifest
+// names, not the server the tools come from, so a bare 403 (an edge in front of the provider,
+// such as Cloudflare's), a 400 or a 404 may be the read's fault or the network's rather than
+// the token's. It fails the validate without moving a connection that sends fine.
+func checkCredential(ctx context.Context, client *http.Client, manifest core.ResolvedManifest,
+	scheme core.Scheme) (refused bool, err error) {
+	endpoint, found := manifest.Endpoints[core.CredentialCheck]
+	if !found {
+		return false, nil
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return false, stack.Wrap(err)
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return false, stack.Wrap(err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	body, read := io.ReadAll(io.LimitReader(response.Body, maxCheckedBytes))
+	if response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices {
+		return false, nil
+	}
+	refused = response.StatusCode == http.StatusUnauthorized ||
+		scheme.Classify(response, body, read).Kind == core.OutcomeInvalidGrant
+	return refused, stack.Wrap(fmt.Errorf("the provider sent the HTTP status %d to the credential check", response.StatusCode))
 }
 
 // changedTools is the listed tools pinned at another schema digest than the one listed now, by
 // name, sorted. A pinned tool specs does not hold is left out: the provider dropped it, and
 // approving it again cannot bring it back, so a session not offering it is no drift to report.
-func changedTools(specs []core.ToolSpec, pins map[string]string) []string {
+// A tool that Stream approved as listed is left out too, since a session offers it.
+func changedTools(specs []core.ToolSpec, pins map[string]string, approved func(core.ToolSpec) bool) []string {
 	var changed []string
 	for _, spec := range specs {
-		if pin, pinned := pins[spec.Name]; pinned && pin != spec.SchemaDigest {
+		if pin, pinned := pins[spec.Name]; pinned && pin != spec.SchemaDigest && !approved(spec) {
 			changed = append(changed, spec.Name)
 		}
 	}
@@ -628,33 +880,136 @@ func changedTools(specs []core.ToolSpec, pins map[string]string) []string {
 	return changed
 }
 
-// missingScopes is the scopes the checked tools need that granted does not meet, sorted
-// (architecture doc, «Add» item 11: «granted_scopes against the union of needs_scopes of the
-// granted tools»): a scope is met when granted holds it or one of the manifest's scopes that
-// covers it (core.ScopePolicy.Meets). No names checks every tool; a name the connection does
-// not offer is an error.
-func missingScopes(specs []core.ToolSpec, names, granted []string, policy core.ScopePolicy) ([]string, error) {
+// pinDigests is the digest of each pin, by tool name.
+func pinDigests(pins map[string]store.ConnectorToolPin) map[string]string {
+	digests := make(map[string]string, len(pins))
+	for name, pin := range pins {
+		digests[name] = pin.SchemaDigest
+	}
+	return digests
+}
+
+// specsByName is specs by tool name.
+func specsByName(specs []core.ToolSpec) map[string]core.ToolSpec {
+	listed := make(map[string]core.ToolSpec, len(specs))
+	for _, spec := range specs {
+		listed[spec.Name] = spec
+	}
+	return listed
+}
+
+// toolChanges returns the pinned and the listed version of each tool in changed, in that order. It
+// returns the instructions separately, if changed has the name (instructions).
+func toolChanges(changed []string, specs []core.ToolSpec, pins map[string]store.ConnectorToolPin) ([]ConnectionToolChange, *ConnectionInstructionsChange) {
+	listed := specsByName(specs)
+	var tools []ConnectionToolChange
+	var instructions *ConnectionInstructionsChange
+	for _, name := range changed {
+		spec, pin := listed[name], pins[name]
+		kept, found := pin.KeptDefinition()
+		if name == core.InstructionsPin {
+			instructions = &ConnectionInstructionsChange{
+				Pinned: ConnectionInstructionsVersion{Digest: pin.SchemaDigest},
+				Listed: ConnectionInstructionsVersion{Text: &spec.Description, Digest: spec.SchemaDigest},
+			}
+			if found {
+				instructions.Pinned.Text = &kept.Description
+			}
+			continue
+		}
+		change := ConnectionToolChange{Name: name,
+			Pinned: ConnectionToolVersion{SchemaDigest: pin.SchemaDigest},
+			Listed: ConnectionToolVersion{Description: &spec.Description, InputSchema: spec.InputSchema, SchemaDigest: spec.SchemaDigest},
+		}
+		if found {
+			change.Pinned.Description, change.Pinned.InputSchema = &kept.Description, kept.InputSchema
+		}
+		tools = append(tools, change)
+	}
+	return tools, instructions
+}
+
+// missingScopes returns the scopes that the checked tools need and granted does not meet, sorted.
+// With no names it checks every tool, and with a subset also the tools the provider hides. A name
+// the connection does not offer is an error, unless the provider hides that tool until a grant (stepUpTools).
+func missingScopes(specs []core.ToolSpec, names, granted []string, manifest core.ResolvedManifest, subset []string) ([]string, error) {
 	needs := map[string][]string{}
 	for _, spec := range specs {
 		needs[spec.Name] = spec.NeedsScopes
 	}
+	stepUp := stepUpTools(manifest, subset, granted)
 	if names == nil {
 		names = slices.Collect(maps.Keys(needs))
+		if subset != nil {
+			names = append(names, slices.Collect(maps.Keys(stepUp))...)
+		}
 	}
 	var missing []string
 	for _, name := range names {
 		scopes, offered := needs[name]
 		if !offered {
-			return nil, fmt.Errorf("tools: the connection offers no tool named %q", name)
+			scopes, offered = stepUp[name]
+		}
+		if !offered {
+			return nil, fmt.Errorf("the connection has no tool with the name %q", quote.Value(name))
 		}
 		for _, scope := range scopes {
-			if !policy.Meets(granted, scope) && !slices.Contains(missing, scope) {
+			if !manifest.Scopes.Meets(granted, scope) && !slices.Contains(missing, scope) {
 				missing = append(missing, scope)
 			}
 		}
 	}
 	slices.Sort(missing)
 	return missing, nil
+}
+
+// stepUpTools returns the needs_scopes of each tool that the mcp source declares, if the app asks for
+// all of the tool's scopes and granted lacks one. The provider may not list such a tool yet, but a
+// consent adds its scopes and Slack's MCP server then lists it.
+func stepUpTools(manifest core.ResolvedManifest, subset, granted []string) map[string][]string {
+	rule := core.MCPSource(manifest.ToolSources)
+	if rule == nil {
+		return nil
+	}
+	asked := manifest.Scopes.Asked(subset)
+	stepUp := map[string][]string{}
+	for _, tool := range rule.Tools {
+		lacking := slices.ContainsFunc(tool.NeedsScopes, func(scope string) bool { return !manifest.Scopes.Meets(granted, scope) })
+		if lacking && len(rule.UnaskedScopes(asked, tool.Name)) == 0 {
+			stepUp[tool.Name] = tool.NeedsScopes
+		}
+	}
+	return stepUp
+}
+
+// toolOutsideSubset refuses a checked tool that needs a scope the connector lists but the app
+// does not ask for (subset). A consent cannot ask for that scope, so needs_scopes would send
+// the caller to one that cannot help.
+func toolOutsideSubset(manifest core.ResolvedManifest, connectorID string, subset, names []string) error {
+	rule := core.MCPSource(manifest.ToolSources)
+	if rule == nil {
+		return nil
+	}
+	asked := manifest.Scopes.Asked(subset)
+	for _, name := range names {
+		if len(rule.UnaskedScopes(manifest.Scopes, name)) > 0 {
+			continue
+		}
+		if outside := rule.UnaskedScopes(asked, name); len(outside) > 0 {
+			return scopeSubsetOutdated(fmt.Sprintf("the tool %q needs scopes that the app does not ask for (%s): add them with %s",
+				quote.Value(name), quotedList(outside), scopesOperation(connectorID)))
+		}
+	}
+	return nil
+}
+
+// quotedList is each value quoted, joined by commas.
+func quotedList(values []string) string {
+	quoted := make([]string, 0, len(values))
+	for _, value := range values {
+		quoted = append(quoted, strconv.Quote(quote.Value(value)))
+	}
+	return strings.Join(quoted, ", ")
 }
 
 // lastAnswer is the provider's status for the last request of a validate that was answered, 0
@@ -735,11 +1090,7 @@ func storedError(text string, scheme core.Scheme, credential core.AccessCredenti
 	if len(text) <= maxStoredErrorBytes {
 		return text
 	}
-	cut := maxStoredErrorBytes - len(storedErrorCut)
-	for cut > 0 && !utf8.RuneStart(text[cut]) {
-		cut--
-	}
-	return text[:cut] + storedErrorCut
+	return quote.CutAtRune(text, maxStoredErrorBytes-len(storedErrorCut)) + storedErrorCut
 }
 
 // sentValues are the header values scheme's Wrap puts on a request for credential, longest
@@ -810,7 +1161,7 @@ func (s *Server) validationAfter(ctx context.Context, connection store.Connector
 	}
 	now, err := s.store.ConnectorConnections.Get(ctx, connection.CustomerID, connection.ID)
 	if errors.Is(err, store.ErrNoConnectorConnection) {
-		return nil, errNoSuchConnection
+		return nil, connectionNotFound(connection.ID)
 	}
 	if err != nil {
 		return nil, err
@@ -820,21 +1171,20 @@ func (s *Server) validationAfter(ctx context.Context, connection store.Connector
 	// never by a consent, so the validate says that, with the code of a rejected one: the
 	// remedy a program branches on is the same (AI-1002). An OAuth connection fails as before.
 	if now.Status == store.ConnectionConnected && none.SavedAgain(s.connectors.Schemes, now.AuthScheme) {
-		reason, broken, err := s.store.ConnectorBrokenRevisions.Get(ctx, now.ConnectorID, now.DefinitionRevision)
+		_, broken, err := s.store.ConnectorBrokenRevisions.Get(ctx, now.ConnectorID, now.DefinitionRevision)
 		if err != nil {
 			return nil, err
 		}
 		if broken {
 			return &validationResponse{Body: ConnectionValidation{ConnectionID: now.ID, Status: validationNeedsReauthorization,
-				Code: codeCredentialRejected, Error: fmt.Sprintf("Revision %d of %s is marked broken (%s); save its credentials "+
-					"again with PUT /v1/agents/connections/{id}/credentials, which moves the connection to the latest revision",
-					now.DefinitionRevision, now.ConnectorID, reason)}}, nil
+				Code: codeCredentialRejected, Error: fmt.Sprintf("the connection with ID %q uses a broken revision of the connector %q: "+
+					"save the credentials again with PUT /v1/agents/connections/{id}/credentials", now.ID, now.ConnectorID)}}, nil
 		}
 	}
 	switch now.Status {
 	case store.ConnectionPending:
 		return &validationResponse{Body: ConnectionValidation{ConnectionID: now.ID, Status: validationPending,
-			Error: "no credentials yet: start a consent or set its credentials"}}, nil
+			Error: "the connection has no credentials: start a consent or set the credentials"}}, nil
 	case store.ConnectionNeedsReauthorization:
 		validation := ConnectionValidation{ConnectionID: now.ID, Status: validationNeedsReauthorization, Error: now.LastError}
 		if none.SavedAgain(s.connectors.Schemes, now.AuthScheme) {
@@ -856,9 +1206,33 @@ func (s *Server) validationAfter(ctx context.Context, connection store.Connector
 		recordFailure(ctx, cause, stack.Trace(cause))
 		return failed(now, providerUnreachable), nil
 	}
+	// The error of a renewal that the token endpoint refused contains the error code of the
+	// provider. The error of a renewal that failed for a short time, for example a rate limit or
+	// a 5xx, contains a fixed reason. The request log has the cause of both.
+	if errors.Is(cause, resolver.ErrTemporarilyUnavailable) {
+		recordFailure(ctx, cause, stack.Trace(cause))
+		if reason, refused := tokenRefusal(cause); refused {
+			return failed(now, "the provider refused the renewal of the credential with "+reason), nil
+		}
+		return failed(now, credentialNotRenewed), nil
+	}
 	// The error says what failed and where, never a credential: the transport applies those
 	// below everything that writes an error (core AGENTS.md, «Secrets never print»).
 	return failed(now, cause.Error()), nil
+}
+
+// tokenRefusal describes the refusal of the token endpoint in err: its error code, or its HTTP
+// status if it gave no code. refused is false if the same request can succeed after the answer,
+// for example after a rate limit or a 5xx, or if the token endpoint gave no answer.
+func tokenRefusal(err error) (reason string, refused bool) {
+	answer, ok := errors.AsType[*oauth2code.TokenError](err)
+	if !ok || answer.Status == http.StatusTooManyRequests || answer.Status >= http.StatusInternalServerError {
+		return "", false
+	}
+	if answer.Code == "" {
+		return fmt.Sprintf("the HTTP status %d", answer.Status), true
+	}
+	return fmt.Sprintf("the error %q", answer.Code), true
 }
 
 // routerFault says whether cause is a resolver's error the caller cannot act on. fromResolver
@@ -891,9 +1265,9 @@ func (s *Server) listConnectionTools(ctx context.Context, request *connectionReq
 	if err != nil {
 		return nil, err
 	}
-	// The latest revision, not the one the connection pins: it is what a config save checks a
-	// binding beside a sensitive connector against (sensitive.ConfigComplaint), with each
-	// tool's digest as a grant made from this list pins it (sensitive.GrantSendsOut).
+	// The connection's revision is checked when it has an HTTP source or does not read as the
+	// latest (an MCP one too), because it still runs those tools. The latest revision must
+	// also mark the tool read_only.
 	// A connector the app can no longer see has no definition: a save skips such a binding, so
 	// no tool of it is a read (read_only false) and the tools are still listed.
 	definition, err := s.store.ConnectorDefinitions.Latest(ctx, connection.CustomerID, connection.ConnectorID)
@@ -901,6 +1275,19 @@ func (s *Server) listConnectionTools(ctx context.Context, request *connectionReq
 		return nil, err
 	}
 	known := err == nil
+	pinned := definition
+	if known && connection.DefinitionRevision != definition.Revision {
+		revision, err := s.store.ConnectorDefinitions.Get(ctx, connection.CustomerID, connection.ConnectorID, connection.DefinitionRevision)
+		if errors.Is(err, store.ErrNoConnectorDefinition) {
+			known = false
+		} else if err != nil {
+			return nil, err
+		} else if core.HTTPSource(revision.Manifest.ToolSources) != nil || !revision.Manifest.ReadsAsConnection(definition.Manifest) {
+			// A revision that does not read as the latest is judged on its own, as the sensitive
+			// rule judges it (sensitive.ConfigComplaint).
+			pinned = revision
+		}
+	}
 	tools := make([]ConnectionTool, 0, len(connection.CachedTools))
 	var instructions *ConnectionInstructions
 	for _, tool := range connection.CachedTools {
@@ -908,10 +1295,11 @@ func (s *Server) listConnectionTools(ctx context.Context, request *connectionReq
 			instructions = &ConnectionInstructions{Text: tool.Description, Digest: tool.SchemaDigest}
 			continue
 		}
+		grant := store.ToolGrant{Name: tool.Name, SchemaDigest: tool.SchemaDigest}
 		tools = append(tools, ConnectionTool{Name: tool.Name, Description: tool.Description,
 			InputSchema: maps.Clone(tool.InputSchema), SchemaDigest: tool.SchemaDigest,
 			NeedsScopes: slices.Clone(tool.NeedsScopes),
-			ReadOnly:    known && !sensitive.GrantSendsOut(definition.Manifest, store.ToolGrant{Name: tool.Name, SchemaDigest: tool.SchemaDigest})})
+			ReadOnly:    known && !definition.Manifest.SendsOutTool(tool.Name) && !sensitive.GrantSendsOut(pinned.Manifest, grant)})
 	}
 	return &connectionToolsResponse{Body: ConnectionTools{ConnectionID: connection.ID, Tools: tools,
 		Instructions: instructions, Digest: connection.ToolsDigest, CheckedAt: connection.ToolsCheckedAt}}, nil
@@ -925,7 +1313,7 @@ func failed(connection store.ConnectorConnection, why string) *validationRespons
 // sourceKinds are the kinds of tool source a manifest lists, each once, in its order.
 func sourceKinds(m core.ResolvedManifest) []string {
 	var kinds []string
-	for _, rule := range m.Sources {
+	for _, rule := range m.ToolSources {
 		if !slices.Contains(kinds, rule.Kind) {
 			kinds = append(kinds, rule.Kind)
 		}

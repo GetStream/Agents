@@ -31,7 +31,7 @@ client:
   registration: [operator]
   # The operator's Meta app, whose app secret also signs webhooks ([hooks]).
   env: WHATSAPP
-sources:
+tool_sources:
   - kind: http
     endpoint: api_base
 channel:

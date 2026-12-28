@@ -118,7 +118,7 @@ func (r *Users) record(ctx context.Context, customerID, userID, sighting string)
 		return nil
 	}
 
-	name := userKey(customerID, userID)
+	name := r.store.redisKey(userKey(customerID, userID))
 	redis := r.store.sharedRedis()
 	if redis != nil {
 		// Read through the client-side cache, which is what puts the key under Redis's
@@ -181,7 +181,7 @@ func (r *Users) hold(ctx context.Context, customerID, userID, value string) {
 	redis := r.store.sharedRedis()
 	read, cancel := context.WithTimeout(ctx, cacheWait)
 	defer cancel()
-	found, err := redis.DoCache(read, redis.B().Get().Key(userKey(customerID, userID)).Cache(), userTTL).ToString()
+	found, err := redis.DoCache(read, redis.B().Get().Key(r.store.redisKey(userKey(customerID, userID))).Cache(), userTTL).ToString()
 	if err == nil && found == value {
 		return
 	}
@@ -276,7 +276,7 @@ func (r *Users) Forget(ctx context.Context, customerID, userID string) {
 	if redis == nil {
 		return
 	}
-	if err := redis.Do(ctx, redis.B().Del().Key(userKey(customerID, userID)).Build()).Error(); err != nil {
+	if err := redis.Do(ctx, redis.B().Del().Key(r.store.redisKey(userKey(customerID, userID))).Build()).Error(); err != nil {
 		slog.Default().Error("could not drop a cached user",
 			"app_id", customerID, "user", userID, "error", err)
 	}
@@ -304,6 +304,13 @@ func (r *Users) invalidate(messages []rueidis.RedisMessage) {
 		name, err := message.ToString()
 		if err != nil {
 			continue
+		}
+		if r.store.keyPrefix != "" {
+			var owned bool
+			name, owned = strings.CutPrefix(name, r.store.keyPrefix)
+			if !owned {
+				continue
+			}
 		}
 		customerID, userID, named := splitUserKey(name)
 		if named {

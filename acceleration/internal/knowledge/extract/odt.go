@@ -19,7 +19,7 @@ import (
 func readODT(ctx context.Context, data []byte) (Document, error) {
 	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
-		return Document{}, fail(Corrupt, ODT, fmt.Errorf("the archive cannot be opened: %w", err))
+		return Document{}, fail(Corrupt, ODT, fmt.Errorf("the router cannot open the archive: %w", err))
 	}
 	manifest, err := zipFile(archive, "META-INF/manifest.xml")
 	if err != nil {
@@ -47,7 +47,7 @@ func readODT(ctx context.Context, data []byte) (Document, error) {
 	}
 
 	parts := newMedia(archive)
-	reader := &odtReader{bullets: bullets, media: func(href string) []byte {
+	reader := &odtReader{writer: newWriter(ctx, ODT), bullets: bullets, media: func(href string) []byte {
 		// A picture linked from outside the file is not in it.
 		if strings.Contains(href, ":") {
 			return nil
@@ -58,7 +58,11 @@ func readODT(ctx context.Context, data []byte) (Document, error) {
 	if err := reader.read(ctx, content); err != nil {
 		return Document{}, unreadable(ctx, ODT, err)
 	}
-	return Document{Pages: reader.pages(), Pictures: reader.pictures.kept}, nil
+	pages, err := reader.pages()
+	if err != nil {
+		return Document{}, err
+	}
+	return Document{Pages: pages, Pictures: reader.pictures.kept}, nil
 }
 
 // odtListStyles records, for each list style and level, whether its items are bulleted.

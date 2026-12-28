@@ -373,6 +373,37 @@ func (s *RealtimeSocketSuite) TestAnAnswerCarriesTheResultAndAsksForAReply() {
 	s.Require().NoError(provider.Answer("call_2", "", context.DeadlineExceeded))
 	failed := s.nextFrame(conn)
 	s.Equal("Error: context deadline exceeded", failed.Item.Output)
+	s.Nil(s.nextFrame(conn).Response, "an answer leaves the reply its tools")
+}
+
+func (s *RealtimeSocketSuite) TestAnAnswerWithoutToolsAsksForAReplyThatCallsNothing() {
+	fake := newFakeRealtime(false)
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{Vendor: OpenAI})
+	defer func() { _ = provider.Close() }()
+	s.Require().True(provider.AnswersWithoutTools())
+
+	s.Require().NoError(provider.AnswerWithoutTools("call_1", `{"forecast":"sunny"}`, nil))
+
+	result := s.nextFrame(conn)
+	s.Equal(eventItemCreate, result.Type)
+	s.Equal("call_1", result.Item.CallID)
+	s.Equal(`{"forecast":"sunny"}`, result.Item.Output)
+	carry := s.nextFrame(conn)
+	s.Equal(eventResponseCreate, carry.Type)
+	s.Require().NotNil(carry.Response)
+	s.Equal("none", carry.Response.ToolChoice)
+	s.Empty(carry.Response.Instructions, "the reply keeps the session's instructions")
+}
+
+func (s *RealtimeSocketSuite) TestOnlyOpenAIsRealtimeIsAskedForAReplyThatCallsNothing() {
+	fake := newFakeRealtime(false)
+	defer fake.close()
+	provider, _ := s.connect(fake, Options{Vendor: Qwen, Model: "qwen-audio-3.1-realtime-plus"})
+	defer func() { _ = provider.Close() }()
+
+	s.False(provider.AnswersWithoutTools())
+	s.ErrorIs(provider.AnswerWithoutTools("call_1", "done", nil), sts.ErrNoToolChoice)
 }
 
 func (s *RealtimeSocketSuite) TestATypedTurnAndAPromptAskForReplies() {

@@ -25,6 +25,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/live"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
@@ -32,6 +33,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/metered"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/vendors"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sttrouter"
@@ -103,7 +105,7 @@ func main() {
 	flag.DurationVar(&options.replyHedge, "reply-hedge", config.Defaults().Agent.ReplyHedge,
 		"how long a reply may say nothing before the same request is asked of another candidate as well, 0 asks once")
 	flag.DurationVar(&options.flowHedge, "flow-hedge", config.Defaults().Agent.FlowHedge,
-		"how long a flow decision may say nothing before it is asked of another candidate as well, 0 asks once")
+		"how long a flow decision, or the flow controller's answer to whether a person refuses a warm transfer, may say nothing before it is asked of another candidate as well, 0 asks once")
 	flag.StringVar(&options.floorControl, "floor-control", "",
 		"the model that controls the agent's floor: stream/chorus-asr, which needs ROUTER_CHORUS_ASR_URL, or empty for the default flow controller")
 	verbose := flag.Bool("verbose", false, "log lifecycle events")
@@ -195,6 +197,31 @@ func newLogger(w io.Writer, level slog.Level) *slog.Logger {
 	return slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: level, ReplaceAttr: store.RedactLogAttr}))
 }
 
+// noTranscript is the warning the agent logs when it runs without a transcript.
+const noTranscript = "not storing the transcript"
+
+// openTranscript opens the agent's transcript and returns it with the function that closes it.
+// Without one, the publisher is nil and closing does nothing. That is so when the transcript
+// cannot be built, and when the agent channel is saved for a customer, which is not the
+// agent's to write into: the agent runs on, as the router does. Any other failure to open the
+// transcript stops the agent.
+func openTranscript(ctx context.Context, options chatlog.Options, logger *slog.Logger) (publish.Publisher[agent.Event], func(), error) {
+	transcript, err := chatlog.New(options)
+	if err != nil {
+		logger.Warn(noTranscript, "error", err)
+		return nil, func() {}, nil
+	}
+	if err := transcript.Start(ctx); err != nil {
+		if !errors.Is(err, conversation.ErrChannelOfAnother) {
+			return nil, nil, err
+		}
+		logger.Warn(noTranscript, "error", err)
+		transcript.Close()
+		return nil, func() {}, nil
+	}
+	return transcript, transcript.Close, nil
+}
+
 func run(options options, logger *slog.Logger) error {
 	if options.callID == "" {
 		return errors.New("-call is required")
@@ -211,7 +238,7 @@ func run(options options, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	routers, cleanup, err := buildRouters(ctx, options.replyHedge, options.flowHedge, floor, logger)
+	routers, cleanup, err := buildRouters(ctx, options.replyHedge, options.flowHedge, logger)
 	if err != nil {
 		return err
 	}
@@ -256,10 +283,11 @@ func run(options options, logger *slog.Logger) error {
 
 	// Telephony is only wired when the agent has a number to act from: a call in a
 	// browser has nowhere to transfer anyone to and no keypad to press.
-	line, tools, err := buildTelephony(options, routers.store, logger)
+	line, tools, stopTelephony, err := buildTelephony(ctx, options, routers.store, logger)
 	if err != nil {
 		return err
 	}
+	defer stopTelephony()
 
 	voiceAgent, err := agent.New(agent.Options{
 		Edge:           edge,
@@ -298,24 +326,19 @@ func run(options options, logger *slog.Logger) error {
 
 	// A voice call leaves nothing behind, so what was said is stored in a chat channel
 	// named after the agent. Without Stream credentials the conversation just is not kept.
-	transcript, err := chatlog.New(chatlog.Options{
+	published, closeTranscript, err := openTranscript(ctx, chatlog.Options{
 		AgentID:   options.agent(),
 		Agent:     chatlog.User{ID: options.userID, Name: "Vision Agent"},
 		APIKey:    streamKey,
 		APISecret: streamSecret,
 		Timings:   options.chatTimings,
 		Logger:    logger,
-	})
+	}, logger)
 	if err != nil {
-		logger.Warn("not storing the transcript", "error", err)
-	} else {
-		if err := transcript.Start(ctx); err != nil {
-			return err
-		}
-		defer transcript.Close()
+		return err
 	}
-
-	go report(voiceAgent.Events(), transcript, os.Stderr)
+	defer closeTranscript()
+	go report(voiceAgent.Events(), published, os.Stderr)
 
 	if err := voiceAgent.Join(ctx); err != nil {
 		return err
@@ -360,35 +383,37 @@ func run(options options, logger *slog.Logger) error {
 //
 // The tools are returned alongside because they are only worth offering to a model that can
 // run them: a model told it may transfer, on a call with nowhere to transfer to, promises
-// the caller a person who never arrives.
+// the caller a person who never arrives. The returned function waits for the phones that are still
+// being hung up.
 func buildTelephony(
+	ctx context.Context,
 	options options,
 	numbers *store.Store,
 	logger *slog.Logger,
-) (agent.Telephony, harness.Tools, error) {
+) (agent.Telephony, harness.Tools, func(), error) {
 	if strings.TrimSpace(options.number) == "" {
-		return nil, harness.Tools{}, nil
+		return nil, harness.Tools{}, func() {}, nil
 	}
 	if numbers == nil {
-		return nil, harness.Tools{}, fmt.Errorf(
+		return nil, harness.Tools{}, nil, fmt.Errorf(
 			"transferring needs %s, because it is the record of who holds %s",
 			postgresEnvVar, options.number)
 	}
 
 	tools, err := harness.LoadTools(options.toolsFile)
 	if err != nil {
-		return nil, harness.Tools{}, err
+		return nil, harness.Tools{}, nil, err
 	}
 
 	config, err := phone.LoadConfig(os.Getenv(phoneConfigEnvVar))
 	if err != nil {
-		return nil, harness.Tools{}, err
+		return nil, harness.Tools{}, nil, err
 	}
 	stream, err := phone.NewStream(phone.StreamOptions{
 		APIKey: os.Getenv("STREAM_API_KEY"), APISecret: os.Getenv("STREAM_API_SECRET"),
 	})
 	if err != nil {
-		return nil, harness.Tools{}, err
+		return nil, harness.Tools{}, nil, err
 	}
 	service, err := phone.NewService(phone.ServiceOptions{
 		Registry: vendors.Registry(config),
@@ -397,17 +422,17 @@ func buildTelephony(
 		Logger:   logger,
 	})
 	if err != nil {
-		return nil, harness.Tools{}, err
+		return nil, harness.Tools{}, nil, err
 	}
 
-	return service.Line(phone.LineOptions{
+	return service.Line(ctx, phone.LineOptions{
 		Owner:        routing.Owner{CustomerID: options.customerID, Attribution: cliAttribution, Tags: options.tags.Tags},
 		From:         options.number,
 		CallID:       options.callID,
 		CallType:     options.callType,
 		Vendor:       options.vendor,
 		VendorCallID: options.vendorCallID,
-	}), tools, nil
+	}), tools, func() { service.StopLegSweep(context.WithoutCancel(ctx)) }, nil
 }
 
 // invite opens a browser on a link that joins the call, because an agent alone in a call
@@ -441,10 +466,10 @@ func openBrowser(link string) error {
 // report prints the conversation as it happens and stores it, its failures to stderr with
 // any key a provider echoed in them taken out. Interim work is left to -verbose logging: what
 // a reader wants is what was said.
-func report(events <-chan agent.Event, transcript *chatlog.Log, stderr io.Writer) {
+func report(events <-chan agent.Event, transcript publish.Publisher[agent.Event], stderr io.Writer) {
 	for event := range events {
 		if transcript != nil {
-			transcript.Record(event)
+			transcript.Publish(event)
 		}
 
 		switch typed := event.(type) {
@@ -538,9 +563,8 @@ type routers struct {
 }
 
 // buildRouters wires all three routers, using Postgres and Redis when they are configured.
-// The demo is useful without them: it just stops recording usage. A chorus-asr server, when
-// there is one, is a transcriber agents can name.
-func buildRouters(ctx context.Context, replyHedge, flowHedge time.Duration, floor *audiofloor.Client, logger *slog.Logger) (routers, func(), error) {
+// The demo is useful without them: it just stops recording usage.
+func buildRouters(ctx context.Context, replyHedge, flowHedge time.Duration, logger *slog.Logger) (routers, func(), error) {
 	config, err := routing.LoadConfig(os.Getenv(configEnvVar))
 	if err != nil {
 		return routers{}, nil, err
@@ -584,9 +608,6 @@ func buildRouters(ctx context.Context, replyHedge, flowHedge time.Duration, floo
 	}
 
 	transcribers := sttrouter.DefaultRegistry()
-	if floor != nil {
-		sttrouter.RegisterAudioFloor(transcribers, floor)
-	}
 	transcriber, err := sttrouter.New(sttrouter.Options{
 		Config:   config[routing.STT],
 		Registry: transcribers,

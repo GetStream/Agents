@@ -98,10 +98,11 @@ type recordWrite struct {
 	// response is a turn that began, nil otherwise.
 	response *store.AgentResponse
 	// finished is the response that ended, with how it ended.
-	finished   string
-	status     string
-	failure    string
-	finishedAt time.Time
+	finished    string
+	status      string
+	failure     string
+	failureCode string
+	finishedAt  time.Time
 	// items are things that happened during a turn.
 	items []store.AgentResponseItem
 	// described is a session given a new title and description, nil otherwise.
@@ -126,11 +127,14 @@ type recordWrite struct {
 // offers: starting and stopping it belongs to the manager that owns it. Narrowing it here
 // also says plainly what a session may record, which is the list a reader of the event
 // mapping wants.
+//
+// A session calls Responding and Item while it holds turnsMu, so neither may block or call
+// back into the session.
 type recorder interface {
 	// Responding says a turn began.
 	Responding(row store.AgentResponse)
 	// Responded says how it ended.
-	Responded(customerID, id, status, failure string, at time.Time)
+	Responded(customerID, id, status, failure, failureCode string, at time.Time)
 	// Item says one thing that happened during it.
 	Item(item store.AgentResponseItem)
 	// Described says the session was renamed. A nil custom leaves the labels as they were.
@@ -205,18 +209,27 @@ type sessionRecorder struct {
 	// row is not there: their later items are dropped as they arrive, rather than failing every
 	// batch they are in. Kept by the writer alone, and each until its turn ends.
 	missing map[string]struct{}
+
+	// retryFor, retryFirst and retryMost override the default transient-failure retry budget
+	// in tests.
+	retryFor   time.Duration
+	retryFirst time.Duration
+	retryMost  time.Duration
 }
 
 func newSessionRecorder(pgStore *store.Store, logger *slog.Logger) *sessionRecorder {
 	r := &sessionRecorder{
-		store:   pgStore,
-		logger:  logger,
-		queue:   make(chan recordWrite, recordQueueSize),
-		flushes: make(chan chan (<-chan struct{})),
-		done:    make(chan struct{}),
-		refused: map[string]struct{}{},
-		taken:   map[[2]string]struct{}{},
-		missing: map[string]struct{}{},
+		store:      pgStore,
+		logger:     logger,
+		queue:      make(chan recordWrite, recordQueueSize),
+		flushes:    make(chan chan (<-chan struct{})),
+		done:       make(chan struct{}),
+		refused:    map[string]struct{}{},
+		taken:      map[[2]string]struct{}{},
+		missing:    map[string]struct{}{},
+		retryFor:   recordRetryFor,
+		retryFirst: recordRetryFirst,
+		retryMost:  recordRetryMost,
 	}
 	go r.run()
 	return r
@@ -287,8 +300,9 @@ func (r *sessionRecorder) Responding(row store.AgentResponse) {
 }
 
 // Responded queues how a turn ended.
-func (r *sessionRecorder) Responded(customerID, id, status, failure string, at time.Time) {
-	r.queueWrite(recordWrite{customerID: customerID, finished: id, status: status, failure: failure, finishedAt: at})
+func (r *sessionRecorder) Responded(customerID, id, status, failure, failureCode string, at time.Time) {
+	r.queueWrite(recordWrite{customerID: customerID, finished: id, status: status, failure: failure,
+		failureCode: failureCode, finishedAt: at})
 }
 
 // Item queues one thing that happened during a turn.
@@ -521,7 +535,7 @@ func (r *sessionRecorder) write(write recordWrite) {
 		delete(r.refused, write.finished)
 		delete(r.missing, write.finished)
 		if err := r.attempt(func(ctx context.Context) error {
-			return r.store.Responses.Finish(ctx, write.customerID, write.finished, write.status, write.failure, write.finishedAt)
+			return r.store.Responses.Finish(ctx, write.customerID, write.finished, write.status, write.failure, write.failureCode, write.finishedAt)
 		}); err != nil {
 			r.logger.Error("could not record the turn ending", "error", err)
 		}
@@ -634,8 +648,8 @@ func (r *sessionRecorder) writeItems(items []store.AgentResponseItem) {
 // key of every later row of its conversation, and the queue's order is what keeps those
 // keys whole. While failing, a write is tried once.
 func (r *sessionRecorder) attempt(do func(context.Context) error) error {
-	deadline := time.Now().Add(recordRetryFor)
-	wait := recordRetryFirst
+	deadline := time.Now().Add(r.retryFor)
+	wait := r.retryFirst
 	for {
 		ctx, cancel := context.WithTimeout(context.Background(), min(time.Until(deadline), recordWriteTimeout))
 		err := do(ctx)
@@ -652,7 +666,7 @@ func (r *sessionRecorder) attempt(do func(context.Context) error) error {
 			return err
 		}
 		time.Sleep(wait)
-		wait = min(2*wait, recordRetryMost)
+		wait = min(2*wait, r.retryMost)
 	}
 }
 
@@ -676,9 +690,11 @@ func sessionRow(created *Session) store.AgentSession {
 		Project:         spec.Project,
 		Custom:          spec.Custom,
 		ModelOverwrites: spec.ModelOverwrites,
+		Tags:            spec.ownTags(),
 		ResumeHistory:   spec.ResumeHistory,
 		FloorControl:    spec.FloorControl,
 		ToolTimeoutMs:   spec.ToolTimeoutMs,
+		MaxToolRounds:   spec.MaxToolRounds,
 		CallerTools:     StoredTools(spec.Tools),
 		ForkedFrom:      spec.ForkedFrom,
 		ForkPoint:       spec.ForkPoint,
@@ -700,6 +716,10 @@ func sessionRow(created *Session) store.AgentSession {
 	// What opens the session's memory (Manager.Create), so a delete knows whether there is
 	// anything in the memory store to forget.
 	row.Remembers = new(spec.Memory.UserID != "")
+	// And what its conversation is kept under, so a carry-on from this row opens it again.
+	if scope := spec.conversationScope(); scope.UserID != "" || scope.AppID != "" || len(scope.Extra) > 0 {
+		row.MemoryScope = &store.SessionMemoryScope{UserID: scope.UserID, AppID: scope.AppID, Filter: scope.Extra}
+	}
 	// Only the alias and the connection's id, so a fork can choose them again: a selection
 	// is a reference, and the credential stays sealed on the connection.
 	for _, selection := range spec.ConnectorSelections {

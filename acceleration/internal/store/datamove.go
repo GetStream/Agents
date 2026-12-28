@@ -19,6 +19,7 @@ import (
 	"github.com/uptrace/bun/driver/pgdriver"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
@@ -72,19 +73,19 @@ func refusedRow(table string, err error) error {
 	var reason string
 	switch code := refused.Field('C'); {
 	case code == uniqueViolation:
-		reason = "a row holds a value, such as a name, that another row here already holds"
+		reason = "has a value, such as a name, that another row has"
 	case code == foreignKeyViolation:
-		reason = ErrNamesNoRow.Error()
+		reason = "refers to a row that is not in the export or in this app"
 	case strings.HasPrefix(code, "23"):
-		reason = "a row breaks a rule of its table"
+		reason = "does not obey a rule of the table"
 	case strings.HasPrefix(code, "22"):
-		reason = "a row holds a value its column cannot take"
+		reason = "has a value that its column cannot store"
 	default:
 		return nil
 	}
 	// The Postgres error stays in the chain for errors.As, but not in the text: it names the
 	// constraint and the values that broke it.
-	return stack.Wrap(invalidImport(marked{fmt.Errorf("store: import %s: %s", table, reason), err}))
+	return stack.Wrap(invalidImport(marked{fmt.Errorf("store: a row in the table %q %s", table, reason), err}))
 }
 
 // dataTable is one table a customer's rows live in.
@@ -177,7 +178,8 @@ var ofSession = []dataReference{{"session_id", "agent_sessions"}}
 // which only this deployment's sweep can settle. And app_data_keys: this deployment's KMS key
 // wraps them, so no other deployment can unwrap one. And guest_memory_moves: memories moving
 // between two users in this deployment's mem0 project, which only this deployment can finish.
-// And the shard_ copies of the rollups, with
+// And session_heartbeats: which of this deployment's routers runs a session, renewed every few
+// minutes and pruned within the hour. And the shard_ copies of the rollups, with
 // shard_stats_shipped: each shard ships them from its own rows (Store.ShipStats), which move.
 var dataTables = []dataTable{
 	{name: "agent_configs", customer: "customer_id"},
@@ -185,6 +187,9 @@ var dataTables = []dataTable{
 	// Only the customer's own definitions: the built-ins are under no customer, and every
 	// deployment seeds its own. They come before the connections that pin them.
 	{name: "connector_definitions", customer: "customer_id"},
+	// The scopes the app asks its users for. A row holds no secret, so it moves, and a moved app
+	// keeps asking for its subset.
+	{name: "connector_scope_subsets", customer: "customer_id"},
 	// The next consent where it moved to records its client again, and the next validate its
 	// result.
 	{name: "connector_connections", customer: "customer_id", vouched: []string{
@@ -198,7 +203,7 @@ var dataTables = []dataTable{
 	{name: "knowledge_urls", customer: "customer_id"},
 	// A file still waiting to be read is in this deployment's bucket, which a move does not
 	// carry, so an imported document is taken as read: its text is what it had.
-	{name: "knowledge_documents", customer: "customer_id", vouched: []string{"state", "error", "object_key"}},
+	{name: "knowledge_documents", customer: "customer_id", vouched: []string{"state", "error", "error_code", "object_key"}},
 	{name: "campaigns", customer: "customer_id"},
 	{name: "campaign_contacts", parent: "campaigns", parentColumn: "campaign_id"},
 	{name: "campaign_attempts", parent: "campaigns", parentColumn: "campaign_id",
@@ -562,10 +567,12 @@ func (s *Store) changeWatermark(ctx context.Context) (int64, error) {
 		return 0, fmt.Errorf("store: change watermark: %w", err)
 	}
 	var held sql.NullInt64
+	// We filter classid::bigint < ? because SHA-256 advisory locks reserve 0x40000000..0x7fffffff in objsubid = 2.
 	if err := s.global.QueryRowContext(ctx, `
 SELECT MIN((classid::bigint << 32) | objid::bigint) FROM pg_locks
-WHERE locktype = 'advisory' AND objsubid = 2
-  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`).Scan(&held); err != nil {
+WHERE locktype = 'advisory' AND objsubid = 2 AND classid::bigint < ?
+  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`,
+		int64(advisoryLockClassBase)).Scan(&held); err != nil {
 		return 0, fmt.Errorf("store: change watermark: %w", err)
 	}
 	if held.Valid && held.Int64 < handedOut {
@@ -738,10 +745,10 @@ func (s *Store) sideOf(table dataTable) *bun.DB {
 }
 
 // lineColumns are what attaching a number, or giving it a line, writes on its row (PhoneNumbers.Attach,
-// TrunkGroupTx.SetLine): where its calls go and which agent answers them. The sealed bridge
+// TrunkGroupTx.SetLine, TrunkGroupTx.SetHiddenRoute): where its calls go and which agent answers them. The sealed bridge
 // password is one too, and an import never writes it (isSecret).
-var lineColumns = []string{"stream_trunk_id", "stream_route_id", "stream_app_pk", "stream_call_id", "stream_call_type",
-	"attached_at", "config_id"}
+var lineColumns = []string{"stream_trunk_id", "stream_route_id", "hidden_route_id", "stream_app_pk", "stream_call_id",
+	"stream_call_type", "attached_at", "config_id"}
 
 // importableRow is row as importRow writes it, or why it is not imported: a connector definition
 // only as the API would store it (importableDefinition). Every caller runs it before importRow and
@@ -773,7 +780,7 @@ func (s *Store) importRow(ctx context.Context, db bun.IDB, customerID, table str
 	}
 	spec, found := dataTableByName(table)
 	if !found {
-		return invalidImport(fmt.Errorf("store: %q is not a table an export carries", table))
+		return invalidImport(fmt.Errorf("store: the table %q is not in an export", quote.Value(table)))
 	}
 	row, err := s.importPin(ctx, customerID, table, row)
 	if err != nil {
@@ -870,10 +877,9 @@ func (s *Store) importRow(ctx context.Context, db bun.IDB, customerID, table str
 			}
 			assignments = append(assignments, fmt.Sprintf(
 				"%[1]s = CASE WHEN %[2]s AND EXCLUDED.released_at IS NULL AND EXCLUDED.e164 = phone_numbers.e164 THEN phone_numbers.%[1]s ELSE EXCLUDED.%[1]s END", column, kept))
-		case spec.name == "agent_sessions" && column == "project_tag":
-			// A session carried on in another shard is a row in each, and arrives as one: the row
-			// that does not say the tag leaves the one that does, whichever arrives last.
-			assignments = append(assignments, "project_tag = COALESCE(EXCLUDED.project_tag, agent_sessions.project_tag)")
+		case spec.name == "agent_sessions" && (column == "project_tag" || column == "max_tool_rounds" || column == "memory_scope"):
+			// An older copy of a carried-on session may omit an override the destination has.
+			assignments = append(assignments, fmt.Sprintf("%[1]s = COALESCE(EXCLUDED.%[1]s, agent_sessions.%[1]s)", column))
 		default:
 			assignments = append(assignments, column+" = EXCLUDED."+column)
 		}
@@ -925,7 +931,7 @@ func (s *Store) importRow(ctx context.Context, db bun.IDB, customerID, table str
 		// The organization a request counts against is the app's here, whatever the row says.
 		// It is in the shared database and requests in this shard's, so it is read first. An app
 		// this deployment neither saw nor registered has none here, and its requests keep none.
-		organization, err := s.AppOrganizations.OrganizationOf(ctx, customerID)
+		organization, err := s.Apps.OrganizationOf(ctx, customerID)
 		if err != nil {
 			return err
 		}
@@ -936,7 +942,7 @@ func (s *Store) importRow(ctx context.Context, db bun.IDB, customerID, table str
 		if refused := refusedRow(table, err); refused != nil {
 			return refused
 		}
-		return fmt.Errorf("store: import %s: %w", table, err)
+		return fmt.Errorf("store: a row in the table %q cannot be imported: %w", table, err)
 	}
 
 	// A row nobody may update is one whose primary key is all it has, and writing it
@@ -959,7 +965,7 @@ func (s *Store) importRow(ctx context.Context, db bun.IDB, customerID, table str
 		conflict += fmt.Sprintf(" AND %s.status <> '%s' AND %s.credentials_kek_version = 0 AND %s.credentials_data_key_version IS NULL",
 			spec.name, ConnectionConnected, spec.name, spec.name)
 	}
-	// A number bought here and still held is this deployment's, whatever row names its id.
+	// A number bought here, held or given back, is this deployment's, whatever row names its id.
 	if table == "phone_numbers" {
 		conflict += " AND NOT " + boughtHere("phone_numbers")
 	}
@@ -974,17 +980,23 @@ func (s *Store) importRow(ctx context.Context, db bun.IDB, customerID, table str
 	// lock, so it is taken before the id is drawn and held until the statement's transaction ends.
 	locked, through, returning := "", "", ""
 	if table == "agent_logs" {
-		locked, through = "WITH locked AS (SELECT pg_advisory_xact_lock(hashtextextended(?, ?))) ", "locked, "
-		args = append([]any{customerID, agentLogLockSeed}, args...)
+		locked, through = "WITH locked AS (SELECT "+advisoryXactLockExpr+") ", "locked, "
+		args = append([]any{AdvisoryLockKey(agentLogLockSeed, customerID)}, args...)
 	}
 	// A row renamed, or a skill moved to another config, is cached under what it was too. What it
 	// was is read in the statement that writes it, locked, so the one forgotten is the one a
 	// concurrent write did not already replace. It is read in the FROM, so before the row is written.
 	// The lock is the one the upsert takes, which a child row being inserted does not wait on.
 	if cachedByID(table) {
-		locked, through = fmt.Sprintf("WITH was AS (SELECT (SELECT to_jsonb(h) FROM %s AS h"+
-			" WHERE h.id::text = ?::jsonb ->> 'id' AND h.customer_id = ? FOR NO KEY UPDATE) AS prior) ", spec.name), "was, "
-		args = append([]any{string(row), customerID}, args...)
+		// The row's id is sent on its own, since the rest of the row can be as large as an import line.
+		id, err := keyOf(table, []string{"id"}, row)
+		if err != nil {
+			return err
+		}
+		locked, through = fmt.Sprintf("WITH was AS (SELECT (SELECT %s FROM %s AS h"+
+			" WHERE h.id::text = ?::jsonb ->> 'id' AND h.customer_id = ? FOR NO KEY UPDATE) AS prior) ",
+			cachedRow(table, "h"), spec.name), "was, "
+		args = append([]any{string(id), customerID}, args...)
 		returning = " RETURNING (SELECT prior FROM was), " + cachedRow(table, spec.name)
 	}
 
@@ -998,11 +1010,12 @@ func (s *Store) importRow(ctx context.Context, db bun.IDB, customerID, table str
 		if err != nil {
 			if isViolation(err, foreignKeyViolation) {
 				// A foreign key that holds the customer: the row it names is missing, or another's.
-				named, keyErr := rowKey(table, shape.keys, row)
+				key, keyErr := keyOf(table, shape.keys, row)
 				if keyErr != nil {
 					return keyErr
 				}
-				return stack.Wrap(invalidImport(marked{fmt.Errorf("store: import %s: %w", named, ErrNamesNoRow), err}))
+				return stack.Wrap(invalidImport(marked{fmt.Errorf("store: the row with the key %s in the table %q cannot be imported: %w",
+					quote.Value(string(key)), table, ErrNamesNoRow), err}))
 			}
 			if refused := refusedRow(table, err); refused != nil {
 				return refused
@@ -1042,11 +1055,11 @@ func (s *Store) importRow(ctx context.Context, db bun.IDB, customerID, table str
 		return fmt.Errorf("store: import %s: %w", table, err)
 	}
 	if taken {
-		key, err := rowKey(table, shape.keys, row)
+		key, err := keyOf(table, shape.keys, row)
 		if err != nil {
 			return err
 		}
-		return invalidImport(fmt.Errorf("store: import %s: %w", key, ErrAnotherCustomersRow))
+		return invalidImport(fmt.Errorf("store: the row with the key %s in the table %q cannot be imported: %w", quote.Value(string(key)), table, ErrAnotherCustomersRow))
 	}
 	if len(spec.references) == 0 {
 		return nil
@@ -1064,16 +1077,17 @@ func (s *Store) importRow(ctx context.Context, db bun.IDB, customerID, table str
 			return nil
 		}
 	}
-	key, err := rowKey(table, shape.keys, row)
+	key, err := keyOf(table, shape.keys, row)
 	if err != nil {
 		return err
 	}
-	return stack.Wrap(invalidImport(fmt.Errorf("store: import %s: %w", key, ErrNamesNoRow)))
+	return stack.Wrap(invalidImport(fmt.Errorf("store: the row with the key %s in the table %q cannot be imported: %w", quote.Value(string(key)), table, ErrNamesNoRow)))
 }
 
-// ErrNamesNoRow refuses an imported row that names one its customer does not hold here, whether
-// or not another does, as an ErrInvalidImport that names the row as rowKey does.
-var ErrNamesNoRow = errors.New("a row names a row that neither the export nor this app holds")
+// ErrNamesNoRow is the ErrInvalidImport for an imported row that refers to a row this customer
+// does not have here. It does not say whether another customer has that row. The error has the
+// table and the key of the row.
+var ErrNamesNoRow = errors.New("it refers to a row that is not in the export or in this app")
 
 // importCached runs an import's query of a cachedByID table, which returns what each row it wrote
 // was and is, and adds to stale the values both are cached under. It returns how many it wrote.
@@ -1106,15 +1120,27 @@ func importCached(ctx context.Context, db bun.IDB, customerID, table, query stri
 }
 
 // ErrAnotherCustomersRow refuses an imported row whose key a row of another customer holds here,
-// as an ErrInvalidImport that names the row as rowKey does.
-var ErrAnotherCustomersRow = errors.New("a row with this key belongs to another customer here")
+// as an ErrInvalidImport. The error has the table and the key of the row.
+var ErrAnotherCustomersRow = errors.New("another customer has a row with this key here")
 
 // rowKey names an imported row by its table and the values of its primary key, as
 // agent_configs:{"id":"config-1"}.
 func rowKey(table string, keys []string, row json.RawMessage) (string, error) {
+	key, err := keyOf(table, keys, row)
+	if err != nil {
+		return "", err
+	}
+	return table + ":" + string(key), nil
+}
+
+// keyOf is the JSON object that holds only the key columns of an imported row, as {"id":"config-1"}.
+// An error for a row contains this object, and rowKey contains it too. The upsert sends this
+// object to Postgres to find the row that it replaces. It does not send the row, because the row
+// can be as large as an import line.
+func keyOf(table string, keys []string, row json.RawMessage) (json.RawMessage, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(row, &fields); err != nil {
-		return "", invalidImport(fmt.Errorf("store: import %s: %w", table, err))
+		return nil, invalidImport(fmt.Errorf("store: import %s: %w", table, err))
 	}
 	key := make(map[string]json.RawMessage, len(keys))
 	for _, column := range keys {
@@ -1122,15 +1148,53 @@ func rowKey(table string, keys []string, row json.RawMessage) (string, error) {
 	}
 	encoded, err := json.Marshal(key)
 	if err != nil {
-		return "", stack.Wrap(err)
+		return nil, stack.Wrap(err)
 	}
-	return table + ":" + string(encoded), nil
+	return encoded, nil
+}
+
+// The columns cachedColumns reads of a cached row, as their names in the table and in the row
+// cachedRow builds.
+const (
+	columnID               = "id"
+	columnName             = "name"
+	columnConfigID         = "config_id"
+	columnBindingProviders = "binding_providers"
+)
+
+// cachedColumns are, for each table whose rows are cached by their id and something else they
+// hold, the columns of a row that cachedKeys reads, and the keys it names from them. A write
+// forgets those keys, so it must read back exactly these columns: cachedRow is built from the
+// same list. binding_providers is not a column but the providers of a voice's bindings, whose ids
+// are cached under the voice (VoiceBindings.GetReady) and read only while it is not deleted.
+var cachedColumns = map[string]struct {
+	columns []string
+	keys    func(customerID string, fields map[string]any) []string
+}{
+	"agent_configs": {[]string{columnID, columnName}, func(customerID string, fields map[string]any) []string {
+		return []string{agentConfigKey(customerID, textOf(fields, columnID)), agentConfigNameKey(customerID, textOf(fields, columnName))}
+	}},
+	"router_configs": {[]string{columnID, columnName}, func(customerID string, fields map[string]any) []string {
+		return []string{routerConfigKey(customerID, textOf(fields, columnID)), routerConfigNameKey(customerID, textOf(fields, columnName))}
+	}},
+	"skills": {[]string{columnConfigID}, func(customerID string, fields map[string]any) []string {
+		return []string{skillsKey(customerID, textOf(fields, columnConfigID))}
+	}},
+	"voices": {[]string{columnID, columnName, columnBindingProviders}, func(customerID string, fields map[string]any) []string {
+		keys := []string{voiceKey(customerID, textOf(fields, columnID)), voiceNameKey(customerID, textOf(fields, columnName))}
+		providers, _ := fields[columnBindingProviders].([]any)
+		for _, provider := range providers {
+			keys = append(keys, voiceBindingKey(customerID, textOf(fields, columnID), fmt.Sprint(provider)))
+		}
+		return keys
+	}},
 }
 
 // cachedByID is whether a moved table's rows are cached by their id and something else they
 // hold, which a write can change.
 func cachedByID(table string) bool {
-	return slices.Contains([]string{"agent_configs", "router_configs", "skills", "voices"}, table)
+	_, cached := cachedColumns[table]
+	return cached
 }
 
 // readCached is whether a moved table's rows are read through a cache (cachedKeys). Every such
@@ -1139,15 +1203,30 @@ func readCached(table string) bool {
 	return cachedByID(table) || table == "policies" || table == "users"
 }
 
-// cachedRow is a row of a cachedByID table, as relation names it in a write, in the form cachedKeys
-// reads. A voice's carries the providers of its bindings, whose ids are cached under the voice
-// (VoiceBindings.GetReady) and read only while it is not deleted.
+// cachedRow is the SQL for the part of a row of a cachedByID table that cachedKeys reads, which is
+// the columns listed in cachedColumns. A write returns this instead of the whole row, because an
+// agent config's instructions can be as large as an import line, and the row would come back from
+// Postgres twice for nothing. relation is the table or alias the row is read from.
 func cachedRow(table, relation string) string {
-	if table != "voices" {
-		return "to_jsonb(" + relation + ")"
+	parts := make([]string, 0, 2*len(cachedColumns[table].columns))
+	for _, column := range cachedColumns[table].columns {
+		value := relation + "." + column
+		if column == columnBindingProviders {
+			value = fmt.Sprintf("ARRAY(SELECT vb.provider FROM voice_bindings AS vb WHERE vb.voice_id = %s.id)", relation)
+		}
+		parts = append(parts, "'"+column+"'", value)
 	}
-	return fmt.Sprintf("to_jsonb(%[1]s) || jsonb_build_object('binding_providers',"+
-		" ARRAY(SELECT vb.provider FROM voice_bindings AS vb WHERE vb.voice_id = %[1]s.id))", relation)
+	return "jsonb_build_object(" + strings.Join(parts, ", ") + ")"
+}
+
+// textOf is the text a column of a decoded row is written as, which is empty when it is absent or
+// null. The columns are text, which jsonb_populate_record also fills from a number, so a number
+// is read as the text it is written as.
+func textOf(fields map[string]any, column string) string {
+	if value, found := fields[column]; found && value != nil {
+		return fmt.Sprint(value)
+	}
+	return ""
 }
 
 // cachedKeys are the cached values a row of a moved table, as row reads under customerID, is read
@@ -1164,37 +1243,17 @@ func cachedKeys(customerID, table string, row []byte) []string {
 	if len(row) == 0 {
 		return nil
 	}
-	// The columns are text, which jsonb_populate_record also fills from a number, so a value is
-	// read as the text it is written as. A row that is not a JSON object was refused before it
-	// was written.
+	// A row that is not a JSON object was refused before it was written.
 	var fields map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(row))
 	decoder.UseNumber()
 	if decoder.Decode(&fields) != nil {
 		return nil
 	}
-	text := func(column string) string {
-		if value, found := fields[column]; found && value != nil {
-			return fmt.Sprint(value)
-		}
-		return ""
+	if table == "users" {
+		return []string{userKey(customerID, textOf(fields, "id")), mintedKey(customerID, textOf(fields, "id"))}
 	}
-	switch table {
-	case "agent_configs":
-		return []string{agentConfigKey(customerID, text("id")), agentConfigNameKey(customerID, text("name"))}
-	case "router_configs":
-		return []string{routerConfigKey(customerID, text("id")), routerConfigNameKey(customerID, text("name"))}
-	case "voices":
-		keys := []string{voiceKey(customerID, text("id")), voiceNameKey(customerID, text("name"))}
-		providers, _ := fields["binding_providers"].([]any)
-		for _, provider := range providers {
-			keys = append(keys, voiceBindingKey(customerID, text("id"), fmt.Sprint(provider)))
-		}
-		return keys
-	case "users":
-		return []string{userKey(customerID, text("id")), mintedKey(customerID, text("id"))}
-	}
-	return []string{skillsKey(customerID, text("config_id"))}
+	return cachedColumns[table].keys(customerID, fields)
 }
 
 // validated is a model that refuses a row the API would not store.
@@ -1204,36 +1263,37 @@ type validated interface{ Validate() error }
 // so an imported row is held to what the API holds the same row to. A phone number is checked
 // by importableNumber instead, which takes one given back in the form it was held in then.
 var importedModels = map[string]func() validated{
-	"agent_configs":          func() validated { return &AgentConfig{} },
-	"skills":                 func() validated { return &Skill{} },
-	"connector_definitions":  func() validated { return &ConnectorDefinition{} },
-	"connector_connections":  func() validated { return &ConnectorConnection{} },
-	"router_configs":         func() validated { return &RouterConfig{} },
-	"voices":                 func() validated { return &Voice{} },
-	"sip_trunks":             func() validated { return &SIPTrunk{} },
-	"knowledge_urls":         func() validated { return &KnowledgeURL{} },
-	"knowledge_documents":    func() validated { return &KnowledgeDocument{} },
-	"campaigns":              func() validated { return &Campaign{} },
-	"campaign_contacts":      func() validated { return &Contact{} },
-	"campaign_attempts":      func() validated { return &CampaignAttempt{} },
-	"simulations":            func() validated { return &Simulation{} },
-	"simulation_runs":        func() validated { return &SimulationRun{} },
-	"simulation_cases":       func() validated { return &SimulationCase{} },
-	"scheduled_tasks":        func() validated { return &ScheduledTask{} },
-	"scheduled_task_runs":    func() validated { return &ScheduledTaskRun{} },
-	"opt_outs":               func() validated { return &OptOut{} },
-	"recordings":             func() validated { return &Recording{} },
-	"agent_sessions":         func() validated { return &AgentSession{} },
-	"agent_session_tools":    func() validated { return &agentSessionTools{} },
-	"calls":                  func() validated { return &Call{} },
-	"agent_responses":        func() validated { return &AgentResponse{} },
-	"agent_response_items":   func() validated { return &AgentResponseItem{} },
-	"conversation_documents": func() validated { return &ConversationDocument{} },
-	"agent_branch_switches":  func() validated { return &AgentBranchSwitch{} },
-	"agent_branch_messages":  func() validated { return &AgentBranchMessage{} },
-	"agent_logs":             func() validated { return &AgentLog{} },
-	"requests":               func() validated { return &Request{} },
-	"policies":               func() validated { return &Policy{} },
+	"agent_configs":           func() validated { return &AgentConfig{} },
+	"skills":                  func() validated { return &Skill{} },
+	"connector_definitions":   func() validated { return &ConnectorDefinition{} },
+	"connector_connections":   func() validated { return &ConnectorConnection{} },
+	"connector_scope_subsets": func() validated { return &ConnectorScopeSubset{} },
+	"router_configs":          func() validated { return &RouterConfig{} },
+	"voices":                  func() validated { return &Voice{} },
+	"sip_trunks":              func() validated { return &SIPTrunk{} },
+	"knowledge_urls":          func() validated { return &KnowledgeURL{} },
+	"knowledge_documents":     func() validated { return &KnowledgeDocument{} },
+	"campaigns":               func() validated { return &Campaign{} },
+	"campaign_contacts":       func() validated { return &Contact{} },
+	"campaign_attempts":       func() validated { return &CampaignAttempt{} },
+	"simulations":             func() validated { return &Simulation{} },
+	"simulation_runs":         func() validated { return &SimulationRun{} },
+	"simulation_cases":        func() validated { return &SimulationCase{} },
+	"scheduled_tasks":         func() validated { return &ScheduledTask{} },
+	"scheduled_task_runs":     func() validated { return &ScheduledTaskRun{} },
+	"opt_outs":                func() validated { return &OptOut{} },
+	"recordings":              func() validated { return &Recording{} },
+	"agent_sessions":          func() validated { return &AgentSession{} },
+	"agent_session_tools":     func() validated { return &agentSessionTools{} },
+	"calls":                   func() validated { return &Call{} },
+	"agent_responses":         func() validated { return &AgentResponse{} },
+	"agent_response_items":    func() validated { return &AgentResponseItem{} },
+	"conversation_documents":  func() validated { return &ConversationDocument{} },
+	"agent_branch_switches":   func() validated { return &AgentBranchSwitch{} },
+	"agent_branch_messages":   func() validated { return &AgentBranchMessage{} },
+	"agent_logs":              func() validated { return &AgentLog{} },
+	"requests":                func() validated { return &Request{} },
+	"policies":                func() validated { return &Policy{} },
 }
 
 // validateImported reads the row as the import would write it, with what it forces and fills
@@ -1265,8 +1325,8 @@ func validateImported(ctx context.Context, db bun.IDB, spec dataTable, shape sha
 // (api.ImportRule, the identity and sensitive-connector rules, whose packages import this one).
 // Each answers false, with what is wrong, for a refusal.
 type ConfigRule struct {
-	Config func(ctx context.Context, definitions Definitions, customerID string, config AgentConfig) (string, bool, error)
-	Graph  func(ctx context.Context, definitions Definitions, customerID string, configs []AgentConfig) (string, bool, error)
+	Config func(ctx context.Context, definitions OpenedDefinitions, customerID string, config AgentConfig) (string, bool, error)
+	Graph  func(ctx context.Context, definitions OpenedDefinitions, customerID string, configs []AgentConfig) (string, bool, error)
 }
 
 // SetConfigRule holds every agent config an import writes from now on to rule. Without it an
@@ -1309,11 +1369,7 @@ func (s *Store) refuseImportedConfigs(ctx context.Context, db bun.IDB, customerI
 			return err
 		}
 		if !ok {
-			key, err := rowKey("agent_configs", []string{"id"}, row)
-			if err != nil {
-				return err
-			}
-			return invalidImport(fmt.Errorf("store: import %s: %s", key, message))
+			return invalidImport(fmt.Errorf("store: the agent config with ID %q cannot be imported: %s", quote.Value(id), message))
 		}
 	}
 	return nil
@@ -1354,11 +1410,7 @@ func (s *Store) refuseImportedDefinitions(ctx context.Context, db bun.IDB, custo
 				return err
 			}
 			if !ok {
-				key, err := rowKey("connector_definitions", []string{"id", "revision"}, row)
-				if err != nil {
-					return err
-				}
-				return invalidImport(fmt.Errorf("store: import %s: the agent %q binds it: %s", key, config.Name, message))
+				return invalidImport(fmt.Errorf("store: the agent with ID %q cannot use the connector definition with ID %q: %s", quote.Value(config.ID), quote.Value(id), message))
 			}
 		}
 	}
@@ -1366,7 +1418,7 @@ func (s *Store) refuseImportedDefinitions(ctx context.Context, db bun.IDB, custo
 }
 
 // importedComplaint is rule.Config over config, then importedGraphComplaint.
-func importedComplaint(ctx context.Context, db bun.IDB, definitions Definitions, rule *ConfigRule, customerID string,
+func importedComplaint(ctx context.Context, db bun.IDB, definitions OpenedDefinitions, rule *ConfigRule, customerID string,
 	config AgentConfig) (string, bool, error) {
 	message, ok, err := rule.Config(ctx, definitions, customerID, config)
 	if err != nil || !ok {
@@ -1378,7 +1430,7 @@ func importedComplaint(ctx context.Context, db bun.IDB, definitions Definitions,
 // importedGraphComplaint is rule.Graph over each set of agents config is part of, as a config
 // write weighs them (api.sensitiveGraphComplaint): itself with its children, and each live
 // config calling it with all of that one's children, every one read on db.
-func importedGraphComplaint(ctx context.Context, db bun.IDB, definitions Definitions, rule *ConfigRule, customerID string,
+func importedGraphComplaint(ctx context.Context, db bun.IDB, definitions OpenedDefinitions, rule *ConfigRule, customerID string,
 	config AgentConfig) (string, bool, error) {
 	parents, err := configsCalling(ctx, db, customerID, config.Name, config.ID)
 	if err != nil {
@@ -1426,7 +1478,7 @@ func importedID(table string, row json.RawMessage) (string, error) {
 	return id, nil
 }
 
-// definitionsOn reads the connector definitions a customer can see on db.
+// definitionsOn reads the connector definitions a customer can see, and its connections, on db.
 type definitionsOn struct{ db bun.IDB }
 
 func (d definitionsOn) Latest(ctx context.Context, customerID, id string) (ConnectorDefinition, error) {
@@ -2009,10 +2061,11 @@ func importableNumber(ctx context.Context, db bun.IDB, customerID string, row js
 	return true, nil
 }
 
-// boughtHere is the condition that a number, as the given relation names it, was bought here
-// and is still held: no import writes one (importableNumber), so none may update or delete it.
+// boughtHere is the condition that a number, as the given relation names it, was bought here,
+// held or given back: no import writes one (importableNumber), so none may update or delete it.
+// A given-back one is billing history, which a live trunk number would hide from billing.
 func boughtHere(relation string) string {
-	return fmt.Sprintf("(%[1]s.released_at IS NULL AND %[1]s.vendor <> '%[2]s')", relation, sipTrunkVendor)
+	return fmt.Sprintf("(%s.vendor <> '%s')", relation, sipTrunkVendor)
 }
 
 // importableDefinition refuses an imported definition the API would not have stored, and gives the row the manifest as
@@ -2042,20 +2095,20 @@ func importableDefinition(ctx context.Context, row json.RawMessage) (json.RawMes
 	}
 	// Before AsCustom, whose rules would answer an http:// one in their own words: one answer for every base URL
 	// refused, as the API answers (an app imports its own export).
-	if core.HTTPSource(manifest.Sources) != nil {
+	if core.HTTPSource(manifest.ToolSources) != nil {
 		if err := core.CheckBaseURL(ctx, manifest.Endpoints[core.SourceKindHTTP]); err != nil {
-			return nil, fmt.Errorf("store: imported connector definition %q: %w: %w", id, ErrNotACustomConnector, err)
+			return nil, marked{fmt.Errorf("store: the connector definition with ID %q cannot be imported: %w", quote.Value(id), err), ErrNotACustomConnector}
 		}
 	}
 	custom, err := manifest.AsCustom(id)
 	if err != nil {
-		return nil, fmt.Errorf("store: imported connector definition %q: %w: %w", id, ErrNotACustomConnector, err)
+		return nil, marked{fmt.Errorf("store: the connector definition with ID %q cannot be imported: %w", quote.Value(id), err), ErrNotACustomConnector}
 	}
 	// A row from a release before sync hashes carries none, as importRow's COALESCE reads it.
 	var hash string
 	if raw, ok := fields["sync_hash"]; ok && json.Unmarshal(raw, &hash) != nil || len(hash) > SyncHashMaxLength || !syncHash.MatchString(hash) {
-		return nil, invalidImport(fmt.Errorf("store: imported connector definition %q: sync_hash is not %s of at most %d characters",
-			id, SyncHashDescription, SyncHashMaxLength))
+		return nil, invalidImport(fmt.Errorf("store: the sync_hash of the connector definition with ID %q must be %s, %d characters or fewer",
+			quote.Value(id), SyncHashDescription, SyncHashMaxLength))
 	}
 	// The columns a caller is shown are the manifest's, as the API writes them (saveRevision), so
 	// they are held to its limits too.
@@ -2132,7 +2185,7 @@ func (t dataTable) identity() string {
 	// use case, which names one of the source's.
 	if t.name == "phone_numbers" {
 		return "jsonb_build_object('customer_id', ?::text, 'stream_trunk_id', NULL, 'stream_route_id', NULL," +
-			" 'stream_call_id', NULL, 'stream_call_type', NULL, 'attached_at', NULL, 'dlc_use_case_id', NULL)"
+			" 'hidden_route_id', NULL, 'stream_call_id', NULL, 'stream_call_type', NULL, 'attached_at', NULL, 'dlc_use_case_id', NULL)"
 	}
 	// A request was billed by the deployment that recorded it, so this one never ships it, and
 	// what that one's usage service answered for it is not this one's: a reship of the rows
@@ -2450,7 +2503,7 @@ func (s *Store) applyChanges(ctx context.Context, db *bun.DB, customerID string,
 // would each wait for the other until Postgres aborted one. A number is read by its exact key,
 // as the insert reads it.
 func lockNumbers(ctx context.Context, tx bun.Tx, changes []DataChange) error {
-	var numbers []string
+	var keys []int64
 	for _, change := range changes {
 		if change.Table != "phone_numbers" || change.Op == ChangeDelete {
 			continue
@@ -2461,17 +2514,9 @@ func lockNumbers(ctx context.Context, tx bun.Tx, changes []DataChange) error {
 			// A row that does not read is refused by importRow, which reads it again.
 			continue
 		}
-		numbers = append(numbers, e164)
+		keys = append(keys, AdvisoryLockKey(numberHoldersLockSeed, e164))
 	}
-	if len(numbers) == 0 {
-		return nil
-	}
-	slices.Sort(numbers)
-	numbers = slices.Compact(numbers)
-	// unnest reads the array in order, so the locks are taken in it.
-	if _, err := tx.ExecContext(ctx,
-		"SELECT pg_advisory_xact_lock(hashtextextended(number, ?)) FROM unnest(?::text[]) AS number",
-		numberHoldersLockSeed, pgdialect.Array(numbers)); err != nil {
+	if err := lockAllUntilCommit(ctx, tx, keys); err != nil {
 		return stack.Wrap(fmt.Errorf("store: lock the holders of numbers: %w", err))
 	}
 	return nil
@@ -2501,7 +2546,7 @@ func (s *Store) deleteRow(ctx context.Context, db bun.IDB, customerID string, ch
 	}
 	spec, found := dataTableByName(change.Table)
 	if !found {
-		return invalidImport(fmt.Errorf("store: %q is not a table an export carries", change.Table))
+		return invalidImport(fmt.Errorf("store: the table %q is not in an export", quote.Value(change.Table)))
 	}
 	shape, err := s.shapeOf(ctx, change.Table)
 	if err != nil {
@@ -2579,7 +2624,7 @@ func (s *Store) deleteRow(ctx context.Context, db bun.IDB, customerID string, ch
 		result, err := db.ExecContext(ctx, query, args...)
 		if err != nil {
 			if isViolation(err, foreignKeyViolation) {
-				return stack.Wrap(invalidImport(marked{fmt.Errorf("store: delete %s: another row here still names this row", change.Table), err}))
+				return stack.Wrap(invalidImport(marked{fmt.Errorf("store: a row in the table %q cannot be deleted: another row refers to it", change.Table), err}))
 			}
 			if refused := refusedRow(change.Table, err); refused != nil {
 				return refused
@@ -2648,6 +2693,7 @@ func (s *Store) PruneDataChanges(ctx context.Context, retention time.Duration) (
 	// how far the pruning got.
 	var removed int64
 	for {
+		limit := s.currentWriteBatch()
 		var batch int64
 		err = s.global.QueryRowContext(ctx, `
 WITH pruned AS (
@@ -2663,12 +2709,12 @@ WITH pruned AS (
   WHERE c.customer_id = p.customer_id AND c.pruned_through < p.seq
 )
 SELECT count(*) FROM pruned`,
-			retention.Seconds(), mark, retention.Seconds(), writeBatch).Scan(&batch)
+			retention.Seconds(), mark, retention.Seconds(), limit).Scan(&batch)
 		if err != nil {
 			return removed, fmt.Errorf("store: prune data changes: %w", err)
 		}
 		removed += batch
-		if batch < int64(writeBatch) {
+		if batch < int64(limit) {
 			return removed, nil
 		}
 	}

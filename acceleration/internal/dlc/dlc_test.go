@@ -1,11 +1,13 @@
 package dlc
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
 
 type DLCSuite struct {
@@ -49,4 +51,52 @@ func (s *DLCSuite) TestOnlyAUseCaseTheVendorDoesNotHoldMayBeEditedOrDeleted() {
 	s.False(Editable(Submitted))
 	s.False(Deletable(VendorPending))
 	s.True(Deletable(Rejected))
+}
+
+func (s *DLCSuite) TestInvalidFieldsListsTheMissingFieldsOfAProfileAndAUseCase() {
+	fields := InvalidFields(errors.Join(ValidateProfile(store.BusinessProfile{}), ValidateUseCase(store.UseCase{})))
+
+	s.Equal("Enter a value.", fields["business_profile.legal_business_name"])
+	s.Equal("Enter a value.", fields["business_profile.registered_address.city"])
+	s.Equal("Enter a value.", fields["use_case.use_case_type"])
+	s.Equal("Use 40 characters or more.", fields["use_case.description"])
+	s.Equal("Add 2 or more samples, each with 20 characters or more.", fields["use_case.message_samples"])
+	s.NotContains(fields, "legal_business_name")
+	s.NotContains(fields, "description")
+}
+
+func (s *DLCSuite) TestASoleProprietorGetsAnErrorOnlyAtTheEmptyNameField() {
+	noLast := InvalidFields(ValidateProfile(store.BusinessProfile{LegalEntityType: "sole_proprietor", ContactFirstName: "Ann"}))
+	noFirst := InvalidFields(ValidateProfile(store.BusinessProfile{LegalEntityType: "sole_proprietor", ContactLastName: "Lee"}))
+	noName := InvalidFields(ValidateProfile(store.BusinessProfile{LegalEntityType: "sole_proprietor"}))
+
+	s.Equal("Enter a value.", noLast["business_profile.authorized_contact_last_name"])
+	s.NotContains(noLast, "business_profile.authorized_contact_first_name")
+	s.Equal("Enter a value.", noFirst["business_profile.authorized_contact_first_name"])
+	s.NotContains(noFirst, "business_profile.authorized_contact_last_name")
+	s.Contains(noName, "business_profile.authorized_contact_first_name")
+	s.Contains(noName, "business_profile.authorized_contact_last_name")
+}
+
+// The country check needs no store or Redis, so this runs in the untagged unit tests on CI.
+func (s *DLCSuite) TestOnlyAVoiceLegToASipAddressSkipsTheCountryLimit() {
+	limits := usage.ChannelLimits{Countries: []string{"US"}}
+	for _, row := range []struct {
+		channel, to string
+		refused     bool
+	}{
+		{Voice, "sips:queue@pbx.example.com", false},
+		{SMS, "sip:queue@pbx.example.com", true},
+		{WhatsApp, "sip:queue@pbx.example.com", true},
+		{IMessage, "SIP:queue@pbx.example.com", true},
+		{Voice, "+442079460000", true},
+	} {
+		err, code := (&Gate{}).overTier(s.T().Context(), "org", row.channel, row.to, Call{}, limits)
+		if row.refused {
+			s.Equal(codeCountry, code, "%s to %s", row.channel, row.to)
+			s.Equal(codeCountry, RefusalCode(err), "%s to %s", row.channel, row.to)
+			continue
+		}
+		s.NoError(err, "%s to %s", row.channel, row.to)
+	}
 }

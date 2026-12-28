@@ -17,5 +17,5 @@ What JavaScript does, and what the other SDKs should follow:
 Other SDKs need to update:
 
 - **Go:** resume calls too (but not across a router restart, as above), keep tool answers until settled (`runTool` drops a result written while `pipelineReconnecting`), and expose the state.
-- **Swift, Kotlin, Dart:** their session sockets say there is "no automatic reconnection, the protocol has nothing to resume from". The router has had `cursor` and `resumed` since; port this design.
+- **Swift, Kotlin, Dart:** done (Swift #2802/#2833, Kotlin #2810/#2872, Dart FLU-1410). Dart looks the session up after a refused reopen, as JavaScript does, since it cannot read the refusal's status (`2026-12-03-dart-socket-resume.md`).
 - **Python and the server-side SDKs:** check whether they watch sessions at all before porting.

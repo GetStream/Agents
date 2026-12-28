@@ -11,6 +11,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/vendors"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
 // SIPTrunksSuite covers customers' own SIP trunks over HTTP. Every test makes its own app,
@@ -22,6 +26,32 @@ type SIPTrunksSuite struct {
 func TestSIPTrunksSuite(t *testing.T) {
 	runSuite(t, new(SIPTrunksSuite))
 }
+
+func (s *SIPTrunksSuite) SetupSuite() {
+	s.phoneOnChat = true
+	config, err := phone.DefaultConfig()
+	s.Require().NoError(err)
+	for i, vendor := range config.Vendors {
+		if vendor.Vendor == inboundOnlyVendor {
+			config.Vendors[i].Credentials, config.Vendors[i].Implemented = nil, true
+		}
+	}
+	registry := vendors.Registry(config)
+	registry.Register(inboundOnlyVendor, func() (phone.Provider, error) { return inboundOnly{}, nil })
+	s.phoneVendors = registry
+	s.RouterSuite.SetupSuite()
+}
+
+// inboundOnlyVendor is a vendor the router declares and the suite stands in for with
+// inboundOnly, so a number bought from a vendor can be attached without reaching one.
+const inboundOnlyVendor = "bics"
+
+// inboundOnly takes every number it is told to send to a bridge. The suite calls nothing else
+// of it.
+type inboundOnly struct{ phone.Provider }
+
+func (inboundOnly) ConfigureInbound(context.Context, phone.Inbound) error { return nil }
+func (inboundOnly) Vendor() string                                        { return inboundOnlyVendor }
 
 func (s *SIPTrunksSuite) SetupTest() {
 	s.useApp(s.data.createApp())
@@ -62,7 +92,7 @@ func (s *SIPTrunksSuite) TestATrunkNeedsAPassword() {
 		"name": "main", "host": "trunk.example.com", "username": "agent",
 	})
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal("sip_trunk: invalid: password is required", failure)
+	s.Equal("password must not be empty", failure)
 }
 
 func (s *SIPTrunksSuite) TestEveryProblemWithATrunkIsNamedAtOnce() {
@@ -71,18 +101,26 @@ func (s *SIPTrunksSuite) TestEveryProblemWithATrunkIsNamedAtOnce() {
 		"transport": "sctp", "codecs": []string{"OPUS"},
 	})
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(`sip_trunk: invalid: host "sip:trunk.example.com" must be a bare hostname, without sip: or a port; `+
-		`transport "sctp" must be udp, tcp or tls; codec "OPUS" is not supported, use PCMU, PCMA or G722`, failure)
+	s.Equal(`host must not contain ":", "@", "/", ";" or a space; `+
+		`transport must be "udp", "tcp" or "tls"; the codec "OPUS" is not available: use "PCMU", "PCMA" or "G722"`, failure)
 }
 
+func (s *SIPTrunksSuite) TestATrunkWithoutAHostIsRefusedAtHost() {
+	status, failure := s.serverClient.failureDetail(http.MethodPost, "/v1/phone/trunks", map[string]any{
+		"name": "main", "username": "agent", "password": "s3cret",
+	})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(map[string]string{"host": "host must not be empty"}, failure.ExceptionFields)
+}
 func (s *SIPTrunksSuite) TestABadNumberIsRefusedWithItsReason() {
 	created := s.createTrunk()
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/phone/trunks/"+created.Id+"/numbers",
 		map[string]any{"e164": "5550000", "country": "USA"})
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(`sip_trunk: invalid: e164 "5550000" is not an E.164 number, e.g. +15551234567; `+
-		`country "USA" must be a two-letter code, e.g. US`, failure)
+	s.Equal(`e164 must be a phone number in E.164 format, for example +15551234567; `+
+		`country must be a code of two letters, for example "US"`, failure)
 }
 
 func (s *SIPTrunksSuite) TestUpdatingWithoutAPasswordKeepsIt() {
@@ -115,7 +153,7 @@ func (s *SIPTrunksSuite) TestAnEmptyPasswordIsRefused() {
 	status, failure := s.serverClient.failure(http.MethodPatch, "/v1/phone/trunks/"+created.Id,
 		map[string]any{"password": ""})
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal("sip_trunk: invalid: password cannot be empty", failure)
+	s.Equal("password must not be empty", failure)
 }
 
 func (s *SIPTrunksSuite) TestAnotherCustomersTrunkIsNotFound() {
@@ -134,13 +172,13 @@ func (s *SIPTrunksSuite) TestAnotherCustomersTrunkIsNotFound() {
 	} {
 		status, failure := s.serverClient.failure(request.method, request.path, request.body)
 		s.Equal(http.StatusNotFound, status, request.method+" "+request.path)
-		s.Equal("store: no such sip trunk", failure, request.method+" "+request.path)
+		s.Equal(`the SIP trunk with ID "`+created.Id+`" does not exist`, failure, request.method+" "+request.path)
 
 		// The same answer as for an id nobody made, so a trunk id says nothing about whose it is.
 		neverStatus, neverFailure := s.serverClient.failure(request.method,
 			strings.Replace(request.path, created.Id, "never-made", 1), request.body)
 		s.Equal(neverStatus, status, request.method+" "+request.path)
-		s.Equal(neverFailure, failure, request.method+" "+request.path)
+		s.Equal(neverFailure, strings.Replace(failure, created.Id, "never-made", 1), request.method+" "+request.path)
 	}
 
 	var listed []SipTrunk
@@ -178,7 +216,7 @@ func (s *SIPTrunksSuite) TestATrunkWithANumberCannotBeDeletedUntilItIsReleased()
 
 	status, failure := s.serverClient.failure(http.MethodDelete, "/v1/phone/trunks/"+created.Id, nil)
 	s.Equal(http.StatusConflict, status)
-	s.Equal("store: the sip trunk still has numbers on it", failure)
+	s.Equal(`the SIP trunk with ID "`+created.Id+`" has phone numbers: release them first`, failure)
 
 	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/phone/numbers/"+number, nil, nil))
 	s.Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/phone/trunks/"+created.Id, nil, nil))
@@ -193,7 +231,7 @@ func (s *SIPTrunksSuite) TestTheSameNumberTwiceIsAConflict() {
 
 	status, failure := s.serverClient.failure(http.MethodPost, path, map[string]any{"e164": number, "country": "US"})
 	s.Equal(http.StatusConflict, status)
-	s.Equal("store: the customer already holds this number", failure)
+	s.Equal("the phone number is already one of your numbers", failure)
 }
 
 func (s *SIPTrunksSuite) TestANumberAnotherAppHoldsIsAConflictThatNamesNoApp() {
@@ -230,15 +268,102 @@ func (s *SIPTrunksSuite) TestSIPTrunkIsNotAVendorOnOffer() {
 	}
 }
 
-func (s *SIPTrunksSuite) TestATrunkNumberCannotBeAttached() {
+// trunkNumber is a number added to a trunk of the app's own.
+func (s *SIPTrunksSuite) trunkNumber() string {
 	created := s.createTrunk()
 	number := e164()
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost,
 		"/v1/phone/trunks/"+created.Id+"/numbers", map[string]any{"e164": number, "country": "US"}, nil))
+	return number
+}
 
-	status, failure := s.serverClient.failure(http.MethodPost, "/v1/phone/numbers/"+number+"/attach", nil)
-	s.Equal(http.StatusBadRequest, status)
-	s.Equal("phone: inbound calls to a number on the customer's own sip trunk are not supported", failure)
+func (s *SIPTrunksSuite) TestATrunkNumberIsAttachedWithTheCredentialsForTheCarrier() {
+	number := s.trunkNumber()
+
+	var attached AttachedNumber
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/phone/numbers/"+number+"/attach", nil, &attached))
+
+	s.True(strings.HasPrefix(attached.SipUri, "sip:"+number+"@"), attached.SipUri)
+	s.Require().NotNil(attached.SipUsername)
+	s.NotEmpty(*attached.SipUsername)
+	s.Require().NotNil(attached.SipPassword)
+	password, _ := s.chat.TrunkAuth(attached.TrunkId)
+	s.Equal(password, *attached.SipPassword, "the carrier is given the password Stream checks")
+}
+
+// attachedTrunkNumber is a number on the app's own trunk, attached, and the password its attach
+// answered.
+func (s *SIPTrunksSuite) attachedTrunkNumber() (string, AttachedNumber) {
+	number := s.trunkNumber()
+	var attached AttachedNumber
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/phone/numbers/"+number+"/attach", nil, &attached))
+	s.Require().NotNil(attached.SipPassword)
+	return number, attached
+}
+
+func (s *SIPTrunksSuite) TestARepeatedAttachOfATrunkNumberDoesNotReturnThePassword() {
+	number, attached := s.attachedTrunkNumber()
+
+	status, payload := s.serverClient.call(http.MethodPost, "/v1/phone/numbers/"+number+"/attach", nil)
+
+	s.Require().Equal(http.StatusOK, status, string(payload))
+	s.NotContains(string(payload), *attached.SipPassword)
+	s.NotContains(string(payload), "sip_password")
+	var again AttachedNumber
+	s.Require().NoError(json.Unmarshal(payload, &again))
+	s.Equal(attached.SipUri, again.SipUri)
+	s.Equal(attached.SipUsername, again.SipUsername)
+}
+
+func (s *SIPTrunksSuite) TestARepeatedAttachOfATrunkNumberWhoseTrunkRowIsGoneHasNoUsername() {
+	number, attached := s.attachedTrunkNumber()
+	_, err := s.store.GlobalDB().ExecContext(context.Background(), "DELETE FROM stream_trunks WHERE id = ?", attached.TrunkId)
+	s.Require().NoError(err)
+
+	status, payload := s.serverClient.call(http.MethodPost, "/v1/phone/numbers/"+number+"/attach", nil)
+
+	s.Require().Equal(http.StatusOK, status, string(payload))
+	s.NotContains(string(payload), "sip_username", "an empty username is no username")
+}
+
+func (s *SIPTrunksSuite) TestTheNumberListDoesNotReturnTheTrunkPassword() {
+	_, attached := s.attachedTrunkNumber()
+
+	status, payload := s.serverClient.call(http.MethodGet, "/v1/phone/numbers", nil)
+
+	s.Require().Equal(http.StatusOK, status, string(payload))
+	s.NotContains(string(payload), *attached.SipPassword)
+	s.NotContains(string(payload), "sip_password")
+}
+
+func (s *SIPTrunksSuite) TestABoughtNumberIsAttachedWithoutTheTrunkCredentials() {
+	number := e164()
+	s.Require().NoError(s.store.PhoneNumbers.Insert(context.Background(), &store.PhoneNumber{
+		E164: number, Vendor: inboundOnlyVendor, Country: "US", CustomerID: s.customerID(), PurchasedAt: time.Now().UTC(),
+	}))
+
+	status, payload := s.serverClient.call(http.MethodPost, "/v1/phone/numbers/"+number+"/attach", nil)
+
+	s.Require().Equal(http.StatusOK, status, string(payload))
+	s.Contains(string(payload), `"sip_uri"`)
+	s.NotContains(string(payload), "sip_username", "the vendor is given the trunk, never the customer")
+	s.NotContains(string(payload), "sip_password", "the vendor is given the trunk, never the customer")
+}
+
+func (s *SIPTrunksSuite) TestAnAttachedTrunkNumberCanBeAnsweredByAnAgent() {
+	number := s.trunkNumber()
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/phone/numbers/"+number+"/attach", nil, nil))
+	var created AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", AgentConfigRequest{
+		Name: "agent-" + s.utils.uuid(), Llm: pointerTo("echo/local-model"),
+	}, &created))
+
+	var answered PhoneNumber
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/phone/numbers/"+number+"/agent",
+		map[string]any{"config_id": created.Id}, &answered))
+
+	s.Require().NotNil(answered.AgentConfigId)
+	s.Equal(created.Id, *answered.AgentConfigId)
 }
 
 func (s *SIPTrunksSuite) TestNoTrunkAnswerCarriesThePassword() {
@@ -275,6 +400,6 @@ func (s *SIPTrunksSuite) TestATrunkThatNeverExistedIsNotFound() {
 	} {
 		status, failure := s.serverClient.failure(request.method, request.path, request.body)
 		s.Equal(http.StatusNotFound, status, request.method+" "+request.path)
-		s.Equal("store: no such sip trunk", failure, request.method+" "+request.path)
+		s.Equal(`the SIP trunk with ID "never-made" does not exist`, failure, request.method+" "+request.path)
 	}
 }

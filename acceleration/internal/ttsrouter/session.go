@@ -13,6 +13,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -66,6 +67,10 @@ const finishedKept = 256
 // than those sent, each logged once a process.
 var miscounted sync.Map
 
+// ErrInterrupted is returned by Synthesize when Interrupt cancelled an utterance while its
+// character reservation was in flight, before the text reached the provider.
+var ErrInterrupted = errors.New("tts: synthesis interrupted")
+
 // pending is the text sent under an id for one synthesis of it, until that settles.
 type pending struct {
 	// characters is what was handed to the provider, which is what it is billed for, whatever
@@ -78,6 +83,9 @@ type pending struct {
 	// so its final text ends it. A streaming voice completes once for the utterance and speaks
 	// text sent after the final text in it, so only a barge-in ends it before it settles.
 	ended bool
+	// interrupted is set by Interrupt so a Synthesize call still in reserve() aborts before
+	// sending audio to the provider.
+	interrupted bool
 	// abandoned is set once it has the timing line of a sentence that ended with no
 	// completion, so it never has a second.
 	abandoned bool
@@ -138,9 +146,10 @@ func newSession(
 // is not sent. Of an utterance already speaking, the text sent before is still spoken, settled
 // and billed: the final text's refusal still ends it, and after any other the caller does, with
 // a final text or an empty one. Money that could not be checked (policy.Transient) lets an
-// utterance already speaking finish on what it reserved. Text for an id whose sentence ended or
-// settled is a new sentence, as the voice speaks it: it is reserved on its own and refused as a
-// first text is.
+// utterance already speaking finish on what it reserved. The exception is an organization with
+// no paid credit whose hold the shared Redis could not check (policy.Unheld): its added text is
+// refused like any other. Text for an id whose sentence ended or settled is a new sentence, as
+// the voice speaks it: it is reserved on its own and refused as a first text is.
 //
 // A voice named for one utterance must be the session's: the one it was opened with, as asked
 // or as the provider was handed it once resolved and checked as this customer's. The text then
@@ -150,7 +159,7 @@ func (s *Session) Synthesize(request tts.Request) error {
 	if request.Voice != "" {
 		if request.Voice != s.asked && request.Voice != s.Voice() {
 			return routing.Refused(stack.Wrap(fmt.Errorf(
-				"tts: the session speaks in voice %q, open a new session for %q", s.Voice(), request.Voice)))
+				"the session uses the voice %q: open a new session for the voice %q", s.Voice(), quote.Value(request.Voice))))
 		}
 		request.Voice = ""
 	}
@@ -177,22 +186,31 @@ func (s *Session) Synthesize(request tts.Request) error {
 	var err error
 	if characters > 0 {
 		err = s.reserve(reserved, total, characters)
-		if speaking && policy.Transient(err) {
+		if speaking && policy.Transient(err) && !policy.Unheld(err) {
 			err = nil
 		}
 	}
 	unpaid := err != nil
 	if err == nil {
+		s.mu.Lock()
+		if current.interrupted {
+			err = ErrInterrupted
+		}
+		s.mu.Unlock()
+	}
+	if err == nil {
 		err = s.provider.Synthesize(request)
 	}
 	if err != nil {
-		// Refused, it was never sent: what is held goes back to what was.
+		// Refused or interrupted before send: what is held goes back to what was.
 		s.mu.Lock()
 		current.characters -= characters
 		left := current.characters
 		// Its last text refused for money, what was sent of it is still to be spoken.
 		finish := unpaid && left > 0 && request.Final
-		current.ended = finish && !s.provider.Streaming()
+		if !current.interrupted {
+			current.ended = finish && !s.provider.Streaming()
+		}
 		if !speaking || left <= 0 {
 			s.forget(request.ID, current)
 		}
@@ -255,6 +273,7 @@ func (s *Session) Interrupt() error {
 	for id, queue := range s.sentences {
 		var kept []*pending
 		for i, sentence := range queue {
+			sentence.interrupted = true
 			if !streaming && !sentence.ended {
 				dropped = append(dropped, sentence.reserved)
 				if abandoned, ok := s.abandon(id, sentence, i == 0); ok {

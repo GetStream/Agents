@@ -464,33 +464,121 @@ func (r *CallLegs) HasParticipant(ctx context.Context, scope AppScope, callType,
 	return known, nil
 }
 
-// EndParticipant ends the open leg of a phone that left a call, at at, and returns it.
+// OfParticipants returns the legs of the call, open or ended, whose phone is one of participants.
+func (r *CallLegs) OfParticipants(ctx context.Context, scope AppScope, callType, callID string, participants []string) ([]CallLeg, error) {
+	if len(participants) == 0 {
+		return nil, nil
+	}
+	var legs []CallLeg
+	err := r.store.shard.NewSelect().Model(&legs).
+		Where("call_type = ?", callType).Where("call_id = ?", callID).
+		Where("participant_session IN (?)", bun.In(participants)).ApplyQueryBuilder(scope.where).Scan(ctx)
+	if err != nil {
+		return nil, stack.Wrap(fmt.Errorf("store: call legs of participants: %w", err))
+	}
+	return legs, nil
+}
+
+// LeftBehind returns the leg of the only phone that is in a call which another phone left after a
+// transfer. A leg whose phone has not joined does not count.
+func (r *CallLegs) LeftBehind(ctx context.Context, scope AppScope, callType, callID string) (CallLeg, bool, error) {
+	var joined []CallLeg
+	err := r.store.shard.NewSelect().Model(&joined).
+		Where("call_type = ?", callType).Where("call_id = ?", callID).
+		Where("ended_at IS NULL").Where("started_at IS NOT NULL").ApplyQueryBuilder(scope.where).Scan(ctx)
+	if err != nil {
+		return CallLeg{}, false, stack.Wrap(fmt.Errorf("store: phones in a call: %w", err))
+	}
+	if len(joined) != 1 {
+		return CallLeg{}, false, nil
+	}
+	// A phone that left before the dial counts only if it was in the same Stream session.
+	found, err := r.store.shard.NewSelect().Model((*CallLeg)(nil)).
+		Where("call_type = ?", callType).Where("call_id = ?", callID).
+		Where("participant_session <> ''").Where("ended_at IS NOT NULL").
+		WhereGroup(" AND ", func(q *bun.SelectQuery) *bun.SelectQuery {
+			return q.Where("ended_at >= ?", joined[0].DialedAt).
+				WhereOr("stream_session_id <> '' AND stream_session_id = ?", joined[0].StreamSessionID)
+		}).
+		ApplyQueryBuilder(scope.where).Exists(ctx)
+	if err != nil {
+		return CallLeg{}, false, stack.Wrap(fmt.Errorf("store: ended legs of a call: %w", err))
+	}
+	return joined[0], found, nil
+}
+
+// CanRing reports whether a phone of the call has not joined yet and can still ring. As in CountOpen,
+// a leg dialled at ringingSince or before cannot.
+func (r *CallLegs) CanRing(ctx context.Context, scope AppScope, callType, callID string, ringingSince time.Time) (bool, error) {
+	ringing, err := r.store.shard.NewSelect().Model((*CallLeg)(nil)).
+		Where("call_type = ?", callType).Where("call_id = ?", callID).
+		Where("ended_at IS NULL").Where("started_at IS NULL").WhereGroup(" AND ", upOrRinging(ringingSince)).
+		ApplyQueryBuilder(scope.where).Exists(ctx)
+	if err != nil {
+		return false, stack.Wrap(fmt.Errorf("store: call can ring: %w", err))
+	}
+	return ringing, nil
+}
+
+// EndParticipant ends the open leg of a phone that left a call, at at (falling back to now
+// if at precedes started_at), and returns it.
 func (r *CallLegs) EndParticipant(ctx context.Context, scope AppScope, callType, callID, participant string,
-	at time.Time) ([]CallLeg, error) {
+	at, now time.Time) ([]CallLeg, error) {
 	return r.endLegs(ctx, func(q *bun.UpdateQuery) *bun.UpdateQuery {
 		return q.Where("call_type = ?", callType).Where("call_id = ?", callID).
 			Where("participant_session = ?", participant).ApplyQueryBuilder(scope.where)
-	}, LegLeft, at)
+	}, LegLeft, at, now)
 }
 
-// EndCall ends the legs of one call still open in one Stream app, at at, and returns them:
-// one whose phone joined is ended, and one still ringing is unanswered. A call's id is only
-// unique within its app. A leg already ended is not ended again, so a repeated event ends
-// nothing.
-func (r *CallLegs) EndCall(ctx context.Context, scope AppScope, callType, callID string, at time.Time) ([]CallLeg, error) {
+// EndCall ends the legs of one call still open in one Stream app, at at (falling back to now
+// if at precedes started_at), and returns them: one whose phone joined is ended, and one still
+// ringing is unanswered. A call's id is only unique within its app. A leg already ended is not
+// ended again, so a repeated event ends nothing.
+func (r *CallLegs) EndCall(ctx context.Context, scope AppScope, callType, callID string, at, now time.Time) ([]CallLeg, error) {
 	return r.endLegs(ctx, func(q *bun.UpdateQuery) *bun.UpdateQuery {
 		return q.Where("call_type = ?", callType).Where("call_id = ?", callID).ApplyQueryBuilder(scope.where)
-	}, LegEnded, at)
+	}, LegEnded, at, now)
+}
+
+// EndUnanswered ends the leg at the given time only if its phone has not joined the call. For a joined
+// phone it returns nothing, since that phone's leave ends the leg and sets the billed time.
+func (r *CallLegs) EndUnanswered(ctx context.Context, id int64, at time.Time) ([]CallLeg, error) {
+	return r.endLegs(ctx, func(q *bun.UpdateQuery) *bun.UpdateQuery {
+		return q.Where("id = ?", id).Where("started_at IS NULL")
+	}, LegUnanswered, at, at)
+}
+
+// OutboundJoinedSince reports whether a phone the router dialled into the call joined it at since or
+// later. It counts a phone that has left again.
+func (r *CallLegs) OutboundJoinedSince(ctx context.Context, scope AppScope, callType, callID string, since time.Time) (bool, error) {
+	// Only a leg with a participant has joined, and the condition lets the query use their index.
+	joined, err := r.store.shard.NewSelect().Model((*CallLeg)(nil)).
+		Where("call_type = ?", callType).Where("call_id = ?", callID).Where("participant_session <> ''").
+		Where("direction = ?", Outbound).Where("started_at >= ?", since.UTC()).
+		ApplyQueryBuilder(scope.where).Exists(ctx)
+	if err != nil {
+		return false, stack.Wrap(fmt.Errorf("store: phones that joined a call: %w", err))
+	}
+	return joined, nil
 }
 
 // endLegs ends the open legs where narrows to at at, or when each began if that is later, for
-// reason, or as unanswered when the leg's phone never joined.
+// reason, or as unanswered when the leg's phone never joined. If a connected leg receives an
+// end timestamp strictly earlier than started_at (e.g. a backdated hook created_at), it falls
+// back to now rather than clamping the billable duration to zero.
 func (r *CallLegs) endLegs(ctx context.Context, where func(*bun.UpdateQuery) *bun.UpdateQuery, reason string,
-	at time.Time) ([]CallLeg, error) {
+	at, now time.Time) ([]CallLeg, error) {
 	at = at.UTC().Truncate(time.Microsecond)
+	if now.IsZero() {
+		now = time.Now()
+	}
+	now = now.UTC().Truncate(time.Microsecond)
+	if now.Before(at) {
+		now = at
+	}
 	var ended []CallLeg
 	err := where(r.store.shard.NewUpdate().Model((*CallLeg)(nil)).
-		Set("ended_at = GREATEST(?, COALESCE(started_at, dialed_at))", at).
+		Set("ended_at = CASE WHEN started_at IS NOT NULL AND ? < started_at THEN GREATEST(?, started_at) ELSE GREATEST(?, COALESCE(started_at, dialed_at)) END", at, now, at).
 		Set("end_reason = CASE WHEN started_at IS NULL THEN ? ELSE ? END", LegUnanswered, reason).
 		Where("ended_at IS NULL").Where("dialed_at IS NOT NULL")).
 		Returning("*").
@@ -538,12 +626,17 @@ func countOpen(ctx context.Context, db bun.IDB, organizationID string, ringingSi
 		ColumnExpr("count(*) AS total").
 		ColumnExpr("count(*) FILTER (WHERE call_type = ? AND call_id = ?) AS in_call", callType, callID).
 		Where("organization_id = ?", organizationID).Where("ended_at IS NULL").
-		WhereGroup(" AND ", func(q *bun.SelectQuery) *bun.SelectQuery {
-			return q.Where("started_at IS NOT NULL").WhereOr("dialed_at > ?", ringingSince.UTC()).
-				WhereOr("placed_at > ?", ringingSince.UTC())
-		}).
+		WhereGroup(" AND ", upOrRinging(ringingSince)).
 		Scan(ctx, &found)
 	return found, err
+}
+
+// upOrRinging keeps only the open legs whose phone has joined or can still ring.
+func upOrRinging(ringingSince time.Time) func(*bun.SelectQuery) *bun.SelectQuery {
+	return func(q *bun.SelectQuery) *bun.SelectQuery {
+		return q.Where("started_at IS NOT NULL").WhereOr("dialed_at > ?", ringingSince.UTC()).
+			WhereOr("placed_at > ?", ringingSince.UTC())
+	}
 }
 
 // Sweep ends the legs of this shard open longer than longest at now: one whose phone
@@ -595,16 +688,33 @@ func (r *CallLegs) SelectEnded(ctx context.Context, from, to time.Time, limit in
 	return ended, nil
 }
 
-// Placed reports whether customerID placed, from this shard, the outbound leg vendor knows as
-// vendorCallID, a call or a transfer.
-func (r *CallLegs) Placed(ctx context.Context, customerID, vendor, vendorCallID string) (bool, error) {
-	placed, err := r.store.shard.NewSelect().Model((*CallLeg)(nil)).
+// Placed returns the vendor of the newest leg that customerID placed from this shard with this
+// vendorCallID, or "" when there is none. An empty vendor matches any vendor, because the SDK
+// helpers send only the call id.
+func (r *CallLegs) Placed(ctx context.Context, customerID, vendor, vendorCallID string) (string, error) {
+	leg, err := r.PlacedLeg(ctx, customerID, vendor, vendorCallID)
+	if errors.Is(err, ErrNoPlacedCall) {
+		return "", nil
+	}
+	return leg.Vendor, err
+}
+
+// PlacedLeg finds a leg as Placed does and returns all of it. When there is none, it returns
+// ErrNoPlacedCall.
+func (r *CallLegs) PlacedLeg(ctx context.Context, customerID, vendor, vendorCallID string) (CallLeg, error) {
+	var placed CallLeg
+	query := r.store.shard.NewSelect().Model(&placed).
 		Where("cl.vendor_call_id = ?", vendorCallID).
-		Where("cl.customer_id = ?", customerID).
-		Where("cl.vendor = ?", vendor).
-		Exists(ctx)
+		Where("cl.customer_id = ?", customerID)
+	if vendor != "" {
+		query = query.Where("cl.vendor = ?", vendor)
+	}
+	err := query.OrderExpr("cl.id DESC").Limit(1).Scan(ctx)
+	if errors.Is(err, sql.ErrNoRows) {
+		return CallLeg{}, stack.Wrap(ErrNoPlacedCall)
+	}
 	if err != nil {
-		return false, stack.Wrap(fmt.Errorf("store: placed call leg: %w", err))
+		return CallLeg{}, stack.Wrap(fmt.Errorf("store: placed call leg: %w", err))
 	}
 	return placed, nil
 }
@@ -618,7 +728,7 @@ func (r *CallLegs) MarkRefused(ctx context.Context, customer string, app int64, 
 		return nil
 	}
 	client := r.store.cache.Client()
-	command := client.B().Set().Key(refusedKey(customer, app, callType, callID, session)).Value("1").Ex(ttl).Build()
+	command := client.B().Set().Key(r.store.redisKey(refusedKey(customer, app, callType, callID, session))).Value("1").Ex(ttl).Build()
 	if err := client.Do(ctx, command).Error(); err != nil {
 		return stack.Wrap(fmt.Errorf("store: mark a refused call: %w", err))
 	}
@@ -632,7 +742,7 @@ func (r *CallLegs) Refused(ctx context.Context, leg CallLeg) (bool, error) {
 		return false, nil
 	}
 	client := r.store.cache.Client()
-	command := client.B().Exists().Key(refusedKey(leg.CustomerID, leg.StreamAppPK, leg.CallType, leg.CallID, leg.StreamSessionID)).Build()
+	command := client.B().Exists().Key(r.store.redisKey(refusedKey(leg.CustomerID, leg.StreamAppPK, leg.CallType, leg.CallID, leg.StreamSessionID))).Build()
 	found, err := client.Do(ctx, command).AsInt64()
 	if err != nil {
 		return false, stack.Wrap(fmt.Errorf("store: read a refused call: %w", err))
@@ -774,7 +884,7 @@ func (r *CallLegs) PlaceWithin(ctx context.Context, leg *CallLeg, atOnce CallsAt
 
 // keepWithin is the step of PlaceWithin, in a transaction of this shard's.
 func (r *CallLegs) keepWithin(ctx context.Context, tx bun.IDB, leg *CallLeg, atOnce CallsAtOnce) error {
-	if err := lockUntilCommit(ctx, tx, leg.OrganizationID, callsAtOnceLockSeed); err != nil {
+	if err := lockUntilCommit(ctx, tx, callsAtOnceLockSeed, leg.OrganizationID); err != nil {
 		return err
 	}
 	own, err := countOpen(ctx, tx, leg.OrganizationID, leg.PlacedAt.Add(-atOnce.Ringing), "", "")
@@ -831,9 +941,11 @@ type NamedCall struct {
 	// Holder, when set, is the customer whose running session is on the call, or empty. It is
 	// asked under the call's lock. A session holds the call before it has a leg or a row.
 	Holder func(context.Context) (string, error)
+	// Alone refuses the call when any running session or call leg is on it, the customer's own too.
+	Alone bool
 }
 
-// held refuses a call another customer's running session is on.
+// held refuses a call another customer's running session is on, or with Alone any session.
 func (c NamedCall) held(ctx context.Context, customerID string) error {
 	if c.Holder == nil {
 		return nil
@@ -842,7 +954,7 @@ func (c NamedCall) held(ctx context.Context, customerID string) error {
 	if err != nil {
 		return errors.Join(ErrCallUnchecked, err)
 	}
-	if holder != "" && holder != customerID {
+	if holder != "" && (c.Alone || holder != customerID) {
 		return ErrCallTaken
 	}
 	return nil
@@ -913,7 +1025,7 @@ func (r *CallLegs) claim(ctx context.Context, customerID, callType, callID strin
 		app = 0
 	}
 	err = r.store.global.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		if err := lockUntilCommit(ctx, tx, strconv.FormatInt(app, 10)+":"+callType+":"+callID, callLockSeed); err != nil {
+		if err := lockUntilCommit(ctx, tx, callLockSeed, strconv.FormatInt(app, 10), callType, callID); err != nil {
 			return err
 		}
 		if err := on.held(ctx, customerID); err != nil {
@@ -927,7 +1039,7 @@ func (r *CallLegs) claim(ctx context.Context, customerID, callType, callID strin
 		if err != nil {
 			return err
 		}
-		if owner != "" && owner != customerID {
+		if owner != "" && (on.Alone || owner != customerID) {
 			return ErrCallTaken
 		}
 		if owner == "" {
@@ -1135,8 +1247,9 @@ func (r *CallLegs) RenameUser(ctx context.Context, appID, userID, replacement st
 	db := r.store.shard
 	var renamed int64
 	for {
+		limit := r.store.currentWriteBatch()
 		batch := db.NewSelect().Model((*CallLeg)(nil)).Column("id").
-			Where("customer_id = ? AND user_id = ?", appID, userID).Limit(writeBatch)
+			Where("customer_id = ? AND user_id = ?", appID, userID).Limit(limit)
 		result, err := db.NewUpdate().Model((*CallLeg)(nil)).Set("user_id = ?", replacement).Where("id IN (?)", batch).Exec(ctx)
 		if err != nil {
 			return renamed, stack.Wrap(fmt.Errorf("store: rename user call legs: %w", err))
@@ -1146,7 +1259,7 @@ func (r *CallLegs) RenameUser(ctx context.Context, appID, userID, replacement st
 		if err != nil {
 			return renamed, stack.Wrap(fmt.Errorf("store: rename user call legs: %w", err))
 		}
-		if n < int64(writeBatch) {
+		if n < int64(limit) {
 			return renamed, nil
 		}
 	}

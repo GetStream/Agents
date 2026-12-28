@@ -23,19 +23,19 @@ import (
 
 // ErrPromptInjection is what a response whose input reads as a prompt injection fails with.
 // The message names the harms that were found.
-var ErrPromptInjection = errors.New("policy: the input reads as a prompt injection")
+var ErrPromptInjection = errors.New("the prompt_injection screen found a prompt injection in the input")
 
 // ErrScreenUnchecked is what a response fails with, besides ErrPromptInjection, when the
 // customer's policy says to fail closed and the screen could not check its input. The input
 // is not known to be an injection, so a retry may succeed. It never carries the classifier's
 // own error, which may name the deployment's decision model: the log keeps it.
-var ErrScreenUnchecked = errors.New("policy: the input could not be screened for prompt injection")
+var ErrScreenUnchecked = errors.New("the router could not check the input for prompt injection")
 
 // ErrScreenImages is what a response fails with, together with ErrPromptInjection, when its newest
 // input has an image. The classifier reads text only, so the image would reach the model unchecked.
 // Sending the same input again fails the same way.
-var ErrScreenImages = errors.New("policy: the prompt injection screen can't read images, so input with an image is refused. " +
-	"Send the input without images, or turn off prompt_injection in your policy")
+var ErrScreenImages = errors.New("the prompt_injection screen cannot check images: " +
+	"remove the images from the input or turn off prompt_injection in your policy")
 
 // injectionThreshold is the probability of a harm at or above which a response is refused.
 // Slightly above the middle, as a guardrail's is: a screen that fires on a coin flip refuses
@@ -295,11 +295,11 @@ func injectionRequest(text string) decisionmodel.Request {
 	}
 }
 
-// newestMessages is what was added since the model last spoke: the user's turn, and the tool
+// newestMessages is what was added since the model last replied: the user's turn, and the tool
 // results it is about to read. Everything older was screened when it was newest.
 func newestMessages(input []llm.Message) []llm.Message {
 	var newest []llm.Message
-	for i := len(input) - 1; i >= 0 && input[i].Role != llm.Assistant; i-- {
+	for i := len(input) - 1; i >= 0 && !input[i].Replies(); i-- {
 		message := input[i]
 		if message.Document || message.Role != llm.User && message.Role != llm.ToolResult {
 			continue

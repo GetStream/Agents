@@ -281,6 +281,10 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusTooManyRequests)
 			return
 		}
+		if s.refreshRefusal != 0 {
+			s.tokenError(w, s.refreshRefusal, s.refreshRefusalCode, "")
+			return
+		}
 		if s.is(CutOffRefusal) {
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Content-Length", "64")
@@ -517,7 +521,8 @@ func (s *Server) idToken(clientID, account string) string {
 	}
 	signing := segment(map[string]any{"alg": "HS256", "typ": "JWT"}) + "." + segment(map[string]any{
 		"iss": s.URL, "sub": account, "aud": clientID, "email": emailOf(account),
-		// Nessy's id_token lives 10 minutes (docs/mcp.md:117).
+		// OIDC Core 2 leaves the lifetime to the provider; 10 minutes is a short one, as an
+		// id_token is read once, at the consent.
 		"iat": now.Unix(), "exp": now.Add(10 * time.Minute).Unix(),
 	})
 	mac := hmac.New(sha256.New, []byte(s.ClientSecret+"-id-token"))
@@ -604,12 +609,18 @@ func (s *Server) slackShape(body map[string]any, g *grant) map[string]any {
 	return body
 }
 
-// revoke is RFC 7009. Revoking any token of a grant ends the whole grant (§2.1 lets a server
-// do so), and the answer is 200 whether the token was known or not (§2.2).
+// revoke implements RFC 7009 revocation by default. Under CommaScopes and SlackUserToken,
+// revoke matches Slack's auth.revoke and accepts only live access tokens.
 func (s *Server) revoke(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return
+	}
+	s.mu.Lock()
+	before := s.beforeRevoke
+	s.mu.Unlock()
+	if before != nil {
+		before()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -633,6 +644,18 @@ func (s *Server) revoke(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.is(AccessTokenNotRevocable) && s.access[token] != nil {
 		s.tokenError(w, http.StatusBadRequest, "unsupported_token_type", "")
+		return
+	}
+	if s.is(CommaScopes) && s.is(SlackUserToken) {
+		// Slack's auth.revoke invalidates live access tokens only, so refresh tokens and
+		// unknown or already-revoked tokens answer HTTP 200 with ok:false and invalid_auth.
+		a := s.access[token]
+		if a == nil || a.grant.revoked {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "invalid_auth"})
+			return
+		}
+		a.grant.revoked = true
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		return
 	}
 	if a := s.access[token]; a != nil {

@@ -103,6 +103,8 @@ func (c *counter) HostedTools(customerID, _ string) ([]dispatch.Tool, time.Durat
 	}}, time.Minute
 }
 
+func (c *counter) OnHost(func(customerID, agentID string)) {}
+
 func (c *counter) RunHosted(_ context.Context, customerID, _ string, call dispatch.ToolCall) ([]llm.ContentPart, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -175,7 +177,8 @@ func (s *IntegrationSuite) SetupSuite() {
 	s.T().Cleanup(speaker.Close)
 
 	sessions, err := session.NewManager(session.ManagerOptions{
-		LLM: reasoner, STT: transcriber, TTS: speaker, Logger: logger,
+		Permissions: testPermissions,
+		LLM:         reasoner, STT: transcriber, TTS: speaker, Logger: logger,
 		Edge: func(context.Context, session.Spec, streamapp.Bound, *slog.Logger) (agent.Edge, error) {
 			return nil, errors.New("there is no call to join")
 		},

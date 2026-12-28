@@ -123,6 +123,10 @@ type AgentSession struct {
 	// Custom is the caller's own, handed back untouched and never read by the router.
 	Custom          map[string]any  `bun:"custom,type:jsonb,nullzero"`
 	ModelOverwrites ModelOverwrites `bun:"model_overwrites,type:jsonb,nullzero"`
+	// Tags are the cost labels the session was opened with, its config's and its caller's, which
+	// reopening it keeps over its config's as they are now. The project it is tagged with is
+	// ProjectTag. Written as the session opens and never changed.
+	Tags map[string]string `bun:"tags,type:jsonb,nullzero"`
 	// ForkedFrom is the session this one continued from, empty for one opened fresh.
 	ForkedFrom string `bun:"forked_from,nullzero"`
 	// ForkPoint is how much of its parent's history a fork carried, which a fork carried on from
@@ -141,6 +145,10 @@ type AgentSession struct {
 	// Remembers is whether the session was opened with a memory user id, so it could have
 	// taught the memory store anything. Nil, as on a row made before it was kept, is not known.
 	Remembers *bool `bun:"remembers"`
+	// MemoryScope is the memory the session's conversation is kept under, which reopening it
+	// on another router keeps so the conversation opens again. Nil, as on a row made before
+	// it was kept or on a session opened without memory, is none.
+	MemoryScope *SessionMemoryScope `bun:"memory_scope,type:jsonb,nullzero"`
 	// ResumeHistory is what the session was opened with, which reopening it keeps. Zero
 	// takes the config's.
 	ResumeHistory ResumeHistory `bun:"resume_history,type:jsonb,nullzero"`
@@ -150,6 +158,8 @@ type AgentSession struct {
 	// ToolTimeoutMs is the tool_timeout_ms the session runs with, which reopening it keeps.
 	// Zero, stored as NULL, is the default.
 	ToolTimeoutMs int `bun:"tool_timeout_ms,nullzero"`
+	// MaxToolRounds is the caller's override that survives a reopen, with zero using the default and negative values leaving tools available.
+	MaxToolRounds int `bun:"max_tool_rounds,nullzero"`
 	// CallerTools are the tools the session's caller declared, which reopening it offers the
 	// model again. Definitions only: what a call returned is in the session's items.
 	CallerTools []CallerTool `bun:"caller_tools,type:jsonb,nullzero"`
@@ -371,9 +381,10 @@ func (r *Sessions) Upsert(ctx context.Context, session *AgentSession) error {
 				"THEN saved.tool_timeout_ms ELSE ?TableAlias.tool_timeout_ms END").
 			Set("caller_tools = CASE WHEN ?TableAlias.caller_kind = saved.caller_kind " +
 				"THEN saved.caller_tools ELSE ?TableAlias.caller_tools END").
-			// A session reopened from its row is opened without the memory it had, and what it
-			// remembered before is still in the store, so once true it stays true. Not known
-			// stays not known: NULL OR false is NULL.
+			// A session reopened from its row may run without the memory it had (a row saved
+			// before memory_scope was kept, or memory dropped since), and what it remembered
+			// before is still in the store, so once true it stays true. Not known stays not
+			// known: NULL OR false is NULL.
 			Set("remembers = ?TableAlias.remembers OR saved.remembers").
 			Set("project_tag = COALESCE(?TableAlias.project_tag, saved.project_tag)").
 			Where("?TableAlias.customer_id = saved.customer_id").
@@ -440,14 +451,21 @@ func (r *Sessions) SetToolTimeout(ctx context.Context, customerID, id, kind stri
 // same leaving reported again. opened is when the router closing it opened it: a row another
 // router opened again since, carrying the session on, is that router's to close.
 func (r *Sessions) Close(ctx context.Context, customerID, id string, opened, at time.Time, reason string) error {
+	_, err := r.CloseRunning(ctx, customerID, id, opened, at, reason)
+	return err
+}
+
+// CloseRunning is Close, reporting whether it ended the row: false when the row is not there,
+// already ended, or was opened again after opened.
+func (r *Sessions) CloseRunning(ctx context.Context, customerID, id string, opened, at time.Time, reason string) (bool, error) {
 	if customerID == "" || id == "" || opened.IsZero() {
-		return stack.Wrap(errors.New("store: a customer, a session id and when it opened are required"))
+		return false, stack.Wrap(errors.New("store: a customer, a session id and when it opened are required"))
 	}
 	if at.IsZero() {
 		at = time.Now().UTC()
 	}
 
-	_, err := r.store.shard.NewUpdate().Model((*AgentSession)(nil)).
+	result, err := r.store.shard.NewUpdate().Model((*AgentSession)(nil)).
 		Set("closed_at = ?", at).
 		Set("updated_at = ?", at).
 		Set("state = ?", SessionClosed).
@@ -458,9 +476,13 @@ func (r *Sessions) Close(ctx context.Context, customerID, id string, opened, at 
 		Where("opened_at IS NULL OR opened_at <= ?", opened).
 		Exec(ctx)
 	if err != nil {
-		return stack.Wrap(fmt.Errorf("store: close session: %w", err))
+		return false, stack.Wrap(fmt.Errorf("store: close session: %w", err))
 	}
-	return nil
+	closed, err := result.RowsAffected()
+	if err != nil {
+		return false, stack.Wrap(fmt.Errorf("store: close session: %w", err))
+	}
+	return closed > 0, nil
 }
 
 // SawVideo records that the agent saw the user's video on a session. The session's clock is
@@ -761,7 +783,7 @@ func (r *Sessions) Select(ctx context.Context, customerID string, filter Session
 		filter.Order.By = SessionSortLastMessage
 	}
 
-	lists, err := indexedLists(ctx, r.store, indexedSessions, customerID, func(query *bun.SelectQuery) *bun.SelectQuery {
+	lists, err := indexedLists(ctx, r.store, indexedSessions, func(query *bun.SelectQuery) *bun.SelectQuery {
 		query = query.ColumnExpr("?TableColumns").Where("?TableAlias.customer_id = ?", customerID)
 		query = orderSessions(query, filter.Order, "", nil, filter.Cursor)
 		return narrowSessions(query, filter)
@@ -795,7 +817,7 @@ func (r *Sessions) Search(ctx context.Context, customerID, text string, filter S
 	words, args := searchedFor(text)
 	rank := "ts_rank(searchable, " + words + ")"
 	filter.Order = SessionOrder{By: SessionSortRelevance}
-	lists, err := indexedLists(ctx, r.store, indexedSessions, customerID, func(query *bun.SelectQuery) *bun.SelectQuery {
+	lists, err := indexedLists(ctx, r.store, indexedSessions, func(query *bun.SelectQuery) *bun.SelectQuery {
 		query = query.ColumnExpr("?TableColumns").
 			ColumnExpr(rank+" AS rank", args...).
 			Where("?TableAlias.customer_id = ?", customerID).

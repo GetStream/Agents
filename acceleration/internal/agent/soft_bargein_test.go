@@ -2,18 +2,16 @@ package agent
 
 import (
 	"bytes"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/sttrouter"
 )
 
 type pausableTestEdge struct {
@@ -31,7 +29,7 @@ func (p *pausableTestEdge) DropSpeech() {
 	p.loopbackEdge.DropSpeech()
 }
 
-func (s *AgentSuite) startSoftBargeInReply(line1, words string, wordsGate <-chan struct{}) *pausableTestEdge {
+func (s *AgentSuite) startSoftBargeInReply(line1 string) *pausableTestEdge {
 	var edge *pausableTestEdge
 	s.edgeFactory = func(base *loopbackEdge) Edge {
 		edge = &pausableTestEdge{loopbackEdge: base}
@@ -51,33 +49,13 @@ func (s *AgentSuite) startSoftBargeInReply(line1, words string, wordsGate <-chan
 				dec = line1
 			}
 			_, _ = w.Write([]byte(dec + "\n"))
-			if r.URL.Query().Get("transcript") == "true" {
-				if fl, ok := w.(http.Flusher); ok {
-					fl.Flush()
-				}
-				if speaking && wordsGate != nil {
-					<-wordsGate
-				}
-				_, _ = fmt.Fprintf(w, `{"transcript":{"text":%q,"language":"English"},"transcript_ms":2}`+"\n", words)
-			}
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	s.T().Cleanup(srv.Close)
 
-	client := audiofloor.New(srv.URL, audiofloor.Opus, nil)
-	s.floor, s.floorMode = client, audiofloor.Act
-	s.hearingWith = func(hearing *sttrouter.Options) {
-		sttrouter.RegisterAudioFloor(hearing.Registry, client)
-		hearing.Config = routing.ModalityConfig{
-			Providers: []routing.ProviderConfig{{
-				Provider: audiofloor.ProviderName, Model: audiofloor.DefaultModel, Languages: []string{"en"}, Realtime: true,
-			}},
-			Aliases: map[string]routing.Alias{"en-low-latency": {Languages: []string{"en"}, RequireRealtime: true}},
-		}
-	}
-	s.T().Cleanup(func() { s.hearingWith = nil })
+	s.floor, s.floorMode = audiofloor.New(srv.URL, audiofloor.Opus, nil), audiofloor.Act
 	s.join(true)
 
 	edge.holdSpeech(true)
@@ -88,42 +66,33 @@ func (s *AgentSuite) startSoftBargeInReply(line1, words string, wordsGate <-chan
 }
 
 func (s *AgentSuite) TestSoftBargeInPausesOnOnsetAndResumesOnContinue() {
-	wordsGate := make(chan struct{})
-	defer close(wordsGate)
 	const line1 = `{"answer":"continue","answer_probability":0.96,"options":[{"name":"stop","p":0.02},{"name":"shorten","p":0.02},{"name":"continue","p":0.96},{"name":"ignore","p":0}],"ruling":{"disposition":"ignore","floor":"continue"}}`
-	edge := s.startSoftBargeInReply(line1, "uh huh", wordsGate)
+	edge := s.startSoftBargeInReply(line1)
 
 	line := &callerLine{s: s, participant: stt.Participant{ID: "alice"}}
 	line.say(240, false)
 	line.say(40, true)
 	s.eventually(func() bool { return edge.paused.Load() }, "playout did not mute on onset")
 
-	// Line-1 Continue resumes playout before line-2 words unblock.
+	// Continue resumes playout immediately.
 	line.say(360, true)
-	s.eventually(func() bool { return !edge.paused.Load() && edge.resumes.Load() > 0 }, "playout did not resume on line-1 continue")
+	s.eventually(func() bool { return !edge.paused.Load() && edge.resumes.Load() > 0 }, "playout did not resume on continue")
 	s.Zero(edge.drops.Load())
 	s.Zero(countOf[Interrupted](s.reported()))
 }
 
 func (s *AgentSuite) TestSoftBargeInStaysMutedOnStopAndDropsCleanly() {
-	wordsGate := make(chan struct{})
-	released := false
-	defer func() {
-		if !released {
-			close(wordsGate)
-		}
-	}()
 	const line1 = `{"answer":"stop","answer_probability":0.96,"options":[{"name":"stop","p":0.96},{"name":"shorten","p":0.02},{"name":"continue","p":0.02},{"name":"ignore","p":0}],"ruling":{"disposition":"respond","floor":"stop"}}`
-	edge := s.startSoftBargeInReply(line1, "Actually stop right there.", wordsGate)
+	edge := s.startSoftBargeInReply(line1)
 
-	line := &callerLine{s: s, participant: stt.Participant{ID: "alice"}}
+	alice := stt.Participant{ID: "alice"}
+	line := &callerLine{s: s, participant: alice}
 	line.say(240, false)
 	line.say(400, true)
 	s.eventually(func() bool { return edge.paused.Load() }, "playout did not mute on onset")
-	s.never(func() bool { return !edge.paused.Load() }, "playout must stay muted while Stop awaits words")
+	s.never(func() bool { return !edge.paused.Load() }, "playout must stay muted while Stop awaits external STT words")
 
-	released = true
-	close(wordsGate)
+	s.transcriberWrites(alice, 1, stt.ModeReplacement, "Actually stop right there.")
 	s.eventually(func() bool { return edge.drops.Load() > 0 && countOf[Interrupted](s.reported()) == 1 }, "confirmed Stop did not drop")
 	s.False(edge.paused.Load())
 	s.Zero(edge.resumes.Load())
@@ -150,14 +119,14 @@ func (s *AgentSuite) TestSoftBargeInShortenWatchdogAndClose() {
 		s.replyWentOut()
 
 		edge.holdSpeech(true)
-		pauseAsker{s.agent}.PausePlayout()
+		pauseAsker{s.agent}.PausePlayout(caller.ID)
 		s.Require().True(edge.paused.Load())
 		pauseAsker{s.agent}.Overheard(caller, audiofloor.Ruled{
 			Check: audiofloor.Check{Ruling: harness.Decided{Disposition: harness.Respond, Floor: harness.Stop}}, Words: "uh huh", AudioMs: 400, WordsMs: 20,
 		})
 		s.False(edge.paused.Load())
 
-		pauseAsker{s.agent}.PausePlayout()
+		pauseAsker{s.agent}.PausePlayout(caller.ID)
 		s.Require().True(edge.paused.Load())
 		pauseAsker{s.agent}.Overheard(caller, audiofloor.Ruled{
 			Check: audiofloor.Check{Ruling: harness.Decided{Disposition: harness.Respond, Floor: harness.Shorten}}, Words: "just Porto", AudioMs: 500, WordsMs: 20,
@@ -177,7 +146,7 @@ func (s *AgentSuite) TestSoftBargeInShortenWatchdogAndClose() {
 		s.Require().NotNil(u)
 		u.publishedUs.Store(5_000_000)
 
-		pauseAsker{s.agent}.PausePlayout()
+		pauseAsker{s.agent}.PausePlayout(caller.ID)
 		s.agent.mu.Lock()
 		heardAtPause := s.agent.cutShortLocked(said.TurnID, time.Now()).heardMs
 		s.agent.mu.Unlock()
@@ -193,9 +162,132 @@ func (s *AgentSuite) TestSoftBargeInShortenWatchdogAndClose() {
 		s.InDelta(heardAtPause+200.0, s.agent.cutShortLocked(said.TurnID, time.Now()).heardMs, 30.0)
 		s.agent.mu.Unlock()
 
-		pauseAsker{s.agent}.PausePlayout()
+		pauseAsker{s.agent}.PausePlayout(caller.ID)
 		s.Require().True(edge.paused.Load())
 		s.Require().NoError(s.agent.Close())
 		s.False(edge.paused.Load())
+	})
+}
+
+func (s *AgentSuite) TestMultiSpeakerPlayoutHoldsPreventPrematureResume() {
+	s.onFakeClock(func() {
+		var edge *pausableTestEdge
+		s.edgeFactory = func(base *loopbackEdge) Edge {
+			edge = &pausableTestEdge{loopbackEdge: base}
+			return edge
+		}
+		s.actsOnChorusASR()
+		s.join(true)
+
+		alice := stt.Participant{ID: "alice"}
+		bob := stt.Participant{ID: "bob"}
+		s.speak(alice)
+		s.eventually(s.agent.actsOnChorusASR, "chorus-asr never heard caller")
+		said := s.sayQuietly("Here is a long answer for both of you.")
+		edge.holdSpeech(true)
+		s.synthesises(said.TurnID)
+		s.replyWentOut()
+
+		// Both participants hold soft playout pause; Bob releasing or a silent participant with an
+		// empty holder releasing must not unmute Alice.
+		pauseAsker{s.agent}.PausePlayout(alice.ID)
+		s.Require().True(edge.paused.Load())
+		pauseAsker{s.agent}.PausePlayout(bob.ID)
+		pauseAsker{s.agent}.ResumePlayout(bob.ID)
+		s.True(edge.paused.Load(), "Bob releasing playout hold must not unmute while Alice still holds it")
+		pauseAsker{s.agent}.ResumePlayout("")
+		s.True(edge.paused.Load(), "empty-participant release (e.g. silent participant closing) must not clear Alice's hold")
+
+		// Alice releasing (or leaving) resumes playout.
+		pauseAsker{s.agent}.ResumePlayout(alice.ID)
+		s.False(edge.paused.Load(), "playout must resume once the last participant releases its hold")
+
+		// Departing participant releases its hold cleanly.
+		pauseAsker{s.agent}.PausePlayout(alice.ID)
+		s.Require().True(edge.paused.Load())
+		s.agent.attend(Attendance{Participant: alice, Joined: false})
+		s.False(edge.paused.Load(), "participant departure must release their playout hold")
+	})
+}
+
+func (s *AgentSuite) TestShortenTailPauseCheckDoesNotHammerDecide() {
+	s.onFakeClock(func() {
+		const (
+			shortenRuling  = `{"answer":"shorten","answer_probability":0.96,"options":[{"name":"stop","p":0.02},{"name":"shorten","p":0.96},{"name":"continue","p":0.02},{"name":"ignore","p":0}],"ruling":{"disposition":"respond","floor":"shorten"}}`
+			continueRuling = `{"answer":"continue","answer_probability":0.96,"options":[{"name":"stop","p":0.02},{"name":"shorten","p":0.02},{"name":"continue","p":0.96},{"name":"ignore","p":0}],"ruling":{"disposition":"ignore","floor":"continue"}}`
+		)
+		var edge *pausableTestEdge
+		s.edgeFactory = func(base *loopbackEdge) Edge {
+			edge = &pausableTestEdge{loopbackEdge: base}
+			return edge
+		}
+		var speakingChecks atomic.Int32
+		var freeChecks atomic.Int32
+		s.floor = audiofloor.New("http://chorus.test", audiofloor.PCM, &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				var body string
+				switch r.URL.Path {
+				case "/v1/info":
+					body = floorInfo
+				case "/v1/agents":
+					body = `{"agent":"a"}`
+				case "/v1/decide":
+					raw, _ := io.ReadAll(r.Body)
+					if bytes.Contains(raw, []byte(`"speaking":true`)) {
+						if speakingChecks.Add(1) == 1 {
+							body = shortenRuling
+						} else {
+							body = continueRuling
+						}
+					} else {
+						freeChecks.Add(1)
+						body = endsAtOnce
+					}
+				default:
+					return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(""))}, nil
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(body)),
+				}, nil
+			}),
+		})
+		s.floorMode = audiofloor.Act
+		s.join(true)
+
+		alice := stt.Participant{ID: "alice"}
+		s.model.reply = nil
+		line := &callerLine{s: s, participant: alice}
+		line.sayPaced(240, false, time.Millisecond)
+		s.eventually(s.agent.actsOnChorusASR, "chorus-asr never heard caller")
+		s.transcriberWrites(alice, 1, stt.ModeFinal, "what is the weather in Lisbon")
+		line.sayPaced(200, true, time.Millisecond)
+		line.sayPaced(400, false, time.Millisecond)
+		s.eventually(func() bool { return countOf[Responding](s.reported()) == 1 && len(s.model.requests()) == 1 }, "reply never started")
+		turn := s.model.requests()[0].ID
+		edge.holdSpeech(true)
+		s.heardSomeOf(turn)
+		s.replyWentOut()
+		freeBefore := freeChecks.Load()
+
+		// Barge in over the active reply so checkOver triggers Agent.shorten (250 ms shortenTail).
+		line.sayPaced(400, true, time.Millisecond)
+		s.transcriberWrites(alice, 2, stt.ModeReplacement, "just Porto")
+		s.eventually(func() bool { return pauseAsker{s.agent}.GivenWay() }, "shorten never set gaveWay")
+
+		// Pause inside shortenTail (250 ms): 440 ms of audio silence at 1 ms fake-clock pace
+		// advances only 22 ms of fake time, well inside shortenTail. Only one speaking:true pause
+		// check should fire (not one per 20 ms frame).
+		line.sayPaced(440, false, time.Millisecond)
+		s.eventually(func() bool { return speakingChecks.Load() >= 2 }, "pause check during shortenTail never ran")
+		// Feed more silence frames across the rest of shortenTail before it expires to confirm
+		// standsOver does not hammer /v1/decide later in the tail either.
+		line.sayPaced(200, false, time.Millisecond)
+		time.Sleep(shortenTail + 10*time.Millisecond)
+		s.eventually(func() bool { return s.agent.abandonedTurn(turn) }, "shortened reply never abandoned after shortenTail")
+		s.Equal(int32(2), speakingChecks.Load(), "standsOver hammered /v1/decide during shortenTail")
+		line.sayPaced(200, false, time.Millisecond)
+		s.eventually(func() bool { return freeChecks.Load() > freeBefore }, "standsOver did not recheck once shortenTail ended")
 	})
 }

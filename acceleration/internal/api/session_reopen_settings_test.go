@@ -27,7 +27,8 @@ type SessionReopenSettingsSuite struct {
 }
 
 func TestSessionReopenSettingsSuite(t *testing.T) {
-	runSuite(t, new(SessionReopenSettingsSuite))
+	// A database of its own: one of its tests puts a trigger on agent_sessions.
+	runSuite(t, &SessionReopenSettingsSuite{RouterSuite: RouterSuite{database: "session_reopen_settings"}})
 }
 
 func (s *SessionReopenSettingsSuite) SetupTest() {
@@ -42,6 +43,68 @@ func (s *SessionReopenSettingsSuite) TestAConversationCarriedOnFromItsRowKeepsIt
 	held := s.heldSpec(ended)
 	s.Equal(180_000, held.ToolTimeoutMs)
 	s.Equal(s.harnessTools("lookup_order"), held.Tools)
+}
+
+func (s *SessionReopenSettingsSuite) TestAConversationCarriedOnFromItsRowKeepsUnlimitedToolRounds() {
+	request := textSession(nil)
+	request.MaxToolRounds = pointerTo(-1)
+	opened := s.serverClient.createSession(request)
+	s.Require().Eventually(func() bool { return s.stored(opened.Id) }, settleFor, 20*time.Millisecond)
+	s.serverClient.stopSession(opened.Id)
+
+	s.resume(opened.Id, ResumeSessionRequest{})
+
+	s.Equal(-1, s.heldSpec(opened.Id).MaxToolRounds)
+}
+
+// Defect AI-4881: the row did not keep the memory, so the user's own conversation, kept under
+// it, refused to open again: "created with different memory settings".
+func (s *SessionReopenSettingsSuite) TestAUsersConversationWithMemoryCarriedOnFromItsRowKeepsItsMemory() {
+	user := s.data.createUser()
+	request := textSession(nil)
+	request.Memory = &SessionMemory{Enabled: true, UserId: &user.userID, AppId: pointerTo("shop"),
+		Filter: &map[string]string{"company": "acme"}}
+	backend := s.serverClient.actingFor(user)
+	opened := backend.createSession(request)
+	s.Require().Eventually(func() bool { return s.stored(opened.Id) }, settleFor, 20*time.Millisecond)
+	backend.stopSession(opened.Id)
+
+	status, body := user.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume", ResumeSessionRequest{})
+	s.Require().Equal(http.StatusOK, status, string(body))
+
+	s.Equal(session.MemorySpec{UserID: user.userID, AppID: "shop", Filter: map[string]string{"company": "acme"}},
+		s.heldSpec(opened.Id).Memory)
+}
+
+// The memory user id a backend named for its user is kept when the user's device carries the
+// conversation on from its row, as it is when the session ended in this process.
+func (s *SessionReopenSettingsSuite) TestADeviceCarryingOnItsBackendsConversationFromItsRowKeepsTheMemoryTheBackendNamed() {
+	user := s.data.createUser()
+	request := textSession(nil)
+	request.Memory = &SessionMemory{Enabled: true, UserId: pointerTo("household-7")}
+	backend := s.serverClient.actingFor(user)
+	opened := backend.createSession(request)
+	s.Require().Eventually(func() bool { return s.stored(opened.Id) }, settleFor, 20*time.Millisecond)
+	backend.stopSession(opened.Id)
+
+	status, body := user.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume", ResumeSessionRequest{})
+	s.Require().Equal(http.StatusOK, status, string(body))
+
+	s.Equal("household-7", s.heldSpec(opened.Id).Memory.UserID)
+}
+
+// A conversation opened without memory, its memory user id holding "*", is carried on from its
+// row without memory again rather than refused.
+func (s *SessionReopenSettingsSuite) TestAConversationOpenedWithoutItsWildcardMemoryCarriedOnFromItsRowStaysWithout() {
+	request := textSession(nil)
+	request.Memory = &SessionMemory{Enabled: true, UserId: pointerTo("ali*ce")}
+	opened := s.serverClient.createSession(request)
+	s.Require().Eventually(func() bool { return s.stored(opened.Id) }, settleFor, 20*time.Millisecond)
+	s.serverClient.stopSession(opened.Id)
+
+	s.resume(opened.Id, ResumeSessionRequest{})
+
+	s.Empty(s.heldSpec(opened.Id).Memory.UserID)
 }
 
 func (s *SessionReopenSettingsSuite) TestAResumeWithNothingToSayCarriesItOnWithWhatItRanWith() {
@@ -335,7 +398,7 @@ func (s *SessionReopenSettingsSuite) TestAResumeNamingOneToolTwiceIsRefusedAsABa
 	s.Equal(http.StatusBadRequest, status, string(body))
 	s.Contains(string(body), `"type":"invalid_request"`)
 	s.Contains(string(body), `"code":"invalid_request"`)
-	s.Contains(string(body), "tool book_flight is declared twice")
+	s.Contains(string(body), `"message":"two tools have the name \"book_flight\""`)
 }
 
 // A message to a stopped conversation whose agent config can no longer be run is the same: the
@@ -359,7 +422,7 @@ func (s *SessionReopenSettingsSuite) TestAMessageToAConversationWhoseConfigCanno
 	s.Equal(http.StatusBadRequest, status, string(body))
 	s.Contains(string(body), `"type":"invalid_request"`)
 	s.Contains(string(body), `"code":"invalid_request"`)
-	s.Contains(string(body), `there is no harness called \"gone\"`)
+	s.Contains(string(body), `the harness \"gone\" does not exist`)
 }
 
 // endedWith is a conversation the backend opened with timeout and tools, whose row was

@@ -57,6 +57,8 @@ func (o offering) HostedTools(string, string) ([]dispatch.Tool, time.Duration) {
 	return o.tools, time.Minute
 }
 
+func (o offering) OnHost(func(customerID, agentID string)) {}
+
 func (o offering) RunHosted(context.Context, string, string, dispatch.ToolCall) ([]llm.ContentPart, error) {
 	return llm.TextParts("done"), nil
 }
@@ -66,8 +68,8 @@ func (s *ToolPolicySuite) TestAWorkersToolKeepsItsPolicies() {
 		{Name: "investigate_sdk", Description: "Read SDK source", Interruptible: true, Timeout: time.Second},
 	}}}
 
-	spec := Spec{CustomerID: "acme", AgentID: "support"}
-	tools, _ := m.hostedTools(spec, newToolLoading(spec), "session-1", nil, nil, nil)
+	spec := Spec{Origin: OriginBackend, CustomerID: "acme", AgentID: "support"}
+	tools, _, _ := m.hostedTools(spec, newToolLoading(spec), "session-1", nil, nil, nil)
 
 	s.Require().Len(tools, 1)
 	s.True(tools[0].Interruptible)
@@ -80,8 +82,8 @@ func (s *ToolPolicySuite) TestAWorkersToolAsksItsApprovalQuestion() {
 		{Name: "search_flights", Description: "Search flights"},
 	}}}
 
-	spec := Spec{CustomerID: "acme", AgentID: "support"}
-	tools, _ := m.hostedTools(spec, newToolLoading(spec), "session-1", nil, nil, nil)
+	spec := Spec{Origin: OriginBackend, CustomerID: "acme", AgentID: "support"}
+	tools, _, _ := m.hostedTools(spec, newToolLoading(spec), "session-1", nil, nil, nil)
 
 	s.Require().Len(tools, 2)
 	s.Equal(&harness.ToolApproval{Title: "Book flight {flight_id}?"}, tools[0].Approval)

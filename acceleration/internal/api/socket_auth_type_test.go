@@ -3,11 +3,13 @@
 package api
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"net/http"
-	"net/url"
 	"testing"
+	"time"
 
-	"github.com/gorilla/websocket"
+	"github.com/stretchr/testify/require"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 )
@@ -29,57 +31,65 @@ func (s *ByCustomerSocketSuite) SetupTest() {
 	s.useApp(s.data.createApp())
 }
 
-func (s *ByCustomerSocketSuite) TestADeviceSocketDeclaredInTheQueryIsAskedToRunTheDevicesTool() {
-	device := s.byCustomerClient(auth.AuthTypeJWT, s.utils.uuid())
+func (s *ByCustomerSocketSuite) TestADeviceSocketWithAuthenticatedKindIsAskedToRunTheDevicesTool() {
+	device := s.noAuthClient(auth.KindAuthenticated, s.utils.uuid())
 	opened := device.createSession(s.askingForATool())
-	socket := s.headerless(opened.Id, url.Values{auth.AuthTypeParam: {auth.AuthTypeJWT}, auth.UserParam: {device.userID}})
+	socket := device.opens("/v1/agents/sessions/" + opened.Id + "/events")
 	s.respondFor(device, opened.Id)
 
 	s.Equal(true, s.await(socket, "tool_call")["run"])
 }
 
-func (s *ByCustomerSocketSuite) TestADeviceSocketDeclaringNothingIsABackendAndNobodyRunsTheDevicesTool() {
-	device := s.byCustomerClient(auth.AuthTypeJWT, s.utils.uuid())
+func (s *ByCustomerSocketSuite) TestABackendSocketIsNotAskedToRunTheDevicesTool() {
+	device := s.noAuthClient(auth.KindAuthenticated, s.utils.uuid())
 	opened := device.createSession(s.askingForATool())
-	socket := s.headerless(opened.Id, url.Values{auth.UserParam: {device.userID}})
+	backend := s.noAuthClient(auth.KindServer, device.userID)
+	socket := backend.opens("/v1/agents/sessions/" + opened.Id + "/events")
 	s.respondFor(device, opened.Id)
 
 	s.NotEmpty(s.await(socket, "tool_ran")["error"], "the socket is a backend, which a device's own tool never runs on")
 }
 
 func (s *ByCustomerSocketSuite) TestABackendsSocketStillRunsTheBackendsTool() {
-	backend := s.byCustomerClient("", s.utils.uuid())
+	backend := s.noAuthClient(auth.KindServer, s.utils.uuid())
 	opened := backend.createSession(s.askingForATool())
-	socket := s.headerless(opened.Id, url.Values{auth.UserParam: {backend.userID}})
+	socket := backend.opens("/v1/agents/sessions/" + opened.Id + "/events")
 	s.respondFor(backend, opened.Id)
 
 	s.Equal(true, s.await(socket, "tool_call")["run"])
 }
 
-// byCustomerClient names the customer and the user in headers, as the SDKs do against such a
-// router, with authType as its declaration, none when empty. It also names the key as a proxy
-// would, so its usage rows name one.
-func (s *ByCustomerSocketSuite) byCustomerClient(authType, userID string) *testClient {
-	header := http.Header{}
-	header.Set(auth.CustomerHeader, s.customerID())
-	header.Set(auth.UserHeader, userID)
-	header.Set(auth.APIKeyIDHeader, s.app.key)
-	if authType != "" {
-		header.Set(auth.AuthTypeHeader, authType)
+// noAuthClient is a caller presenting an unsigned JWT to a noauth router.
+func (s *ByCustomerSocketSuite) noAuthClient(kind auth.Kind, userID string) *testClient {
+	claims := map[string]any{
+		"kind":            string(kind),
+		"app_id":          s.customerID(),
+		"organization_id": s.app.organization.ID,
+		"user_id":         userID,
+		"iat":             time.Now().Unix(),
+		"exp":             time.Now().Add(time.Hour).Unix(),
 	}
-	return &testClient{suite: &s.RouterSuite, header: header, kind: user, userID: userID}
+	token := unsignedJWT(s.T(), claims)
+	header := http.Header{"Authorization": {"Bearer " + token}}
+	k := user
+	if kind == auth.KindServer {
+		k = server
+	}
+	return &testClient{suite: &s.RouterSuite, header: header, apiKey: s.app.key, kind: k, userID: userID, token: token}
 }
 
-// headerless opens a session's socket as a browser does, with everything in the query.
-func (s *ByCustomerSocketSuite) headerless(id string, query url.Values) *websocket.Conn {
-	query.Set(auth.CustomerParam, s.customerID())
-	browser := &testClient{suite: &s.RouterSuite, header: http.Header{}}
-	return browser.opens("/v1/agents/sessions/" + id + "/events?" + query.Encode())
+func unsignedJWT(t *testing.T, claims map[string]any) string {
+	t.Helper()
+	h, err := json.Marshal(map[string]any{"typ": "JWT"})
+	require.NoError(t, err)
+	p, err := json.Marshal(claims)
+	require.NoError(t, err)
+	return base64.RawURLEncoding.EncodeToString(h) + "." + base64.RawURLEncoding.EncodeToString(p) + "."
 }
 
 func (s *ByCustomerSocketSuite) askingForATool() CreateSessionRequest {
 	return CreateSessionRequest{
-		ConfigId:  pointerTo(s.orderConfig(s.byCustomerClient("", s.utils.uuid()))),
+		ConfigId:  pointerTo(s.orderConfig(s.noAuthClient(auth.KindServer, s.utils.uuid()))),
 		Incognito: pointerTo(true),
 		Tools: &[]SessionTool{{
 			Name: lookupOrder, Description: "find an order by its number",
@@ -90,6 +100,6 @@ func (s *ByCustomerSocketSuite) askingForATool() CreateSessionRequest {
 
 // respondFor has the app's backend ask for the next turn, which only a backend may.
 func (s *ByCustomerSocketSuite) respondFor(user *testClient, id string) {
-	s.Require().Equal(http.StatusNoContent, s.byCustomerClient("", user.userID).do(http.MethodPost,
+	s.Require().Equal(http.StatusNoContent, s.noAuthClient(auth.KindServer, user.userID).do(http.MethodPost,
 		"/v1/agents/sessions/"+id+"/respond", SayRequest{Text: "where is my order"}, nil))
 }

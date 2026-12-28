@@ -110,7 +110,7 @@ func (s *ScheduledTasksSuite) refused(text string, err error) {
 func (s *ScheduledTasksSuite) refusedAsNoTask(text string, answer *node.ForwardResponse, err error) {
 	s.Require().NoError(err)
 	s.Equal(int32(http.StatusNotFound), answer.GetStatus(), "body: %s", answer.GetBody())
-	s.Contains(string(answer.GetBody()), `"code":"`+codeScheduledTaskNotFound+`"`)
+	s.Contains(string(answer.GetBody()), `"code":"not_found"`)
 	s.Never(func() bool { return s.model().heard(text) }, time.Second, 50*time.Millisecond,
 		"the refused delivery reached the session")
 }
@@ -321,7 +321,7 @@ func (s *ScheduledTasksSuite) TestAPeerNamingAnotherTasksRunIsRefusedAndLeavesTh
 
 	s.Require().NoError(err)
 	s.Equal(int32(http.StatusNotFound), answer.GetStatus(), "body: %s", answer.GetBody())
-	s.Contains(string(answer.GetBody()), `"code":"`+codeScheduledTaskNotFound+`"`)
+	s.Contains(string(answer.GetBody()), `"code":"not_found"`)
 	s.Empty(s.runsOf(theirs)[0].SessionID, "the other task's run gave its call away")
 }
 

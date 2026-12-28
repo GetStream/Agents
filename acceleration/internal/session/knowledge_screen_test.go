@@ -40,6 +40,7 @@ type KnowledgeScreenSuite struct {
 }
 
 func TestKnowledgeScreenSuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(KnowledgeScreenSuite))
 }
 
@@ -51,7 +52,7 @@ func (s *KnowledgeScreenSuite) SetupSuite() {
 	s.ctx = context.Background()
 	db, err := store.Open(testenv.Database(dsn, "knowledge_screen"))
 	s.Require().NoError(err)
-	s.Require().NoError(db.Migrate(s.ctx))
+	s.Require().NoError(migrateSharedOnce(s.ctx, db))
 	s.store = db
 	s.T().Cleanup(func() { s.Require().NoError(db.Close()) })
 
@@ -106,10 +107,11 @@ func (s *KnowledgeScreenSuite) lookedUp(app string) string {
 	s.T().Cleanup(thinking.Close)
 
 	manager, err := NewManager(ManagerOptions{
-		LLM:        thinking,
-		Store:      s.store,
-		Policies:   s.policies,
-		Classifier: s.judging,
+		Permissions: testPermissions,
+		LLM:         thinking,
+		Store:       s.store,
+		Policies:    s.policies,
+		Classifier:  s.judging,
 		Knowledge: metered.NewKnowledge(passages{
 			{Text: "Delivery is free over $50.", Source: "shipping.md"},
 			{Text: "Returns are accepted within 30 days.", Source: "returns.md"},
@@ -121,7 +123,7 @@ func (s *KnowledgeScreenSuite) lookedUp(app string) string {
 	})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { manager.Shutdown() })
-	created, err := manager.Create(s.ctx, Spec{Text: true, CustomerID: app, LLMTarget: "en-low-latency", KnowledgeNamespace: "handbook"})
+	created, err := manager.Create(s.ctx, Spec{Origin: OriginBackend, Text: true, CustomerID: app, LLMTarget: "en-low-latency", KnowledgeNamespace: "handbook"})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = created.Close() })
 

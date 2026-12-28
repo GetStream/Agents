@@ -15,8 +15,10 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/internaltest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
 	httpsource "github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/http"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/shardmap"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
@@ -24,10 +26,12 @@ import (
 
 type ConfigsSuite struct {
 	RouterSuite
+	definitionReads *definitionReads
 }
 
 func TestConfigsSuite(t *testing.T) {
-	runSuite(t, new(ConfigsSuite))
+	// A database of its own: one of its tests puts a trigger on agent_configs.
+	runSuite(t, &ConfigsSuite{RouterSuite: RouterSuite{database: "configs"}})
 }
 
 // SetupSuite registers the scheme the built-ins name, so the app can define a custom
@@ -36,8 +40,10 @@ func TestConfigsSuite(t *testing.T) {
 func (s *ConfigsSuite) SetupSuite() {
 	s.connectors = core.Registry{Schemes: map[string]core.Scheme{"oauth2_code": namedScheme("oauth2_code")}}
 	s.speechToSpeech = true
+	s.definitionReads = &definitionReads{}
+	s.queryHooks = append(s.queryHooks, s.definitionReads)
 	s.RouterSuite.SetupSuite()
-	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
+	s.seedConnectors()
 }
 
 // SetupTest gives every test an app of its own, because a config's name has to be free and
@@ -548,6 +554,292 @@ func (s *ConfigsSuite) TestAConfigNamesItsToolsInGroups() {
 	s.Len(*saved.Tools, 2)
 }
 
+// locationDefinition is a definition of get_location with every field a definition has.
+func locationDefinition() map[string]any {
+	return map[string]any{
+		"name":          "get_location",
+		"description":   "Where the person is, as a city.",
+		"display_title": "Checking your location",
+		"parameters": map[string]any{
+			"type": "object", "required": []any{"purpose"}, "additionalProperties": false,
+			"properties": map[string]any{"purpose": map[string]any{"type": "string", "maxLength": 160}},
+		},
+		"approval": map[string]any{
+			"title": "Share your location?", "message": "Only your city is shared.", "reason_argument": "purpose",
+			"allow_title": "Share", "decline_title": "Not now",
+		},
+	}
+}
+
+// readToolGroups returns a config's tool groups as GET answers them.
+func (s *ConfigsSuite) readToolGroups(id string) string {
+	status, raw := s.serverClient.call(http.MethodGet, "/v1/agents/configs/"+id, nil)
+	s.Require().Equal(http.StatusOK, status)
+	var read struct {
+		Tools json.RawMessage `json:"tools"`
+	}
+	s.Require().NoError(json.Unmarshal(raw, &read))
+	return string(read.Tools)
+}
+
+func (s *ConfigsSuite) TestAToolGroupKeepsTheDefinitionsOfItsFunctionsAsTheyWereWritten() {
+	device := map[string]any{"name": "device", "loading": "full", "tools": []any{"get_location", "list_events"},
+		"definitions": []any{locationDefinition(), map[string]any{"name": "list_events", "description": "The person's events."}}}
+	created := s.createConfig(map[string]any{"name": "assistant", "tools": []any{device}})
+
+	written, err := json.Marshal([]any{device})
+	s.Require().NoError(err)
+	s.JSONEq(string(written), s.readToolGroups(created.Id))
+
+	var saved AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut,
+		"/v1/agents/configs/"+created.Id, map[string]any{"name": "assistant"}, &saved))
+	s.JSONEq(string(written), s.readToolGroups(created.Id), "an update that leaves tools out keeps the definitions")
+}
+
+// A group with names only comes back without a definitions key.
+func (s *ConfigsSuite) TestAToolGroupOfNamesAloneReadsBackWithoutDefinitions() {
+	created := s.createConfig(map[string]any{"name": "support", "tools": []any{
+		map[string]any{"name": "booking", "tools": []any{"lookup_booking"}},
+	}})
+
+	s.JSONEq(`[{"name":"booking","loading":"full","tools":["lookup_booking"]}]`, s.readToolGroups(created.Id))
+}
+
+func (s *ConfigsSuite) TestAPatchReplacesTheDefinitionsOfAToolGroup() {
+	created := s.createConfig(map[string]any{"name": "assistant", "tools": []any{
+		map[string]any{"name": "device", "tools": []any{"get_location"}, "definitions": []any{locationDefinition()}},
+	}})
+
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"tools": []any{map[string]any{"name": "device", "tools": []any{"get_location"},
+			"definitions": []any{map[string]any{"name": "get_location", "description": "Where the person is."}}}}}, nil))
+
+	s.JSONEq(`[{"name":"device","loading":"full","tools":["get_location"],`+
+		`"definitions":[{"name":"get_location","description":"Where the person is."}]}]`, s.readToolGroups(created.Id))
+}
+
+// definitionRefusal sends a config whose one group has these definitions, and returns the status
+// and error the router answers.
+func (s *ConfigsSuite) definitionRefusal(method, path string, definitions ...any) (int, ErrorDetail) {
+	body := map[string]any{"name": "assistant-" + s.utils.uuid(), "tools": []any{
+		map[string]any{"name": "device", "tools": []any{"get_location", "list_events"}, "definitions": definitions},
+	}}
+	return s.serverClient.failureDetail(method, path, body)
+}
+
+func (s *ConfigsSuite) TestADefinitionOfAFunctionTheGroupDoesNotNameIsRefused() {
+	defined := map[string]any{"name": "send_email", "description": "Sends an email."}
+	created := s.createConfig(map[string]any{"name": "assistant"})
+
+	for method, path := range map[string]string{
+		http.MethodPost:  "/v1/agents/configs",
+		http.MethodPut:   "/v1/agents/configs/" + created.Id,
+		http.MethodPatch: "/v1/agents/configs/" + created.Id,
+	} {
+		status, failure := s.definitionRefusal(method, path, defined)
+
+		s.Equal(http.StatusBadRequest, status, method)
+		s.Equal("validation_failed", failure.Code, method)
+		s.Equal(map[string]string{"tools.0.definitions.0.name": "must be one of the names in the tools of the group"},
+			failure.ExceptionFields, method)
+	}
+	s.JSONEq(`[]`, s.readToolGroups(created.Id), "nothing was stored")
+}
+
+func (s *ConfigsSuite) TestTwoDefinitionsOfOneFunctionAreRefused() {
+	status, failure := s.definitionRefusal(http.MethodPost, "/v1/agents/configs",
+		map[string]any{"name": "list_events", "description": "The person's events."},
+		map[string]any{"name": "get_location", "description": "Where the person is."},
+		map[string]any{"name": "list_events", "description": "The events again."})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal("validation_failed", failure.Code)
+	s.Equal(map[string]string{"tools.0.definitions.2.name": "must have only one definition in the group"},
+		failure.ExceptionFields)
+}
+
+func (s *ConfigsSuite) TestADefinitionWhoseParametersAreNotAnObjectIsRefused() {
+	for _, parameters := range []any{"object", []any{map[string]any{"type": "object"}}, 3} {
+		status, failure := s.definitionRefusal(http.MethodPost, "/v1/agents/configs",
+			map[string]any{"name": "get_location", "description": "Where the person is.", "parameters": parameters})
+
+		s.Equal(http.StatusBadRequest, status, parameters)
+		s.Equal("validation_failed", failure.Code, parameters)
+		s.Contains(failure.ExceptionFields, "tools.0.definitions.0.parameters", parameters)
+	}
+}
+
+func (s *ConfigsSuite) TestADefinitionWithoutADescriptionIsRefused() {
+	for _, definition := range []map[string]any{
+		{"name": "get_location", "description": " \t"},
+		{"name": "get_location"},
+	} {
+		status, failure := s.definitionRefusal(http.MethodPost, "/v1/agents/configs", definition)
+
+		s.Equal(http.StatusBadRequest, status, definition)
+		s.Equal("validation_failed", failure.Code, definition)
+		s.Contains(failure.ExceptionFields, "tools.0.definitions.0.description", definition)
+	}
+}
+
+func (s *ConfigsSuite) TestADefinitionWithADisplayTitleLongerThan80CharactersIsRefused() {
+	status, failure := s.definitionRefusal(http.MethodPost, "/v1/agents/configs",
+		map[string]any{"name": "get_location", "description": "Where the person is.", "display_title": strings.Repeat("a", 81)})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal("validation_failed", failure.Code)
+	s.Contains(failure.ExceptionFields, "tools.0.definitions.0.display_title")
+}
+
+func (s *ConfigsSuite) TestADefinitionWithADisplayTitleOf80CharactersIsAccepted() {
+	status, _ := s.definitionRefusal(http.MethodPost, "/v1/agents/configs",
+		map[string]any{"name": "get_location", "description": "Where the person is.", "display_title": strings.Repeat("a", 80)})
+
+	s.Equal(http.StatusCreated, status)
+}
+
+// A group names at most 128 functions, so 128 definitions are the most a group holds without a repeat.
+func (s *ConfigsSuite) TestAGroupOf128FunctionsHoldsADefinitionOfEach() {
+	var names, definitions []any
+	for i := range 128 {
+		name := fmt.Sprintf("fn_%d", i)
+		names = append(names, name)
+		definitions = append(definitions, map[string]any{"name": name, "description": "Does " + name + "."})
+	}
+	status, _ := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "assistant", "tools": []any{map[string]any{"name": "device", "tools": names, "definitions": definitions}}})
+
+	s.Equal(http.StatusCreated, status)
+}
+
+func (s *ConfigsSuite) TestAGroupWithMoreThan128DefinitionsIsRefusedForTheirNumber() {
+	var definitions []any
+	for range 129 {
+		definitions = append(definitions, map[string]any{"name": "get_location", "description": "Where the person is."})
+	}
+	status, failure := s.definitionRefusal(http.MethodPost, "/v1/agents/configs", definitions...)
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(failure.ExceptionFields, "tools.0.definitions")
+}
+
+func (s *ConfigsSuite) TestADefinitionOfAFunctionOnlyAnotherGroupNamesIsRefused() {
+	status, failure := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "assistant", "tools": []any{
+			map[string]any{"name": "device", "tools": []any{"get_location"}},
+			map[string]any{"name": "calendar", "tools": []any{"list_events"},
+				"definitions": []any{map[string]any{"name": "get_location", "description": "Where the person is."}}},
+		}})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(map[string]string{"tools.1.definitions.0.name": "must be one of the names in the tools of the group"},
+		failure.ExceptionFields)
+}
+
+func (s *ConfigsSuite) TestAGroupSentWithoutDefinitionsHasNoneAfterAnUpdateOrAPatch() {
+	names := []any{map[string]any{"name": "device", "tools": []any{"get_location"}}}
+	for _, method := range []string{http.MethodPut, http.MethodPatch} {
+		created := s.createConfig(map[string]any{"name": "assistant-" + s.utils.uuid(), "tools": []any{
+			map[string]any{"name": "device", "tools": []any{"get_location"}, "definitions": []any{locationDefinition()}},
+		}})
+		s.Require().Equal(http.StatusOK, s.serverClient.do(method, "/v1/agents/configs/"+created.Id,
+			map[string]any{"name": created.Name, "tools": names}, nil))
+
+		s.JSONEq(`[{"name":"device","loading":"full","tools":["get_location"]}]`, s.readToolGroups(created.Id), method)
+	}
+}
+
+func (s *ConfigsSuite) TestAnEmptyParametersObjectComesBackAsAnEmptyObject() {
+	created := s.createConfig(map[string]any{"name": "assistant", "tools": []any{
+		map[string]any{"name": "device", "tools": []any{"get_location", "list_events"}, "definitions": []any{
+			map[string]any{"name": "get_location", "description": "Where the person is.", "parameters": map[string]any{}},
+			map[string]any{"name": "list_events", "description": "The person's events."},
+		}},
+	}})
+
+	s.JSONEq(`[{"name":"device","loading":"full","tools":["get_location","list_events"],"definitions":[`+
+		`{"name":"get_location","description":"Where the person is.","parameters":{}},`+
+		`{"name":"list_events","description":"The person's events."}]}]`, s.readToolGroups(created.Id))
+}
+
+// nested is a JSON value of the given depth: objects (key "a") or arrays inside each other.
+func nested(depth int, arrays bool) any {
+	if depth == 1 {
+		return map[string]any{}
+	}
+	if arrays {
+		return []any{nested(depth-1, arrays)}
+	}
+	return map[string]any{"a": nested(depth-1, arrays)}
+}
+
+func (s *ConfigsSuite) TestADefinitionHoldsADescriptionOf4096CharactersAndNoMore() {
+	for description, accepted := range map[string]bool{
+		strings.Repeat("a", 4096): true,
+		strings.Repeat("é", 4096): true,
+		strings.Repeat("a", 4097): false,
+	} {
+		status, failure := s.definitionRefusal(http.MethodPost, "/v1/agents/configs",
+			map[string]any{"name": "get_location", "description": description})
+
+		if accepted {
+			s.Equal(http.StatusCreated, status)
+			continue
+		}
+		s.Equal(http.StatusBadRequest, status)
+		s.Contains(failure.ExceptionFields, "tools.0.definitions.0.description")
+	}
+}
+
+func (s *ConfigsSuite) TestADefinitionHoldsParametersOf64KiBAndNoMore() {
+	// {"a":"<x>"} is 8 bytes plus the text.
+	for size, accepted := range map[int]bool{65528: true, 65529: false} {
+		status, failure := s.definitionRefusal(http.MethodPost, "/v1/agents/configs", map[string]any{
+			"name": "get_location", "description": "Where the person is.",
+			"parameters": map[string]any{"a": strings.Repeat("x", size)}})
+
+		if accepted {
+			s.Equal(http.StatusCreated, status, size)
+			continue
+		}
+		s.Equal(http.StatusBadRequest, status, size)
+		s.Equal("must be 65536 bytes or less as JSON", failure.ExceptionFields["tools.0.definitions.0.parameters"], size)
+	}
+}
+
+func (s *ConfigsSuite) TestADefinitionCountsAngleBracketsAndAmpersandsAsOneByteEach() {
+	// {"a":"<x>"} is 8 bytes plus the text; the text is made of the three characters JSON may escape.
+	for size, accepted := range map[int]bool{65528: true, 65529: false} {
+		status, failure := s.definitionRefusal(http.MethodPost, "/v1/agents/configs", map[string]any{
+			"name": "get_location", "description": "Where the person is.",
+			"parameters": map[string]any{"a": strings.Repeat("<>&", size/3+1)[:size]}})
+
+		if accepted {
+			s.Equal(http.StatusCreated, status, size)
+			continue
+		}
+		s.Equal(http.StatusBadRequest, status, size)
+		s.Equal("must be 65536 bytes or less as JSON", failure.ExceptionFields["tools.0.definitions.0.parameters"], size)
+	}
+}
+
+func (s *ConfigsSuite) TestADefinitionHoldsParametersNested32LevelsAndNoMore() {
+	for _, arrays := range []bool{false, true} {
+		for depth, accepted := range map[int]bool{32: true, 33: false} {
+			status, failure := s.definitionRefusal(http.MethodPost, "/v1/agents/configs", map[string]any{
+				"name": "get_location", "description": "Where the person is.", "parameters": map[string]any{"a": nested(depth-1, arrays)}})
+
+			if accepted {
+				s.Equal(http.StatusCreated, status, "%d arrays %v", depth, arrays)
+				continue
+			}
+			s.Equal(http.StatusBadRequest, status, "%d arrays %v", depth, arrays)
+			s.Equal("must have 32 levels or fewer", failure.ExceptionFields["tools.0.definitions.0.parameters"], "%d arrays %v", depth, arrays)
+		}
+	}
+}
+
 func (s *ConfigsSuite) TestAToolInTwoGroupsIsRefused() {
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
 		"name": "support", "tools": []any{
@@ -557,7 +849,7 @@ func (s *ConfigsSuite) TestAToolInTwoGroupsIsRefused() {
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "lookup_booking is already in tool group")
+	s.Contains(failure, `the tool "lookup_booking" in tools[1].tools is already in the tool group "booking"`)
 }
 
 func (s *ConfigsSuite) TestAToolGroupWithALoadingThereIsNoneOfIsRefused() {
@@ -803,11 +1095,11 @@ func (s *ConfigsSuite) TestDomainsAndCIDRRangesTogetherAreRefused() {
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
 		map[string]any{"name": "researcher", "sandbox": "daytona", "sandbox_options": map[string]any{
 			"allowed_domains":    []string{"api.example.com"},
-			"network_allow_list": []string{"10.0.0.0/8"},
+			"network_allow_list": []string{"203.0.113.0/24"},
 		}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "not both")
+	s.Equal("sandbox_options must not have both allowed_domains and network_allow_list", failure)
 }
 
 func (s *ConfigsSuite) TestANetworkAllowListEntryThatIsNoCIDRIsRefused() {
@@ -817,7 +1109,7 @@ func (s *ConfigsSuite) TestANetworkAllowListEntryThatIsNoCIDRIsRefused() {
 		map[string]any{"sandbox_options": map[string]any{"network_allow_list": []string{"10.0.0.0"}}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "network_allow_list")
+	s.Equal(`sandbox_options.network_allow_list[0] "10.0.0.0" is not a CIDR range`, failure)
 }
 
 func (s *ConfigsSuite) TestAnAllowedDomainWithACommaIsRefused() {
@@ -826,7 +1118,7 @@ func (s *ConfigsSuite) TestAnAllowedDomainWithACommaIsRefused() {
 			"sandbox_options": map[string]any{"allowed_domains": []string{"a.com,b.com"}}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "allowed_domains")
+	s.Equal(`sandbox_options.allowed_domains[0] "a.com,b.com" is not a domain: set only the host name, with no scheme, port or path`, failure)
 }
 
 // The sandbox's egress proxy refuses every address host, so an address among the allowed
@@ -839,7 +1131,7 @@ func (s *ConfigsSuite) TestAnAllowedDomainThatIsAnIPAddressIsRefused() {
 				"sandbox_options": map[string]any{"allowed_domains": []string{"api.example.com", address}}})
 
 		s.Equal(http.StatusBadRequest, status, address)
-		s.Contains(failure, fmt.Sprintf("sandbox_options.allowed_domains has %q, which is not a domain", address), address)
+		s.Contains(failure, fmt.Sprintf("sandbox_options.allowed_domains[1] %q ", address), address)
 	}
 
 	created := s.createConfig(map[string]any{"name": "researcher", "sandbox": "daytona",
@@ -849,7 +1141,7 @@ func (s *ConfigsSuite) TestAnAllowedDomainThatIsAnIPAddressIsRefused() {
 	status, failure := s.serverClient.failure(http.MethodPatch, "/v1/agents/configs/"+created.Id,
 		map[string]any{"sandbox_options": map[string]any{"allowed_domains": []string{"203.0.113.7"}}})
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `"203.0.113.7", which is not a domain`)
+	s.Equal(`sandbox_options.allowed_domains[0] "203.0.113.7" is an IP address: set a domain, or set the range in network_allow_list`, failure)
 }
 
 // webhookGuardrail is a guardrail.md asking the server at url.
@@ -873,7 +1165,7 @@ var privateWebhookURLs = map[string]string{
 	"https://user:pass@8.8.8.8/check":   "must be a public https URL", // userinfo, which egress never sends
 	"https:///check":                    "must be a public https URL", // no host
 	"https://hooks acme.com/check":      "must be a public https URL", // a host url.Parse refuses
-	"http://8.8.8.8/check":              "not an https url",           // plain http, which egress never sends
+	"http://8.8.8.8/check":              `must start with "https://"`, // plain http, which egress never sends
 }
 
 func (s *ConfigsSuite) TestAGuardrailWebhookOnAPrivateAddressIsRefused() {
@@ -905,12 +1197,12 @@ func (s *ConfigsSuite) TestReplacingOrPatchingAConfigRefusesAPrivateGuardrailWeb
 	status, failure := s.serverClient.failure(http.MethodPut, "/v1/agents/configs/"+created.Id,
 		map[string]any{"name": "support", "guardrail": policy})
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "guardrail: url must be a public https URL")
+	s.Contains(failure, "the url of the guardrail must be a public https URL")
 
 	status, failure = s.serverClient.failure(http.MethodPatch, "/v1/agents/configs/"+created.Id,
 		map[string]any{"guardrail": policy})
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "guardrail: url must be a public https URL")
+	s.Contains(failure, "the url of the guardrail must be a public https URL")
 }
 
 func (s *ConfigsSuite) TestAPublicGuardrailWebhookIsKeptAsWritten() {
@@ -936,7 +1228,8 @@ func (s *ConfigsSuite) TestAVoiceConfigPinnedToABatchTranscriberIsRefused() {
 	var answered ErrorResponse
 	s.Require().NoError(json.Unmarshal(raw, &answered), "the error envelope: %s", raw)
 	s.Equal(ErrorTypeInvalidRequest, answered.Error.Type)
-	s.Equal("routing: "+pinned+" is a batch model for recordings, not live calls; for a live call name en-low-latency",
+	s.Equal(errcode.InvalidRequest, answered.Error.Code, "the batch refusal keeps its code")
+	s.Equal(`the model "`+pinned+`" is a batch model for recordings: for a live call, use "en-low-latency"`,
 		answered.Error.Message, "the refusal a session start gives, said at the save")
 	var listed []AgentConfig
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs", nil, &listed))
@@ -966,7 +1259,7 @@ func (s *ConfigsSuite) TestUpdatingAConfigOntoABatchTranscriberIsRefused() {
 		map[string]any{"name": "support", "stt": "batch/" + batchModel})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "is a batch model for recordings, not live calls")
+	s.Contains(failure, "is a batch model for recordings: for a live call")
 	var read AgentConfig
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs/"+created.Id, nil, &read))
 	s.Equal("en-low-latency", value(read.Stt), "the stored config is as it was")
@@ -979,7 +1272,7 @@ func (s *ConfigsSuite) TestPatchingAConfigOntoABatchTranscriberIsRefused() {
 		map[string]any{"stt": "batch/" + batchModel})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "is a batch model for recordings, not live calls")
+	s.Contains(failure, "is a batch model for recordings: for a live call")
 	var read AgentConfig
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs/"+created.Id, nil, &read))
 	s.Equal("en-low-latency", value(read.Stt), "the stored config is as it was")
@@ -1002,13 +1295,269 @@ func (s *ConfigsSuite) TestAConfigStoredWithABatchTranscriberCanStillBeEdited() 
 	s.Equal(pinned, value(patched.Stt))
 }
 
+// madeUpSTT is an stt that no model and no shortcut of the suite's deployment has.
+const madeUpSTT = "live-chat-stt"
+
+// sttDoesNotExist is the message for a field that set madeUpSTT.
+const sttDoesNotExist = `the target "` + madeUpSTT + `" does not exist`
+
+// configSTTDoesNotExist is the message for a `config_id` or an agent whose config holds madeUpSTT.
+const configSTTDoesNotExist = `the stt model "` + madeUpSTT + `" of the agent config does not exist: change stt in the agent config`
+
+// unknownModel is the answer to a request whose stt or tts, set at the field at, does not exist.
+func unknownModel(at, message string) ErrorDetail {
+	return ErrorDetail{
+		Type: ErrorTypeInvalidRequest, Code: errcode.ValidationFailed, DocURL: errcode.DocURL(errcode.ValidationFailed),
+		Message:         "validation failed: " + message + " (body." + at + ")",
+		ExceptionFields: map[string]string{at: message},
+	}
+}
+
+// storedVoiceConfig stores a voice config with stt as it is, as one saved before the stt was checked.
+func (s *RouterSuite) storedVoiceConfig(name, stt string) store.AgentConfig {
+	return s.storedVoiceConfigWith(name, store.AgentModels{STT: stt})
+}
+
+// storedVoiceConfigWith stores a voice config with models as they are, as one saved before they were checked.
+func (s *RouterSuite) storedVoiceConfigWith(name string, models store.AgentModels) store.AgentConfig {
+	config := store.AgentConfig{CustomerID: s.customerID(), Name: name, Mode: store.AgentModeVoice, Models: models}
+	s.Require().NoError(s.store.AgentConfigs.Insert(context.Background(), &config))
+	return config
+}
+
+// storedSpeakingConfig stores a voice config with tts as it is, as one saved before the tts was checked.
+func (s *RouterSuite) storedSpeakingConfig(name, tts string) store.AgentConfig {
+	return s.storedVoiceConfigWith(name, store.AgentModels{STT: "en-low-latency", TTS: tts})
+}
+
+func (s *ConfigsSuite) TestAVoiceConfigWhoseTranscriberDoesNotExistIsRefused() {
+	// A config with an stt that does not exist is refused, not saved.
+	status, refused := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/configs",
+		map[string]any{"name": "support", "stt": madeUpSTT})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(unknownModel("stt", sttDoesNotExist), refused)
+	var listed []AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs", nil, &listed))
+	s.Empty(listed, "nothing was stored")
+}
+
+func (s *ConfigsSuite) TestUpdatingAConfigOntoATranscriberThatDoesNotExistIsRefused() {
+	created := s.createConfig(map[string]any{"name": "support", "stt": "en-low-latency"})
+
+	status, refused := s.serverClient.failureDetail(http.MethodPut, "/v1/agents/configs/"+created.Id,
+		map[string]any{"name": "support", "stt": madeUpSTT})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(unknownModel("stt", sttDoesNotExist), refused)
+	var read AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs/"+created.Id, nil, &read))
+	s.Equal("en-low-latency", value(read.Stt), "the stored config is as it was")
+}
+
+func (s *ConfigsSuite) TestPatchingAConfigOntoATranscriberThatDoesNotExistIsRefused() {
+	created := s.createConfig(map[string]any{"name": "support", "stt": "en-low-latency"})
+
+	status, refused := s.serverClient.failureDetail(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"stt": madeUpSTT})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(unknownModel("stt", sttDoesNotExist), refused)
+	var read AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs/"+created.Id, nil, &read))
+	s.Equal("en-low-latency", value(read.Stt), "the stored config is as it was")
+}
+
+func (s *ConfigsSuite) TestAConfigStoredWithATranscriberThatDoesNotExistCanStillBeEdited() {
+	// This config was stored before saves were checked, so its voice sessions are refused as they start instead.
+	config := s.storedVoiceConfig("support", madeUpSTT)
+
+	var updated, patched AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/configs/"+config.ID,
+		map[string]any{"name": "support", "stt": madeUpSTT, "instructions": "Be brief."}, &updated))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+config.ID,
+		map[string]any{"instructions": "Be briefer."}, &patched))
+
+	s.Equal("Be brief.", value(updated.Instructions))
+	s.Equal("Be briefer.", value(patched.Instructions))
+	s.Equal(madeUpSTT, value(patched.Stt))
+}
+
+func (s *ConfigsSuite) TestAConfigThatOpensNoTranscriberMayNameOneThatDoesNotExist() {
+	// These configs open no transcriber, so they are saved with any stt.
+	written := s.createConfig(map[string]any{"name": "analyst", "mode": "text", "stt": madeUpSTT})
+	native := s.createConfig(map[string]any{"name": "concierge", "sts": "sts-fast", "stt": madeUpSTT})
+	cleared := s.createConfig(map[string]any{"name": "support", "stt": ""})
+
+	s.Equal(madeUpSTT, value(written.Stt), "a config written to has no transcriber")
+	s.Equal(madeUpSTT, value(native.Stt), "an STS model hears for itself")
+	s.Empty(value(cleared.Stt), "an empty stt is the router's to choose")
+}
+
+func (s *ConfigsSuite) TestPatchingATextConfigIntoVoiceChecksTheSTTItKept() {
+	created := s.createConfig(map[string]any{"name": "analyst", "mode": "text", "stt": madeUpSTT})
+
+	status, refused := s.serverClient.failureDetail(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"mode": "voice"})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(unknownModel("stt", sttDoesNotExist), refused)
+}
+
+func (s *ConfigsSuite) TestPatchingAConfigOffItsSTSModelChecksTheSTTItKept() {
+	created := s.createConfig(map[string]any{"name": "concierge", "sts": "sts-fast", "stt": madeUpSTT})
+
+	status, refused := s.serverClient.failureDetail(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"sts": ""})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(unknownModel("stt", sttDoesNotExist), refused)
+}
+
+func (s *ConfigsSuite) TestUpdatingATextConfigIntoVoiceChecksTheSTTItKept() {
+	created := s.createConfig(map[string]any{"name": "analyst", "mode": "text", "stt": madeUpSTT})
+
+	status, refused := s.serverClient.failureDetail(http.MethodPut, "/v1/agents/configs/"+created.Id,
+		map[string]any{"name": "analyst", "mode": "voice", "stt": madeUpSTT})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(unknownModel("stt", sttDoesNotExist), refused)
+}
+
+func (s *ConfigsSuite) TestATextConfigWithAnSTTThatDoesNotExistCanStillBeEdited() {
+	created := s.createConfig(map[string]any{"name": "analyst", "mode": "text", "stt": madeUpSTT})
+
+	var patched AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"instructions": "Be brief."}, &patched))
+
+	s.Equal("Be brief.", value(patched.Instructions))
+	s.Equal(madeUpSTT, value(patched.Stt))
+}
+
+// ttsDoesNotExist is the message for a field that set madeUpTTS.
+const ttsDoesNotExist = `the target "` + madeUpTTS + `" does not exist`
+
+// configTTSDoesNotExist is the message for a `config_id` or an agent whose config holds madeUpTTS.
+const configTTSDoesNotExist = `the tts model "` + madeUpTTS + `" of the agent config does not exist: change tts in the agent config`
+
+func (s *ConfigsSuite) TestAVoiceConfigWhoseVoiceDoesNotExistIsRefused() {
+	status, refused := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/configs",
+		map[string]any{"name": "support", "tts": madeUpTTS})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(unknownModel("tts", ttsDoesNotExist), refused)
+	var listed []AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs", nil, &listed))
+	s.Empty(listed, "nothing was stored")
+}
+
+func (s *ConfigsSuite) TestAVoiceConfigWhoseTranscriberAndVoiceDoNotExistIsRefusedForItsTranscriber() {
+	status, refused := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/configs",
+		map[string]any{"name": "support", "stt": madeUpSTT, "tts": madeUpTTS})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(unknownModel("stt", sttDoesNotExist), refused)
+}
+
+func (s *ConfigsSuite) TestUpdatingAConfigOntoAVoiceThatDoesNotExistIsRefused() {
+	created := s.createConfig(map[string]any{"name": "support", "tts": "en-low-latency"})
+
+	status, refused := s.serverClient.failureDetail(http.MethodPut, "/v1/agents/configs/"+created.Id,
+		map[string]any{"name": "support", "tts": madeUpTTS})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(unknownModel("tts", ttsDoesNotExist), refused)
+	var read AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs/"+created.Id, nil, &read))
+	s.Equal("en-low-latency", value(read.Tts), "the stored config is as it was")
+}
+
+func (s *ConfigsSuite) TestPatchingAConfigOntoAVoiceThatDoesNotExistIsRefused() {
+	created := s.createConfig(map[string]any{"name": "support", "stt": "en-low-latency", "tts": "en-low-latency"})
+
+	status, refused := s.serverClient.failureDetail(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"tts": madeUpTTS})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(unknownModel("tts", ttsDoesNotExist), refused)
+	var read AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs/"+created.Id, nil, &read))
+	s.Equal("en-low-latency", value(read.Tts), "the stored config is as it was")
+}
+
+func (s *ConfigsSuite) TestAConfigStoredWithAVoiceThatDoesNotExistCanStillBeEdited() {
+	// This config was stored before saves were checked, so its voice sessions are refused as they start instead.
+	config := s.storedSpeakingConfig("support", madeUpTTS)
+
+	var updated, patched AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/configs/"+config.ID,
+		map[string]any{"name": "support", "stt": "en-low-latency", "tts": madeUpTTS, "instructions": "Be brief."}, &updated))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+config.ID,
+		map[string]any{"stt": "stub/stub-model"}, &patched))
+
+	s.Equal("Be brief.", value(updated.Instructions))
+	s.Equal("stub/stub-model", value(patched.Stt), "a new stt does not check the tts the config kept")
+	s.Equal(madeUpTTS, value(patched.Tts))
+}
+
+func (s *ConfigsSuite) TestANewVoiceIsCheckedOnAConfigStoredWithATranscriberThatDoesNotExist() {
+	config := s.storedVoiceConfig("support", madeUpSTT)
+
+	status, refused := s.serverClient.failureDetail(http.MethodPatch, "/v1/agents/configs/"+config.ID,
+		map[string]any{"tts": madeUpTTS})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(unknownModel("tts", ttsDoesNotExist), refused, "the stt the config kept is not checked")
+}
+
+func (s *ConfigsSuite) TestAConfigThatOpensNoVoiceMayNameOneThatDoesNotExist() {
+	// These configs open no voice, so they are saved with any tts.
+	written := s.createConfig(map[string]any{"name": "analyst", "mode": "text", "tts": madeUpTTS})
+	native := s.createConfig(map[string]any{"name": "concierge", "sts": "sts-fast", "tts": madeUpTTS})
+	cleared := s.createConfig(map[string]any{"name": "support", "tts": ""})
+
+	s.Equal(madeUpTTS, value(written.Tts), "a config written to has no voice")
+	s.Equal(madeUpTTS, value(native.Tts), "an STS model speaks for itself")
+	s.Empty(value(cleared.Tts), "an empty tts is the router's to choose")
+}
+
+func (s *ConfigsSuite) TestPatchingATextConfigIntoVoiceChecksTheTTSItKept() {
+	created := s.createConfig(map[string]any{"name": "analyst", "mode": "text", "tts": madeUpTTS})
+
+	status, refused := s.serverClient.failureDetail(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"mode": "voice"})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(unknownModel("tts", ttsDoesNotExist), refused)
+}
+
+func (s *ConfigsSuite) TestPatchingAConfigOffItsSTSModelChecksTheTTSItKept() {
+	created := s.createConfig(map[string]any{"name": "concierge", "sts": "sts-fast", "tts": madeUpTTS})
+
+	status, refused := s.serverClient.failureDetail(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"sts": ""})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(unknownModel("tts", ttsDoesNotExist), refused)
+}
+
+func (s *ConfigsSuite) TestUpdatingATextConfigIntoVoiceChecksTheTTSItKept() {
+	created := s.createConfig(map[string]any{"name": "analyst", "mode": "text", "tts": madeUpTTS})
+
+	status, refused := s.serverClient.failureDetail(http.MethodPut, "/v1/agents/configs/"+created.Id,
+		map[string]any{"name": "analyst", "mode": "voice", "tts": madeUpTTS})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(unknownModel("tts", ttsDoesNotExist), refused)
+}
+
 func (s *ConfigsSuite) TestADeploymentWithoutATranscriberRouterRefusesNoConfig() {
-	config := store.AgentConfig{Mode: store.AgentModeVoice, Models: store.AgentModels{STT: "batch/" + batchModel}}
+	config := store.AgentConfig{Mode: store.AgentModeVoice,
+		Models: store.AgentModels{STT: "batch/" + batchModel, TTS: madeUpTTS}}
 
-	for name, server := range map[string]*Server{"no streams": {}, "no stt router": {streams: &Streams{}}} {
-		_, ok := server.liveSTTComplaint(config, "")
-
-		s.True(ok, name)
+	for name, server := range map[string]*Server{"no streams": {}, "no stt or tts router": {streams: &Streams{}}} {
+		s.NoError(server.voiceModelComplaint(config, store.AgentConfig{}), name)
 	}
 }
 
@@ -1134,6 +1683,35 @@ func (s *ConfigsSuite) TestADeletedConfigCannotBeUsedAgain() {
 	s.createConfig(map[string]any{"name": "support"})
 }
 
+func (s *ConfigsSuite) TestAnUnknownAgentConfigErrorContainsTheConfigID() {
+	missing := s.utils.uuid()
+
+	status, failure := s.serverClient.failure(http.MethodGet, "/v1/agents/configs/"+missing, nil)
+
+	s.Equal(http.StatusNotFound, status)
+	s.Equal(fmt.Sprintf("the agent config with ID %q does not exist", missing), failure)
+}
+
+func (s *ConfigsSuite) TestAnAgentConfigOfAnotherCustomerIsReportedAsMissing() {
+	created := s.createConfig(map[string]any{"name": "support"})
+	s.useApp(s.data.createApp())
+
+	status, failure := s.serverClient.failure(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"instructions": "be brief"})
+
+	s.Equal(http.StatusNotFound, status)
+	s.Equal(fmt.Sprintf("the agent config with ID %q does not exist", created.Id), failure)
+}
+
+func (s *ConfigsSuite) TestAnUnknownSkillErrorContainsTheSkillID() {
+	missing := s.utils.uuid()
+
+	status, failure := s.serverClient.failure(http.MethodDelete, "/v1/agents/skills/"+missing, nil)
+
+	s.Equal(http.StatusNotFound, status)
+	s.Equal(fmt.Sprintf("the skill with ID %q does not exist", missing), failure)
+}
+
 func (s *ConfigsSuite) TestAnotherAppsConfigIsNotFound() {
 	created := s.createConfig(map[string]any{"name": "support"})
 
@@ -1200,7 +1778,7 @@ func (s *ConfigsSuite) createConfig(body map[string]any) AgentConfig {
 }
 
 func (s *ConfigsSuite) TestAConfigsBindingsAreReadBackExactlyAsTheyWereWritten() {
-	bindings := []map[string]any{fixedSlack("crm", s.connection("")), sessionSlack("inbox")}
+	bindings := []map[string]any{fixedLinear("crm", s.connection("")), sessionSlack("inbox")}
 	created := s.createConfig(map[string]any{"name": "support", "connectors": bindings})
 
 	status, raw := s.serverClient.call(http.MethodGet, "/v1/agents/configs/"+created.Id, nil)
@@ -1231,7 +1809,7 @@ func (s *ConfigsSuite) readConnectors(id string) (json.RawMessage, string) {
 func (s *ConfigsSuite) TestABindingsPolicyIsReadBackExactlyAsItWasWritten() {
 	speaking := sessionSlack("inbox")
 	speaking["policy"] = map[string]any{"pre_speech": "Let me look in Slack.", "on_interrupt": "wait", "cancellable": false}
-	waiting := fixedSlack("crm", s.connection(""))
+	waiting := fixedLinear("crm", s.connection(""))
 	waiting["policy"] = map[string]any{"on_interrupt": "cancel"}
 	bindings := []map[string]any{speaking, waiting}
 
@@ -1336,11 +1914,11 @@ func (s *ConfigsSuite) TestAFixedBindingToAUsersConnectionIsRefused() {
 	connection := s.connection(s.utils.uuid())
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
-		map[string]any{"name": "support", "connectors": []map[string]any{fixedSlack("crm", connection)}})
+		map[string]any{"name": "support", "connectors": []map[string]any{fixedLinear("crm", connection)}})
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(failure, `"crm"`)
-	s.Contains(failure, "app's own")
+	s.Contains(failure, "belongs to a user: set connection.type to session")
 }
 
 func (s *ConfigsSuite) TestAFixedBindingToAnotherAppsConnectionIsRefused() {
@@ -1350,7 +1928,7 @@ func (s *ConfigsSuite) TestAFixedBindingToAnotherAppsConnectionIsRefused() {
 	s.useApp(mine)
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
-		map[string]any{"name": "support", "connectors": []map[string]any{fixedSlack("crm", theirs)}})
+		map[string]any{"name": "support", "connectors": []map[string]any{fixedLinear("crm", theirs)}})
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(failure, theirs)
@@ -1361,14 +1939,14 @@ func (s *ConfigsSuite) TestAFixedBindingToADeletedConnectionIsRefused() {
 	s.Require().NoError(s.store.ConnectorConnections.Delete(context.Background(), s.customerID(), connection))
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
-		map[string]any{"name": "support", "connectors": []map[string]any{fixedSlack("crm", connection)}})
+		map[string]any{"name": "support", "connectors": []map[string]any{fixedLinear("crm", connection)}})
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(failure, connection)
 }
 
 func (s *ConfigsSuite) TestAFixedBindingNeedsAConnection() {
-	binding := fixedSlack("crm", "")
+	binding := fixedLinear("crm", "")
 	binding["connection"] = map[string]any{"type": "fixed"}
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
@@ -1457,38 +2035,38 @@ func (s *ConfigsSuite) TestAToolGrantedTwiceIsRefused() {
 		map[string]any{"name": "support", "connectors": []map[string]any{binding}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "twice")
+	s.Contains(failure, `has the tool "search" more than once`)
 }
 
 // TestASessionBindingMayGrantAToolByNameAlone: its connection is each person's own, so the
 // digest is pinned per connection on first use, and the config is read back without one.
 func (s *ConfigsSuite) TestASessionBindingMayGrantAToolByNameAlone() {
 	binding := sessionSlack("inbox")
-	binding["tools"] = []map[string]any{{"name": "search"}, {"name": "fetch", "schema_digest": toolDigest}}
+	binding["tools"] = []map[string]any{{"name": slackReadTool}, {"name": "slack_search_users", "schema_digest": toolDigest}}
 
 	created := s.createConfig(map[string]any{"name": "support", "connectors": []map[string]any{binding}})
 
-	s.Equal([]ConnectorToolGrant{{Name: "search"}, {Name: "fetch", SchemaDigest: toolDigest}},
+	s.Equal([]ConnectorToolGrant{{Name: slackReadTool}, {Name: "slack_search_users", SchemaDigest: toolDigest}},
 		value(s.read(created.Id).Connectors)[0].Tools)
 }
 
 // TestAFixedBindingCannotGrantAToolByNameAlone: its connection is the app's own, whose tools
 // the developer lists and grants at their digests.
 func (s *ConfigsSuite) TestAFixedBindingCannotGrantAToolByNameAlone() {
-	binding := fixedSlack("inbox", s.connection(""))
+	binding := fixedLinear("inbox", s.connection(""))
 	binding["tools"] = []map[string]any{{"name": "search"}}
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
 		map[string]any{"name": "support", "connectors": []map[string]any{binding}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `grants "search" with no schema_digest`)
+	s.Contains(failure, `the fixed connector binding "inbox" has the tool "search" with no schema_digest`)
 }
 
 // leftOutSQL is the refusal of a Metabase binding granting execute_sql: revision 2 of
 // providers/metabase.yaml says it needs agent:sql:run, which its scopes.list never asks for.
-const leftOutSQL = `connector binding "metabase" grants "execute_sql", which connector "metabase" leaves out: ` +
-	`it needs agent:sql:run, which the connector never asks for`
+const leftOutSQL = `the connector "metabase" does not request the scopes "agent:sql:run" that the tool "execute_sql" ` +
+	`of the connector binding "metabase" needs`
 
 func (s *ConfigsSuite) TestASessionBindingGrantingAToolItsConnectorLeavesOutIsRefused() {
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
@@ -1500,7 +2078,7 @@ func (s *ConfigsSuite) TestASessionBindingGrantingAToolItsConnectorLeavesOutIsRe
 }
 
 func (s *ConfigsSuite) TestAFixedBindingGrantingAToolItsConnectorLeavesOutIsRefused() {
-	binding := fixedSlack("metabase", s.connectionTo("metabase", ""))
+	binding := fixedLinear("metabase", s.connectionTo("metabase", ""))
 	binding["connector_id"] = "metabase"
 	binding["tools"] = []map[string]any{{"name": "execute_sql", "schema_digest": toolDigest}}
 
@@ -1514,7 +2092,7 @@ func (s *ConfigsSuite) TestAFixedBindingGrantingAToolItsConnectorLeavesOutIsRefu
 // TestAGrantIsJudgedByTheMCPSourceAlone: a source of another kind carrying a rule for the
 // tool does not leave it out, as the mcp source's filter reads the mcp source only.
 func (s *ConfigsSuite) TestAGrantIsJudgedByTheMCPSourceAlone() {
-	manifest := core.Manifest{Sources: []core.SourceRule{
+	manifest := core.Manifest{ToolSources: []core.SourceRule{
 		{Kind: "rest", Tools: []core.ToolRule{{Name: "execute_sql", NeedsScopes: []string{"agent:sql:run"}}}},
 		{Kind: core.SourceKindMCP},
 	}}
@@ -1529,8 +2107,8 @@ func (s *ConfigsSuite) TestAGrantIsJudgedByTheMCPSourceAlone() {
 // which the manifest says covers the agent:sql:run execute_sql needs, so a consent grants it.
 func (s *ConfigsSuite) TestAGrantOfAToolWhoseScopeAnAskedScopeCoversIsStored() {
 	manifest := core.Manifest{
-		Scopes:  core.ScopePolicy{List: []string{"agent:sql:all"}, CoveredBy: map[string][]string{"agent:sql:run": {"agent:sql:all"}}},
-		Sources: []core.SourceRule{{Kind: core.SourceKindMCP, Tools: []core.ToolRule{{Name: "execute_sql", NeedsScopes: []string{"agent:sql:run"}}}}},
+		Scopes:      core.ScopePolicy{List: []string{"agent:sql:all"}, CoveredBy: map[string][]string{"agent:sql:run": {"agent:sql:all"}}},
+		ToolSources: []core.SourceRule{{Kind: core.SourceKindMCP, Tools: []core.ToolRule{{Name: "execute_sql", NeedsScopes: []string{"agent:sql:run"}}}}},
 	}
 	binding := AgentConnectorBinding{Name: "metabase", ConnectorId: "metabase", Tools: []ConnectorToolGrant{{Name: "execute_sql"}}}
 
@@ -1540,13 +2118,13 @@ func (s *ConfigsSuite) TestAGrantOfAToolWhoseScopeAnAskedScopeCoversIsStored() {
 	manifest.Scopes.CoveredBy = nil
 	complaint, ok = leftOutGrant(binding, manifest)
 	s.False(ok)
-	s.Contains(complaint, "it needs agent:sql:run, which the connector never asks for")
+	s.Contains(complaint, `does not request the scopes "agent:sql:run"`)
 }
 
 // TestAGrantOnAConnectorWithNoMCPSourceIsStored: linq, slack_bot, whatsapp and telnyx have
 // no mcp source, so no filter leaves a tool out and the grant is not refused.
 func (s *ConfigsSuite) TestAGrantOnAConnectorWithNoMCPSourceIsStored() {
-	manifest := core.Manifest{Sources: []core.SourceRule{{Kind: "rest"}}}
+	manifest := core.Manifest{ToolSources: []core.SourceRule{{Kind: "rest"}}}
 	binding := AgentConnectorBinding{Name: "chat", ConnectorId: "linq", Tools: []ConnectorToolGrant{{Name: "send"}}}
 
 	complaint, ok := leftOutGrant(binding, manifest)
@@ -1573,8 +2151,9 @@ func (s *ConfigsSuite) TestReplacingOrPatchingInAToolTheConnectorLeavesOutIsRefu
 // TestABindingGrantingOnlyToolsItsConnectorOffersIsStored is the control: the same bindings
 // without execute_sql are stored, as on the base b7cea98f.
 func (s *ConfigsSuite) TestABindingGrantingOnlyToolsItsConnectorOffersIsStored() {
-	fixed := fixedSlack("analytics", s.connectionTo("metabase", ""))
+	fixed := fixedLinear("analytics", s.connectionTo("metabase", ""))
 	fixed["connector_id"] = "metabase"
+	fixed["tools"] = []map[string]any{{"name": "search", "schema_digest": toolDigest}}
 
 	created := s.createConfig(map[string]any{
 		"name": "support", "connectors": []map[string]any{fixed, sessionMetabase("search")},
@@ -1627,7 +2206,7 @@ func (s *ConfigsSuite) TestAnEmptyToolPatternsListIsRefused() {
 
 	kept := value(s.read(created.Id).Connectors)[0]
 	s.Nil(kept.ToolPatterns)
-	s.Equal([]ConnectorToolGrant{{Name: "search", SchemaDigest: toolDigest}}, kept.Tools)
+	s.Equal([]ConnectorToolGrant{{Name: slackReadTool, SchemaDigest: toolDigest}}, kept.Tools)
 }
 
 func (s *ConfigsSuite) TestPatternsAndToolsTogetherAreRefused() {
@@ -1638,7 +2217,7 @@ func (s *ConfigsSuite) TestPatternsAndToolsTogetherAreRefused() {
 		map[string]any{"name": "support", "connectors": []map[string]any{binding}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "one or the other")
+	s.Contains(failure, "has tool_patterns and tools: set only one of them")
 }
 
 func (s *ConfigsSuite) TestAToolPatternThatCannotMatchIsRefused() {
@@ -1650,7 +2229,7 @@ func (s *ConfigsSuite) TestAToolPatternThatCannotMatchIsRefused() {
 		map[string]any{"name": "support", "connectors": []map[string]any{binding}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `connector binding "inbox" has a tool_patterns entry that is not a tool name or pattern`)
+	s.Contains(failure, `the connector binding "inbox" has an incorrect tool name or pattern in tool_patterns`)
 }
 
 func (s *ConfigsSuite) TestMoreThan128ToolPatternsAreRefused() {
@@ -1670,9 +2249,10 @@ func (s *ConfigsSuite) TestMoreThan128ToolPatternsAreRefused() {
 }
 
 func (s *ConfigsSuite) TestAFixedBindingWithPatternsAndNoDigestsIsAccepted() {
-	binding := fixedSlack("inbox", s.connection(""))
+	binding := fixedLinear("inbox", s.connection(""))
 	binding["tools"] = []map[string]any{}
 	binding["tool_patterns"] = []string{"search", "linear_*"}
+	binding["require_approval"] = []string{"search", "linear_*"}
 
 	created := s.createConfig(map[string]any{"name": "support", "connectors": []map[string]any{binding}})
 
@@ -1685,6 +2265,7 @@ func (s *ConfigsSuite) TestGetAndListAnswerToolPatterns() {
 	binding := sessionSlack("inbox")
 	binding["tools"] = []map[string]any{}
 	binding["tool_patterns"] = []string{"*"}
+	binding["require_approval"] = []string{"*"}
 	created := s.createConfig(map[string]any{"name": "patterned", "connectors": []map[string]any{binding}})
 
 	s.Equal([]string{"*"}, value(value(s.read(created.Id).Connectors)[0].ToolPatterns))
@@ -1699,6 +2280,7 @@ func (s *ConfigsSuite) TestPutAndPatchStoreToolPatterns() {
 	put := sessionSlack("inbox")
 	put["tools"] = []map[string]any{}
 	put["tool_patterns"] = []string{"search_*"}
+	put["require_approval"] = []string{"search_*"}
 
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/configs/"+created.Id,
 		map[string]any{"name": "support", "connectors": []map[string]any{put}}, nil))
@@ -1707,6 +2289,7 @@ func (s *ConfigsSuite) TestPutAndPatchStoreToolPatterns() {
 	patched := sessionSlack("crm")
 	patched["tools"] = []map[string]any{}
 	patched["tool_patterns"] = []string{"*"}
+	patched["require_approval"] = []string{"*"}
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+created.Id,
 		map[string]any{"connectors": []map[string]any{patched}}, nil))
 
@@ -1725,7 +2308,7 @@ func (s *ConfigsSuite) TestABindingWithOnlyToolsIsAnsweredWithoutToolPatterns() 
 
 	s.Require().Equal(http.StatusOK, status)
 	s.NotContains(string(raw), "tool_patterns")
-	s.Equal([]ConnectorToolGrant{{Name: "search", SchemaDigest: toolDigest}}, value(s.read(created.Id).Connectors)[0].Tools)
+	s.Equal([]ConnectorToolGrant{{Name: slackReadTool, SchemaDigest: toolDigest}}, value(s.read(created.Id).Connectors)[0].Tools)
 }
 
 func (s *ConfigsSuite) TestThirtySecondsIsTheLongestATimeoutMayBe() {
@@ -1819,7 +2402,7 @@ func (s *ConfigsSuite) TestPatchingBindingsReplacesTheOnesStored() {
 	connection := s.connection("")
 
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+created.Id,
-		map[string]any{"connectors": []map[string]any{fixedSlack("crm", connection)}}, nil))
+		map[string]any{"connectors": []map[string]any{fixedLinear("crm", connection)}}, nil))
 
 	bindings := value(s.read(created.Id).Connectors)
 	s.Require().Len(bindings, 1)
@@ -1831,10 +2414,10 @@ func (s *ConfigsSuite) TestPatchingAFixedBindingToAUsersConnectionIsRefused() {
 	created := s.createConfig(map[string]any{"name": "support"})
 
 	status, failure := s.serverClient.failure(http.MethodPatch, "/v1/agents/configs/"+created.Id,
-		map[string]any{"connectors": []map[string]any{fixedSlack("crm", s.connection(s.utils.uuid()))}})
+		map[string]any{"connectors": []map[string]any{fixedLinear("crm", s.connection(s.utils.uuid()))}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "app's own")
+	s.Contains(failure, "belongs to a user: set connection.type to session")
 	s.Nil(s.read(created.Id).Connectors)
 }
 
@@ -1842,12 +2425,17 @@ func (s *ConfigsSuite) TestPatchingAFixedBindingToAUsersConnectionIsRefused() {
 // tools it would pin.
 var toolDigest = strings.Repeat("ab", 32)
 
-// fixedSlack binds Slack through a connection named in the config.
-func fixedSlack(alias, connectionID string) map[string]any {
+// slackReadTool is a tool slack.yaml lists in read_only_tools. Slack is sensitive, so a binding
+// that grants a tool outside that list is refused unless it holds the tool in require_approval.
+const slackReadTool = "slack_search_public"
+
+// fixedLinear binds Linear, which takes app and user connections, through a connection named in
+// the config. It grants a tool linear.yaml lists in read_only_tools, so it may sit beside slack.
+func fixedLinear(alias, connectionID string) map[string]any {
 	return map[string]any{
-		"name": alias, "connector_id": "slack",
+		"name": alias, "connector_id": "linear",
 		"connection": map[string]any{"type": "fixed", "connection_id": connectionID},
-		"tools":      []map[string]any{{"name": "search", "schema_digest": toolDigest}},
+		"tools":      []map[string]any{{"name": "list_comments", "schema_digest": toolDigest}},
 		"required":   true, "timeout_ms": 5000,
 	}
 }
@@ -1857,7 +2445,7 @@ func sessionSlack(alias string) map[string]any {
 	return map[string]any{
 		"name": alias, "connector_id": "slack",
 		"connection": map[string]any{"type": "session"},
-		"tools":      []map[string]any{{"name": "search", "schema_digest": toolDigest}},
+		"tools":      []map[string]any{{"name": slackReadTool, "schema_digest": toolDigest}},
 		"required":   false,
 	}
 }
@@ -1875,11 +2463,10 @@ func sessionMetabase(tools ...string) map[string]any {
 	return binding
 }
 
-// connection stores a Slack connection of the suite's app, the app's own when owner is
-// empty and that user's otherwise, and returns its id. It is written through the store,
-// since no endpoint makes one yet.
+// connection stores a Linear connection of the suite's app through the store and returns its id. It
+// is the app's own when owner is empty, and that user's otherwise.
 func (s *ConfigsSuite) connection(owner string) string {
-	return s.connectionTo("slack", owner)
+	return s.connectionTo("linear", owner)
 }
 
 // connectionTo is connection to another built-in connector.
@@ -1926,9 +2513,8 @@ func (s *ConfigsSuite) TestAnAliasEndingInAnUnderscoreIsRefused() {
 }
 
 func (s *ConfigsSuite) TestAFixedBindingThroughAnotherConnectorsConnectionIsRefused() {
-	slack := s.connection("")
-	binding := fixedSlack("crm", slack)
-	binding["connector_id"] = "linear"
+	slack := s.connectionTo("slack", "")
+	binding := fixedLinear("crm", slack)
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
 		map[string]any{"name": "support", "connectors": []map[string]any{binding}})
@@ -2024,13 +2610,15 @@ func (s *ConfigsSuite) TestAGitHubSandboxBindingIsStoredAndReadBack() {
 // what the base, a8181c43b, answered and stored for the same request (pr-w13-bind/author-1.md,
 // «Control probe»).
 func (s *ConfigsSuite) TestABindingWithoutSandboxIsReadAsOnTheBase() {
+	code := sessionGitHub("code", false)
+	code["tool_patterns"] = []string{"*"}
 	created := s.createConfig(map[string]any{"name": "builder", "sandbox": "daytona",
-		"connectors": []map[string]any{sessionGitHub("code", false)}})
+		"connectors": []map[string]any{code}})
 
 	read, stored := s.readConnectors(created.Id)
 
-	s.Equal(`[{"name":"code","connector_id":"github","connection":{"type":"session"},"tools":[],"required":false}]`, string(read))
-	s.Equal(`[{"name": "code", "tools": [], "required": false, "connection": {"type": "session"}, "connector_id": "github"}]`, stored)
+	s.Equal(`[{"name":"code","connector_id":"github","connection":{"type":"session"},"tools":[],"tool_patterns":["*"],"required":false}]`, string(read))
+	s.Equal(`[{"name": "code", "tools": [], "required": false, "connection": {"type": "session"}, "connector_id": "github", "tool_patterns": ["*"]}]`, stored)
 }
 
 func (s *ConfigsSuite) TestASandboxBindingToAConnectorWithoutASandboxBlockIsRefused() {
@@ -2041,7 +2629,7 @@ func (s *ConfigsSuite) TestASandboxBindingToAConnectorWithoutASandboxBlockIsRefu
 		map[string]any{"name": "builder", "sandbox": "daytona", "connectors": []map[string]any{slack}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `connector "slack" offers no access from a sandbox`)
+	s.Contains(failure, `the connector "slack" of the connector binding "inbox" has no sandbox access`)
 }
 
 func (s *ConfigsSuite) TestASandboxBindingInAConfigWithoutASandboxIsRefused() {
@@ -2049,7 +2637,7 @@ func (s *ConfigsSuite) TestASandboxBindingInAConfigWithoutASandboxIsRefused() {
 		map[string]any{"name": "builder", "connectors": []map[string]any{sessionGitHub("code", true)}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `connector binding "code" sets sandbox, and the config has no sandbox`)
+	s.Contains(failure, `the agent config has no sandbox for the connector binding "code"`)
 }
 
 func (s *ConfigsSuite) TestTwoSandboxBindingsGivingTheSandboxOneEnvVarAreRefused() {
@@ -2059,7 +2647,7 @@ func (s *ConfigsSuite) TestTwoSandboxBindingsGivingTheSandboxOneEnvVarAreRefused
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `connector bindings "code" and "docs" both set sandbox`)
+	s.Contains(failure, `the connector bindings "code" and "docs" both give the sandbox the variable`)
 	s.Contains(failure, "GITHUB_TOKEN")
 }
 
@@ -2067,13 +2655,7 @@ func (s *ConfigsSuite) TestTwoSandboxBindingsGivingTheSandboxOneEnvVarAreRefused
 // var the sandbox holds, not on the connector, so a custom connector naming GITHUB_TOKEN clashes
 // with github.
 func (s *ConfigsSuite) TestTwoSandboxBindingsToDifferentConnectorsGivingOneEnvVarAreRefused() {
-	source, err := providers.FS.ReadFile("github.yaml")
-	s.Require().NoError(err)
-	manifest, err := core.ParseManifest(source)
-	s.Require().NoError(err)
-	manifest.ID = "custom_" + strings.ReplaceAll(s.utils.uuid(), "-", "")
-	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
-	s.Require().NoError(err)
+	manifest := s.customGitHub()
 	custom := sessionGitHub("docs", true)
 	custom["connector_id"] = manifest.ID
 
@@ -2083,13 +2665,15 @@ func (s *ConfigsSuite) TestTwoSandboxBindingsToDifferentConnectorsGivingOneEnvVa
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `connector bindings "code" and "docs" both set sandbox`)
+	s.Contains(failure, `the connector bindings "code" and "docs" both give the sandbox the variable`)
 	s.Contains(failure, "GITHUB_TOKEN")
 }
 
 func (s *ConfigsSuite) TestTwoBindingsToOneConnectorMayHaveSandboxOnOne() {
+	docs := sessionGitHub("docs", false)
+	docs["tool_patterns"] = []string{"*"}
 	created := s.createConfig(map[string]any{"name": "builder", "sandbox": "daytona",
-		"connectors": []map[string]any{sessionGitHub("code", true), sessionGitHub("docs", false)}})
+		"connectors": []map[string]any{sessionGitHub("code", true), docs}})
 
 	s.Len(value(created.Connectors), 2)
 }
@@ -2104,7 +2688,7 @@ func (s *ConfigsSuite) TestReplacingAConfigWithoutItsSandboxRefusesTheSandboxBin
 		map[string]any{"name": "builder"})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `connector binding "code" sets sandbox, and the config has no sandbox`)
+	s.Contains(failure, `the agent config has no sandbox for the connector binding "code"`)
 	s.Equal(Daytona, value(s.read(created.Id).Sandbox))
 }
 
@@ -2115,18 +2699,166 @@ func (s *ConfigsSuite) TestPatchingASandboxBindingOntoAConfigWithoutASandboxIsRe
 		map[string]any{"connectors": []map[string]any{sessionGitHub("code", true)}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `connector binding "code" sets sandbox, and the config has no sandbox`)
+	s.Contains(failure, `the agent config has no sandbox for the connector binding "code"`)
 	s.Nil(s.read(created.Id).Connectors)
 }
 
-// sessionNessy binds nessy, which nessy.yaml marks sensitive, through the connection a
-// session's end user picks, granting org_lookup, the first of Nessy's read-only tools
-// (GetStream/Nessy backend/agenttools/api.go:35-36 at 7e238ffa).
-func sessionNessy(alias string) map[string]any {
+// sandboxedInternalConnector stores an internal connector that gives a sandbox a variable, and
+// returns its ID. Only an app with internal_connectors sees it.
+func (s *RouterSuite) sandboxedInternalConnector() string {
+	return s.customGitHub(func(manifest *core.Manifest) { manifest.Internal = true }).ID
+}
+
+// customGitHub stores the app's own copy of the github connector under a new custom_ ID, after
+// each edit has changed the manifest, and returns the stored manifest.
+func (s *RouterSuite) customGitHub(edits ...func(*core.Manifest)) core.Manifest {
+	source, err := providers.FS.ReadFile("github.yaml")
+	s.Require().NoError(err)
+	manifest, err := core.ParseManifest(source)
+	s.Require().NoError(err)
+	manifest.ID = "custom_" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	for _, edit := range edits {
+		edit(&manifest)
+	}
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+	s.Require().NoError(err)
+	return manifest
+}
+
+// sandboxBindingTo is a session binding named "code" to connector, with sandbox set.
+func sandboxBindingTo(connector string) map[string]any {
+	binding := sessionGitHub("code", true)
+	binding["connector_id"] = connector
+	return binding
+}
+
+// configKeepingASandboxBindingToAConnectorTheAppNoLongerSees stores a config with a sandbox binding
+// to an internal connector. It then removes internal_connectors from the app.
+func (s *ConfigsSuite) configKeepingASandboxBindingToAConnectorTheAppNoLongerSees() AgentConfig {
+	s.useInternalApp()
+	created := s.createConfig(map[string]any{"name": "builder", "sandbox": "daytona",
+		"connectors": []map[string]any{sandboxBindingTo(s.sandboxedInternalConnector())}})
+	s.dropInternalConnectors()
+	return created
+}
+
+// unknownBindingConnector is the refusal of a sent binding named "code" whose connector the app
+// cannot see, the same for a connector nobody defined.
+func unknownBindingConnector(connector string) string {
+	return `the connector "` + connector + `" of the connector binding "code" does not exist: ` +
+		"grant a function of an SDK or a worker in a tool group under tools"
+}
+
+// A save that keeps a sandbox binding to a connector the app cannot see goes through, and the
+// binding stays as stored. The other checks of a kept binding skip it too, and a session leaves
+// it out.
+func (s *ConfigsSuite) TestPatchingAConfigThatKeepsASandboxBindingToAConnectorTheAppNoLongerSeesKeepsTheBinding() {
+	created := s.configKeepingASandboxBindingToAConnectorTheAppNoLongerSees()
+
+	s.patch(created.Id, map[string]any{"instructions": "Be brief."})
+
+	read := s.read(created.Id)
+	s.Equal("Be brief.", value(read.Instructions))
+	s.Equal(created.Connectors, read.Connectors)
+}
+
+func (s *ConfigsSuite) TestReplacingAConfigThatKeepsASandboxBindingToAConnectorTheAppNoLongerSeesKeepsTheBinding() {
+	created := s.configKeepingASandboxBindingToAConnectorTheAppNoLongerSees()
+
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/configs/"+created.Id,
+		map[string]any{"name": "builder", "sandbox": "daytona", "instructions": "Be brief."}, nil))
+
+	read := s.read(created.Id)
+	s.Equal("Be brief.", value(read.Instructions))
+	s.Equal(created.Connectors, read.Connectors)
+}
+
+// A kept binding to a connector the app cannot see does not stop the sandbox check of a later kept
+// binding: the later one still answers 400 when its connector lost the sandbox block.
+func (s *ConfigsSuite) TestPatchingAConfigThatKeepsASandboxBindingToAConnectorTheAppNoLongerSeesStillChecksTheNextBinding() {
+	s.useInternalApp()
+	hidden := s.sandboxedInternalConnector()
+	manifest := s.customGitHub(func(manifest *core.Manifest) { manifest.Sandbox.Env = "DOCS_TOKEN" })
+	docs := sessionGitHub("docs", true)
+	docs["connector_id"] = manifest.ID
+	created := s.createConfig(map[string]any{"name": "builder", "sandbox": "daytona",
+		"connectors": []map[string]any{sandboxBindingTo(hidden), docs}})
+	s.dropInternalConnectors()
+	manifest.Revision++
+	manifest.Sandbox = nil
+	_, err := s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+	s.Require().NoError(err)
+
+	status, failure := s.serverClient.failure(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"instructions": "Be brief."})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(failure, `the connector "`+manifest.ID+`" of the connector binding "docs" has no sandbox access`)
+}
+
+// The control: when the store fails to read the connector of a kept sandbox binding, the save
+// answers 500 and stores nothing. Only a connector the app cannot see is skipped.
+func (s *ConfigsSuite) TestPatchingAConfigWhoseKeptSandboxBindingConnectorCannotBeReadAnswersInternalError() {
+	created := s.createConfig(map[string]any{"name": "builder", "sandbox": "daytona",
+		"connectors": []map[string]any{sandboxBindingTo(s.customGitHub().ID)}})
+	s.failFirstQueries(definitionsTable, 1)
+
+	status, payload := s.serverClient.call(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"instructions": "Be brief."})
+
+	s.Equal(http.StatusInternalServerError, status, string(payload))
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
+	s.Equal(internalFailure, answered.Error)
+	s.Nil(s.read(created.Id).Instructions)
+}
+
+// A sandbox binding the save sends to a connector the app cannot see is refused with the 400 of a
+// connector nobody defined, and nothing is stored.
+func (s *ConfigsSuite) TestPatchingInASandboxBindingToAConnectorTheAppNoLongerSeesIsRefusedAsAnUnknownOne() {
+	s.useInternalApp()
+	connector := s.sandboxedInternalConnector()
+	created := s.createConfig(map[string]any{"name": "builder", "sandbox": "daytona"})
+	s.dropInternalConnectors()
+	nobody := s.nobodysConnector()
+
+	status, failure := s.serverClient.failure(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"connectors": []map[string]any{sandboxBindingTo(connector)}})
+	unknownStatus, unknownFailure := s.serverClient.failure(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"connectors": []map[string]any{sandboxBindingTo(nobody)}})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(unknownBindingConnector(connector), failure)
+	s.Equal(http.StatusBadRequest, unknownStatus)
+	s.Equal(unknownBindingConnector(nobody), unknownFailure)
+	s.Nil(s.read(created.Id).Connectors)
+}
+
+// The control: the same save with the connector still visible goes through.
+func (s *ConfigsSuite) TestPatchingAConfigThatKeepsASandboxBindingToAConnectorTheAppSeesIsStored() {
+	s.useInternalApp()
+	created := s.createConfig(map[string]any{"name": "builder", "sandbox": "daytona",
+		"connectors": []map[string]any{sandboxBindingTo(s.sandboxedInternalConnector())}})
+
+	s.patch(created.Id, map[string]any{"instructions": "Be brief."})
+
+	s.Equal("Be brief.", value(s.read(created.Id).Instructions))
+}
+
+// seedConnectors seeds the built-ins as a router start does, and the internal connector that no
+// router build ships, which only an app marked internal sees.
+func (s *RouterSuite) seedConnectors() {
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), internaltest.FS))
+}
+
+// sessionInternal binds the internal connector, which internaltest marks sensitive, through the
+// connection a session's end user picks, granting its read-only tool lookup.
+func sessionInternal(alias string) map[string]any {
 	return map[string]any{
-		"name": alias, "connector_id": "nessy",
+		"name": alias, "connector_id": internaltest.ID,
 		"connection": map[string]any{"type": "session"},
-		"tools":      []map[string]any{{"name": "org_lookup"}},
+		"tools":      []map[string]any{{"name": "lookup"}},
 	}
 }
 
@@ -2142,22 +2874,39 @@ func sessionGitHubGranting(alias string, tools ...string) map[string]any {
 	return binding
 }
 
-// useInternalApp gives the test an app Stream marks internal, the only kind that sees nessy.
-func (s *ConfigsSuite) useInternalApp() {
-	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+// An app not marked internal cannot bind the internal connector: the answer is the one for an
+// unknown connector id, and nothing is stored.
+func (s *ConfigsSuite) TestAnAppNotMarkedInternalCannotBindTheInternalConnector() {
+	for _, settings := range []store.AppSettings{{}, {InternalConnectors: new(false)}} {
+		s.useApp(s.data.createAppAdmitting(settings))
+		unknown := sessionInternal("crm")
+		unknown["connector_id"] = unknownInternalID
+
+		unknownStatus, unknownFailure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
+			map[string]any{"name": "support", "connectors": []map[string]any{unknown}})
+		status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
+			map[string]any{"name": "support", "connectors": []map[string]any{sessionInternal("crm")}})
+
+		s.Equal(http.StatusBadRequest, status)
+		s.Equal(unknownStatus, status)
+		s.Equal(strings.ReplaceAll(unknownFailure, unknownInternalID, internaltest.ID), failure, "the answer for an unknown id")
+		var listed []AgentConfig
+		s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs?name=support", nil, &listed))
+		s.Empty(listed, "nothing stored")
+	}
 }
 
-// TestNessyBesideAnotherConnectorsWriteToolIsRefused is AI-1545's «Done when»: a config
-// binding nessy and a tool that may send data out is a 400 naming both, and stores nothing.
-func (s *ConfigsSuite) TestNessyBesideAnotherConnectorsWriteToolIsRefused() {
+// TestASensitiveConnectorBesideAnotherConnectorsWriteToolIsRefused is AI-1545's «Done when»: a config
+// binding the internal connector and a tool that may send data out is a 400 naming both, and stores nothing.
+func (s *ConfigsSuite) TestASensitiveConnectorBesideAnotherConnectorsWriteToolIsRefused() {
 	s.useInternalApp()
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
-		"name": "athena", "connectors": []map[string]any{sessionNessy("customers"), sessionGitHubGranting("code", "create_issue")},
+		"name": "athena", "connectors": []map[string]any{sessionInternal("customers"), sessionGitHubGranting("code", "create_issue")},
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `connector binding "customers" binds "nessy", whose tools read private data, `+
+	s.Contains(failure, `connector binding "customers" binds "`+internaltest.ID+`", whose tools read private data, `+
 		`and connector binding "code" can send data out with no person's approval`)
 	var listed []AgentConfig
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs?name=athena", nil, &listed))
@@ -2165,13 +2914,13 @@ func (s *ConfigsSuite) TestNessyBesideAnotherConnectorsWriteToolIsRefused() {
 }
 
 // A tool pattern grants whatever matches, so it is as outbound as a tool named.
-func (s *ConfigsSuite) TestNessyBesideAToolPatternBindingIsRefused() {
+func (s *ConfigsSuite) TestASensitiveConnectorBesideAToolPatternBindingIsRefused() {
 	s.useInternalApp()
 	patterned := sessionGitHub("code", false)
 	patterned["tool_patterns"] = []string{"list_*"}
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
-		"name": "athena", "connectors": []map[string]any{patterned, sessionNessy("customers")},
+		"name": "athena", "connectors": []map[string]any{patterned, sessionInternal("customers")},
 	})
 
 	s.Equal(http.StatusBadRequest, status)
@@ -2180,68 +2929,69 @@ func (s *ConfigsSuite) TestNessyBesideAToolPatternBindingIsRefused() {
 
 // A binding granting no tool offers the model nothing, so it sends nothing out, unless its
 // sandbox key hands code the connector's whole API.
-func (s *ConfigsSuite) TestNessyBesideABindingGrantingNoToolIsAcceptedUnlessItsCodeCallsTheAPI() {
+func (s *ConfigsSuite) TestASensitiveConnectorBesideABindingGrantingNoToolIsAcceptedUnlessItsCodeCallsTheAPI() {
 	s.useInternalApp()
-	s.createConfig(map[string]any{"name": "athena", "sandbox": "daytona",
-		"connectors": []map[string]any{sessionNessy("customers"), sessionGitHub("code", false)}})
+	// A new binding that grants nothing is refused (toollessBindingRefusal), so the config holds
+	// one from before that rule, and a save of another field checks it beside the sensitive one.
+	athena := s.storedWith(map[string]any{"name": "athena", "sandbox": "daytona",
+		"connectors": []map[string]any{sessionInternal("customers")}},
+		func(config *store.AgentConfig) {
+			config.Connectors = append(config.Connectors, store.ConnectorBinding{Name: "code", ConnectorID: "github",
+				Connection: store.ConnectionBinding{Type: "session"}, Tools: []store.ToolGrant{}})
+		})
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+athena,
+		map[string]any{"instructions": "Be brief."}, nil))
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
 		"name": "builder", "sandbox": "daytona",
-		"connectors": []map[string]any{sessionNessy("customers"), sessionGitHub("code", true)},
+		"connectors": []map[string]any{sessionInternal("customers"), sessionGitHub("code", true)},
 	})
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(failure, `connector binding "code" can send data out`)
 }
 
-// slack_bot.yaml lists no source, so a binding to it offers no tool, whatever it grants.
-func (s *ConfigsSuite) TestNessyBesideAConnectorWithNoSourceIsAccepted() {
+// whatsapp.yaml lists no source, so a binding to it offers no tool, whatever it grants.
+func (s *ConfigsSuite) TestASensitiveConnectorBesideAConnectorWithNoSourceIsAccepted() {
 	s.useInternalApp()
-	bot := sessionSlack("bot")
-	bot["connector_id"] = "slack_bot"
 
 	created := s.createConfig(map[string]any{"name": "athena",
-		"connectors": []map[string]any{sessionNessy("customers"), bot}})
+		"connectors": []map[string]any{sessionInternal("customers"), fixedWhatsApp(s.appWhatsApp("1234567890"))}})
 
 	s.Len(value(created.Connectors), 2)
 }
 
 // Every tool that sends data out is named, so one answer says all that has to go.
-func (s *ConfigsSuite) TestNessyBesideSeveralOutboundToolsNamesThemAll() {
+func (s *ConfigsSuite) TestASensitiveConnectorBesideSeveralOutboundToolsNamesThemAll() {
 	s.useInternalApp()
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
 		"name": "athena", "sandbox": "daytona", "sandbox_options": map[string]any{"network": true},
-		"connectors": []map[string]any{sessionGitHubGranting("code", "create_issue"), sessionNessy("customers")},
+		"connectors": []map[string]any{sessionGitHubGranting("code", "create_issue"), sessionInternal("customers")},
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `connector binding "customers" binds "nessy"`)
+	s.Contains(failure, `connector binding "customers" binds "`+internaltest.ID+`"`)
 	s.Contains(failure, `and connector binding "code", `+
 		`the sandbox's network access can send data out with no person's approval`)
 }
 
-// TestNessyBesideAConnectorWithOneOutboundSourceAmongSeveralIsRefused: a connector sends data
+// TestASensitiveConnectorBesideAConnectorWithOneOutboundSourceAmongSeveralIsRefused: a connector sends data
 // out if any of its sources may, not only the first. Manifest.Validate accepts several sources
 // and store.ConnectorDefinitions.Revise takes any manifest, so a custom connector can put a source that
 // says outbound: false before one that does not.
-func (s *ConfigsSuite) TestNessyBesideAConnectorWithOneOutboundSourceAmongSeveralIsRefused() {
+func (s *ConfigsSuite) TestASensitiveConnectorBesideAConnectorWithOneOutboundSourceAmongSeveralIsRefused() {
 	s.useInternalApp()
-	source, err := providers.FS.ReadFile("github.yaml")
-	s.Require().NoError(err)
-	manifest, err := core.ParseManifest(source)
-	s.Require().NoError(err)
-	manifest.ID = "custom_" + strings.ReplaceAll(s.utils.uuid(), "-", "")
-	readOnly := manifest.Sources[0]
-	readOnly.Outbound = new(false)
-	manifest.Sources = []core.SourceRule{readOnly, manifest.Sources[0]}
-	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
-	s.Require().NoError(err)
+	manifest := s.customGitHub(func(manifest *core.Manifest) {
+		readOnly := manifest.ToolSources[0]
+		readOnly.Outbound = new(false)
+		manifest.ToolSources = []core.SourceRule{readOnly, manifest.ToolSources[0]}
+	})
 	custom := sessionGitHubGranting("code", "create_issue")
 	custom["connector_id"] = manifest.ID
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
-		"name": "athena", "connectors": []map[string]any{sessionNessy("customers"), custom},
+		"name": "athena", "connectors": []map[string]any{sessionInternal("customers"), custom},
 	})
 
 	s.Equal(http.StatusBadRequest, status)
@@ -2257,12 +3007,12 @@ func sessionGranting(connectorID, alias string, tools ...string) map[string]any 
 }
 
 // Every tool google_drive.yaml, google_docs.yaml and bigquery.yaml list in read_only_tools
-// only reads, so a binding granting only those sits beside nessy.
-func (s *ConfigsSuite) TestNessyBesideOnlyTheReadOnlyToolsOfDriveDocsAndBigQueryIsAccepted() {
+// only reads, so a binding granting only those sits beside the sensitive connector.
+func (s *ConfigsSuite) TestASensitiveConnectorBesideOnlyTheReadOnlyToolsOfDriveDocsAndBigQueryIsAccepted() {
 	s.useInternalApp()
 
 	created := s.createConfig(map[string]any{"name": "athena", "connectors": []map[string]any{
-		sessionNessy("customers"),
+		sessionInternal("customers"),
 		sessionGranting("google_drive", "files", "download_file_content", "get_file_metadata",
 			"get_file_permissions", "list_recent_files", "read_file_content", "search_files"),
 		sessionGranting("google_docs", "docs", "read_doc"),
@@ -2275,31 +3025,31 @@ func (s *ConfigsSuite) TestNessyBesideOnlyTheReadOnlyToolsOfDriveDocsAndBigQuery
 
 // bigquery.yaml revision 3 takes execute_sql_readonly out of read_only_tools: a SELECT can
 // call a remote function, whose code may send the rows anywhere. So it is refused beside
-// nessy, and accepted once the binding's require_approval holds it. The base, 8e132bd37,
+// the sensitive connector, and accepted once the binding's require_approval holds it. The base, 8e132bd37,
 // answered 201 to the refused request (ai1538-followups/pr2/author-1.md, «Control probe»).
-func (s *ConfigsSuite) TestNessyBesideBigQuerysExecuteSQLReadonlyNeedsItsApproval() {
+func (s *ConfigsSuite) TestASensitiveConnectorBesideBigQuerysExecuteSQLReadonlyNeedsItsApproval() {
 	s.useInternalApp()
 	warehouse := sessionGranting("bigquery", "warehouse", "get_table_info", "execute_sql_readonly")
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
-		"name": "athena", "connectors": []map[string]any{sessionNessy("customers"), warehouse}})
+		"name": "athena", "connectors": []map[string]any{sessionInternal("customers"), warehouse}})
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(failure, `connector binding "warehouse" can send data out with no person's approval`)
 	s.Contains(failure, `"warehouse" execute_sql_readonly`)
 	warehouse["require_approval"] = []string{"execute_sql_readonly"}
-	created := s.createConfig(map[string]any{"name": "athena", "connectors": []map[string]any{sessionNessy("customers"), warehouse}})
+	created := s.createConfig(map[string]any{"name": "athena", "connectors": []map[string]any{sessionInternal("customers"), warehouse}})
 	s.Len(value(created.Connectors), 2)
 }
 
 // A tool the source leaves out of read_only_tools may write, so a binding granting one beside
 // tools that only read is refused, each such binding named.
-func (s *ConfigsSuite) TestNessyBesideAWriteToolOfDriveDocsOrBigQueryNamesEachBindingGrantingOne() {
+func (s *ConfigsSuite) TestASensitiveConnectorBesideAWriteToolOfDriveDocsOrBigQueryNamesEachBindingGrantingOne() {
 	s.useInternalApp()
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
 		"name": "athena", "connectors": []map[string]any{
-			sessionNessy("customers"),
+			sessionInternal("customers"),
 			sessionGranting("google_drive", "drive_copy", "search_files", "copy_file"),
 			sessionGranting("google_drive", "drive_create", "create_file"),
 			sessionGranting("google_drive", "drive_read", "read_file_content"),
@@ -2310,87 +3060,76 @@ func (s *ConfigsSuite) TestNessyBesideAWriteToolOfDriveDocsOrBigQueryNamesEachBi
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `connector binding "customers" binds "nessy", whose tools read private data, `+
+	s.Contains(failure, `connector binding "customers" binds "`+internaltest.ID+`", whose tools read private data, `+
 		`and connector binding "drive_copy", connector binding "drive_create", connector binding "docs_update", `+
 		`connector binding "bq_execute", connector binding "bq_cancel" can send data out with no person's approval`)
 }
 
 // Every tool gmail.yaml, google_calendar.yaml, linear.yaml and slack.yaml list in
-// read_only_tools only reads, so a binding granting only those sits beside nessy (AI-2756).
-func (s *ConfigsSuite) TestNessyBesideOnlyTheReadOnlyToolsOfGmailCalendarLinearAndSlackIsAccepted() {
+// read_only_tools only reads, so a binding granting only those sits beside the sensitive connector (AI-2756).
+func (s *ConfigsSuite) TestASensitiveConnectorBesideOnlyTheReadOnlyToolsOfGmailCalendarLinearAndSlackIsAccepted() {
 	s.useInternalApp()
 
 	created := s.createConfig(map[string]any{"name": "athena", "connectors": []map[string]any{
-		sessionNessy("customers"),
-		sessionGranting("gmail", "mail", "list_drafts", "get_draft", "get_thread", "get_message", "search_threads",
-			"list_labels"),
+		sessionInternal("customers"),
+		sessionGranting("gmail", "mail", gmailReads...),
 		sessionGranting("google_calendar", "calendar", "list_events", "get_event", "list_calendars",
 			"suggest_time", "search_events"),
-		sessionGranting("linear", "tracker", "get_attachment", "list_agent_skills", "get_agent_skill",
-			"list_comments", "list_cycles", "list_custom_views", "get_document", "list_documents", "get_issue",
-			"list_issues", "list_issue_statuses", "get_issue_status", "list_issue_labels", "list_projects",
-			"get_project", "list_project_labels", "list_release_pipelines", "list_releases", "get_release",
-			"list_release_notes", "get_release_note", "list_milestones", "get_milestone", "get_notifications",
-			"list_teams", "get_team", "get_triage_responsibility", "list_templates", "get_template", "list_users",
-			"get_user", "get_workspace", "get_diff", "list_diffs", "get_diff_threads",
-			"whoami", "list_customers", "list_customer_needs", "list_initiatives", "get_initiative",
-			"list_initiative_labels", "get_status_updates"),
-		sessionGranting("slack", "chat", "slack_search_public", "slack_search_public_and_private",
-			"slack_search_channels", "slack_search_users", "slack_read_channel", "slack_read_thread",
-			"slack_read_canvas", "slack_read_user_profile", "slack_read_list", "slack_read_file",
-			"slack_list_channel_members", "slack_list_user_channels", "slack_search_emojis"),
+		sessionGranting("linear", "tracker", linearReads...),
+		sessionGranting("linear", "tracker_renamed", linearRenamedReads...),
+		sessionGranting("slack", "chat", slackReads...),
 	}})
 
-	s.Len(value(created.Connectors), 5)
+	s.Len(value(created.Connectors), 6)
 }
 
-// A tool the four sources leave out of read_only_tools may send data out: one that writes, and
-// linear's extract_images, which fetches URLs from markdown the model passes. A binding granting one
-// is refused and named; a binding granting only listed tools is not, and the same write tool
-// held by require_approval is accepted.
-func (s *ConfigsSuite) TestNessyBesideAToolGmailCalendarLinearOrSlackLeaveOutNamesEachBindingGrantingOne() {
+// A tool missing from read_only_tools may send data out, such as one that writes or linear's
+// extract_images, which fetches URLs from markdown the model passes. A binding that grants one is
+// refused and named; a binding that grants only listed tools is accepted, and so is the same tool
+// held by require_approval. When two bindings are sensitive, the message names the last one in the list.
+func (s *ConfigsSuite) TestASensitiveConnectorBesideAToolGmailCalendarLinearOrSlackLeaveOutNamesEachBindingGrantingOne() {
 	s.useInternalApp()
-	trash := sessionGranting("gmail", "mail_trash", "search_threads", "trash_thread")
+	send := sessionGranting("gmail", "mail_send", "search_threads", "send_message")
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
 		"name": "athena", "connectors": []map[string]any{
-			sessionNessy("customers"),
+			sessionInternal("customers"),
 			sessionGranting("gmail", "mail_read", "search_threads", "get_thread"),
-			trash,
+			send,
 			sessionGranting("gmail", "mail_draft", "create_draft"),
 			sessionGranting("google_calendar", "calendar_create", "list_events", "create_event"),
 			sessionGranting("google_calendar", "calendar_respond", "respond_to_event"),
 			sessionGranting("linear", "linear_save", "get_issue", "save_issue"),
 			sessionGranting("linear", "linear_images", "extract_images"),
+			sessionGranting("linear", "linear_images_renamed", "ExtractImages"),
+			sessionGranting("linear", "linear_docs_renamed", "ListIssues", "SearchDocumentation"),
 			sessionGranting("slack", "slack_send", "slack_read_channel", "slack_send_message"),
 			sessionGranting("slack", "slack_schedule", "slack_schedule_message"),
 		},
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `connector binding "customers" binds "nessy", whose tools read private data, `+
-		`and connector binding "mail_trash", connector binding "mail_draft", connector binding "calendar_create", `+
+	s.Contains(failure, `connector binding "slack_schedule" binds "slack", whose tools read private data, `+
+		`and connector binding "mail_send", connector binding "mail_draft", connector binding "calendar_create", `+
 		`connector binding "calendar_respond", connector binding "linear_save", connector binding "linear_images", `+
+		`connector binding "linear_images_renamed", connector binding "linear_docs_renamed", `+
 		`connector binding "slack_send", connector binding "slack_schedule" can send data out with no person's approval`)
-	trash["require_approval"] = []string{"trash_thread"}
-	created := s.createConfig(map[string]any{"name": "athena", "connectors": []map[string]any{sessionNessy("customers"), trash}})
+	send["require_approval"] = []string{"send_message"}
+	created := s.createConfig(map[string]any{"name": "athena", "connectors": []map[string]any{sessionInternal("customers"), send}})
 	s.Len(value(created.Connectors), 2)
 }
 
 // Gmail and Google Calendar have no golden, so this pins the tools their read_only_tools leave out
-// (AI-2756): a binding granting every other tool of each is refused, and the 400 names exactly these.
-// A tool added to either list drops out of the message and fails the test.
-func (s *ConfigsSuite) TestNessyBesideEveryToolGmailAndCalendarLeaveOutNamesExactlyThoseTools() {
+// (AI-2756): a binding that grants all of them is refused, and the 400 must name exactly these
+// tools. A tool added to either list drops out of the message and fails the test.
+func (s *ConfigsSuite) TestASensitiveConnectorBesideEveryToolGmailAndCalendarLeaveOutNamesExactlyThoseTools() {
 	s.useInternalApp()
-	gmail := []string{"create_draft", "label_thread", "unlabel_thread", "apply_sensitive_thread_label",
-		"trash_thread", "untrash_thread", "mark_thread_spam", "unmark_thread_spam", "label_message",
-		"update_message_labels", "unlabel_message", "apply_sensitive_message_label", "trash_message",
-		"untrash_message", "mark_message_spam", "unmark_message_spam", "create_label"}
+	gmail := gmailSends
 	calendar := []string{"create_event", "update_event", "delete_event", "respond_to_event"}
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
 		"name": "athena", "connectors": []map[string]any{
-			sessionNessy("customers"),
+			sessionInternal("customers"),
 			sessionGranting("gmail", "mail", gmail...),
 			sessionGranting("google_calendar", "calendar", calendar...),
 		},
@@ -2401,19 +3140,167 @@ func (s *ConfigsSuite) TestNessyBesideEveryToolGmailAndCalendarLeaveOutNamesExac
 		`"mail" `+strings.Join(gmail, ", ")+`; "calendar" `+strings.Join(calendar, ", "))
 }
 
-// GET .../tools says which tools only read by the rule a config save checks beside nessy
-// (AI-2788): linear.yaml lists list_issues in read_only_tools and leaves out
-// search_documentation, which Athena took for a read on 2026-11-05, and save_issue. A binding
-// granting by name exactly the tools flagged read_only is accepted beside nessy; one granting a
-// tool flagged otherwise as well is refused, naming that tool.
-func (s *ConfigsSuite) TestABindingBesideNessyMayGrantExactlyTheToolsFlaggedReadOnly() {
+// linearReads and linearRenamedReads are written by hand, so a tool added to linear.yaml's read_only_tools fails
+// this test until someone judges that it only reads. linear_app.yaml has the same list
+// (TestLinearAppListsTheReadOnlyToolsLinearDoes).
+func (s *ConfigsSuite) TestLinearsReadOnlyToolsAreExactlyTheOnesJudgedToOnlyRead() {
+	linear, err := s.store.ConnectorDefinitions.Latest(s.T().Context(), s.customerID(), "linear")
+
+	s.Require().NoError(err)
+	s.ElementsMatch(slices.Concat(linearReads, linearRenamedReads), linear.Manifest.ToolSources[0].ReadOnlyTools)
+}
+
+// linearReads are the tools that only read under the names Linear's MCP server listed on 2026-11-04.
+var linearReads = []string{
+	"get_attachment", "list_agent_skills", "get_agent_skill", "list_comments", "list_cycles", "list_custom_views",
+	"get_document", "list_documents", "get_issue", "list_issues", "list_issue_statuses", "get_issue_status",
+	"list_issue_labels", "list_projects", "get_project", "list_project_labels", "list_release_pipelines",
+	"list_releases", "get_release", "list_release_notes", "get_release_note", "list_milestones", "get_milestone",
+	"get_notifications", "list_teams", "get_team", "get_triage_responsibility", "list_templates", "get_template",
+	"list_users", "get_user", "get_workspace", "get_diff", "list_diffs", "get_diff_threads", "whoami",
+	"list_customers", "list_customer_needs", "list_initiatives", "get_initiative", "list_initiative_labels",
+	"get_status_updates",
+}
+
+// linearRenamedReads are the tools that only read under the names Linear's MCP server lists as of December 2026.
+var linearRenamedReads = []string{
+	"ListAutomationRepositories", "ListAutomations", "ListCustomerRequests", "ListCustomers", "ListCycles",
+	"ListDocumentTemplates", "ListDocuments", "ListEligibleTeamsForSkillSharing", "ListInboxNotifications",
+	"ListInitiativeLabels", "ListInitiativeUpdates", "ListInitiativeViews", "ListInitiativesInView",
+	"ListIssueLabels", "ListIssueTemplates", "ListIssueViews", "ListIssues", "ListProjectLabels",
+	"ListProjectTemplates", "ListProjectUpdates", "ListProjectViews", "ListProjects", "ListReleaseNotes",
+	"ListReleasePipelines", "ListReleases", "ListReviewCriteria", "ListTeamMembers", "ListTeamResources",
+	"ListTeams", "ListUserSkills", "ListUsers", "ListWorkspaceResources", "GetCurrentUser",
+	"GetProjectUpdateDraft", "GetRiskAssessment", "CheckTriageResponsibility", "DescribeEntityTypes",
+	"RetrieveEntities", "SearchEntities", "QueryInitiativeActivity", "QueryIssueActivity", "QueryProjectActivity",
+	"AggregateCustomerRequests", "AggregateInitiatives", "AggregateProjects", "SuggestCustomerProperties",
+	"SuggestCustomerRequestProperties", "SuggestDocumentProperties", "SuggestIconProperties",
+	"SuggestInitiativeProperties", "SuggestIssueProperties", "SuggestProjectProperties",
+	"SuggestReleaseProperties", "ReadFile", "ReadSkillGuide", "ViewImage",
+}
+
+// gmailReads are the tools gmail offers that only read. gmailSends are the ones that write drafts or send mail.
+var (
+	gmailReads = []string{"list_drafts", "get_draft", "get_thread", "get_message", "search_threads", "list_labels", "list_filters"}
+	gmailSends = []string{"create_draft", "update_draft", "send_message", "reply"}
+)
+
+// Gmail reads a person's mail and can send it with send_message and reply. A config that lets the
+// agent send without approval is refused, and so is one that binds another connector's sending tool.
+func (s *ConfigsSuite) TestGmailBesideAToolThatSendsWithNoApprovalIsRefused() {
+	every := sessionGranting("gmail", "mail")
+	every["tool_patterns"] = []string{"*"}
+	for _, c := range []struct {
+		name       string
+		connectors []map[string]any
+		want       string
+	}{
+		{"assistant", []map[string]any{every},
+			`connector binding "mail" binds "gmail", whose tools read private data, and connector binding "mail" ` +
+				`can send data out with no person's approval: take them out of this config, or add to each binding's ` +
+				`require_approval its tools that do not only read: "mail" *` + grantingOnlyReads("mail", gmailReads)},
+		{"sender", []map[string]any{sessionGranting("gmail", "mail", append([]string{"search_threads"}, gmailSends...)...)},
+			`connector binding "mail" binds "gmail", whose tools read private data, and connector binding "mail" ` +
+				`can send data out with no person's approval: take them out of this config, or add to each binding's ` +
+				`require_approval its tools that do not only read: "mail" create_draft, update_draft, send_message, reply`},
+		{"coder", []map[string]any{sessionGranting("gmail", "mail", "search_threads", "get_thread"),
+			sessionGitHubGranting("code", "issue_write")},
+			`connector binding "mail" binds "gmail", whose tools read private data, and connector binding "code" ` +
+				`can send data out with no person's approval: take them out of this config, or add to each binding's ` +
+				`require_approval its tools that do not only read: "code" issue_write`},
+	} {
+		s.Run(c.name, func() {
+			status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
+				map[string]any{"name": c.name, "connectors": c.connectors})
+
+			s.Equal(http.StatusBadRequest, status)
+			s.Equal(c.want, failure)
+		})
+	}
+}
+
+// A gmail binding that grants only the tools that read, or holds each tool that sends for a
+// person's approval, is accepted.
+func (s *ConfigsSuite) TestGmailWithOnlyItsReadToolsOrItsSendingToolsHeldForApprovalIsAccepted() {
+	held := sessionGranting("gmail", "mail", append([]string{"search_threads"}, gmailSends...)...)
+	held["require_approval"] = gmailSends
+	every := sessionGranting("gmail", "mail")
+	every["tool_patterns"], every["require_approval"] = []string{"*"}, []string{"*"}
+	for name, binding := range map[string]map[string]any{
+		"reader":    sessionGranting("gmail", "mail", gmailReads...),
+		"sender":    held,
+		"assistant": every,
+	} {
+		s.Run(name, func() {
+			created := s.createConfig(map[string]any{"name": name, "connectors": []map[string]any{binding}})
+
+			s.Len(value(created.Connectors), 1)
+		})
+	}
+}
+
+// The assistant sample binds gmail with create_draft held for approval, and linear by the names
+// of its read tools. Every other way of writing those two bindings is refused, so the sample
+// would not store. The bindings mirror examples/voice_agents/assistant/agent.yaml and must change
+// with it.
+func (s *ConfigsSuite) TestTheAssistantSampleConnectorsAreAcceptedAndWithoutApprovalOrByPatternAreNot() {
+	gmail := sessionGranting("gmail", "gmail", "search_threads", "get_thread", "get_message", "list_labels",
+		"list_drafts", "create_draft")
+	gmail["require_approval"] = []string{"create_draft"}
+	linear := sessionGranting("linear", "linear", "ListIssues", "SearchEntities", "RetrieveEntities",
+		"DescribeEntityTypes", "GetCurrentUser", "ListProjects", "ListTeams", "ListUsers")
+	patterns := sessionGranting("linear", "linear")
+	patterns["tool_patterns"] = []string{"List*", "Get*", "Search*"}
+	unheld := sessionGranting("gmail", "gmail", "search_threads", "create_draft")
+
+	created := s.createConfig(map[string]any{"name": "assistant", "connectors": []map[string]any{gmail, linear}})
+	s.Len(value(created.Connectors), 2)
+	for name, connectors := range map[string][]map[string]any{
+		"gmail draft without approval": {unheld, linear},
+		"linear by pattern":            {gmail, patterns},
+	} {
+		s.Run(name, func() {
+			status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
+				map[string]any{"name": name, "connectors": connectors})
+
+			s.Equal(http.StatusBadRequest, status)
+			s.Contains(failure, "can send data out with no person's approval")
+		})
+	}
+}
+
+// The label, trash, spam, forward and filter tools need a scope the consent never asks for, so a
+// binding that grants one by name is refused.
+func (s *ConfigsSuite) TestAGmailBindingGrantingAToolThatNeedsAScopeGmailDoesNotAskForIsRefused() {
+	for tool, scope := range map[string]string{
+		"label_thread":  "https://www.googleapis.com/auth/gmail.modify",
+		"forward":       "https://www.googleapis.com/auth/gmail.modify",
+		"create_filter": "https://www.googleapis.com/auth/gmail.settings.basic",
+	} {
+		s.Run(tool, func() {
+			status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
+				"name": tool, "connectors": []map[string]any{sessionGranting("gmail", "mail", "search_threads", tool)},
+			})
+
+			s.Equal(http.StatusBadRequest, status)
+			s.Equal(`the connector "gmail" does not request the scopes "`+scope+`" that the tool "`+tool+
+				`" of the connector binding "mail" needs`, failure)
+		})
+	}
+}
+
+// GET .../tools flags a tool read_only by the rule a config save checks beside the sensitive connector (AI-2788).
+// linear.yaml lists ListIssues and list_issues (its old name) as read-only. It leaves out CreateIssue and
+// SearchDocumentation, which looks like a read but sends text to Linear's documentation search. A binding that
+// grants exactly the flagged tools is accepted. One that also grants an unflagged tool is refused, naming that tool.
+func (s *ConfigsSuite) TestABindingBesideASensitiveConnectorMayGrantExactlyTheToolsFlaggedReadOnly() {
 	s.useInternalApp()
 	id := s.connectionTo("linear", "")
-	s.listTools(id, "list_issues", "search_documentation", "save_issue")
+	s.listTools(id, "ListIssues", "list_issues", "SearchDocumentation", "CreateIssue")
 
 	readOnly := s.readOnlyTools(id)
 
-	s.Equal(map[string]bool{"list_issues": true, "search_documentation": false, "save_issue": false}, readOnly)
+	s.Equal(map[string]bool{"ListIssues": true, "list_issues": true, "SearchDocumentation": false, "CreateIssue": false}, readOnly)
 	var reads, others []string
 	for name, only := range readOnly {
 		if only {
@@ -2423,22 +3310,22 @@ func (s *ConfigsSuite) TestABindingBesideNessyMayGrantExactlyTheToolsFlaggedRead
 		}
 	}
 	created := s.createConfig(map[string]any{"name": "athena", "connectors": []map[string]any{
-		sessionNessy("customers"), sessionGranting("linear", "tracker", reads...)}})
+		sessionInternal("customers"), sessionGranting("linear", "tracker", reads...)}})
 	s.Len(value(created.Connectors), 2)
 	for _, other := range others {
 		status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
 			"name": "triage", "connectors": []map[string]any{
-				sessionNessy("customers"), sessionGranting("linear", "tracker", append(slices.Clone(reads), other)...)}})
+				sessionInternal("customers"), sessionGranting("linear", "tracker", append(slices.Clone(reads), other)...)}})
 
 		s.Equal(http.StatusBadRequest, status, other)
 		s.Contains(failure, `"tracker" `+other)
 	}
 }
 
-// read_only is read from the connector's latest revision, as a config save beside nessy reads
+// read_only is read from the connector's latest revision, as a config save beside the sensitive connector reads
 // it (sensitive.ConfigComplaint), not from the revision the connection pins: a connection
 // pinned to revision 1, which leaves search_documentation out of read_only_tools, flags it
-// read_only once revision 2 lists it, and a binding granting it sits beside nessy.
+// read_only once revision 2 lists it, and a binding granting it sits beside the sensitive connector.
 func (s *ConfigsSuite) TestReadOnlyIsTheConnectorsLatestRevisionsAsAConfigSaveChecks() {
 	s.useInternalApp()
 	ctx := context.Background()
@@ -2446,11 +3333,11 @@ func (s *ConfigsSuite) TestReadOnlyIsTheConnectorsLatestRevisionsAsAConfigSaveCh
 	s.Require().NoError(err)
 	manifest := linear.Manifest
 	manifest.ID = "custom_t" + strings.ReplaceAll(s.utils.uuid(), "-", "")
-	manifest.Sources = []core.SourceRule{{Kind: "mcp", Endpoint: "mcp", ReadOnlyTools: []string{"list_issues"}}}
+	manifest.ToolSources = []core.SourceRule{{Kind: "mcp", Endpoint: "mcp", ReadOnlyTools: []string{"list_issues"}}}
 	_, err = s.store.ConnectorDefinitions.Revise(ctx, s.customerID(), manifest)
 	s.Require().NoError(err)
 	id := s.connectionTo(manifest.ID, "")
-	manifest.Sources = []core.SourceRule{{Kind: "mcp", Endpoint: "mcp",
+	manifest.ToolSources = []core.SourceRule{{Kind: "mcp", Endpoint: "mcp",
 		ReadOnlyTools: []string{"list_issues", "search_documentation"}}}
 	revised, err := s.store.ConnectorDefinitions.Revise(ctx, s.customerID(), manifest)
 	s.Require().NoError(err)
@@ -2463,7 +3350,7 @@ func (s *ConfigsSuite) TestReadOnlyIsTheConnectorsLatestRevisionsAsAConfigSaveCh
 
 	s.Equal(map[string]bool{"list_issues": true, "search_documentation": true, "save_issue": false}, readOnly)
 	created := s.createConfig(map[string]any{"name": "athena", "connectors": []map[string]any{
-		sessionNessy("customers"), sessionGranting(manifest.ID, "tracker", "list_issues", "search_documentation")}})
+		sessionInternal("customers"), sessionGranting(manifest.ID, "tracker", "list_issues", "search_documentation")}})
 	s.Len(value(created.Connectors), 2)
 }
 
@@ -2471,7 +3358,7 @@ func (s *ConfigsSuite) TestReadOnlyIsTheConnectorsLatestRevisionsAsAConfigSaveCh
 // and a fixed connection stays on revision 1, validated there. A session opens x only at the
 // digest its grant pins, which covers method and read_only, so x reads only for a grant pinned to
 // revision 2's digest: the connection's x, at revision 1's digest, lists as not read_only, a
-// config granting it at that digest or by name is refused beside nessy, and one granting it at
+// config granting it at that digest or by name is refused beside the sensitive connector, and one granting it at
 // revision 2's digest, which that connection never opens, is accepted. A connection validated at
 // revision 2 lists x as read_only. Each revision also has y, a read-only GET whose digest is
 // neither grant's.
@@ -2490,7 +3377,7 @@ func (s *ConfigsSuite) TestAnHTTPToolReadsOnlyAtTheDigestItsGrantPins() {
 		manifest.ID = id
 		manifest.Endpoints = maps.Clone(manifest.Endpoints)
 		manifest.Endpoints[core.SourceKindHTTP] = "https://8.8.8.8/api"
-		manifest.Sources = []core.SourceRule{{Kind: core.SourceKindHTTP, Endpoint: core.SourceKindHTTP, HTTPTools: []core.HTTPTool{
+		manifest.ToolSources = []core.SourceRule{{Kind: core.SourceKindHTTP, Endpoint: core.SourceKindHTTP, HTTPTools: []core.HTTPTool{
 			{Name: "y", Description: "Calls the API.", Method: http.MethodGet, Path: "/y", ReadOnly: true}, tool}}}
 		definition, err := s.store.ConnectorDefinitions.Revise(ctx, s.customerID(), manifest)
 		s.Require().NoError(err)
@@ -2517,19 +3404,169 @@ func (s *ConfigsSuite) TestAnHTTPToolReadsOnlyAtTheDigestItsGrantPins() {
 		"by name":                sessionGranting(id, "api", "x"),
 	} {
 		status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
-			"name": "triage", "connectors": []map[string]any{sessionNessy("customers"), binding}})
+			"name": "triage", "connectors": []map[string]any{sessionInternal("customers"), binding}})
 
 		s.Equal(http.StatusBadRequest, status, name)
 		s.Contains(failure, `"api" x`, name)
 	}
 	created := s.createConfig(map[string]any{"name": "athena", "connectors": []map[string]any{
-		sessionNessy("customers"), fixed(map[string]any{"name": "x", "schema_digest": atRevision2})}})
+		sessionInternal("customers"), fixed(map[string]any{"name": "x", "schema_digest": atRevision2})}})
 	s.Len(value(created.Connectors), 2)
+}
+
+// An outdated HTTP connection keeps read_only true across description changes because both
+// its revision and the latest revision mark the tool read_only.
+func (s *ConfigsSuite) TestAnOutdatedHTTPConnectionKeepsReadOnlyWhenBothRevisionsDeclareIt() {
+	s.useInternalApp()
+	ctx := s.T().Context()
+	rev1Tool := core.HTTPTool{Name: "get_temperature", Description: "Weather v1.", Method: http.MethodGet, Path: "/v1/temperature", ReadOnly: true}
+	rev2Tool := rev1Tool
+	rev2Tool.Description = "Weather v2."
+	_, connectionID, manifest, _ := s.httpConnection(rev1Tool, nil)
+	manifest.ToolSources = []core.SourceRule{{Kind: core.SourceKindHTTP, Endpoint: core.SourceKindHTTP, HTTPTools: []core.HTTPTool{rev2Tool}}}
+	_, err := s.store.ConnectorDefinitions.Revise(ctx, s.customerID(), manifest)
+	s.Require().NoError(err)
+
+	s.Equal(map[string]bool{rev1Tool.Name: true}, s.readOnlyTools(connectionID))
+}
+
+// An outdated HTTP connection reports read_only false once the latest revision removes
+// read_only, because config saves check against the latest revision.
+func (s *ConfigsSuite) TestAnOutdatedHTTPConnectionDropsReadOnlyWhenLatestRevokesIt() {
+	s.useInternalApp()
+	ctx := s.T().Context()
+	rev1Tool := core.HTTPTool{Name: "get_weather", Description: "Forecast v1.", Method: http.MethodGet, Path: "/v1/weather", ReadOnly: true}
+	rev2Tool := rev1Tool
+	rev2Tool.Description = "Forecast v2."
+	rev2Tool.ReadOnly = false
+	_, connectionID, manifest, _ := s.httpConnection(rev1Tool, nil)
+	manifest.ToolSources = []core.SourceRule{{Kind: core.SourceKindHTTP, Endpoint: core.SourceKindHTTP, HTTPTools: []core.HTTPTool{rev2Tool}}}
+	_, err := s.store.ConnectorDefinitions.Revise(ctx, s.customerID(), manifest)
+	s.Require().NoError(err)
+
+	s.Equal(map[string]bool{rev1Tool.Name: false}, s.readOnlyTools(connectionID))
+}
+
+// An outdated HTTP connection keeps write tools read_only false after a newer revision
+// switches to MCP, because its pinned revision still runs HTTP.
+func (s *ConfigsSuite) TestAnOutdatedHTTPConnectionSwitchedToMCPKeepsWriteToolsNotReadOnly() {
+	s.useInternalApp()
+	ctx := s.T().Context()
+	writeTool := core.HTTPTool{Name: "run", Description: "Writes.", Method: http.MethodPost, Path: "/run", ReadOnly: false}
+	_, connectionID, manifest, _ := s.httpConnection(writeTool, nil)
+
+	manifest.ToolSources = []core.SourceRule{{Kind: core.SourceKindMCP, Endpoint: core.SourceKindMCP, ReadOnlyTools: []string{writeTool.Name}}}
+	_, err := s.store.ConnectorDefinitions.Revise(ctx, s.customerID(), manifest)
+	s.Require().NoError(err)
+	s.Equal(map[string]bool{writeTool.Name: false}, s.readOnlyTools(connectionID))
+
+	manifest.ToolSources = []core.SourceRule{{Kind: core.SourceKindMCP, Endpoint: core.SourceKindMCP, Outbound: new(false)}}
+	_, err = s.store.ConnectorDefinitions.Revise(ctx, s.customerID(), manifest)
+	s.Require().NoError(err)
+	s.Equal(map[string]bool{writeTool.Name: false}, s.readOnlyTools(connectionID))
+}
+
+// An outdated HTTP connection whose pinned revision was deleted reports read_only false even
+// when its cached digest matches latest, so missing revisions fail closed.
+func (s *ConfigsSuite) TestAnOutdatedHTTPConnectionWhosePinnedRevisionWasDeletedListsToolsAsNotReadOnly() {
+	s.useInternalApp()
+	ctx := s.T().Context()
+	rev1Tool := core.HTTPTool{Name: "read_item", Description: "Item v1.", Method: http.MethodGet, Path: "/items", ReadOnly: true}
+	rev2Tool := core.HTTPTool{Name: "read_item", Description: "Item v2.", Method: http.MethodGet, Path: "/items", ReadOnly: true}
+	connectorID, connectionID, manifest, _ := s.httpConnection(rev1Tool, &rev2Tool)
+
+	manifest.ToolSources = []core.SourceRule{{Kind: core.SourceKindHTTP, Endpoint: core.SourceKindHTTP, HTTPTools: []core.HTTPTool{rev2Tool}}}
+	_, err := s.store.ConnectorDefinitions.Revise(ctx, s.customerID(), manifest)
+	s.Require().NoError(err)
+	_, err = s.store.GlobalDB().ExecContext(ctx,
+		"DELETE FROM "+definitionsTable+" WHERE customer_id = ? AND id = ? AND revision = 1", s.customerID(), connectorID)
+	s.Require().NoError(err)
+
+	s.Equal(map[string]bool{rev1Tool.Name: false}, s.readOnlyTools(connectionID))
+}
+
+// A current HTTP connection reads only the latest connector definition when listing tools,
+// since its pinned revision already matches latest.
+func (s *ConfigsSuite) TestACurrentHTTPConnectionReadsOnlyItsLatestDefinition() {
+	s.useInternalApp()
+	tool := core.HTTPTool{Name: "list_items", Description: "Items.", Method: http.MethodGet, Path: "/list-items", ReadOnly: true}
+	connectorID, connectionID, _, _ := s.httpConnection(tool, nil)
+
+	reads := s.definitionReads.during(connectorID, func() {
+		s.Equal(map[string]bool{tool.Name: true}, s.readOnlyTools(connectionID))
+	})
+
+	s.Equal(int64(1), reads)
+}
+
+// An outdated HTTP connection fails with an internal error when reading its pinned revision
+// fails, so it never falls back to the latest revision.
+func (s *ConfigsSuite) TestAnOutdatedHTTPConnectionWhosePinnedRevisionCannotBeReadFailsWithInternalError() {
+	s.useInternalApp()
+	ctx := s.T().Context()
+	rev1Tool := core.HTTPTool{Name: "fetch_item", Description: "Fetch v1.", Method: http.MethodGet, Path: "/item", ReadOnly: true}
+	rev2Tool := core.HTTPTool{Name: "fetch_item", Description: "Fetch v2.", Method: http.MethodGet, Path: "/item", ReadOnly: true}
+	_, connectionID, manifest, _ := s.httpConnection(rev1Tool, nil)
+	manifest.ToolSources = []core.SourceRule{{Kind: core.SourceKindHTTP, Endpoint: core.SourceKindHTTP, HTTPTools: []core.HTTPTool{rev2Tool}}}
+	_, err := s.store.ConnectorDefinitions.Revise(ctx, s.customerID(), manifest)
+	s.Require().NoError(err)
+
+	s.failQueriesAfter(definitionsTable, 1, 1)
+	status, payload := s.serverClient.call(http.MethodGet, "/v1/agents/connections/"+connectionID+"/tools", nil)
+
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
+	s.Equal(http.StatusInternalServerError, status)
+	s.Equal(internalFailure, answered.Error)
+	s.NotContains(string(payload), definitionsTable)
+}
+
+// An outdated HTTP connection with a stale cached digest reports read_only false because
+// the session checks the pinned revision's digest.
+func (s *ConfigsSuite) TestAnOutdatedHTTPConnectionWithStaleCachedDigestListsToolsAsNotReadOnly() {
+	s.useInternalApp()
+	ctx := s.T().Context()
+	rev1Tool := core.HTTPTool{Name: "get_item", Description: "Get v1.", Method: http.MethodGet, Path: "/get-item", ReadOnly: true}
+	rev2Tool := core.HTTPTool{Name: "get_item", Description: "Get v2.", Method: http.MethodGet, Path: "/get-item", ReadOnly: true}
+	_, connectionID, manifest, _ := s.httpConnection(rev1Tool, &rev2Tool)
+	manifest.ToolSources = []core.SourceRule{{Kind: core.SourceKindHTTP, Endpoint: core.SourceKindHTTP, HTTPTools: []core.HTTPTool{rev2Tool}}}
+	_, err := s.store.ConnectorDefinitions.Revise(ctx, s.customerID(), manifest)
+	s.Require().NoError(err)
+
+	s.Equal(map[string]bool{rev1Tool.Name: false}, s.readOnlyTools(connectionID))
+}
+
+// httpConnection creates a custom HTTP connector with tool at revision 1, inserts an app
+// connection pinned to it, and caches cachedTool (or tool when nil) as its listed tool.
+func (s *ConfigsSuite) httpConnection(tool core.HTTPTool, cachedTool *core.HTTPTool) (connectorID, connectionID string, manifest core.Manifest, digest string) {
+	ctx := s.T().Context()
+	connectorID = "custom_t" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	linear, err := s.store.ConnectorDefinitions.Latest(ctx, s.customerID(), "linear")
+	s.Require().NoError(err)
+	manifest = linear.Manifest
+	manifest.ID = connectorID
+	manifest.Endpoints = maps.Clone(manifest.Endpoints)
+	manifest.Endpoints[core.SourceKindHTTP] = "https://8.8.8.8/api"
+	manifest.ToolSources = []core.SourceRule{{Kind: core.SourceKindHTTP, Endpoint: core.SourceKindHTTP, HTTPTools: []core.HTTPTool{tool}}}
+	rev1, err := s.store.ConnectorDefinitions.Revise(ctx, s.customerID(), manifest)
+	s.Require().NoError(err)
+	connection := &store.ConnectorConnection{CustomerID: s.customerID(), ConnectorID: connectorID,
+		DefinitionRevision: rev1.Revision, OwnerType: store.OwnerApp, AuthScheme: "oauth2_code"}
+	s.Require().NoError(s.store.ConnectorConnections.Insert(ctx, s.connectors, connection))
+	cached := tool
+	if cachedTool != nil {
+		cached = *cachedTool
+	}
+	digest, err = httpsource.ToolSchemaDigest(cached)
+	s.Require().NoError(err)
+	s.Require().NoError(s.store.ConnectorConnections.SetTools(ctx, s.customerID(), connection.ID,
+		[]store.ConnectorTool{{Name: cached.Name, InputSchema: map[string]any{"type": "object"}, SchemaDigest: digest}}, "digest", time.Now()))
+	return connectorID, connection.ID, manifest, digest
 }
 
 // A grant by name does not say which source of a connector a tool comes from, so a tool is
 // read_only only when every source lists it in read_only_tools or says outbound: false, and the
-// save beside nessy agrees. The first source lists search_documentation too, the second does not:
+// save beside the sensitive connector agrees. The first source lists search_documentation too, the second does not:
 // it is not read_only and a binding granting it is refused, while list_issues and get_issue are
 // listed by both and accepted. The third source says outbound: false and changes neither.
 func (s *ConfigsSuite) TestReadOnlyOfAConnectorWithSeveralSourcesNeedsEverySourceToSayIt() {
@@ -2539,7 +3576,7 @@ func (s *ConfigsSuite) TestReadOnlyOfAConnectorWithSeveralSourcesNeedsEverySourc
 	s.Require().NoError(err)
 	manifest := linear.Manifest
 	manifest.ID = "custom_t" + strings.ReplaceAll(s.utils.uuid(), "-", "")
-	manifest.Sources = []core.SourceRule{
+	manifest.ToolSources = []core.SourceRule{
 		{Kind: "mcp", Endpoint: "mcp", ReadOnlyTools: []string{"list_issues", "get_issue", "search_documentation"}},
 		{Kind: "mcp", Endpoint: "mcp", ReadOnlyTools: []string{"list_issues", "get_issue"}},
 		{Kind: "mcp", Endpoint: "mcp", Outbound: new(false)}}
@@ -2552,32 +3589,36 @@ func (s *ConfigsSuite) TestReadOnlyOfAConnectorWithSeveralSourcesNeedsEverySourc
 
 	s.Equal(map[string]bool{"list_issues": true, "get_issue": true, "search_documentation": false, "save_issue": false}, readOnly)
 	created := s.createConfig(map[string]any{"name": "athena", "connectors": []map[string]any{
-		sessionNessy("customers"), sessionGranting(manifest.ID, "tracker", "list_issues", "get_issue")}})
+		sessionInternal("customers"), sessionGranting(manifest.ID, "tracker", "list_issues", "get_issue")}})
 	s.Len(value(created.Connectors), 2)
 	for _, other := range []string{"search_documentation", "save_issue"} {
 		status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
 			"name": "triage", "connectors": []map[string]any{
-				sessionNessy("customers"), sessionGranting(manifest.ID, "tracker", "list_issues", other)}})
+				sessionInternal("customers"), sessionGranting(manifest.ID, "tracker", "list_issues", other)}})
 
 		s.Equal(http.StatusBadRequest, status, other)
 		s.Contains(failure, `"tracker" `+other)
 	}
 }
 
-// A connection whose connector the app can no longer see (nessy, an internal connector, once the app
-// loses internal_connectors) still lists its tools, none of them read_only: a config save skips
+// A connection whose connector the app can no longer see (the internal connector, once the
+// app loses internal_connectors) still lists its tools, none of them read_only: a config save skips
 // a binding with no definition, so this read does not fail where it answered before (AI-2788).
 func (s *ConfigsSuite) TestAConnectionWhoseConnectorTheAppCanNoLongerSeeListsItsToolsAsNotReadOnly() {
 	s.useInternalApp()
-	id := s.connectionTo("nessy", "")
-	s.listTools(id, "org_lookup")
+	id := s.connectionTo(internaltest.ID, "")
+	s.listTools(id, "lookup")
 	_, err := s.store.GlobalDB().NewUpdate().Model(&store.App{ID: s.customerID(), Settings: store.AppSettings{}}).
 		Column("settings").WherePK().Exec(context.Background())
 	s.Require().NoError(err)
 
-	readOnly := s.readOnlyTools(id)
+	var readOnly map[string]bool
+	reads := s.definitionReads.during(internaltest.ID, func() {
+		readOnly = s.readOnlyTools(id)
+	})
 
-	s.Equal(map[string]bool{"org_lookup": false}, readOnly)
+	s.Equal(int64(1), reads)
+	s.Equal(map[string]bool{"lookup": false}, readOnly)
 }
 
 // listTools stores names as the tools a validate of the connection listed.
@@ -2603,13 +3644,13 @@ func (s *ConfigsSuite) readOnlyTools(id string) map[string]bool {
 
 // Every tool calcom.yaml, calendly.yaml, github.yaml, gong.yaml, hubspot.yaml, linear_app.yaml,
 // metabase.yaml, notion.yaml and sentry.yaml list in read_only_tools only reads, so a binding
-// granting only those sits beside nessy (AI-2777). linear_app grants a few of linear.yaml's,
+// granting only those sits beside the sensitive connector (AI-2777). linear_app grants a few of linear.yaml's,
 // which it lists too (TestToolsetSuite/TestLinearAppListsTheReadOnlyToolsLinearDoes).
-func (s *ConfigsSuite) TestNessyBesideOnlyTheReadOnlyToolsOfTheOtherMCPConnectorsIsAccepted() {
+func (s *ConfigsSuite) TestASensitiveConnectorBesideOnlyTheReadOnlyToolsOfTheOtherMCPConnectorsIsAccepted() {
 	s.useInternalApp()
 
 	created := s.createConfig(map[string]any{"name": "athena", "connectors": []map[string]any{
-		sessionNessy("customers"),
+		sessionInternal("customers"),
 		sessionGranting("calcom", "scheduling", "get_app_link", "get_me", "get_event_types",
 			"get_event_type", "get_event_type_settings", "get_event_type_history",
 			"get_scheduling_config", "get_crm_sync_errors", "get_events", "get_event",
@@ -2694,7 +3735,7 @@ func (s *ConfigsSuite) TestNessyBesideOnlyTheReadOnlyToolsOfTheOtherMCPConnector
 // call of any operation, a routing form response, a booking link anyone may open, a workflow
 // run, a question the model sends to Gong's AI. A tool added to any list drops out of the message
 // and fails the test.
-func (s *ConfigsSuite) TestNessyBesideAToolTheOtherMCPConnectorsLeaveOutNamesExactlyThoseTools() {
+func (s *ConfigsSuite) TestASensitiveConnectorBesideAToolTheOtherMCPConnectorsLeaveOutNamesExactlyThoseTools() {
 	s.useInternalApp()
 	calcom := []string{"search_docs", "find_api_operation", "call_api_operation",
 		"calculate_routing_form_slots"}
@@ -2732,7 +3773,7 @@ func (s *ConfigsSuite) TestNessyBesideAToolTheOtherMCPConnectorsLeaveOutNamesExa
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
 		"name": "athena", "connectors": []map[string]any{
-			sessionNessy("customers"),
+			sessionInternal("customers"),
 			sessionGranting("calcom", "scheduling", calcom...),
 			sessionGranting("calendly", "booking", calendly...),
 			sessionGranting("github", "code", github...),
@@ -2750,33 +3791,33 @@ func (s *ConfigsSuite) TestNessyBesideAToolTheOtherMCPConnectorsLeaveOutNamesExa
 		`; "docs" `+strings.Join(notion, ", ")+`; "errors" `+strings.Join(sentry, ", "))
 }
 
-// nessy.yaml's source says outbound: false, so nessy alone, or twice, is accepted.
-func (s *ConfigsSuite) TestNessyAloneIsAccepted() {
+// the internal connector's source says outbound: false, so the internal connector alone, or twice, is accepted.
+func (s *ConfigsSuite) TestASensitiveConnectorAloneIsAccepted() {
 	s.useInternalApp()
 
 	created := s.createConfig(map[string]any{"name": "athena",
-		"connectors": []map[string]any{sessionNessy("customers"), sessionNessy("billing")}})
+		"connectors": []map[string]any{sessionInternal("customers"), sessionInternal("billing")}})
 
 	s.Len(value(created.Connectors), 2)
 }
 
 // A sandbox reaches no network unless its options open some (sandbox.Config.Isolated), and
 // options with no sandbox run no code.
-func (s *ConfigsSuite) TestNessyBesideASandboxIsRefusedOnlyWhenItReachesTheNetwork() {
+func (s *ConfigsSuite) TestASensitiveConnectorBesideASandboxIsRefusedOnlyWhenItReachesTheNetwork() {
 	s.useInternalApp()
 	s.createConfig(map[string]any{"name": "athena", "sandbox": "daytona",
-		"connectors": []map[string]any{sessionNessy("customers")}})
+		"connectors": []map[string]any{sessionInternal("customers")}})
 	s.createConfig(map[string]any{"name": "researcher", "sandbox_options": map[string]any{"network": true},
-		"connectors": []map[string]any{sessionNessy("customers")}})
+		"connectors": []map[string]any{sessionInternal("customers")}})
 
 	for name, options := range map[string]map[string]any{
 		"network": {"network": true},
 		"domains": {"allowed_domains": []string{"example.com"}},
-		"cidrs":   {"network_allow_list": []string{"10.0.0.0/8"}},
+		"cidrs":   {"network_allow_list": []string{"203.0.113.0/24"}},
 	} {
 		status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
 			"name": name, "sandbox": "daytona", "sandbox_options": options,
-			"connectors": []map[string]any{sessionNessy("customers")},
+			"connectors": []map[string]any{sessionInternal("customers")},
 		})
 
 		s.Equal(http.StatusBadRequest, status, name)
@@ -2786,16 +3827,16 @@ func (s *ConfigsSuite) TestNessyBesideASandboxIsRefusedOnlyWhenItReachesTheNetwo
 }
 
 // An update and a patch read the config as it is about to be stored: a binding added to a
-// config with an MCP server is refused, and so is the MCP server added to a config binding nessy.
-func (s *ConfigsSuite) TestAnUpdateOrAPatchBringingNessyBesideAnOutboundToolIsRefused() {
+// config with an MCP server is refused, and so is the MCP server added to a config binding the internal connector.
+func (s *ConfigsSuite) TestAnUpdateOrAPatchBringingASensitiveConnectorBesideAnOutboundToolIsRefused() {
 	s.useInternalApp()
 	created := s.createConfig(map[string]any{"name": "athena",
-		"connectors": []map[string]any{sessionNessy("customers")}})
+		"connectors": []map[string]any{sessionInternal("customers")}})
 
 	updated, updateFailure := s.serverClient.failure(http.MethodPut, "/v1/agents/configs/"+created.Id,
 		map[string]any{"name": "athena", "sandbox": "daytona", "sandbox_options": map[string]any{"network": true}})
 	patched, patchFailure := s.serverClient.failure(http.MethodPatch, "/v1/agents/configs/"+created.Id,
-		map[string]any{"connectors": []map[string]any{sessionNessy("customers"), sessionGitHubGranting("code", "create_issue")}})
+		map[string]any{"connectors": []map[string]any{sessionInternal("customers"), sessionGitHubGranting("code", "create_issue")}})
 
 	s.Equal(http.StatusBadRequest, updated)
 	s.Contains(updateFailure, `and the sandbox's network access can send data out`)
@@ -2830,18 +3871,15 @@ func (s *ConfigsSuite) TestAConfigWithoutASensitiveConnectorKeepsTheWriteToolsOf
 	s.Len(value(created.Connectors), 3)
 }
 
-// TestAConfigWithoutASensitiveConnectorKeepsTheWriteToolsOfGmailCalendarLinearAndSlack is the
-// control: the base, 90167d722, answered 201 to the same request (checked by running this
-// test on that commit).
-func (s *ConfigsSuite) TestAConfigWithoutASensitiveConnectorKeepsTheWriteToolsOfGmailCalendarLinearAndSlack() {
+// TestAConfigWithoutASensitiveConnectorKeepsTheWriteToolsOfCalendarAndLinear is the control. Gmail
+// and Slack are sensitive, so the config has neither.
+func (s *ConfigsSuite) TestAConfigWithoutASensitiveConnectorKeepsTheWriteToolsOfCalendarAndLinear() {
 	created := s.createConfig(map[string]any{"name": "builder", "connectors": []map[string]any{
-		sessionGranting("gmail", "mail", "trash_thread", "create_draft"),
 		sessionGranting("google_calendar", "calendar", "create_event", "delete_event"),
 		sessionGranting("linear", "tracker", "save_issue", "extract_images"),
-		sessionGranting("slack", "chat", "slack_send_message", "slack_add_reaction"),
 	}})
 
-	s.Len(value(created.Connectors), 4)
+	s.Len(value(created.Connectors), 2)
 }
 
 // TestAConfigWithoutASensitiveConnectorKeepsTheWriteToolsOfTheOtherMCPConnectors is the control:
@@ -2866,18 +3904,12 @@ func (s *ConfigsSuite) TestAConfigWithoutASensitiveConnectorKeepsTheWriteToolsOf
 // definition opens nothing. The base, a103c19ab, answered 200 (ai1545/author-1.md, «Control
 // probe»).
 func (s *ConfigsSuite) TestAnUpdateKeepingABindingToAForceDeletedConnectorIsAccepted() {
-	source, err := providers.FS.ReadFile("github.yaml")
-	s.Require().NoError(err)
-	manifest, err := core.ParseManifest(source)
-	s.Require().NoError(err)
-	manifest.ID = "custom_" + strings.ReplaceAll(s.utils.uuid(), "-", "")
-	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
-	s.Require().NoError(err)
+	manifest := s.customGitHub()
 	custom := sessionGitHubGranting("code", "create_issue")
 	custom["connector_id"] = manifest.ID
 	created := s.createConfig(map[string]any{"name": "builder", "connectors": []map[string]any{custom}})
 	s.Require().Equal(http.StatusNoContent,
-		s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+manifest.ID+"?force=true", nil, nil))
+		s.deleteConnector(manifest.ID, true))
 
 	status, _ := s.serverClient.call(http.MethodPut, "/v1/agents/configs/"+created.Id, map[string]any{"name": "builder"})
 
@@ -2919,6 +3951,7 @@ func callsExample() map[string]any {
 	return map[string]any{
 		"end_call": map[string]any{"enabled": true, "when": "the caller says goodbye"},
 		"press":    map[string]any{"enabled": false},
+		"keypad":   map[string]any{"enabled": true, "end_key": "*", "wait_ms": float64(1500)},
 		"transfer": map[string]any{"enabled": true, "destinations": []any{
 			map[string]any{"name": "Support", "number": "+15550001111", "when": "billing questions", "warm": true},
 			map[string]any{"name": "Sales", "number": "+442071234567"},
@@ -2939,6 +3972,7 @@ func (s *ConfigsSuite) TestAConfigWithoutCallsReadsTheDefaults() {
 	calls := s.readCalls(created.Id)
 	s.Equal(false, calls["end_call"].(map[string]any)["enabled"])
 	s.Equal(true, calls["press"].(map[string]any)["enabled"])
+	s.Equal(map[string]any{"enabled": false, "end_key": "#", "wait_ms": float64(2000)}, calls["keypad"])
 	transfer := calls["transfer"].(map[string]any)
 	s.Equal(true, transfer["enabled"])
 	s.Empty(transfer["destinations"])
@@ -2957,6 +3991,7 @@ func (s *ConfigsSuite) TestACallsToolLeftOutOfAnUpdateKeepsItsSettings() {
 	calls := s.readCalls(created.Id)
 	s.Equal(false, calls["end_call"].(map[string]any)["enabled"])
 	s.Len(calls["transfer"].(map[string]any)["destinations"], 2, "transfer was not sent, so it stays")
+	s.Equal(callsExample()["keypad"], calls["keypad"], "keypad was not sent, so it stays")
 
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/configs/"+created.Id,
 		map[string]any{"name": "support", "calls": map[string]any{"transfer": map[string]any{"enabled": true}}}, nil))
@@ -2966,6 +4001,52 @@ func (s *ConfigsSuite) TestACallsToolLeftOutOfAnUpdateKeepsItsSettings() {
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/configs/"+created.Id,
 		map[string]any{"name": "support"}, nil))
 	s.Equal(false, s.readCalls(created.Id)["end_call"].(map[string]any)["enabled"], "calls left out keeps everything")
+}
+
+func (s *ConfigsSuite) TestAKeypadSetWithOnlyEnabledGetsTheDefaults() {
+	created := s.createConfig(map[string]any{"name": "support", "calls": map[string]any{
+		"keypad": map[string]any{"enabled": true}}})
+
+	s.Equal(map[string]any{"enabled": true, "end_key": "#", "wait_ms": float64(2000)}, s.readCalls(created.Id)["keypad"])
+}
+
+func (s *ConfigsSuite) TestAKeypadSentWithoutEnabledIsOff() {
+	created := s.createConfig(map[string]any{"name": "support", "calls": map[string]any{
+		"keypad": map[string]any{"end_key": "*"}}})
+
+	s.Equal(map[string]any{"enabled": false, "end_key": "*", "wait_ms": float64(2000)}, s.readCalls(created.Id)["keypad"],
+		"the keypad is off unless a config turns it on")
+}
+
+func (s *ConfigsSuite) TestTheShortestAndLongestWaitsAreAccepted() {
+	for _, wait := range []int{500, 10000} {
+		created := s.createConfig(map[string]any{"name": "support-" + s.utils.uuid(), "calls": map[string]any{
+			"keypad": map[string]any{"enabled": true, "wait_ms": wait}}})
+
+		s.Equal(float64(wait), s.readCalls(created.Id)["keypad"].(map[string]any)["wait_ms"])
+	}
+}
+
+func (s *ConfigsSuite) TestAKeypadWithNoEndKeyKeepsIt() {
+	created := s.createConfig(map[string]any{"name": "support", "calls": map[string]any{
+		"keypad": map[string]any{"enabled": true, "end_key": ""}}})
+
+	s.Equal("", s.readCalls(created.Id)["keypad"].(map[string]any)["end_key"], "an empty end key means only the wait ends an entry")
+}
+
+func (s *ConfigsSuite) TestAKeypadIsChecked() {
+	for name, keypad := range map[string]map[string]any{
+		"a digit as the end key": {"enabled": true, "end_key": "1"},
+		"two end keys":           {"enabled": true, "end_key": "#*"},
+		"a wait too short":       {"enabled": true, "wait_ms": 499},
+		"a wait too long":        {"enabled": true, "wait_ms": 10001},
+	} {
+		s.Run(name, func() {
+			status, _ := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
+				map[string]any{"name": "support-" + s.utils.uuid(), "calls": map[string]any{"keypad": keypad}})
+			s.Equal(http.StatusBadRequest, status)
+		})
+	}
 }
 
 func (s *ConfigsSuite) TestCallsAreChecked() {
@@ -3014,6 +4095,136 @@ func (s *ConfigsSuite) TestCallsWhenIsCountedInCharactersNotBytes() {
 	s.Equal(http.StatusBadRequest, status)
 }
 
+func sipDestination(name, uri string) map[string]any {
+	return map[string]any{"name": name, "sip_uri": uri}
+}
+
+func (s *ConfigsSuite) TestAConfigRemembersItsSipDestinations() {
+	calls := callsExample()
+	calls["transfer"].(map[string]any)["sip_destinations"] = []any{
+		map[string]any{"name": "Queue", "sip_uri": "sips:queue@pbx.example.com", "when": "technical questions", "warm": true},
+	}
+	created := s.createConfig(map[string]any{"name": "support", "calls": calls})
+	s.Equal(calls, s.readCalls(created.Id))
+}
+
+func (s *ConfigsSuite) TestATransferSentWithoutSipDestinationsKeepsThemAndAnEmptyListClearsThem() {
+	created := s.createConfig(map[string]any{"name": "support", "calls": map[string]any{"transfer": map[string]any{
+		"destinations":     []any{map[string]any{"name": "Sales", "number": "+15550001111"}},
+		"sip_destinations": []any{sipDestination("Queue", "sip:queue@pbx.example.com")},
+	}}})
+
+	// A client that does not know sip_destinations saves transfer without it.
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"calls": map[string]any{"transfer": map[string]any{
+			"destinations": []any{map[string]any{"name": "Billing", "number": "+15550002222"}}}}}, nil))
+	transfer := s.readCalls(created.Id)["transfer"].(map[string]any)
+	s.Equal([]any{map[string]any{"name": "Billing", "number": "+15550002222"}}, transfer["destinations"])
+	s.Equal([]any{sipDestination("Queue", "sip:queue@pbx.example.com")}, transfer["sip_destinations"])
+
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/configs/"+created.Id,
+		map[string]any{"name": "support", "calls": map[string]any{"transfer": map[string]any{"sip_destinations": []any{}}}}, nil))
+	transfer = s.readCalls(created.Id)["transfer"].(map[string]any)
+	s.Nil(transfer["sip_destinations"], "an empty list clears the SIP destinations")
+}
+
+func (s *ConfigsSuite) TestANumberCannotTakeTheNameOfAStoredSipDestination() {
+	created := s.createConfig(map[string]any{"name": "support", "calls": map[string]any{"transfer": map[string]any{
+		"sip_destinations": []any{sipDestination("Sales", "sip:queue@pbx.example.com")},
+	}}})
+
+	// An update that leaves out sip_destinations keeps the stored list, so a number with the name
+	// of a stored SIP destination must still be refused.
+	status, failure := s.serverClient.failure(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"calls": map[string]any{"transfer": map[string]any{
+			"destinations": []any{map[string]any{"name": " sales ", "number": "+15550001111"}}}}})
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(failure, "sip_destinations[0].name")
+}
+
+func (s *ConfigsSuite) TestASipAddressThatAVendorMustNotDialIsRefusedAtItsField() {
+	for address, problem := range map[string]string{
+		"sip:queue@10.0.0.5":                      "not an IP address",
+		"sips:queue@[::1]":                        "not an IP address",
+		"sip:pbx.example.com":                     "with a user and a host",
+		"sip:queue@":                              "with a user and a host",
+		"tel:+15550001111":                        "starts with sip: or sips:",
+		"sip:queue@pbx.example.com;transport=udp": "parameters or headers",
+		"sip:queue@pbx.example.com?X-Agent=1":     "parameters or headers",
+		"sip:queue@pbx.example.com:5070":          "must not have a port",
+		"sip:queue@pbx":                           "host name such as",
+	} {
+		s.Run(address, func() {
+			calls := map[string]any{"transfer": map[string]any{"sip_destinations": []any{sipDestination("Queue", address)}}}
+			status, refusal := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/configs",
+				map[string]any{"name": "support-" + s.utils.uuid(), "calls": calls})
+			s.Equal(http.StatusBadRequest, status)
+			s.Equal("validation_failed", refusal.Code)
+			s.Contains(refusal.Message, problem)
+			s.Contains(refusal.ExceptionFields, "calls.transfer.sip_destinations.0.sip_uri")
+
+			created := s.createConfig(map[string]any{"name": "ok-" + s.utils.uuid()})
+			status, failure := s.serverClient.failure(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+				map[string]any{"calls": calls})
+			s.Equal(http.StatusBadRequest, status)
+			s.Contains(failure, problem)
+		})
+	}
+}
+
+func (s *ConfigsSuite) TestEverySipDestinationIsCheckedNotOnlyTheFirst() {
+	status, refusal := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "support", "calls": map[string]any{"transfer": map[string]any{"sip_destinations": []any{
+			sipDestination("Queue", "sip:queue@pbx.example.com"), sipDestination("Lab", "sip:lab@10.0.0.5"),
+		}}}})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(refusal.ExceptionFields, "calls.transfer.sip_destinations.1.sip_uri")
+	s.NotContains(refusal.ExceptionFields, "calls.transfer.sip_destinations.0.sip_uri")
+}
+
+func (s *ConfigsSuite) TestTwoSipDestinationsCannotShareAName() {
+	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "support", "calls": map[string]any{"transfer": map[string]any{"sip_destinations": []any{
+			sipDestination("Queue", "sip:queue@pbx.example.com"), sipDestination(" queue ", "sip:desk@pbx.example.com"),
+		}}}})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(failure, "sip_destinations[1].name")
+}
+
+func (s *ConfigsSuite) TestASipDestinationIsStoredWithoutSpacesAroundItsNameAndWhen() {
+	created := s.createConfig(map[string]any{"name": "support", "calls": map[string]any{"transfer": map[string]any{
+		"sip_destinations": []any{map[string]any{"name": " Queue ", "sip_uri": "sip:queue@pbx.example.com", "when": " broken "}},
+	}}})
+
+	stored := s.readCalls(created.Id)["transfer"].(map[string]any)["sip_destinations"].([]any)[0].(map[string]any)
+	s.Equal("Queue", stored["name"])
+	s.Equal("broken", stored["when"])
+}
+
+func (s *ConfigsSuite) TestAConfigTakesTwentySipDestinationsAndRefusesTwentyOne() {
+	list := func(count int) []any {
+		destinations := make([]any, count)
+		for i := range destinations {
+			destinations[i] = sipDestination(fmt.Sprintf("Queue %d", i), fmt.Sprintf("sip:queue%d@pbx.example.com", i))
+		}
+		return destinations
+	}
+	s.createConfig(map[string]any{"name": "twenty", "calls": map[string]any{"transfer": map[string]any{"sip_destinations": list(20)}}})
+
+	status, _ := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "twenty-one", "calls": map[string]any{"transfer": map[string]any{"sip_destinations": list(21)}}})
+	s.Equal(http.StatusBadRequest, status)
+}
+
+func (s *ConfigsSuite) TestASipDestinationNeedsAnAddress() {
+	status, _ := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "support", "calls": map[string]any{"transfer": map[string]any{
+			"sip_destinations": []any{map[string]any{"name": "Queue"}}}}})
+	s.Equal(http.StatusBadRequest, status)
+}
+
 func (s *ConfigsSuite) TestANewVoiceConfigDefaultsToSTSFast() {
 	created := s.createConfig(map[string]any{"name": "live-default-" + s.utils.uuid()})
 	s.Equal(stsDefaultTarget, value(created.Sts))
@@ -3036,7 +4247,7 @@ func (s *ConfigsSuite) TestAVoiceConfigWithCascadeSettingsStaysCascaded() {
 	withSTT := s.createConfig(map[string]any{"name": "with-stt-" + s.utils.uuid(), "stt": "stub/stub-model"})
 	s.Nil(withSTT.Sts)
 
-	withTTS := s.createConfig(map[string]any{"name": "with-tts-" + s.utils.uuid(), "tts": "stub/stub-voice"})
+	withTTS := s.createConfig(map[string]any{"name": "with-tts-" + s.utils.uuid(), "tts": "stub/stub-model"})
 	s.Nil(withTTS.Sts)
 
 	withLLM := s.createConfig(map[string]any{"name": "with-llm-" + s.utils.uuid(), "llm": "stub/stub-model"})
@@ -3080,7 +4291,7 @@ func (s *ConfigsSuite) TestAVoiceConfigInARegionWithoutSTSFastStaysCascaded() {
 // moving the agent out of its regions, and a patch that cannot hand the choice back to the app.
 func (s *ConfigsSuite) TestAnAgentsRoutingPolicyIsReadBackKeptByAnUpdateLeavingItOutAndClearedByAPatch() {
 	name := "resident-" + s.utils.uuid()
-	created := s.createConfig(map[string]any{"name": name, "routing_policy": "eu_only"})
+	created := s.createConfig(map[string]any{"name": name, "routing_policy": "eu_only", "region": "eu"})
 	s.Equal(RoutingPolicy("eu_only"), value(created.RoutingPolicy))
 
 	var kept, changed AgentConfig
@@ -3108,29 +4319,39 @@ func (s *ConfigsSuite) TestAPatchSetsAnAgentsRoutingPolicy() {
 
 	var read AgentConfig
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+created.Id,
-		map[string]any{"routing_policy": "canada_only"}, &read))
+		map[string]any{"routing_policy": "us_only"}, &read))
 
-	s.Equal(RoutingPolicy("canada_only"), value(read.RoutingPolicy))
+	s.Equal(RoutingPolicy("us_only"), value(read.RoutingPolicy))
 	stored, err := s.store.AgentConfigs.Get(context.Background(), s.customerID(), created.Id)
 	s.Require().NoError(err)
-	s.Equal("canada_only", stored.RoutingPolicy)
+	s.Equal("us_only", stored.RoutingPolicy)
 }
 
-// Catches a policy whose work every request would refuse, and no shard would claim, stored by
-// any of the three writes.
-func (s *ConfigsSuite) TestAResidencyPolicyOfAGeographyWithNoShardIsRefusedOnEveryWriteOnAShardedDeployment() {
+// Catches a create, update or patch that stores canada_only or us_only where the deployment has no region
+// there, or refuses it with invalid_request and no field. The sync already names routing_policy.
+func (s *ConfigsSuite) TestAResidencyPolicyOfAGeographyWithNoShardIsRefusedAtTheFieldOnEveryWriteOnAShardedDeployment() {
 	created := s.createConfig(map[string]any{"name": "resident-" + s.utils.uuid()})
 	sharded := s.onShardedNode()
-	for _, write := range []struct{ method, path string }{
-		{http.MethodPost, "/v1/agents/configs"},
-		{http.MethodPut, "/v1/agents/configs/" + created.Id},
-		{http.MethodPatch, "/v1/agents/configs/" + created.Id},
-	} {
-		status, body := sharded.call(write.method, write.path,
-			map[string]any{"name": "resident-" + s.utils.uuid(), "routing_policy": "us_only"})
-		s.Equal(http.StatusBadRequest, status, "%s: %s", write.method, body)
-		s.Contains(string(body), `"code":"invalid_request"`, write.method)
-		s.Contains(string(body), "shard_routing.residency", write.method)
+	for _, refused := range []struct{ policy, place string }{{"canada_only", "Canada"}, {"us_only", "the US"}} {
+		for _, write := range []struct{ method, path string }{
+			{http.MethodPost, "/v1/agents/configs"},
+			{http.MethodPut, "/v1/agents/configs/" + created.Id},
+			{http.MethodPatch, "/v1/agents/configs/" + created.Id},
+		} {
+			label := write.method + " " + refused.policy
+			status, body := sharded.call(write.method, write.path,
+				map[string]any{"name": "resident-" + s.utils.uuid(), "routing_policy": refused.policy})
+
+			message := s.refusedAt("routing_policy", writeAnswer{write: write.method, status: status, body: body})
+			reason := "this deployment has no region in " + refused.place + `, where the routing_policy "` + refused.policy +
+				`" keeps the work: set a different routing_policy`
+			s.Contains(message, reason, label)
+			s.Contains(message, "(body.routing_policy: "+refused.policy+")", label)
+			s.NotContains(message, "shard_routing", label)
+			var answered ErrorResponse
+			s.Require().NoError(json.Unmarshal(body, &answered), label)
+			s.Equal(map[string]string{"routing_policy": reason}, answered.Error.ExceptionFields, label)
+		}
 	}
 	stored, err := s.store.AgentConfigs.Get(context.Background(), s.customerID(), created.Id)
 	s.Require().NoError(err)
@@ -3143,7 +4364,7 @@ func (s *ConfigsSuite) TestAResidencyPolicyOfAGeographyWithNoShardIsRefusedOnEve
 func (s *ConfigsSuite) TestAResidencyPolicyOfAGeographyWithAShardIsTakenOnAShardedDeployment() {
 	var created AgentConfig
 	s.Require().Equal(http.StatusCreated, s.onShardedNode().do(http.MethodPost, "/v1/agents/configs",
-		map[string]any{"name": "resident-" + s.utils.uuid(), "routing_policy": "eu_only"}, &created))
+		map[string]any{"name": "resident-" + s.utils.uuid(), "routing_policy": "eu_only", "region": "eu"}, &created))
 
 	s.Equal(RoutingPolicy("eu_only"), value(created.RoutingPolicy))
 }

@@ -1,0 +1,37 @@
+name: false-bargein-backoff-and-resume
+description: "Caller starts to speak over the agent then backs off politely ('Oh sorry, go ahead, keep going'), then genuinely interrupts to switch topic cleanly."
+agent:
+  instructions: "You are a warm, natural voice assistant. Give detailed explanations when asked; if the caller says sorry keep going, continue smoothly; if they switch topics, pivot right away."
+  greeting: "Hey! Ready whenever you are."
+  stt: "en-high-accuracy"
+  llm: "deepseek/DeepSeek-V4.1-Flash"
+  tts: "en-low-latency"
+steps:
+  - id: ask_aurora
+    speak: "Explain how the northern lights form in the atmosphere in detail."
+    voice: caller_male
+    wait_response_after: true
+    expect:
+      heard_any_of: ["northern lights", "atmosphere"]
+      responded: true
+
+  - id: polite_backoff_keep_going
+    after_agent_speech_ms: 1400
+    speak: "Oh sorry, go ahead, keep going."
+    voice: caller_male
+    observe_after_ms: 2200
+    expect:
+      heard_any_of: ["sorry", "go ahead", "keep going"]
+
+  - id: real_topic_switch_iceland
+    speak: "Actually wait, forget that, what is the capital of Iceland?"
+    voice: caller_male
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      must_interrupt: true
+      max_interrupt_ms: 2000
+      heard_contains: ["iceland"]
+      responded: true
+      response_any_of: ["reykjavik", "reykjavík"]
+      floor_active: true

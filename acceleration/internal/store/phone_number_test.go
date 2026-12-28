@@ -118,7 +118,7 @@ func (s *StoreSuite) attachWithBridge(vendor, e164 string) {
 	}))
 	s.Require().NoError(s.store.StreamTrunks.InGroup(s.ctx, TrunkGroup{CustomerID: "acme", Vendor: vendor},
 		func(_ context.Context, tx *TrunkGroupTx) error {
-			if err := tx.SaveTrunk(StreamTrunk{
+			if err := tx.UpsertTrunk(StreamTrunk{
 				ID: "trunk-7", BridgeURI: "sip:" + e164 + "@sip.example.test", BridgeUsername: "trunk-user",
 				BridgePasswordSealed: []byte("sealed"), BridgePasswordKEKVersion: 3, Own: true,
 			}); err != nil {
@@ -343,7 +343,7 @@ func (s *StoreSuite) TestTheTrunksOfSIPTrunksAreEveryCustomersInTheApp() {
 		{CustomerID: "hooli", Vendor: "telnyx"},
 	} {
 		s.Require().NoError(s.store.StreamTrunks.InGroup(s.ctx, trunk, func(_ context.Context, tx *TrunkGroupTx) error {
-			return tx.SaveTrunk(StreamTrunk{ID: "trunk-" + trunk.CustomerID})
+			return tx.UpsertTrunk(StreamTrunk{ID: "trunk-" + trunk.CustomerID})
 		}))
 	}
 

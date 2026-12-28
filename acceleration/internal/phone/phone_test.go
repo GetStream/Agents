@@ -30,6 +30,12 @@ func TestPhone(t *testing.T) { suite.Run(t, new(PhoneSuite)) }
 
 func (s *PhoneSuite) SetupTest() { s.ctx = context.Background() }
 
+func (s *PhoneSuite) TestALegToASipAddressIsRecordedUnderSIPNotACountry() {
+	s.Equal("SIP", Country("sips:queue@pbx.example.com"))
+	s.Equal("SIP", Country("SIP:queue@pbx.example.com"))
+	s.Equal("US", Country("+15125550123"))
+}
+
 func (s *PhoneSuite) TestTheBuiltInVendorListDeclaresEveryVendorProperly() {
 	config, err := DefaultConfig()
 	s.Require().NoError(err)
@@ -176,7 +182,7 @@ func (s *PhoneSuite) TestAnUnknownVendorCannotBeOpened() {
 
 	_, err := registry.Open("carrier-pigeon")
 
-	s.ErrorContains(err, "not a known vendor")
+	s.EqualError(err, `the vendor "carrier-pigeon" does not exist`)
 	s.ErrorIs(err, ErrInvalid)
 }
 
@@ -208,12 +214,12 @@ func (s *PhoneSuite) TestOnlyWhatAKeypadHasCanBePressed() {
 	s.NoError(ValidateDigits("1W2"), "the longer pause is spelt with a capital everywhere")
 	s.NoError(ValidateDigits("ABCD"), "no handset has the fourth column but every vendor's api takes it")
 
-	s.ErrorContains(ValidateDigits(""), "digits to press")
+	s.EqualError(ValidateDigits(""), "digits must not be empty")
 	s.ErrorIs(ValidateDigits(""), ErrInvalid)
-	s.ErrorContains(ValidateDigits("one"), "keypad can press")
+	s.ErrorContains(ValidateDigits("one"), `the digits contain the incorrect key "o"`)
 	s.ErrorIs(ValidateDigits("one"), ErrInvalid)
-	s.ErrorContains(ValidateDigits("press 1"), "keypad can press")
-	s.ErrorContains(ValidateDigits("1E2"), "keypad can press", "the fourth column stops at D")
+	s.ErrorContains(ValidateDigits("press 1"), `the digits contain the incorrect key "p"`)
+	s.ErrorContains(ValidateDigits("1E2"), `the digits contain the incorrect key "E"`, "the fourth column stops at D")
 }
 
 func (s *PhoneSuite) TestACallNamesOnlyTheTermsItWasActuallyPlacedOn() {
@@ -253,7 +259,7 @@ func (s *PhoneSuite) TestACallThatCannotBePlacedAsDescribedIsRefused() {
 
 	missing := valid
 	missing.To = ""
-	s.ErrorContains(missing.Validate(), "from and a to")
+	s.ErrorContains(missing.Validate(), "from and to must not be empty")
 	s.ErrorIs(missing.Validate(), ErrInvalid)
 
 	unbridged := valid
@@ -263,19 +269,19 @@ func (s *PhoneSuite) TestACallThatCannotBePlacedAsDescribedIsRefused() {
 
 	backwards := valid
 	backwards.RingTimeout = -time.Second
-	s.ErrorContains(backwards.Validate(), "less than no time")
+	s.ErrorContains(backwards.Validate(), "ring_timeout_seconds must be 0 or higher")
 	s.ErrorIs(backwards.Validate(), ErrInvalid)
 
 	words := valid
 	words.InitialDigits = "extension four"
-	s.ErrorContains(words.Validate(), "keypad can press")
+	s.ErrorContains(words.Validate(), "the digits contain the incorrect key")
 	s.ErrorIs(words.Validate(), ErrInvalid)
 
 	// Twilio stops at 32, so more than that is a call that would be placed with the
 	// digits silently truncated at whichever vendor happened to answer.
 	long := valid
 	long.InitialDigits = strings.Repeat("1", maxInitialDigits+1)
-	s.ErrorContains(long.Validate(), "than the 32")
+	s.ErrorContains(long.Validate(), "initial_digits must have 32 characters or fewer")
 	s.ErrorIs(long.Validate(), ErrInvalid)
 }
 
@@ -296,9 +302,18 @@ func (s *PhoneSuite) TestALineThatWasNotPlacedFromHereCannotPressAnything() {
 	service, err := NewService(ServiceOptions{Registry: NewRegistry(s.config())})
 	s.Require().NoError(err)
 
-	line := service.Line(LineOptions{From: "+15125551234", CallID: "support-line"})
+	line := service.Line(s.ctx, LineOptions{From: "+15125551234", CallID: "support-line"})
 
 	s.ErrorContains(line.SendDigits(s.ctx, "1"), "not placed from here")
+}
+
+func (s *PhoneSuite) TestALineWithNoStoreHasNothingToPressOn() {
+	service, err := NewService(ServiceOptions{Registry: NewRegistry(s.config())})
+	s.Require().NoError(err)
+
+	line := service.Line(s.ctx, LineOptions{From: "+15125551234", CallID: "support-line", VendorCallID: "v3:abc"})
+
+	s.False(line.Placed())
 }
 
 func (s *PhoneSuite) TestACallSaysWhatItIsMissing() {
@@ -358,6 +373,30 @@ func (s *PhoneSuite) TestTwilioIsDeclaredWithItsPublishedSignallingRanges() {
 		s.Require().True(ok)
 		s.Empty(declared.Signalling, name)
 	}
+}
+
+func (s *PhoneSuite) TestALoggedBridgeLeavesOutItsPassword() {
+	var logged strings.Builder
+	logger := slog.New(slog.NewTextHandler(&logged, nil))
+	password := uuid.NewString()
+
+	logger.Info("attached", "bridge", Bridge{URI: "sip:+15550100@sip.example.test", Username: "trunk-user", Password: password})
+
+	s.NotContains(logged.String(), password)
+	s.Contains(logged.String(), "trunk-user")
+}
+
+func (s *PhoneSuite) TestALoggedAttachmentOrLineLeavesOutTheBridgePasswordAndHeader() {
+	var logged strings.Builder
+	logger := slog.New(slog.NewTextHandler(&logged, nil))
+	password, header := uuid.NewString(), "X-Line-"+uuid.NewString()
+	bridge := Bridge{URI: "sip:+15550100@sip.example.test", Username: "trunk-user", Password: password, CallIDHeader: header}
+
+	logger.Info("attached", "attached", Attached{TrunkID: "trunk-1", Bridge: bridge}, "line", TrunkLine{TrunkID: "trunk-1", Bridge: bridge})
+
+	s.NotContains(logged.String(), password)
+	s.NotContains(logged.String(), header, "the header name lets a sender name the line's calls")
+	s.Contains(logged.String(), "trunk-1")
 }
 
 func (s *PhoneSuite) TestAttachDerivesItsAllowlistFromTheVendorDeclaration() {
@@ -625,6 +664,8 @@ type stub struct {
 	offers      []Available
 	err         error
 	unsupported []Filter
+	// onHangUp, if set, runs while this vendor hangs up a call.
+	onHangUp func(context.Context)
 	// undialable are the call features this vendor cannot express.
 	undialable []CallFeature
 	// searched counts the times this vendor was actually asked, so a skip can be told
@@ -756,8 +797,11 @@ func (s *stub) ReadMachine(_ string, body []byte) (MachineReport, error) {
 	return MachineReport{Machine: Machine(form.Get("machine")), Word: form.Get("machine")}, nil
 }
 
-func (s *stub) HangUp(_ context.Context, vendorCallID string) error {
+func (s *stub) HangUp(ctx context.Context, vendorCallID string) error {
 	s.hungUp = append(s.hungUp, vendorCallID)
+	if s.onHangUp != nil {
+		s.onHangUp(ctx)
+	}
 	return s.err
 }
 
@@ -855,6 +899,6 @@ func (s *PhoneSuite) TestANumberThatCannotBeDialedIsErrNotDialable() {
 func (s *PhoneSuite) TestAPremiumNumberIsStillRefusedAsADestination() {
 	err := Dialable("+19005550123")
 	s.ErrorIs(err, ErrDestinationRefused)
-	s.Contains(err.Error(), "premium-rate")
+	s.EqualError(err, "to must not be a premium-rate number")
 	s.NotContains(err.Error(), ErrNotDialable.Error())
 }

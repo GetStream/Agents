@@ -12,7 +12,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -57,13 +56,17 @@ type linqLine struct {
 	images *httptest.Server
 	// logged is what the router logs, for the tests about what a refused keyword answer logs.
 	logged *lockedLog
-	// app is the Linq account's provider app id, secret its whsec_ signing secret, apiKey the
-	// line's bearer token, line its number, and connection and config the connection and the
-	// agent that answers on it.
-	app        string
-	secret     string
-	apiKey     string
-	line       string
+	// app: the Linq account's provider app id.
+	app string
+	// events: the last segment of its events URL.
+	events string
+	// secret: its whsec_ signing secret.
+	secret string
+	// apiKey: the line's bearer token.
+	apiKey string
+	// line: its number.
+	line string
+	// connection, config: the connection and the agent that answers on it.
 	connection Connection
 	config     store.AgentConfig
 }
@@ -108,6 +111,7 @@ func (s *linqLine) SetupTest() {
 	s.linq.authorization = "Bearer " + s.apiKey
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPut, oauthClientPath("linq"),
 		ConnectorOAuthClientRequest{ProviderAppID: s.app, SigningSecret: s.secret}, nil))
+	s.events = s.eventsIDOf("linq")
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections",
 		appOwned("linq", "phone_number", s.line), &s.connection))
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+s.connection.ID+"/credentials",
@@ -239,9 +243,11 @@ func (s *LinqChannelSuite) TestAConnectionStillOnRevision2PassesNoPhotoOn() {
 	ctx := context.Background()
 	raw, err := fs.ReadFile(providers.FS, "linq.yaml")
 	s.Require().NoError(err)
-	revision2 := strings.NewReplacer("\nrevision: 3\n", "\nrevision: 2\n",
-		"    media:\n      url: $.data.parts[*].url\n      mime_type: $.data.parts[*].mime_type\n", "").Replace(string(raw))
+	revision2 := strings.NewReplacer("\nrevision: 5\n", "\nrevision: 2\n", credentialCheckBlock(s.T(), string(raw)), "",
+		"    media:\n      url: $.data.parts[*].url\n      mime_type: $.data.parts[*].mime_type\n", "").Replace(withoutOwners(s.T(), string(raw)))
 	s.Require().NotContains(revision2, "mime_type: $")
+	s.Require().NotContains(revision2, "\n  credential_check: ")
+	s.Require().Contains(revision2, "\nrevision: 2\n")
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(ctx, fstest.MapFS{"linq.yaml": {Data: []byte(revision2)}}))
 	// Its credentials are sealed for its revision, so that stays.
 	s.Require().NoError(s.store.ConnectorConnections.WithLocked(ctx, s.customerID(), s.connection.ID,
@@ -510,27 +516,29 @@ func (s *linqLine) deliver(body []byte, at time.Time) int {
 	return s.deliverSigned(body, at, s.secret)
 }
 
-// deliverSigned posts body to the app's events URL as Linq does, signed at at with secret: v1,
-// and the base64 HMAC-SHA256 of {webhook-id}.{webhook-timestamp}.{body} under the base64 key
-// after whsec_ (webhooks; the Standard Webhooks specification).
+// deliverSigned posts body to the app's events URL as Linq does, signed at at with secret.
 func (s *linqLine) deliverSigned(body []byte, at time.Time, secret string) int {
+	status, _, _ := s.post(eventsPath("linq", s.events), s.linqSigned(body, at, secret))
+	return status
+}
+
+// linqSigned is body as Linq sends it, signed at at with secret: v1, and the base64
+// HMAC-SHA256 of {webhook-id}.{webhook-timestamp}.{body} under the base64 key after whsec_
+// (webhooks; the Standard Webhooks specification).
+func (s *RouterSuite) linqSigned(body []byte, at time.Time, secret string) *http.Request {
 	key, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(secret, "whsec_"))
 	s.Require().NoError(err)
 	id, timestamp := "msg_"+s.utils.uuid(), strconv.FormatInt(at.Unix(), 10)
 	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte(id + "." + timestamp + "."))
 	mac.Write(body)
-	request, err := http.NewRequest(http.MethodPost, s.server.URL+providerAppEventsPath+"linq/"+s.app, bytes.NewReader(body))
+	request, err := http.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
 	s.Require().NoError(err)
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Webhook-Id", id)
 	request.Header.Set("Webhook-Timestamp", timestamp)
 	request.Header.Set("Webhook-Signature", "v1,"+base64.StdEncoding.EncodeToString(mac.Sum(nil)))
-	response, err := http.DefaultClient.Do(request)
-	s.Require().NoError(err)
-	defer response.Body.Close()
-	_, _ = io.Copy(io.Discard, response.Body)
-	return response.StatusCode
+	return request
 }
 
 // threadChannel is the thread channel the test's customer has for a Linq chat, once the bridge
@@ -1018,7 +1026,8 @@ func (s *LinqChannelSuite) TestAKeywordAnswerThatFailsOtherwiseIsAnError() {
 func (s *linqLine) reachable(channel string) error {
 	thread, err := s.store.ChannelThreads.Get(context.Background(), channel)
 	s.Require().NoError(err)
-	return s.bridge.(*channelbridge.Bridge).Reachable(context.Background(), thread)
+	_, err = s.bridge.(*channelbridge.Bridge).Reachable(context.Background(), thread, nil)
+	return err
 }
 
 // holds is whether a channel holds a message with text.

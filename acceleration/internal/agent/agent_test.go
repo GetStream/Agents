@@ -1,14 +1,17 @@
 package agent
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
+	"net/http"
 	"runtime"
 	"slices"
 	"strconv"
@@ -42,6 +45,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sttrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/parallel"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/ttsrouter"
 )
@@ -205,6 +209,10 @@ type stubSTT struct {
 	// panics, if set, is the value that a goroutine from Start panics with. It is like a bug
 	// in the read loop of a provider.
 	panics any
+	// startErr, if set, is what Start fails with, as a vendor that cannot be reached.
+	startErr error
+	// startGate, if set, holds Start until it is closed.
+	startGate chan struct{}
 }
 
 func newStubSTT() *stubSTT { return &stubSTT{emitter: stt.NewEmitter(64)} }
@@ -228,12 +236,22 @@ func (s *stubSTT) keyterms() []string {
 
 func (s *stubSTT) Start(ctx context.Context) error {
 	s.mu.Lock()
-	panics := s.panics
+	panics, failed, gate := s.panics, s.startErr, s.startGate
 	s.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
 	if panics != nil {
 		goroutine.Go(ctx, func() { panic(panics) })
 	}
-	return nil
+	return failed
+}
+
+// failStart has every later Start fail with err, or succeed again with nil.
+func (s *stubSTT) failStart(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.startErr = err
 }
 
 func (s *stubSTT) ProcessAudio(pcm stt.PcmData, participant stt.Participant) error {
@@ -278,6 +296,8 @@ type stubLLM struct {
 	reply []string
 	// thinking is streamed as reasoning before the reply.
 	thinking []string
+	// blocks are reported as finished blocks of that thinking.
+	blocks []llm.ReasoningBlock
 	// then replaces reply from the second request onward, so a model that asked for help
 	// on the first turn does not ask for it again once the answer has come back.
 	then []string
@@ -311,6 +331,9 @@ type stubLLM struct {
 	// holdCreate, if set, is waited on after the request is recorded and before a stream
 	// is returned, so a test can interrupt while Create has not come back.
 	holdCreate <-chan struct{}
+	// takes is how long each request takes before its stream comes back, as a real model's
+	// does.
+	takes time.Duration
 	// holdCompletion delays the terminal event after Close, as an upstream that takes
 	// time to notice cancellation does.
 	holdCompletion <-chan struct{}
@@ -349,9 +372,22 @@ type stubLLM struct {
 	// holdCompose, if set, is waited on before a line is handed back, so a test can let the
 	// moment it was asked for pass first.
 	holdCompose <-chan struct{}
+	// composeTakes is how long the model takes for each line. The n-th request uses the n-th
+	// value, and later requests use the last one.
+	composeTakes []time.Duration
+	// composeCut is how many requests for a line ended before the model answered.
+	composeCut int
 	// composed are the requests for a line, kept apart from asked so a test counting the
 	// turns the model was asked for is not thrown by them.
 	composed []llm.ResponseParams
+	// composedAt is when each line was asked for.
+	composedAt []time.Time
+
+	// weighs, if set, answers whether a person refuses a transfer, from what they have said. Without it the model
+	// gives no clear answer.
+	weighs func(ctx context.Context, said string) (string, error)
+	// weighed holds those requests outside asked, so a test that counts replies does not count them.
+	weighed []llm.ResponseParams
 
 	// capabilities are what the model says it takes: text alone unless a test says more.
 	capabilities llm.Capabilities
@@ -370,7 +406,10 @@ func (s *stubLLM) Start(context.Context) error { return nil }
 
 func (s *stubLLM) Create(ctx context.Context, params llm.ResponseParams) (*llm.Stream, error) {
 	if strings.HasPrefix(params.ID, composePrefix) {
-		return s.compose(params)
+		return s.compose(ctx, params)
+	}
+	if params.Purpose == llm.PurposeTransfer {
+		return s.weigh(ctx, params)
 	}
 	s.mu.Lock()
 	s.asked = append(s.asked, params)
@@ -378,6 +417,7 @@ func (s *stubLLM) Create(ctx context.Context, params llm.ResponseParams) (*llm.S
 	s.senders = append(s.senders, sender)
 	s.scheduled = append(s.scheduled, routing.ScheduledTurn(ctx))
 	hold, completion, refuses, breaks, screen, verdict, panics := s.holdCreate, s.holdCompletion, s.refuses, s.breaks, s.screen, s.verdict, s.panics
+	takes := s.takes
 	s.mu.Unlock()
 
 	if panics != nil {
@@ -387,6 +427,13 @@ func (s *stubLLM) Create(ctx context.Context, params llm.ResponseParams) (*llm.S
 		return nil, refuses
 	}
 
+	if takes > 0 {
+		select {
+		case <-time.After(takes):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	if hold != nil {
 		select {
 		case <-hold:
@@ -417,6 +464,7 @@ func (s *stubLLM) Create(ctx context.Context, params llm.ResponseParams) (*llm.S
 	s.handed = append(s.handed, script)
 	reply := append([]string(nil), s.reply...)
 	thinking := append([]string(nil), s.thinking...)
+	blocks := append([]llm.ReasoningBlock(nil), s.blocks...)
 	first := len(s.asked) == 1
 	if !first && s.then != nil {
 		reply = append([]string(nil), s.then...)
@@ -448,6 +496,9 @@ func (s *stubLLM) Create(ctx context.Context, params llm.ResponseParams) (*llm.S
 	for _, delta := range thinking {
 		script.ReasoningText(delta)
 	}
+	for _, block := range blocks {
+		script.ReasoningBlock(block)
+	}
 	for _, delta := range reply {
 		script.OutputText(delta)
 	}
@@ -471,18 +522,33 @@ func screened(stream *llm.Stream, screen func([]llm.Message) error, input []llm.
 	return stream.Screen(context.Background(), verdict)
 }
 
-func (s *stubLLM) compose(params llm.ResponseParams) (*llm.Stream, error) {
+func (s *stubLLM) compose(ctx context.Context, params llm.ResponseParams) (*llm.Stream, error) {
 	s.mu.Lock()
 	s.composed = append(s.composed, params)
+	s.composedAt = append(s.composedAt, time.Now())
 	var line string
 	if len(s.composes) > 0 {
 		line = s.composes[min(len(s.composed), len(s.composes))-1]
 	}
-	fails, hold := s.composeFails, s.holdCompose
+	var takes time.Duration
+	if len(s.composeTakes) > 0 {
+		takes = s.composeTakes[min(len(s.composed), len(s.composeTakes))-1]
+	}
+	fails, hold, screen := s.composeFails, s.holdCompose, s.screen
 	s.mu.Unlock()
 
 	if hold != nil {
 		<-hold
+	}
+	if takes > 0 {
+		select {
+		case <-time.After(takes):
+		case <-ctx.Done():
+			s.mu.Lock()
+			s.composeCut++
+			s.mu.Unlock()
+			return nil, ctx.Err()
+		}
 	}
 	if fails != nil {
 		return nil, fails
@@ -492,7 +558,26 @@ func (s *stubLLM) compose(params llm.ResponseParams) (*llm.Stream, error) {
 		script.OutputText(line)
 	}
 	script.Done()
-	return script.Stream(), nil
+	return screened(script.Stream(), screen, harness.WithoutNotes(params.Input)), nil
+}
+
+func (s *stubLLM) weigh(ctx context.Context, params llm.ResponseParams) (*llm.Stream, error) {
+	s.mu.Lock()
+	s.weighed = append(s.weighed, params)
+	weighs, screen := s.weighs, s.screen
+	s.mu.Unlock()
+
+	var answer string
+	if weighs != nil {
+		var err error
+		if answer, err = weighs(ctx, params.Input[0].Content); err != nil {
+			return nil, err
+		}
+	}
+	script := llmtest.New(llm.StreamOptions{ResponseID: params.ID, Provider: s.Provider(), Model: s.Model()})
+	script.OutputText(answer)
+	script.Done()
+	return screened(script.Stream(), screen, params.Input), nil
 }
 
 // composeRequests are the requests the agent made for a line of its own.
@@ -836,12 +921,18 @@ func (s *heldCompletionTTS) Events() <-chan tts.Event { return s.events }
 // stubMemory is a memory store with no network in it: it returns whatever the test has
 // put in it and keeps whatever the agent hands over.
 type stubMemory struct {
-	mu        sync.Mutex
-	knows     []memory.Memory
+	mu    sync.Mutex
+	knows []memory.Memory
+	// others are memories of another user of the same app, which a recall of this one's never
+	// finds but a deletion by id would.
+	others    []memory.Memory
 	scope     memory.Scope
 	learnedAs memory.Scope
 	learned   [][]llm.Message
 	recallErr error
+	deleteErr error
+	// forgotTurns are the turns ForgetTurns was asked for.
+	forgotTurns []string
 }
 
 func (m *stubMemory) Recall(_ context.Context, query memory.Query) (memory.Recalled, error) {
@@ -851,7 +942,20 @@ func (m *stubMemory) Recall(_ context.Context, query memory.Query) (memory.Recal
 	if m.recallErr != nil {
 		return memory.Recalled{}, m.recallErr
 	}
-	return memory.Recalled{Memories: m.knows, Billed: memory.Billed{Requests: 1}}, nil
+	return memory.Recalled{Memories: slices.Clone(m.knows), Billed: memory.Billed{Requests: 1}}, nil
+}
+
+// kept is what the store still holds of this user's and of the other user's.
+func (m *stubMemory) kept() (mine, others []memory.Memory) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.knows), slices.Clone(m.others)
+}
+
+func (m *stubMemory) turnsForgotten() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.forgotTurns)
 }
 
 func (m *stubMemory) Remember(_ context.Context, scope memory.Scope, messages []llm.Message) (memory.Billed, error) {
@@ -868,23 +972,38 @@ func (m *stubMemory) writtenAs() memory.Scope {
 	return m.learnedAs
 }
 
-func (m *stubMemory) Truncate(context.Context, string, string) (memory.Billed, error) {
-	return memory.Billed{Requests: 1}, nil
+func (m *stubMemory) Truncate(context.Context, string, string) (memory.Forgot, error) {
+	return memory.Forgot{Billed: memory.Billed{Requests: 1}}, nil
 }
 
-func (m *stubMemory) ForgetRun(context.Context, string, string) (memory.Billed, error) {
-	return memory.Billed{Requests: 1}, nil
+func (m *stubMemory) List(context.Context, string, memory.Of, memory.Page) (memory.Listed, error) {
+	return memory.Listed{Billed: memory.Billed{Requests: 1}}, nil
+}
+
+func (m *stubMemory) ForgetRun(context.Context, string, string) (memory.Forgot, error) {
+	return memory.Forgot{Billed: memory.Billed{Requests: 1}}, nil
 }
 
 func (m *stubMemory) MoveUser(context.Context, string, string, string, func(context.Context) error) (memory.Moved, error) {
 	return memory.Moved{}, nil
 }
 
-func (m *stubMemory) DeleteMemories(context.Context, string, []string) (memory.Billed, error) {
-	return memory.Billed{}, nil
+func (m *stubMemory) DeleteMemories(_ context.Context, _ string, ids []string) (memory.Billed, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.deleteErr != nil {
+		return memory.Billed{}, m.deleteErr
+	}
+	deleted := func(kept memory.Memory) bool { return slices.Contains(ids, kept.ID) }
+	m.knows = slices.DeleteFunc(m.knows, deleted)
+	m.others = slices.DeleteFunc(m.others, deleted)
+	return memory.Billed{Requests: 1}, nil
 }
 
-func (m *stubMemory) ForgetTurns(context.Context, string, string, []string) (memory.Billed, error) {
+func (m *stubMemory) ForgetTurns(_ context.Context, _, _ string, turnIDs []string) (memory.Billed, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.forgotTurns = append(m.forgotTurns, turnIDs...)
 	return memory.Billed{Requests: 1}, nil
 }
 
@@ -972,6 +1091,9 @@ type AgentSuite struct {
 	// holdOpen, if set, is waited on by each transcription session the agent opens, as a
 	// provider still dialling.
 	holdOpen chan struct{}
+	// openFails, if set, is what each transcription session the agent opens fails with, after
+	// holdOpen, as a provider that cannot be reached.
+	openFails error
 	// earsAfter, if set, is the transcriber each session after the first is opened on, as a
 	// provider dials a new socket for each. Without it they all share ears, whose events end
 	// for good once the first session is closed.
@@ -994,6 +1116,8 @@ type AgentSuite struct {
 	sees bool
 	// skills are what the model may hand over, when a test gives the agent a subagent.
 	skills harness.Skills
+	// keypad, if set, has the agent hear the keys pressed on an edge that has them.
+	keypad *KeypadOptions
 	// box is where the agent runs code, and shelf where what the code hands back is
 	// published, when a test gives it them.
 	box   *codeBox
@@ -1028,8 +1152,10 @@ type AgentSuite struct {
 	speculates bool
 	// unified has the reply rule on its own turn in place of the flow controller.
 	unified bool
-	// remembers is the memory store the agent joins with, when a test gives it one.
-	remembers *stubMemory
+	// remembers is the memory store the agent joins with, when a test gives it one, and
+	// memoryUser who the memories are about, empty for the customer.
+	remembers  *stubMemory
+	memoryUser string
 	// incognito holds the session off the record.
 	incognito bool
 	// knows is what the agent may look things up in, when a test gives it a knowledge
@@ -1072,7 +1198,7 @@ type AgentSuite struct {
 	callID string
 	// timezone is the user's zone a text agent joins with, empty unless a test names one.
 	timezone string
-	// toolRoundLimit is the MaxToolRounds a text agent joins with, zero unless a test names one.
+	// toolRoundLimit is the MaxToolRounds the agent joins with, zero unless a test names one.
 	toolRoundLimit int
 	// region is where the agent's work is done, and twinned a region every router also
 	// declares its stub in, beside the default one: both empty unless a test is about
@@ -1082,9 +1208,6 @@ type AgentSuite struct {
 	// floor is a chorus-asr server the agent asks about turns in floorMode, or nil.
 	floor     *audiofloor.Client
 	floorMode audiofloor.Mode
-	// earsPause has the stub transcriber stand in for chorus-asr's, which an acting agent
-	// has ask about its callers' pauses (pausingSTT).
-	earsPause bool
 	// earsSettlePanics, if set, has the stub transcriber panic when it is told to settle its
 	// words, once the channel is closed (panicsOnSettleSTT).
 	earsSettlePanics chan struct{}
@@ -1097,7 +1220,128 @@ type AgentSuite struct {
 }
 
 func TestAgentSuite(t *testing.T) {
-	suite.Run(t, new(AgentSuite))
+	parallel.RunParallelSuite(t, 8, func(int) *AgentSuite { return new(AgentSuite) })
+}
+
+func (s *AgentSuite) SequentialTests() map[string]bool {
+	return map[string]bool{
+		"TestACallTheRouterRefusesItselfIsLoggedAsRefused":                           true,
+		"TestSoftBargeInPausesOnOnsetAndResumesOnContinue":                           true,
+		"TestSoftBargeInStaysMutedOnStopAndDropsCleanly":                             true,
+		"TestACallersToolFailureIsLoggedWithoutItsWords":                             true,
+		"TestACheckInHeldForTheNextVoiceIsSaidWhenOnlyTheAgentsOwnEchoIsTranscribed": true,
+		"TestAConnectorCallItsRunnerReportsFailedIsLoggedAsFailed":                   true,
+		"TestAConnectorCallThatAnsweredNamesItsConnector":                            true,
+		"TestAConnectorCallsErrorIsWhatItsRunnerReported":                            true,
+		"TestADropIsCountedOnceHoweverOftenTheQueueIsReadAfter":                      true,
+		"TestADropLandingAfterAnotherTurnTookTheFloorLeavesThatTurnPlaying":          true,
+		"TestAGreetingAStopWasRuledOnStillLetsTheHeldReplyGoOut":                     true,
+		"TestAGreetingIsRecordedAsALineSaid":                                         true,
+		"TestAGreetingThatSettlesThenGrowsDropsTheHeldReply":                         true,
+		"TestAHoldLineIsLoggedWithoutItsWords":                                       true,
+		"TestAJoinEndingAsTheConnectionComesUpTimesEachStageOnce":                    true,
+		"TestALineForADelegatedTaskIsAnUpdateAndALineForASilenceACheckIn":            true,
+		"TestALineInterruptedAndThenRefusedIsToldOnce":                               true,
+		"TestALoneGreetingAfterTheReplyReachedTheVoiceDropsItAsBefore":               true,
+		"TestALoneGreetingFromAnotherCallerDoesNotHoldTheReply":                      true,
+		"TestALoneGreetingKeepsTheUnheardReplyUntilItGrows":                          true,
+		"TestALoneGreetingLetsTheHeldReplyGoOutOnceItSettles":                        true,
+		"TestALoneGreetingRevisedStillHoldsTheUnheardReply":                          true,
+		"TestALoneGreetingThatGrowsIntoARequestDropsTheUnheardReply":                 true,
+		"TestALoneGreetingWhileAVoiceIsLostDropsItAsBefore":                          true,
+		"TestALongToolErrorIsCut":                                                    true,
+		"TestAMurmurAfterAHeldGreetingKeepsTheHold":                                  true,
+		"TestAMurmurIsRecordedAsABackchannel":                                        true,
+		"TestAMurmurOrAWordOfAssentLeavesTheReplyToPlay":                             true,
+		"TestANativeCallerTurnIsRecordedAsTheCallerAndParentsTheTurnsAfterIt":        true,
+		"TestANativeReplyTheModelStoppedAndTheAPIInterruptedIsToldOnce":              true,
+		"TestAQuestionAskedIntoSilenceIsLoggedAsACheckIn":                            true,
+		"TestAQueuedTurnNobodySaidMoreAfterIsAskedAsBefore":                          true,
+		"TestAQueuedTurnTheCallerCorrectedSinceIsAnsweredWithTheCorrection":          true,
+		"TestAReplyHeardBeforeTheDropLandsIsNotDropped":                              true,
+		"TestAReplyNobodySaidMoreOverPlaysAsBefore":                                  true,
+		"TestAReplyStartedBeforeTheRulingIsDroppedTheSameWay":                        true,
+		"TestAReplyStartedBeforeTheRulingIsNotUsedForWhatADroppedReplyOwes":          true,
+		"TestAReplyThatEndedWithNothingSaidIsNoReplyToDrop":                          true,
+		"TestAReplyTheCallerSaidMoreOverBeforeHearingAnyIsDropped":                   true,
+		"TestAResumedUtteranceRestatingAnsweredWordsPlusAMurmurLeavesTheReplyToPlay": true,
+		"TestAResumedUtteranceRestatingAnsweredWordsPlusNewWordsDropsTheReply":       true,
+		"TestASettledTurnOverTheAgentIsCountedByItsWords":                            true,
+		"TestASpeculativeCallerTurnIsRecordedAsTheCallerAndParentsTheTurnsAfterIt":   true,
+		"TestAStageThatFailedIsNotTimedWhenItsEndComesAfter":                         true,
+		"TestAStartUpStopsOnceAndNotAfterItEnded":                                    true,
+		"TestAToolAnsweredAsStillRunningIsLoggedSoWhenItComesBack":                   true,
+		"TestAToolCallIsLoggedWhenItComesBack":                                       true,
+		"TestAToolCancelledByTheCallerIsLoggedAsCancelled":                           true,
+		"TestAToolThatFailedIsLoggedAsAnError":                                       true,
+		"TestAToolThatRanOutOfTimeIsLoggedAsATimeout":                                true,
+		"TestATranscriberTheVendorRefusesIsTakenOverByTheNextModel":                  true,
+		"TestATurnTheAgentStartedNamesTheCallerTurnItFollows":                        true,
+		"TestAVoiceLostWhileAReplyIsHeldForAGreetingDropsIt":                         true,
+		"TestAnAnswerAHeldReplyWasPassingOnIsStillOwedOnceItIsDropped":               true,
+		"TestAnAnswerToDelegatedWorkIsRecordedAsAFollowUpToTheCallerTurn":            true,
+		"TestAnInterruptByTheAPIHasNoWords":                                          true,
+		"TestAnOverlapNoModelRuledOnInTimeSaysTheDeadlineStoppedTheAgent":            true,
+		"TestAnUtteranceIsLoggedWithWhatStartedItsTurn":                              true,
+		"TestAnUtteranceTakenIsLoggedWithWhatStartedItsTurn":                         true,
+		"TestAnUtteranceTheAgentLeftBehindIsNoOverlap":                               true,
+		"TestAnotherVoiceLeavesTheReplyToTheController":                              true,
+		"TestAudioDroppedDuringAModelSwitchStillCountsAsReceived":                    true,
+		"TestDropsCountedBeforeTheVoiceWasTakenAreNotCountedAgain":                   true,
+		"TestFinalWordsOverAReplyNobodyHeardDropIt":                                  true,
+		"TestFlowRulingsAreCountedByWhoseAnswerWasUsed":                              true,
+		"TestHowLongAReplyPlayedBeforeAnInterruptionIsMeasured":                      true,
+		"TestInboundAudioAndTranscriptsAreCountedForTheRouter":                       true,
+		"TestOnlyTheLatestTurnsKeepTheirOrigin":                                      true,
+		"TestRelatedOverlapShortensThenAnswersTheAddition":                           true,
+		"TestSayingMoreBeforeAnyReplyIsHeardAnswersARunningToolStillRunning":         true,
+		"TestSayingMoreBeforeAnyReplyIsHeardCancelsAToolWhoseBindingAsksForIt":       true,
+		"TestTheControllerIsNotAskedAboutAGreetingAHeldReplyAnswers":                 true,
+		"TestTheFinishLineSaysWhatTheEdgeQueueDidWithTheUtterance":                   true,
+		"TestTheFloorModelStoppingOnAHeldGreetingLeavesTheReply":                     true,
+		"TestTheIntroductionOfAWarmTransferIsRecordedAsAHandoffToTheCallerTurn":      true,
+		"TestTheSameGreetingInANewUtteranceLetsTheHeldReplyGoOut":                    true,
+		"TestTwoUtterancesPublishedAtOnceAreCountedOpenTogether":                     true,
+		"TestTwoUtterancesPublishedAtOnceAreWarnedAboutOnce":                         true,
+		"TestTwoWordsOfAssentLeaveTheReplyToTheController":                           true,
+		"TestUtterancesPublishedOneAfterAnotherAreNoOverlap":                         true,
+		"TestWhatIsSaidAroundAToolActingOnChorusASRIsTheAgentsOwnTurn":               true,
+		"TestWhatIsSaidAroundAToolActingWithAnotherTranscriberIsTheAgentsOwnTurn":    true,
+		"TestWhatIsSaidAroundAToolIsSaidAsBefore":                                    true,
+		// turn_latency_test.go reads exact deltas from global turnLatencySeconds histogram.
+		"TestACallerTurnIsObservedAtEachOfItsLatencies":                                      true,
+		"TestALegATurnNeverReachedIsNotObserved":                                             true,
+		"TestAReplyInterruptedBeforeItsAudioIsNotObserved":                                   true,
+		"TestAReplyInterruptedAfterItsAudioIsStillObserved":                                  true,
+		"TestATurnIsObservedOnThePipelineItStartedOn":                                        true,
+		"TestATurnTheAgentStartedIsNotObserved":                                              true,
+		"TestANativeTurnIsObservedAsNative":                                                  true,
+		"TestTheLegsFromSpeechEndCarryNoFloatNoise":                                          true,
+		"TestACallerTurnAnsweredThroughADelegateIsObservedAtTheAnswer":                       true,
+		"TestADelegatedTurnWithAFillerIsObservedOnceAtTheFiller":                             true,
+		"TestAGreetingAddsNoObservation":                                                     true,
+		"TestALineSaidOnItsOwnDoesNotEndTheWaitForADelegatedAnswer":                          true,
+		"TestACallerTurnSpokenOverBeforeItsAnswerIsNotObserved":                              true,
+		"TestACallerTurnStillWaitingWhenTheCallEndsIsReportedUnobserved":                     true,
+		"TestATurnWhoseDelegateAnsweredFirstIsObservedAtTheAnswer":                           true,
+		"TestAWrittenTurnThatHandsWorkOverIsReportedAtOnce":                                  true,
+		"TestACallerTurnThatSaidNothingAndHandedNothingOnIsReportedAtOnce":                   true,
+		"TestACallerTurnThatOnlyCalledAToolIsObservedAtTheHoldLine":                          true,
+		"TestACallerTurnThatOnlyCalledAToolIsObservedAtTheToolsAnswer":                       true,
+		"TestADelegatedTurnIsObservedAtTheUpdateSaidWhileItRuns":                             true,
+		"TestAToolsReplyThatCallsAnotherToolIsReportedWhenDone":                              true,
+		"TestAScheduledTaskThatOnlyCallsAToolIsNotObserved":                                  true,
+		"TestAScheduledTaskThatHandsWorkToTheSubagentIsNotObserved":                          true,
+		"TestAScheduledTaskAnsweredWithWordsIsNotObserved":                                   true,
+		"TestLateAudioOfALostVoiceDoesNotEndTheCallersWait":                                  true,
+		"TestANativeCallerTurnAnsweredThroughADelegateIsObservedAtTheReplyAfter":             true,
+		"TestANativeCallerTurnWaitingOnTheSubagentIsNotAnsweredByATypedTurnsReply":           true,
+		"TestANativeCallerTurnTypedOverBeforeItHandsWorkOnIsNotAnsweredByTheTypedTurnsReply": true,
+		"TestANativeReplyAnsweringACallStillRunningIsRecordedAsThatCallsWork":                true,
+		"TestANativeCallerTurnThatSpokeBeforeItDelegatedIsObservedOnceAtItsOwnAudio":         true,
+		"TestAnApprovedCallIsLoggedUnderItsOwnName":                                          true,
+		"TestAnUpdateSaidWhileTheFillerWaitsOnTheTrackKeepsTheFillersWait":                   true,
+	}
 }
 
 func (s *AgentSuite) SetupTest() {
@@ -1106,8 +1350,11 @@ func (s *AgentSuite) SetupTest() {
 	s.timezone = ""
 	s.toolRoundLimit = 0
 	s.edgeFactory = nil
+	s.keypad = nil
 	s.holdOpen = nil
+	s.openFails = nil
 	s.remembers = nil
+	s.memoryUser = ""
 	s.incognito = false
 	s.knows = nil
 	s.namespace = ""
@@ -1133,7 +1380,7 @@ func (s *AgentSuite) SetupTest() {
 	s.duplex = DuplexOptions{}
 	s.speculates = false
 	s.unified = false
-	s.floor, s.floorMode, s.earsPause = nil, "", false
+	s.floor, s.floorMode = nil, ""
 	s.earsSettlePanics = nil
 	s.performing = ""
 	s.voiceName = ""
@@ -1216,6 +1463,9 @@ func (s *AgentSuite) joinText() {
 	s.model.reply = []string{"Hello there. ", "How are you?"}
 
 	logger := slog.New(slog.DiscardHandler)
+	if s.logs != nil {
+		logger = slog.New(slog.NewJSONHandler(s.logs, &slog.HandlerOptions{Level: slog.LevelDebug, ReplaceAttr: store.RedactJSONLogAttr}))
+	}
 
 	var subagentTarget string
 	if s.subagent != nil {
@@ -1240,6 +1490,12 @@ func (s *AgentSuite) joinText() {
 	var publish sandbox.Publisher
 	if s.shelf != nil {
 		publish = s.shelf.publish
+	}
+	var remembering *metered.Memory
+	sessionID := ""
+	if s.remembers != nil {
+		remembering = metered.NewMemory(s.remembers, s.metering)
+		sessionID = "session-1"
 	}
 	var draws Drawer
 	imageTarget := ""
@@ -1272,6 +1528,9 @@ func (s *AgentSuite) joinText() {
 		ScreenKnowledge:    s.screensKnowledge,
 		Guardrail:          s.screening(),
 		Logger:             logger,
+		Memory:             remembering,
+		SessionID:          sessionID,
+		MemoryUserID:       s.memoryUser,
 
 		ReadsOutsideText:     s.readsOutside,
 		OperatorInstructions: s.operatorWrote,
@@ -1317,11 +1576,11 @@ func (s *AgentSuite) joinWithVoice(streamingVoice bool, wrapVoice func(*stubTTS)
 		if s.holdOpen != nil {
 			<-s.holdOpen
 		}
+		if s.openFails != nil {
+			return nil, s.openFails
+		}
 		if opened > 1 && s.earsAfter != nil {
 			return s.earsAfter, nil
-		}
-		if s.earsPause {
-			return pausingSTT{s.ears}, nil
 		}
 		if s.earsSettlePanics != nil {
 			return panicsOnSettleSTT{stubSTT: s.ears, release: s.earsSettlePanics}, nil
@@ -1427,6 +1686,7 @@ func (s *AgentSuite) joinWithVoice(streamingVoice bool, wrapVoice func(*stubTTS)
 	}
 
 	agent, err := New(Options{
+		MaxToolRounds:      s.toolRoundLimit,
 		Edge:               edge,
 		Instructions:       "be brief",
 		CustomerID:         cmp.Or(s.owner.CustomerID, "acme"),
@@ -1437,6 +1697,7 @@ func (s *AgentSuite) joinWithVoice(streamingVoice bool, wrapVoice func(*stubTTS)
 		CallID:             s.callID,
 		Region:             s.region,
 		Incognito:          s.incognito,
+		MemoryUserID:       s.memoryUser,
 		Store:              s.records,
 		SubagentTarget:     subagentTarget,
 		Skills:             s.skills,
@@ -1444,6 +1705,7 @@ func (s *AgentSuite) joinWithVoice(streamingVoice bool, wrapVoice func(*stubTTS)
 		Destinations:       s.destinations,
 		Ender:              ending,
 		EndCallWhen:        s.endCallWhen,
+		Keypad:             s.keypad,
 		ToolRunner:         running,
 		ToolPolicy:         s.toolPolicy,
 		OnHeard:            s.onHeard,
@@ -1563,19 +1825,48 @@ func (s *AgentSuite) replyWentOut() {
 	}, "the reply never went out")
 }
 
-// actsOnChorusASR has the agent joined next act on the chorus-asr model, at a server that
-// never answers, so the flow controller rules every turn the model is asked about, with the
-// stub transcriber standing in for chorus-asr's (pausingSTT).
-func (s *AgentSuite) actsOnChorusASR() {
-	s.floor, s.floorMode = audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil), audiofloor.Act
-	s.earsPause = true
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// inMemoryChorusASR returns a chorus-asr client backed by an in-memory RoundTripper (no TCP
+// sockets, so it runs cleanly inside synctest fake-clock tests too) that ends free-floor pauses
+// immediately and shortens over-agent pauses.
+func inMemoryChorusASR() *audiofloor.Client {
+	return audiofloor.New("http://chorus.test", audiofloor.PCM, &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			var body string
+			switch r.URL.Path {
+			case "/v1/info":
+				body = floorInfo
+			case "/v1/agents":
+				body = `{"agent":"a"}`
+			case "/v1/decide":
+				raw, _ := io.ReadAll(r.Body)
+				switch {
+				case bytes.Contains(raw, []byte(`"unfinished":true`)):
+					body = `{"answer":"continue","answer_probability":0.99,"options":[],"decide_ms":1,"ruling":{"disposition":"ignore","floor":"continue"}}`
+				case bytes.Contains(raw, []byte(`"speaking":true`)):
+					body = `{"answer":"shorten","answer_probability":0.99,"options":[],"decide_ms":1,"ruling":{"disposition":"respond","floor":"shorten"}}`
+				default:
+					body = endsAtOnce
+				}
+			default:
+				return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(""))}, nil
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(body)),
+			}, nil
+		}),
+	})
 }
 
-// pausingSTT is the stub transcriber standing in for chorus-asr's, which an acting agent has
-// ask about its callers' pauses (audiofloor.Pauses). It asks about none.
-type pausingSTT struct{ *stubSTT }
-
-func (pausingSTT) AskOnPauses(audiofloor.Asker) {}
+// actsOnChorusASR has the agent joined next act on an in-memory chorus-asr floor model.
+func (s *AgentSuite) actsOnChorusASR() {
+	s.floor, s.floorMode = inMemoryChorusASR(), audiofloor.Act
+}
 
 // panicsOnSettleSTT is a stub transcriber that can be told to settle its words. When it is
 // told, it waits until release is closed and then panics, like a provider with a bug in it.
@@ -1597,6 +1888,23 @@ func (s *AgentSuite) says(participant stt.Participant, text string) {
 
 // saysAfter reports a settled turn the transcriber spent the given time deciding on.
 func (s *AgentSuite) saysAfter(participant stt.Participant, text string, processingMs float64) {
+	if s.floor != nil && s.floorMode == audiofloor.Act {
+		line := &callerLine{s: s, participant: participant}
+		line.sayPaced(300, false, 0)
+		s.eventually(s.agent.actsOnChorusASR, "chorus-asr never heard the caller")
+		line.sayPaced(400, true, 0)
+		s.eventually(func() bool { return len(s.edge.inbound) == 0 }, "the agent never read the voiced audio")
+		s.ears.emitter.Send(stt.Transcript{
+			Participant:      participant,
+			Mode:             stt.ModeFinal,
+			Text:             text,
+			Language:         "en",
+			Confidence:       1,
+			ProcessingTimeMs: processingMs,
+		})
+		line.sayPaced(260, false, 0)
+		return
+	}
 	s.ears.emitter.Send(stt.Transcript{
 		Participant:      participant,
 		Mode:             stt.ModeFinal,
@@ -1850,24 +2158,272 @@ func (s *AgentSuite) TestSomebodyLeavingClosesTheirTranscriptionSession() {
 	}, "a participant who left still has an open transcription session")
 }
 
-// What the chorus-asr model hears of a participant goes with them when they leave.
+// keptForTheModel reports whether the agent keeps a participant's audio for the chorus-asr model.
+func (s *AgentSuite) keptForTheModel(participantID string) bool {
+	v := s.agent.audioFloor
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	_, inStreams := v.streams[participantID]
+	_, inFloors := v.floors[participantID]
+	return inStreams || inFloors
+}
+
+// heardByTheModel is how much of a participant's audio the chorus-asr model would hear in their
+// next turn.
+func (s *AgentSuite) heardByTheModel(participantID string) time.Duration {
+	turn := harness.FlowTurn{}
+	s.agent.audioFloor.listen(&turn, participantID, "", 0, false, nil)
+	return turn.Audio.Duration
+}
+
+// A participant's audio is no longer kept for the model after they leave.
 func (s *AgentSuite) TestSomebodyLeavingIsNoLongerKeptForTheAudioFloor() {
 	s.floor, s.floorMode = audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil), audiofloor.Act
 	s.join(true)
 	participant := stt.Participant{ID: "alice"}
-	kept := func() bool {
-		v := s.agent.audioFloor
-		v.mu.Lock()
-		defer v.mu.Unlock()
-		_, ok := v.streams[participant.ID]
-		return ok
-	}
+	kept := func() bool { return s.keptForTheModel(participant.ID) }
 	s.speak(participant)
 	s.eventually(kept, "the audio never reached what the model hears")
 
 	s.edge.attending <- Attendance{Participant: participant, Joined: false}
 
 	s.eventually(func() bool { return !kept() }, "a participant who left is still kept for the model")
+}
+
+// A frame still on its way when its caller leaves is not kept for the model. The transcriber
+// fails to open here, since a frame whose transcriber failed is still kept for the model.
+func (s *AgentSuite) TestAFrameOnItsWayWhenItsCallerLeavesIsNotKeptForTheModel() {
+	s.floor, s.floorMode = audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil), audiofloor.Act
+	s.join(true)
+	release := make(chan struct{})
+	s.holdOpen, s.openFails = release, errors.New("the transcriber cannot be reached")
+	alice := stt.Participant{ID: "alice"}
+	s.speak(alice)
+	s.eventually(func() bool { return s.opened.Load() == 1 }, "no session was asked for")
+
+	s.edge.attending <- Attendance{Participant: alice, Joined: false}
+	s.eventually(func() bool { return countOf[ParticipantLeft](s.reported()) == 1 },
+		"the departure was never reported")
+	close(release)
+
+	// The agent handles frames in order, so once bob is kept, alice's frame has been handled.
+	// Bob's transcriber fails to open too, and his audio is still kept.
+	bob := stt.Participant{ID: "bob"}
+	s.speak(bob)
+	s.eventually(func() bool { return s.keptForTheModel(bob.ID) }, "bob's audio never reached what the model hears")
+	s.False(s.keptForTheModel(alice.ID), "a participant who left is still kept for the model")
+}
+
+// A frame let through while the agent handles its caller's leave is not kept for the model after
+// the leave. The test holds the leave on the playout lock, which the agent takes to resume
+// playout for the caller before it marks them departed.
+func (s *AgentSuite) TestAFrameHeardWhileALeaveIsHandledIsNotKeptForTheModel() {
+	s.floor, s.floorMode = audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil), audiofloor.Act
+	s.earsAfter = newStubSTT()
+	s.join(true)
+	alice, bob := stt.Participant{ID: "alice"}, stt.Participant{ID: "bob"}
+	s.speak(alice)
+	s.eventually(func() bool { return s.asksOnPausesOf(alice.ID) }, "the audio never reached what the model hears")
+	release := s.leaveHeldAtThePlayoutLock(alice)
+	defer release()
+
+	s.speak(alice)
+	// The agent handles frames in order, so once bob is kept, alice's frame has been handled.
+	s.speak(bob)
+	s.eventually(func() bool { return s.keptForTheModel(bob.ID) }, "bob's audio never reached what the model hears")
+	release()
+
+	s.eventually(func() bool { return countOf[ParticipantLeft](s.reported()) == 1 },
+		"the departure was never reported")
+	s.False(s.keptForTheModel(alice.ID), "a participant who left is still kept for the model")
+}
+
+// asksOnPausesOf reports whether the agent asks the audio floor about a participant's pauses.
+func (s *AgentSuite) asksOnPausesOf(participantID string) bool {
+	s.agent.mu.Lock()
+	defer s.agent.mu.Unlock()
+	return s.agent.pausesAsked[participantID]
+}
+
+// leaveHeldAtThePlayoutLock has the agent handle a participant's leave, and holds it on the
+// playout lock, which the agent takes to resume playout for them before it marks them departed.
+// The returned release lets the leave go on; calling it again does nothing.
+func (s *AgentSuite) leaveHeldAtThePlayoutLock(participant stt.Participant) (release func()) {
+	s.agent.playoutMu.Lock()
+	var once sync.Once
+	release = func() { once.Do(s.agent.playoutMu.Unlock) }
+	// A failed wait lets the leave go on, so the agent can stop when the test ends.
+	reached := false
+	defer func() {
+		if !reached {
+			release()
+		}
+	}()
+	s.edge.attending <- Attendance{Participant: participant, Joined: false}
+	s.eventually(func() bool { return !s.asksOnPausesOf(participant.ID) }, "the leave never reached the playout lock")
+	reached = true
+	return release
+}
+
+// Once the audio floor has let go of a caller who is leaving, a turn of theirs gets none of their
+// earlier audio while the agent handles the rest of the leave, so the flow controller rules on it
+// without the model.
+func (s *AgentSuite) TestATurnOfACallerWhoIsLeavingGetsNoEarlierAudioOnceTheFloorLetsGoOfThem() {
+	s.floor, s.floorMode = audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil), audiofloor.Act
+	s.join(true)
+	alice := stt.Participant{ID: "alice"}
+	s.speak(alice)
+	s.eventually(func() bool { return s.asksOnPausesOf(alice.ID) && s.heardByTheModel(alice.ID) > 0 },
+		"the audio never reached what the model hears")
+	release := s.leaveHeldAtThePlayoutLock(alice)
+	defer release()
+
+	turn := harness.FlowTurn{ID: "t1", Text: "Bye."}
+	s.agent.audioFloor.listen(&turn, alice.ID, turn.Text, 1, true, nil)
+	s.Zero(turn.Audio.Duration, "a turn of a caller who is leaving gets their audio")
+	_, err := s.agent.audioFloor.acting().Hear(context.Background(), turn)
+	s.ErrorIs(err, errNoFloorAudio, "the model is asked about a turn of a caller who is leaving")
+}
+
+// A frame the agent read before a leave, and let through while the leave is handled, gives a turn
+// of the leaving caller none of their audio: the first forget counts the leave, so heard drops it.
+func (s *AgentSuite) TestAFrameReadBeforeALeaveGivesTheLeavingCallersTurnNoAudio() {
+	s.floor, s.floorMode = audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil), audiofloor.Act
+	s.earsAfter = newStubSTT()
+	s.join(true)
+	dial := make(chan struct{})
+	s.holdOpen = dial
+	alice, bob := stt.Participant{ID: "alice"}, stt.Participant{ID: "bob"}
+	s.speak(alice)
+	s.eventually(func() bool { return s.opened.Load() == 1 }, "no session was asked for")
+	release := s.leaveHeldAtThePlayoutLock(alice)
+	defer release()
+	s.eventually(func() bool { return s.agent.audioFloor.leaves(alice.ID) == 1 }, "the leave never reached the audio floor")
+	close(dial)
+
+	// The agent handles frames in order, so once bob is kept, alice's frame has been handled.
+	s.speak(bob)
+	s.eventually(func() bool { return s.keptForTheModel(bob.ID) }, "bob's audio never reached what the model hears")
+	s.Zero(s.heardByTheModel(alice.ID), "a frame read before the leave reached a turn of the caller who is leaving")
+	release()
+	s.eventually(func() bool { return countOf[ParticipantLeft](s.reported()) == 1 },
+		"the departure was never reported")
+}
+
+// A pause check and its ruling that come in while the agent handles their caller's leave still
+// decide the caller's last turn. The agent lets go of those that came in before the leave. The
+// test holds the leave on the playout lock, as the test above does.
+func (s *AgentSuite) TestAPauseCheckWhileALeaveIsHandledStillDecidesTheLastTurn() {
+	s.floor, s.floorMode = audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil), audiofloor.Act
+	s.join(true)
+	alice := stt.Participant{ID: "alice"}
+	v, said := s.agent.audioFloor, "Bye."
+	check := audiofloor.Checked{Participant: alice.ID, Utterance: 1, Source: 1, At: time.Now()}
+	s.speak(alice)
+	s.eventually(func() bool { return s.asksOnPausesOf(alice.ID) }, "the audio never reached what the model hears")
+	v.floorChecked(check)
+	v.keep(alice.ID, audiofloor.Ruled{Check: audiofloor.Check{Ruling: harness.Decided{Disposition: harness.Ignore, Floor: harness.Continue}, Ended: true}, Words: said, Utterance: 1})
+	release := s.leaveHeldAtThePlayoutLock(alice)
+	defer release()
+
+	v.floorChecked(check)
+	ruling := harness.Decided{Disposition: harness.Respond, Floor: harness.Continue}
+	v.keep(alice.ID, audiofloor.Ruled{Check: audiofloor.Check{Ruling: ruling, Ended: true}, Words: said, Utterance: 1})
+	release()
+	s.eventually(func() bool { return countOf[ParticipantLeft](s.reported()) == 1 },
+		"the departure was never reported")
+
+	turn := harness.FlowTurn{ID: "t1", Text: said}
+	v.listen(&turn, alice.ID, turn.Text, 1, true, nil)
+	got, err := v.acting().Hear(context.Background(), turn)
+	s.Require().NoError(err)
+	s.Equal(ruling, got, "the last turn is not decided by the ruling that came in during the leave")
+	s.Len(v.take("t1"), 1, "the check that came in during the leave did not join the last turn")
+}
+
+// The model hears a caller who left and came back again, from their audio after the return.
+func (s *AgentSuite) TestSomebodyWhoComesBackIsHeardByTheModelAgain() {
+	s.floor, s.floorMode = audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil), audiofloor.Act
+	s.earsAfter = newStubSTT()
+	s.join(true)
+	alice := stt.Participant{ID: "alice"}
+	s.speak(alice)
+	s.eventually(func() bool { return s.heardByTheModel(alice.ID) == 20*time.Millisecond },
+		"the audio never reached what the model hears")
+
+	s.edge.attending <- Attendance{Participant: alice, Joined: false}
+	s.edge.attending <- Attendance{Participant: alice, Joined: true}
+	s.eventually(func() bool { return countOf[ParticipantJoined](s.reported()) == 1 },
+		"the return was never reported")
+	s.Zero(s.heardByTheModel(alice.ID), "the audio from before the leave is still kept")
+
+	s.speak(alice)
+	s.eventually(func() bool { return s.heardByTheModel(alice.ID) == 20*time.Millisecond },
+		"a caller who came back is not heard by the model")
+}
+
+// A caller who leaves and comes back is heard again, but a frame from before the leave that is
+// still on its way is not kept for them.
+func (s *AgentSuite) TestAFrameFromBeforeALeaveIsNotKeptForSomebodyWhoComesBack() {
+	s.floor, s.floorMode = audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil), audiofloor.Act
+	s.join(true)
+	release := make(chan struct{})
+	s.holdOpen = release
+	alice := stt.Participant{ID: "alice"}
+	s.speak(alice)
+	s.eventually(func() bool { return s.opened.Load() == 1 }, "no session was asked for")
+
+	s.edge.attending <- Attendance{Participant: alice, Joined: false}
+	s.edge.attending <- Attendance{Participant: alice, Joined: true}
+	s.eventually(func() bool { return countOf[ParticipantJoined](s.reported()) == 1 },
+		"the return was never reported")
+	close(release)
+
+	bob := stt.Participant{ID: "bob"}
+	s.speak(bob)
+	s.eventually(func() bool { return s.keptForTheModel(bob.ID) }, "bob's audio never reached what the model hears")
+	s.Zero(s.heardByTheModel(alice.ID), "a frame from before the leave was kept for the caller who came back")
+
+	s.speak(alice)
+	s.eventually(func() bool { return s.heardByTheModel(alice.ID) == 20*time.Millisecond },
+		"a caller who came back is not heard by the model")
+}
+
+// leaveAndWaitForTheFloor has the agent handle a participant's leave, and waits until the leave
+// is reported: by then the agent has marked them departed and its audio floor has let go of them.
+func (s *AgentSuite) leaveAndWaitForTheFloor(participant stt.Participant) {
+	s.edge.attending <- Attendance{Participant: participant, Joined: false}
+	s.eventually(func() bool { return countOf[ParticipantLeft](s.reported()) == 1 }, "the departure was never reported")
+}
+
+// A floor that opens after its caller's leave was handled is not kept: listen drops it when it
+// finds the caller departed.
+func (s *AgentSuite) TestAFloorOpenedAfterALeaveIsNotKept() {
+	s.floor, s.floorMode = audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil), audiofloor.Act
+	s.earsAfter = newStubSTT()
+	s.join(true)
+	release := make(chan struct{})
+	s.holdOpen = release
+	alice := stt.Participant{ID: "alice"}
+	s.speak(alice)
+	s.eventually(func() bool { return s.opened.Load() == 1 }, "no session was asked for")
+
+	s.leaveAndWaitForTheFloor(alice)
+	close(release)
+
+	bob := stt.Participant{ID: "bob"}
+	s.speak(bob)
+	s.eventually(func() bool { return s.keptForTheModel(bob.ID) }, "bob's audio never reached what the model hears")
+	s.eventually(func() bool { return s.ears.closes.Load() == 1 }, "alice's session was never closed")
+	s.False(s.keptForTheModel(alice.ID), "a floor opened after the leave is still kept")
+}
+
+// heldChecksOf is how many checks the audio floor holds for a participant's utterance.
+func (s *AgentSuite) heldChecksOf(participantID string) int {
+	v := s.agent.audioFloor
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return len(v.held[participantID])
 }
 
 func (s *AgentSuite) TestASlowTranscriberToCloseDoesNotDelayTheNextArrival() {
@@ -2397,6 +2953,46 @@ func (s *AgentSuite) TestAReplyIsSpokenSentenceBySentence() {
 	s.Len(ids, 1, "one turn is one utterance for a streaming voice")
 }
 
+func (s *AgentSuite) TestStreamingDeltasPreserveWordSeparationAcrossSentences() {
+	s.join(true)
+	s.model.reply = []string{"Hello there. ", "How are you? ", "Glad to help."}
+	participant := stt.Participant{ID: "alice"}
+	s.speak(participant)
+
+	s.says(participant, "hello")
+
+	s.eventually(func() bool { return countOf[Responded](s.reported()) == 1 }, "the reply never finished")
+
+	spoken := s.voice.spoken()
+	s.Require().Len(spoken, 4)
+	s.Equal("Hello there.", spoken[0].Text)
+	s.Equal(" How are you?", spoken[1].Text)
+	s.Equal(" Glad to help.", spoken[2].Text)
+	s.Empty(spoken[3].Text)
+	s.True(spoken[3].Final)
+	s.Equal("Hello there. How are you? Glad to help.", said(spoken),
+		"streaming providers that concatenate deltas verbatim must not lose spaces between sentences")
+}
+
+func (s *AgentSuite) TestStreamingDeltasPreserveNewlineSeparationWithoutFabricatingSpacesForCJK() {
+	s.join(true)
+	participant := stt.Participant{ID: "alice"}
+	s.speak(participant)
+
+	s.model.reply = []string{"First line here.\n", "Second line follows."}
+	s.says(participant, "english newline")
+	s.eventually(func() bool { return countOf[Responded](s.reported()) == 1 }, "first reply never finished")
+	s.Equal("First line here. Second line follows.", said(s.voice.spoken()),
+		"newline-delimited sentences must preserve word separation")
+
+	before := len(s.voice.spoken())
+	s.model.reply = []string{"你好世界，今天天气真好。明天见！"}
+	s.says(participant, "cjk")
+	s.eventually(func() bool { return countOf[Responded](s.reported()) == 2 }, "cjk reply never finished")
+	s.Equal("你好世界，今天天气真好。明天见！", said(s.voice.spoken()[before:]),
+		"CJK sentences with no original spaces must not get fabricated ASCII spaces")
+}
+
 func (s *AgentSuite) TestAStreamingVoiceReceivesADecimalAsOneTextRequest() {
 	s.join(true)
 	s.model.reply = []string{"That comes to 12.", "63."}
@@ -2600,18 +3196,67 @@ func (s *AgentSuite) TestAnIDInALinkThePersonWroteIsPassedOn() {
 	s.eventually(func() bool { return len(s.runner.asked()) == 1 }, "the channel in the link the person wrote was refused")
 }
 
-func (s *AgentSuite) TestAnIDSummarisedAwayIsStillOneAToolReturned() {
-	// A lookup returns a member ID and a compaction then summarises the result away. A later
-	// call with that ID still names an ID a tool returned, because the call's record keeps it.
-	tools := []string{"find_member_by_phone", "get_member", "renew_loan"}
+func (s *AgentSuite) TestACallersIDWithoutItsKindWordIsPassedOn() {
+	s.runner = &stubToolRunner{result: `{"status":"shipped"}`}
+	s.tools = harness.Tools{Tools: []harness.Tool{{
+		Name:        "get_order_status",
+		Description: "look up an order",
+		Parameters:  map[string]any{"type": "object", "properties": map[string]any{"order_id": map[string]any{"type": "string"}}},
+	}}}
+	s.joinText()
+	s.model.reply = []string{"Let me check."}
+	s.model.then = []string{"It has shipped."}
+	s.asksFor("get_order_status", `{"order_id":"ORD-4821"}`)
+
+	_, err := s.agent.RespondTo(s.ctx, "Has ORD-4821 shipped yet?", nil, options.LLM{})
+	s.Require().NoError(err)
+
+	s.eventually(func() bool { return len(s.runner.asked()) == 1 }, "the caller's order ID was refused")
+}
+
+// A model that thinks in plain text is sent that thinking back on the turn that called a tool,
+// so the step after the result carries on from it; a signed block is left to its own provider.
+func (s *AgentSuite) TestPlainThinkingGoesBackWithTheTurnThatCalledATool() {
+	s.runner = &stubToolRunner{result: `{"status":"shipped"}`}
+	s.tools = harness.Tools{Tools: []harness.Tool{{
+		Name:        "get_order_status",
+		Description: "look up an order",
+		Parameters:  map[string]any{"type": "object", "properties": map[string]any{"order_id": map[string]any{"type": "string"}}},
+	}}}
+	s.joinText()
+	s.model.reply = []string{"Let me check."}
+	s.model.then = []string{"It has shipped."}
+	s.model.thinking = []string{"Look the order up first."}
+	plain := llm.ReasoningBlock{Text: "Look the order up first.", Signature: llm.PlainSignature}
+	s.model.blocks = []llm.ReasoningBlock{plain, {Text: "signed", Signature: "sig-1"}}
+	s.asksFor("get_order_status", `{"order_id":"ORD-4821"}`)
+
+	_, err := s.agent.RespondTo(s.ctx, "Has ORD-4821 shipped yet?", nil, options.LLM{})
+	s.Require().NoError(err)
+	s.eventually(func() bool { return len(s.model.requests()) == 2 }, "the result was never answered")
+
+	var called *llm.Message
+	for _, message := range s.model.requests()[1].Input {
+		if message.Role == llm.Assistant && len(message.ToolCalls) > 0 {
+			called = &message
+		}
+	}
+	s.Require().NotNil(called, "the turn that called the tool is not in the conversation")
+	s.Equal([]llm.ReasoningBlock{plain}, called.ReasoningBlocks)
+}
+
+func (s *AgentSuite) TestATransferNumberSummarisedAwayIsStillOneAToolReturned() {
+	// A lookup returns a transfer number and a compaction then summarises the result away. A
+	// later transfer to that number still names a number a tool returned, because the call's
+	// record keeps it.
 	looked := []llm.Message{
-		{Role: llm.User, Content: "It's five five five dash zero one nine dash four four one six."},
-		{Role: llm.Assistant, ToolCalls: []llm.ToolCall{{ID: "c1", Name: "find_member_by_phone"}}},
-		{Role: llm.ToolResult, ToolCallID: "c1", Content: `{"member_id": "MB7310", "full_name": "Robin Hale"}`},
-		{Role: llm.Assistant, Content: "I found your library card, Robin."},
+		{Role: llm.User, Content: "Can you put me through to sales?"},
+		{Role: llm.Assistant, ToolCalls: []llm.ToolCall{{ID: "c1", Name: "find_department"}}},
+		{Role: llm.ToolResult, ToolCallID: "c1", Content: `{"department": "Sales", "phone": "+15550100199"}`},
+		{Role: llm.Assistant, Content: "I found the sales line."},
 	}
 	recent := []llm.Message{
-		{Role: llm.User, Content: "Can you renew my loan for two more weeks?"},
+		{Role: llm.User, Content: "Go ahead and transfer me now."},
 	}
 	emitter := NewEmitter(eventBuffer)
 	defer emitter.Close()
@@ -2619,16 +3264,16 @@ func (s *AgentSuite) TestAnIDSummarisedAwayIsStillOneAToolReturned() {
 		emitter: emitter,
 		history: append(append([]llm.Message(nil), looked...), recent...),
 	}
-	agent.applyCompaction(harness.Compacted{Prefix: looked, Summary: "Robin Hale asked to renew a loan."})
-	renewal := llm.ToolCall{Name: "renew_loan", Arguments: `{"member_id":"MB7310","branch_id":"BR4","weeks":2}`}
+	agent.applyCompaction(harness.Compacted{Prefix: looked, Summary: "Caller asked to reach sales."})
+	transfer := llm.ToolCall{Name: toolTransfer, Arguments: `{"to":"+15550100199"}`}
 
-	_, _, _, unfound := unfoundID(harness.WithoutNotes(agent.History()), renewal, tools, "")
-	s.True(unfound, "the model's history no longer holds the result")
-	_, _, _, unfound = unfoundID(agent.record(), renewal, tools, "")
-	s.False(unfound, "the call's record still does")
+	_, unsourced := unsourcedTransfer(harness.WithoutNotes(agent.History()), transfer, "", nil)
+	s.True(unsourced, "the model's history no longer holds the result")
+	_, unsourced = unsourcedTransfer(agent.record(), transfer, "", nil)
+	s.False(unsourced, "the call's record still does")
 
 	summary := harness.WithoutNotes(agent.History())[:2]
-	agent.applyCompaction(harness.Compacted{Prefix: harness.WithoutNotes(agent.History())[:3], Summary: "Still Robin Hale."})
+	agent.applyCompaction(harness.Compacted{Prefix: harness.WithoutNotes(agent.History())[:3], Summary: "Still transferring to sales."})
 	s.Equal(slices.Concat(looked, summary, recent, harness.WithoutNotes(agent.History())), agent.record(),
 		"what each compaction took is kept once, in the order it happened, ahead of the history")
 }
@@ -3496,6 +4141,31 @@ func (s *AgentSuite) TestAMessageAfterATurnWithPhotosLeavesTheTurnsWordsAsTheyWe
 	s.Equal(late.Content, replay[2].Content, "the late result is sent as it came")
 }
 
+func (s *AgentSuite) TestAReplyCutOffAtTheTokenCapIsReportedWithWhy() {
+	s.joinText()
+	s.model.reply = nil
+
+	id, err := s.agent.RespondTo(s.ctx, "list every step", nil, options.LLM{})
+	s.Require().NoError(err)
+	script := s.model.opened(id)
+	script.OutputText("First, unplug the")
+	script.Incomplete(llm.ReasonMaxOutputTokens)
+	script.Done()
+
+	var responded Responded
+	s.eventually(func() bool {
+		for _, event := range s.reported() {
+			if done, ok := event.(Responded); ok && done.TurnID == id {
+				responded = done
+				return true
+			}
+		}
+		return false
+	}, "the reply was never reported")
+	s.Equal("First, unplug the", responded.Text)
+	s.Equal(llm.ReasonMaxOutputTokens, responded.IncompleteReason)
+}
+
 func (s *AgentSuite) TestAnAgentWithAVisionSkillSeesImages() {
 	s.subagent = newStubLLM()
 	s.skills = harness.Skills{Skills: []harness.Skill{{
@@ -3958,8 +4628,7 @@ func (s *AgentSuite) TestACorrectionOverAnAnswerIsAnsweredAndTheAnswerIsNotSaidA
 		s.stopsOver(participant, answer, "No wait,")
 		model := s.model
 		s.never(func() bool { return len(model.requests()) > 2 }, "the answer started over while the caller was talking")
-		s.ears.emitter.Send(stt.Transcript{Participant: participant, Mode: stt.ModeFinal, Utterance: 2,
-			Text: "No wait, I meant Lisbon, not Porto.", Provider: audiofloor.ProviderName, Language: "en", Confidence: 1})
+		s.says(participant, "No wait, I meant Lisbon, not Porto.")
 
 		s.eventually(func() bool { return len(model.requests()) == 3 }, "the caller was never answered")
 		reply := model.requests()[2]
@@ -3980,8 +4649,7 @@ func (s *AgentSuite) TestAStopOverAnAnswerIsNotFollowedByTheAnswerAgain() {
 		s.stopsOver(participant, answer, "Stop.")
 		// The reply model is asked whether the stop's words ask anything else, and says not.
 		s.model.reply, s.model.then = []string{"[ignore]"}, []string{"[ignore]"}
-		s.ears.emitter.Send(stt.Transcript{Participant: participant, Mode: stt.ModeFinal, Utterance: 2,
-			Text: "Stop.", Provider: audiofloor.ProviderName, Language: "en", Confidence: 1})
+		s.says(participant, "Stop.")
 		s.eventually(func() bool {
 			return slices.ContainsFunc(s.reported(), func(event Event) bool {
 				d, ok := event.(Decided)
@@ -5039,8 +5707,7 @@ func (s *AgentSuite) TestAStopOverAToolFollowUpIsSpentOnWhatTheReplyBehindItSaid
 		pauseAsker{s.agent}.Overheard(participant, stop)
 		s.eventually(func() bool { return s.agent.abandonedTurn(reply) && s.agent.abandonedTurn(toolTurn) }, "the stop was not acted on")
 
-		s.ears.emitter.Send(stt.Transcript{Participant: participant, Mode: stt.ModeFinal, Utterance: 2, Text: "Wait.",
-			Provider: audiofloor.ProviderName, Language: "en", Confidence: 1})
+		s.says(participant, "Wait.")
 		s.eventually(func() bool {
 			return slices.ContainsFunc(s.reported(), func(event Event) bool {
 				d, ok := event.(Decided)
@@ -5212,7 +5879,7 @@ func (s *AgentSuite) TestTheContractIsKeptWhicheverTranscriberHearsTheCaller() {
 
 	s.edge.attending <- Attendance{Participant: participant, Joined: false}
 	s.eventually(func() bool { return !listening() }, "the caller who left is still listened to")
-	s.ears, s.earsPause = newStubSTT(), false
+	s.ears = newStubSTT()
 	s.edge.attending <- Attendance{Participant: participant, Joined: true}
 	s.eventually(func() bool { return countOf[ParticipantJoined](s.reported()) == 1 }, "the caller never came back")
 	s.speak(participant)
@@ -5513,45 +6180,98 @@ func (s *AgentSuite) TestATranscriberTheVendorRefusesIsTakenOverByTheNextModel()
 func (s *AgentSuite) TestAnAgentPinnedToABatchTranscriberIsRefusedOnceWhenItJoins() {
 	// On 6d4d0d4a the agent joined and every inbound frame opened a transcriber that was
 	// refused: 100 frames gave 100 "stt" errors (rev1-probes/agent_head_probe.go.txt).
-	agent, built := s.buildTranscribing("stub/batch", nil)
+	agent, built := s.buildTranscribing("stub/batch")
 
 	err := agent.Join(s.ctx)
 
 	s.Require().ErrorIs(err, routing.ErrRequest, "the caller's to change")
-	s.EqualError(err, "agent: start stt: routing: stub/batch is a batch model for recordings, not live calls; "+
-		"for a live call name stub/stub-model")
+	s.EqualError(err, `the stt model of the session cannot start: the model "stub/batch" is a batch model for recordings: `+
+		`for a live call, use "stub/stub-model"`)
 	s.Zero(built.Load(), "nothing was built, so no vendor was dialled")
 	s.False(s.edge.joined, "the call was never joined, so no frame is heard and refused")
 }
 
-func (s *AgentSuite) TestAnAgentWhoseLiveTranscriberFailsToStartTriesAgainOnEachFrame() {
-	// On d1654d42 each frame opened a transcriber, and each failure was one "stt" error.
-	agent, built := s.buildTranscribing("stub/stub-model", errors.New("stub: connect failed"))
-	s.Require().NoError(agent.Join(s.ctx))
-	events := collect(agent)
-	s.T().Cleanup(func() { <-events.done })
-	s.T().Cleanup(func() { _ = agent.Close() })
+func (s *AgentSuite) TestAnAgentWhoseLiveTranscriberFailsToStartReportsItOnceAndTriesAgainOnceASecond() {
+	// Without the check, each frame opened a transcriber and each failure logged an "stt" error:
+	// about 50 a second for a caller on a target that never opens.
+	s.onFakeClock(func() {
+		s.join(true)
+		s.ears.failStart(errConnectFailed)
 
-	for range 3 {
-		s.speak(stt.Participant{ID: "alice"})
-	}
-
-	failed := func() int {
-		count := 0
-		for _, event := range events.seen() {
-			if failure, ok := event.(Error); ok && failure.Context == "stt" {
-				count++
+		const seconds = 5
+		for range seconds {
+			for range 50 {
+				s.speak(stt.Participant{ID: "alice"})
 			}
+			synctest.Wait()
+			time.Sleep(listenRetry)
+			synctest.Wait()
 		}
-		return count
-	}
-	s.eventually(func() bool { return failed() == 3 }, "a failed start was not tried again on the next frame")
-	s.EqualValues(3, built.Load())
+
+		failures := s.hearingFailures()
+		s.Require().Len(failures, 1, "the failure is reported once, not for each frame")
+		s.ErrorContains(failures[0], errConnectFailed.Error())
+		s.LessOrEqual(s.opened.Load(), int64(seconds+1), "a transcriber is asked for at most once a second")
+		s.GreaterOrEqual(s.opened.Load(), int64(seconds), "a transcriber is asked for again each second")
+		s.Empty(s.ears.transcribed())
+	})
+}
+
+func (s *AgentSuite) TestAFailingTranscriberIsAskedForAgainEachSecondWhileTheCallerKeepsTalking() {
+	s.onFakeClock(func() {
+		s.join(true)
+		s.ears.failStart(errConnectFailed)
+
+		for range 30 {
+			s.speak(stt.Participant{ID: "alice"})
+			synctest.Wait()
+			time.Sleep(listenRetry / 10)
+			synctest.Wait()
+		}
+
+		s.GreaterOrEqual(s.opened.Load(), int64(3), "frames held back do not push the next try further away")
+		s.Len(s.hearingFailures(), 1)
+	})
+}
+
+func (s *AgentSuite) TestATranscriberThatStartsAgainHearsTheCallerWithinASecond() {
+	s.onFakeClock(func() {
+		s.join(true)
+		s.ears.failStart(errConnectFailed)
+		s.talks(3)
+
+		s.ears.failStart(nil)
+		s.talks(1)
+
+		s.NotEmpty(s.ears.transcribed(), "the caller is heard again once a transcriber starts")
+		s.Len(s.hearingFailures(), 1)
+	})
+}
+
+func (s *AgentSuite) TestTheFloorHearsEveryFrameOfACallerWhoseTranscriberFailsToStart() {
+	s.onFakeClock(func() {
+		s.floor, s.floorMode = audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil), audiofloor.Act
+		s.join(true)
+		s.ears.failStart(errConnectFailed)
+
+		for range 50 {
+			s.speak(stt.Participant{ID: "alice"})
+		}
+		synctest.Wait()
+
+		s.EqualValues(50, streamOf(s.agent.audioFloor, "alice").Frames(), "the floor still times the caller's pauses")
+		s.Len(s.hearingFailures(), 1)
+	})
 }
 
 // buildTranscribing builds an agent whose transcriber is pinned to target, over a config
-// that also declares the batch model stub/batch. A start error fails every session opened.
-func (s *AgentSuite) buildTranscribing(target string, start error) (*Agent, *atomic.Int64) {
+// that also declares the batch model stub/batch.
+func (s *AgentSuite) buildTranscribing(target string) (*Agent, *atomic.Int64) {
+	return s.buildSpeaking(target, "en-low-latency")
+}
+
+// buildSpeaking is buildTranscribing with the voice on ttsTarget.
+func (s *AgentSuite) buildSpeaking(sttTarget, ttsTarget string) (*Agent, *atomic.Int64) {
 	s.edge = newLoopbackEdge()
 	s.model = newStubLLM()
 	s.flow = newStubLLM()
@@ -5564,7 +6284,7 @@ func (s *AgentSuite) buildTranscribing(target string, start error) (*Agent, *ato
 	transcription := sttrouter.NewRegistry()
 	transcription.Register("stub", func(routing.Spec) (stt.STT, error) {
 		built.Add(1)
-		return &unstartableSTT{stubSTT: newStubSTT(), err: start}, nil
+		return newStubSTT(), nil
 	})
 	transcriber, err := sttrouter.New(sttrouter.Options{Config: config, Registry: transcription, Logger: logger})
 	s.Require().NoError(err)
@@ -5578,20 +6298,12 @@ func (s *AgentSuite) buildTranscribing(target string, start error) (*Agent, *ato
 	agent, err := New(Options{
 		Edge: s.edge, Instructions: "be brief", CustomerID: "acme",
 		LLM: s.reasoner(logger), LLMTarget: "en-low-latency",
-		STT: transcriber, STTTarget: target,
-		TTS: speaker, TTSTarget: "en-low-latency", Logger: logger,
+		STT: transcriber, STTTarget: sttTarget,
+		TTS: speaker, TTSTarget: ttsTarget, Logger: logger,
 	})
 	s.Require().NoError(err)
 	return agent, &built
 }
-
-// unstartableSTT is a transcriber whose Start fails with err, when it is set.
-type unstartableSTT struct {
-	*stubSTT
-	err error
-}
-
-func (u *unstartableSTT) Start(context.Context) error { return u.err }
 
 func (s *AgentSuite) TestSomeoneCarryingOnAfterAMurmurIsNotAnInterruption() {
 	// A murmur is meant to overlap. Treating the caller carrying on as barge-in would
@@ -9429,15 +10141,15 @@ func (s *AgentSuite) TestWordsPutAfterAFailoverCarryTheirFloorChecks() {
 	s.actsOnChorusASR()
 	s.join(true)
 	participant := stt.Participant{ID: "alice"}
-	s.speak(participant)
+	line := &callerLine{s: s, participant: participant}
+	line.sayPaced(300, false, 0)
 	s.eventually(func() bool { return s.listening(participant.ID) }, "the caller is not listened to")
-	s.agent.audioFloor.floorChecked(audiofloor.Checked{Participant: participant.ID, Source: 1, Utterance: 3, At: time.Now(), Paused: 300 * time.Millisecond})
+	line.sayPaced(400, true, 0)
+	s.eventually(func() bool { return len(s.edge.inbound) == 0 }, "the agent never read the voiced audio")
+	s.agent.audioFloor.floorChecked(audiofloor.Checked{Participant: participant.ID, Source: 1, Utterance: 1, At: time.Now(), Paused: 300 * time.Millisecond})
 	s.transcribes(s.ears, participant, stt.ModeReplacement, 3, "book a table")
 	s.transcriberRefuses()
+	line.sayPaced(260, false, 0)
 
-	s.eventually(func() bool {
-		s.agent.audioFloor.mu.Lock()
-		defer s.agent.audioFloor.mu.Unlock()
-		return len(s.agent.audioFloor.held[participant.ID]) == 0
-	}, "the words' checks joined no turn")
+	s.eventually(func() bool { return s.heldChecksOf(participant.ID) == 0 }, "the words' checks joined no turn")
 }

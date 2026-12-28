@@ -525,7 +525,9 @@ func runUsageForgetUser(ctx context.Context, args []string, settings config.Conf
 	}
 	defer pgStore.Close()
 	var remembering memory.Backend
-	if recall, err := mem0.New(mem0.Options{}); err == nil {
+	// The guests' adds a router has sent and mem0 is still extracting are waited for, as when the
+	// router truncates a user.
+	if recall, err := mem0.New(mem0.Options{Pending: pgStore.MemoryExtractions}); err == nil {
 		remembering = recall
 	}
 	run := forgetting{
@@ -654,7 +656,7 @@ func (f forgetting) forget(ctx context.Context, settle time.Duration) error {
 	}
 	owned := metered.NewMemory(f.memory, nil).For(routing.Owner{CustomerID: f.app})
 	for _, guest := range guests {
-		if err := owned.Truncate(ctx, f.app, guest); err != nil {
+		if _, err := owned.Truncate(ctx, f.app, guest); err != nil {
 			return err
 		}
 	}
@@ -668,7 +670,7 @@ func (f forgetting) forget(ctx context.Context, settle time.Duration) error {
 		return fmt.Errorf("usage forget-user: %d claimed guests' memories are still to move, and no memory store is configured to delete them (MEM0_API_KEY)", len(deleted))
 	}
 	for _, guest := range deleted {
-		if err := owned.Truncate(ctx, f.app, guest); err != nil {
+		if _, err := owned.Truncate(ctx, f.app, guest); err != nil {
 			return err
 		}
 	}
@@ -741,16 +743,16 @@ func (f forgetting) forget(ctx context.Context, settle time.Duration) error {
 	return err
 }
 
-// commands are, for one client, an EXISTS (exists) or a DEL of each key the user may have: their
-// spend counter and holds in each organization, and their quota buckets for every day not yet
-// expired. One command per key, since a cluster refuses keys of two slots in one.
+// commands returns one command per key the user may have: EXISTS when exists is true, DEL otherwise. The keys are the user's
+// quota buckets for every day not yet expired and, in each organization, their spend counter, holds and the totals of those holds.
+// It is one command per key, since a cluster refuses a command on keys of two slots.
 func (f forgetting) commands(client rueidis.Client, exists bool, organizations ...[]string) []rueidis.Completed {
 	keys := quota.UserKeys(f.app, f.user, time.Now())
 	every := slices.Concat(organizations...)
 	slices.Sort(every)
 	for _, organization := range slices.Compact(every) {
 		user := usageservice.SubjectRef{OrganizationID: organization, Subject: usageservice.SubjectUser, AppID: f.app, UserID: f.user}
-		keys = append(keys, user.Key(usageservice.CounterPrefix), policy.HoldKey(user))
+		keys = append(keys, user.Key(usageservice.CounterPrefix), policy.HoldKey(user), policy.HoldTotalsKey(user))
 	}
 	commands := make([]rueidis.Completed, 0, len(keys))
 	for _, key := range keys {

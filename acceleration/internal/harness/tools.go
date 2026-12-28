@@ -12,6 +12,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
@@ -50,6 +51,18 @@ type Tool struct {
 	Interruptible bool `yaml:"-"`
 	// Timeout is how long one call may take, in place of the session's. Zero takes it.
 	Timeout time.Duration `yaml:"-"`
+}
+
+// ApprovalTitle is the question a call asks before it runs, empty for a tool that asks none. A
+// blank title asks with the tool's name, so an approval set without words still holds the call.
+func (t Tool) ApprovalTitle() string {
+	if t.Approval == nil {
+		return ""
+	}
+	if title := strings.TrimSpace(t.Approval.Title); title != "" {
+		return title
+	}
+	return t.Name
 }
 
 // ToolApproval is the question a person answers before a call runs.
@@ -260,14 +273,13 @@ func (t Tools) Validate() error {
 	seen := map[string]struct{}{}
 	for _, tool := range slices.Concat(t.Tools, t.Deferred) {
 		if tool.Name == "" {
-			return stack.Wrap(errors.New("harness: every tool needs a name"))
+			return stack.Wrap(errors.New("each tool must have a name"))
 		}
 		if tool.Description == "" {
-			return stack.Wrap(fmt.Errorf("harness: tool %s has no description, so the model would "+
-				"never know when to use it", tool.Name))
+			return stack.Wrap(fmt.Errorf("the tool %q has no description", quote.Value(tool.Name)))
 		}
 		if _, duplicate := seen[tool.Name]; duplicate {
-			return stack.Wrap(fmt.Errorf("harness: tool %s is declared twice", tool.Name))
+			return stack.Wrap(fmt.Errorf("two tools have the name %q", quote.Value(tool.Name)))
 		}
 		seen[tool.Name] = struct{}{}
 	}

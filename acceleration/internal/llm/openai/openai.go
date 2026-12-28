@@ -2,12 +2,12 @@
 //
 // This is the one provider on the real endpoint rather than the chat completions shim the
 // others share, which is what earns it the things chat completions has nowhere to put: a
-// reasoning effort alongside tools rather than instead of them, a stored response to
-// continue from, and a cache key that lets one agent's instructions be written to the
-// cache once and read back on every turn of every call it takes.
+// reasoning effort alongside tools rather than instead of them, and explicit cache
+// breakpoints on the developer instructions.
 package openai
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -26,6 +26,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
@@ -55,27 +56,29 @@ const cacheTTL = 30 * time.Minute
 // asked for together. Anything older is offered the smaller set it answers to, which is
 // the whole reason this is a table rather than one list. GPT-6 keeps the 5.6 ladder, except
 // Astra and GPT-6.1 Sol, which answer none with a 400, so the least thinking they can be
-// asked for is low. GPT-6.1 Sol also stops at xhigh and answers max with a 400. GPT-6.2 Sol
-// and Astra answer none and minimal with a 400 and take low to max; left to themselves they
-// think at medium, so they are asked for low as well. Every family here takes a strict JSON
-// Schema (Structured Outputs, which OpenAI documents from GPT-4o on:
+// asked for is low. GPT-6.1 Sol also stops at xhigh and answers max with a 400. GPT-6.2 Sol,
+// GPT-6.2 Astra and GPT-6.3 Astra answer none and minimal with a 400 and take low to max;
+// left to themselves they think at medium, so they are asked for low as well. Every family
+// here takes a strict JSON Schema (Structured Outputs, which OpenAI documents from GPT-4o on:
 // https://platform.openai.com/docs/guides/structured-outputs).
 //
 // GPT-6.2 places top-level instructions after the input, out of the cached prefix, which
 // input already avoids by sending them as the first, developer, message. It also drops
-// reasoning items when an earlier turn is edited; nothing here replays reasoning, so there
-// is none to lose.
+// reasoning items when an earlier turn is edited, which costs only the replay (see
+// reasoningSignature).
 //
-// None of them reports Store or Conversations, so every turn sends the whole conversation, as
-// it does to every other provider. An organisation with Zero Data Retention answers
-// previous_response_id with a 400, a customer's own key can belong to one, and a continued
-// response is billed for the whole chain anyway.
+// None of them reports Store, Conversations, or PromptCacheKey. Every turn sends the whole
+// conversation, as it does to every other provider: an organisation with Zero Data Retention
+// answers previous_response_id with a 400, a customer's own key can belong to one, and a
+// continued response is billed for the whole chain anyway. OpenAI already routes automatic
+// prompt caching by prefix hash across its pool; sending a shared prompt_cache_key across
+// sessions pins every turn for an agent to a single shard and causes queuing latency spikes
+// once traffic exceeds ~15 req/min on that key.
 var modelCapabilities = map[string]llm.Capabilities{
 	"gpt-6": {
 		ReasoningEfforts: []string{"none", "low", "medium", "high", "xhigh", "max"},
 		DefaultEffort:    "none",
 		Verbosities:      []string{"low", "medium", "high"},
-		PromptCacheKey:   true,
 		JSONSchema:       true,
 		CacheTTLs:        []time.Duration{cacheTTL},
 	},
@@ -83,7 +86,6 @@ var modelCapabilities = map[string]llm.Capabilities{
 		ReasoningEfforts: []string{"low", "medium", "high", "xhigh", "max"},
 		DefaultEffort:    "low",
 		Verbosities:      []string{"low", "medium", "high"},
-		PromptCacheKey:   true,
 		JSONSchema:       true,
 		CacheTTLs:        []time.Duration{cacheTTL},
 	},
@@ -91,7 +93,6 @@ var modelCapabilities = map[string]llm.Capabilities{
 		ReasoningEfforts: []string{"low", "medium", "high", "xhigh"},
 		DefaultEffort:    "low",
 		Verbosities:      []string{"low", "medium", "high"},
-		PromptCacheKey:   true,
 		JSONSchema:       true,
 		CacheTTLs:        []time.Duration{cacheTTL},
 	},
@@ -99,7 +100,6 @@ var modelCapabilities = map[string]llm.Capabilities{
 		ReasoningEfforts: []string{"low", "medium", "high", "xhigh", "max"},
 		DefaultEffort:    "low",
 		Verbosities:      []string{"low", "medium", "high"},
-		PromptCacheKey:   true,
 		JSONSchema:       true,
 		CacheTTLs:        []time.Duration{cacheTTL},
 	},
@@ -107,7 +107,13 @@ var modelCapabilities = map[string]llm.Capabilities{
 		ReasoningEfforts: []string{"low", "medium", "high", "xhigh", "max"},
 		DefaultEffort:    "low",
 		Verbosities:      []string{"low", "medium", "high"},
-		PromptCacheKey:   true,
+		JSONSchema:       true,
+		CacheTTLs:        []time.Duration{cacheTTL},
+	},
+	"gpt-6.3-astra": {
+		ReasoningEfforts: []string{"low", "medium", "high", "xhigh", "max"},
+		DefaultEffort:    "low",
+		Verbosities:      []string{"low", "medium", "high"},
 		JSONSchema:       true,
 		CacheTTLs:        []time.Duration{cacheTTL},
 	},
@@ -116,7 +122,6 @@ var modelCapabilities = map[string]llm.Capabilities{
 		DefaultEffort:    "none",
 		StreamsReasoning: false,
 		Verbosities:      []string{"low", "medium", "high"},
-		PromptCacheKey:   true,
 		JSONSchema:       true,
 		CacheTTLs:        []time.Duration{cacheTTL},
 	},
@@ -124,7 +129,6 @@ var modelCapabilities = map[string]llm.Capabilities{
 		ReasoningEfforts: []string{"none", "minimal", "low", "medium", "high", "xhigh"},
 		DefaultEffort:    "none",
 		Verbosities:      []string{"low", "medium", "high"},
-		PromptCacheKey:   true,
 		JSONSchema:       true,
 		CacheTTLs:        []time.Duration{cacheTTL},
 	},
@@ -132,14 +136,32 @@ var modelCapabilities = map[string]llm.Capabilities{
 		ReasoningEfforts: []string{"minimal", "low", "medium", "high"},
 		DefaultEffort:    "minimal",
 		Verbosities:      []string{"low", "medium", "high"},
-		PromptCacheKey:   true,
 		JSONSchema:       true,
 		InputModalities:  []string{llm.ModalityImage},
 	},
 }
 
 // fallbackCapabilities does not assume image support for unknown model families.
-var fallbackCapabilities = llm.Capabilities{PromptCacheKey: true}
+var fallbackCapabilities = llm.Capabilities{}
+
+// outputCaps is each model's "max output tokens", reasoning included, from its page at
+// https://developers.openai.com/api/docs/models.
+var outputCaps = llm.OutputCaps{
+	"gpt-5.6-luna":  128_000,
+	"gpt-5.6-terra": 128_000,
+	"gpt-5.6-sol":   128_000,
+	"gpt-6-luna":    128_000,
+	"gpt-6-sol":     128_000,
+	"gpt-6-astra":   128_000,
+	"gpt-6.1-terra": 128_000,
+	"gpt-6.1-sol":   128_000,
+	"gpt-6.2-sol":   128_000,
+	"gpt-6.2-astra": 128_000,
+	"gpt-6.3-astra": 128_000,
+}
+
+// minOutputTokens is the least max_output_tokens the Responses API takes.
+const minOutputTokens = 16
 
 // Options configures the provider.
 type Options struct {
@@ -197,7 +219,7 @@ func New(options Options) (*LLM, error) {
 		options.Logger = slog.Default()
 	}
 
-	capabilities := capabilitiesFor(options.Model)
+	capabilities := CapabilitiesFor(options.Model)
 	if options.ReasoningEffort != "" {
 		if err := capabilities.Validate(
 			llm.ResponseParams{Reasoning: llm.ReasoningParams{Effort: options.ReasoningEffort}},
@@ -244,7 +266,7 @@ func (l *LLM) Create(ctx context.Context, params llm.ResponseParams) (*llm.Strea
 		l.mu.Unlock()
 		return nil, stack.Wrap(errors.New("openai: provider is closed"))
 	}
-	requestCtx, cancel := context.WithTimeout(keypool.Sending(ctx), l.options.Timeout)
+	requestCtx, cancel := context.WithTimeout(keypool.Sending(ctx), cmp.Or(params.Timeout, l.options.Timeout))
 	id := l.nextID.Add(1)
 	l.inFlight[id] = cancel
 	l.mu.Unlock()
@@ -262,7 +284,7 @@ func (l *LLM) Create(ctx context.Context, params llm.ResponseParams) (*llm.Strea
 			Provider:   ProviderName,
 			Model:      l.options.Model,
 		},
-		&puller{llm: l, id: id, upstream: upstream, cancel: cancel, ctx: requestCtx},
+		&puller{llm: l, id: id, upstream: upstream, cancel: cancel, ctx: requestCtx, blocks: asksToThink(params)},
 	), nil
 }
 
@@ -295,6 +317,28 @@ func (l *LLM) Model() string { return l.options.Model }
 // Capabilities is what this model accepts.
 func (l *LLM) Capabilities() llm.Capabilities { return l.capabilities }
 
+// maxImageTokens is the 30,000 patches the API takes at most for one image, at 1.2 tokens a patch on
+// gpt-6-astra and gpt-5.6: https://developers.openai.com/api/docs/guides/images-vision
+const maxImageTokens = 36_000
+
+// mostImageTokens counts every image at that figure. OpenAI says low detail does not always use fewer
+// tokens than high, so no image counts for less.
+func mostImageTokens(llm.ImagePart) int64 { return maxImageTokens }
+
+// MostBilled is the most OpenAI may bill for one response to request. It assumes the whole output
+// cap is written and every prompt token is written to the cache, which costs more than a plain
+// input token.
+func (l *LLM) MostBilled(request llm.ResponseParams) pricing.Quantities {
+	output := int64(request.MaxOutputTokens)
+	if output <= 0 {
+		output = outputCaps.For(l.options.Model)
+	}
+	return pricing.Quantities{pricing.OutputTokens: output, pricing.CacheWriteInputTokens: llm.ComposeWith(request, mostImageTokens).Total()}
+}
+
+// MinOutputTokens is the smallest output cap a request may be sent with.
+func (l *LLM) MinOutputTokens() int { return minOutputTokens }
+
 // forget releases a response that has settled.
 func (l *LLM) forget(id uint64) {
 	l.mu.Lock()
@@ -302,9 +346,9 @@ func (l *LLM) forget(id uint64) {
 	delete(l.inFlight, id)
 }
 
-// capabilitiesFor looks a model up by the longest family prefix that matches it, so a
+// CapabilitiesFor looks a model up by the longest family prefix that matches it, so a
 // dated snapshot such as gpt-5.6-sol-2026-02-11 is recognised as its family.
-func capabilitiesFor(model string) llm.Capabilities {
+func CapabilitiesFor(model string) llm.Capabilities {
 	best := ""
 	for family := range modelCapabilities {
 		if strings.HasPrefix(model, family) && len(family) > len(best) {
@@ -338,6 +382,12 @@ type puller struct {
 	// argument deltas that follow carry only the item id.
 	names map[string]call
 
+	// blocks reports each reasoning item as a block a caller can send back, placed after the
+	// calls and the bytes of text that came before it.
+	blocks bool
+	calls  int
+	text   int
+
 	err  error
 	done bool
 }
@@ -365,6 +415,7 @@ func (p *puller) Advance(w *llm.ResponseWriter) bool {
 		w.SetProviderResponseID(event.Response.ID)
 
 	case "response.output_text.delta":
+		p.text += len(event.Delta)
 		w.OutputText(event.Delta)
 
 	case "response.reasoning_text.delta", "response.reasoning_summary_text.delta":
@@ -372,8 +423,19 @@ func (p *puller) Advance(w *llm.ResponseWriter) bool {
 
 	case "response.output_item.added":
 		if event.Item.Type == "function_call" {
+			p.calls++
 			p.remember(event.Item.ID, event.OutputIndex, event.Item.CallID, event.Item.Name)
 			w.FunctionCall(event.OutputIndex, event.Item.CallID, event.Item.Name, "", "")
+		}
+
+	case "response.output_item.done":
+		// Only the finished item's encrypted_content is whole.
+		if item := event.Item; p.blocks && item.Type == "reasoning" && item.EncryptedContent != "" {
+			block := llm.ReasoningBlock{Signature: reasoningSignature(item.ID, item.EncryptedContent), AfterToolCalls: p.calls}
+			if p.calls == 0 {
+				block.AfterText = p.text
+			}
+			w.ReasoningBlock(block)
 		}
 
 	case "response.function_call_arguments.delta":
@@ -455,7 +517,7 @@ func failure(ctx context.Context, code, message string) error {
 	case responses.ResponseErrorCodeServerError, responses.ResponseErrorCodeVectorStoreTimeout, serverOverloaded:
 		transient = true
 	}
-	return &llm.ProviderFailure{Err: fmt.Errorf("openai: %s: %s", code, message), Transient: transient}
+	return &llm.ProviderFailure{Err: fmt.Errorf("openai: %s: %s", code, message), Transient: transient, Code: code}
 }
 
 // serverOverloaded and slowDown are the codes OpenAI documents for a model temporarily
@@ -498,10 +560,15 @@ func (l *LLM) params(request llm.ResponseParams) responses.ResponseNewParams {
 	if request.MaxOutputTokens > 0 {
 		params.MaxOutputTokens = param.NewOpt(int64(request.MaxOutputTokens))
 	}
-	if request.Temperature != nil {
+	effort := l.capabilities.Effort(request)
+	// Every model here that reasons answers a temperature with a 400 unless the effort is none
+	// (gpt-5 at minimal, 5.6 and 6 at low, checked 2026-12-03), and the effort is kept: it is
+	// what the answer depends on, such as the thinking given a reply to a tool result, while
+	// OpenAI withdraws temperature on its reasoning models.
+	if request.Temperature != nil && (effort == "" || effort == "none") {
 		params.Temperature = param.NewOpt(*request.Temperature)
 	}
-	if effort := l.capabilities.Effort(request); effort != "" {
+	if effort != "" {
 		params.Reasoning = shared.ReasoningParam{Effort: shared.ReasoningEffort(effort)}
 	}
 	if request.Text.Verbosity != "" {
@@ -531,9 +598,9 @@ func (l *LLM) params(request llm.ResponseParams) responses.ResponseNewParams {
 	// Nothing continues from a response, and with store left out OpenAI keeps it as
 	// application state for at least 30 days.
 	params.Store = param.NewOpt(false)
-	if request.PromptCacheKey != "" {
-		params.PromptCacheKey = param.NewOpt(request.PromptCacheKey)
-	}
+	// PromptCacheKey is intentionally omitted for OpenAI: automatic prefix caching hashes the
+	// prompt prefix across the serving pool, whereas a shared prompt_cache_key pins all
+	// sessions of an agent to a single shard and introduces severe queuing spikes under load.
 	if options := l.cacheOptions(request.PromptCacheOptions); options != nil {
 		params.PromptCacheOptions = *options
 	}
@@ -590,18 +657,66 @@ func (l *LLM) instructions(request llm.ResponseParams) responses.ResponseInputIt
 
 // assistant replays a turn the model took. The calls it made are items of their own here,
 // because the result sent back answers one of them by id and the API rejects a
-// conversation where a result answers nothing.
+// conversation where a result answers nothing. Reasoning items OpenAI wrote go back where
+// they stood, after the calls and text before them; any other provider's blocks are left out.
 func assistant(message llm.Message) []responses.ResponseInputItemUnionParam {
-	items := make([]responses.ResponseInputItemUnionParam, 0, len(message.ToolCalls)+1)
-	if text := messageText(message); text != "" {
-		items = append(items, responses.ResponseInputItemParamOfMessage(
-			text, responses.EasyInputMessageRoleAssistant))
+	items := make([]responses.ResponseInputItemUnionParam, 0, len(message.ToolCalls)+len(message.ReasoningBlocks)+1)
+	text := messageText(message)
+	written, next := 0, 0
+	writeText := func(upTo int) {
+		if upTo = min(upTo, len(text)); upTo > written {
+			items = append(items, responses.ResponseInputItemParamOfMessage(
+				text[written:upTo], responses.EasyInputMessageRoleAssistant))
+			written = upTo
+		}
 	}
-	for _, made := range message.ToolCalls {
+	reason := func(after int) {
+		for ; next < len(message.ReasoningBlocks) && message.ReasoningBlocks[next].AfterToolCalls <= after; next++ {
+			block := message.ReasoningBlocks[next]
+			id, encrypted, ok := parseReasoningSignature(block.Signature)
+			if !ok {
+				continue
+			}
+			if after == 0 {
+				writeText(block.AfterText)
+			}
+			item := responses.ResponseInputItemParamOfReasoning(id, []responses.ResponseReasoningItemSummaryParam{})
+			item.OfReasoning.EncryptedContent = param.NewOpt(encrypted)
+			items = append(items, item)
+		}
+	}
+	reason(0)
+	writeText(len(text))
+	for i, made := range message.ToolCalls {
 		items = append(items, responses.ResponseInputItemParamOfFunctionCall(
 			made.Arguments, made.ID, made.Name))
+		reason(i + 1)
 	}
 	return items
+}
+
+// asksToThink reports whether the caller named an effort that thinks, the requests whose
+// reasoning items are reported as blocks: a caller that named none gets what it always got.
+func asksToThink(request llm.ResponseParams) bool {
+	return request.Reasoning.Effort != "" && request.Reasoning.Effort != "none"
+}
+
+// reasoningSignature carries a reasoning item in a block's signature: its id and the
+// encrypted_content OpenAI returns with store false, which a later request sends back so the
+// model keeps its reasoning across a tool loop. OpenAI drops an item it cannot use (another
+// model, organization or edited history) rather than failing the request:
+// https://developers.openai.com/api/docs/guides/reasoning
+func reasoningSignature(id, encrypted string) string {
+	return llm.OpenAISignaturePrefix + id + ":" + encrypted
+}
+
+func parseReasoningSignature(signature string) (id, encrypted string, ok bool) {
+	rest, ok := strings.CutPrefix(signature, llm.OpenAISignaturePrefix)
+	if !ok {
+		return "", "", false
+	}
+	id, encrypted, ok = strings.Cut(rest, ":")
+	return id, encrypted, ok && id != "" && encrypted != ""
 }
 
 // userOrSystem renders a turn that is words, or words and images.

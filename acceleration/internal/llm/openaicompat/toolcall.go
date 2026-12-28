@@ -22,6 +22,12 @@ const (
 	gemmaQuote    = `<|"|>`
 )
 
+// maxToolNameLen is the longest tool name a model is offered. Anthropic caps a name at 128 characters
+// (https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools), and a connector tool is offered as
+// <alias>__<name> up to that cap (httpToolName in connectors/core/http_tools.go). Text that runs longer than this
+// before its brace is not a tool name.
+const maxToolNameLen = 128
+
 // toolCallPrefixes are what a call written as text starts with, ahead of the tool's name.
 var toolCallPrefixes = []string{"call:", "call_tool:", "call tool:", "call "}
 
@@ -77,7 +83,11 @@ type toolCallSplitter struct {
 func newToolCallSplitter(tools []string) *toolCallSplitter {
 	names := make(map[string]bool, len(tools))
 	for _, tool := range tools {
-		names[tool] = true
+		// A name longer than maxToolNameLen is never a call, however it is offered: holding the start of one would let a
+		// model that never closes the name make every chunk rescan all that came before.
+		if len(tool) <= maxToolNameLen {
+			names[tool] = true
+		}
 	}
 	return &toolCallSplitter{tools: names}
 }
@@ -251,11 +261,10 @@ func (c *toolCallSplitter) afterOpen() (match nameMatch, skip int) {
 	}
 	for _, prefix := range toolCallPrefixes {
 		if strings.HasPrefix(c.pending, prefix) {
-			rest := c.pending[len(prefix):]
-			name := strings.TrimLeft(rest, " ")
-			switch c.callName(name, true) {
+			match, spaces := c.callName(c.pending[len(prefix):], true)
+			switch match {
 			case nameFound:
-				return nameFound, len(prefix) + len(rest) - len(name)
+				return nameFound, len(prefix) + spaces
 			case nameMaybe:
 				return nameMaybe, 0
 			}
@@ -359,11 +368,10 @@ func (c *toolCallSplitter) nextMarkedCall() (start, skip, partial int) {
 		if open >= 0 && open < at {
 			break
 		}
-		rest := c.pending[at+prefix:]
-		name := strings.TrimLeft(rest, " ")
-		switch c.callName(name, false) {
+		match, spaces := c.callName(c.pending[at+prefix:], false)
+		switch match {
 		case nameFound:
-			return at, prefix + len(rest) - len(name), 0
+			return at, prefix + spaces, 0
 		case nameMaybe:
 			return -1, 0, len(c.pending) - at
 		}
@@ -399,29 +407,34 @@ const (
 	nameFound
 )
 
-// callName says whether rest starts with a callable name and its opening brace or
-// parenthesis, could still grow into one, or cannot.
-func (c *toolCallSplitter) callName(rest string, opened bool) nameMatch {
-	brace := strings.IndexAny(rest, "{(")
+// callName says whether rest, the text after a call prefix, starts with spaces and a callable
+// name and its opening brace or parenthesis, could still grow into one, or cannot. It also
+// returns how many spaces come first. More than maxToolNameLen spaces, or a name longer than that,
+// is not a call whether or not the brace has arrived. The splitter therefore holds at most
+// twice that much after a call prefix, and a call reads the same however it is chunked.
+func (c *toolCallSplitter) callName(rest string, opened bool) (match nameMatch, spaces int) {
+	name := strings.TrimLeft(rest, " ")
+	spaces = len(rest) - len(name)
+	brace := strings.IndexAny(name, "{(")
 	if brace < 0 {
-		if !isName(rest) {
-			return nameNone
+		if spaces > maxToolNameLen || len(name) > maxToolNameLen || !isName(name) {
+			return nameNone, spaces
 		}
 		if opened {
-			return nameMaybe
+			return nameMaybe, spaces
 		}
 		for tool := range c.tools {
-			if strings.HasPrefix(tool, rest) {
-				return nameMaybe
+			if strings.HasPrefix(tool, name) {
+				return nameMaybe, spaces
 			}
 		}
-		return nameNone
+		return nameNone, spaces
 	}
-	name := rest[:brace]
-	if name != "" && isName(name) && (opened || c.tools[name]) {
-		return nameFound
+	name = name[:brace]
+	if spaces <= maxToolNameLen && len(name) <= maxToolNameLen && name != "" && isName(name) && (opened || c.tools[name]) {
+		return nameFound, spaces
 	}
-	return nameNone
+	return nameNone, spaces
 }
 
 // readCall moves the call's text from pending into body up to its closing brace, and says

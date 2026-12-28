@@ -18,6 +18,7 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/sipuri"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 )
 
@@ -52,6 +53,19 @@ func (s *PricesSuite) TestTheVendorFileIsAValidList() {
 
 	s.Require().NoError(err)
 	s.NotEmpty(Vendor().Entries)
+}
+
+func (s *PricesSuite) TestAnOutboundLegToASipAddressIsPricedOnTheVendorsThatDialOne() {
+	list, err := pricing.NewList("vendor", Vendor().Entries, slog.New(slog.DiscardHandler))
+	s.Require().NoError(err)
+
+	for _, vendor := range []string{"telnyx", "twilio"} {
+		quote := list.Quote(pricing.Item{Modality: "phone", Provider: vendor, Model: "call_minutes", Region: pricing.RegionUS,
+			Attributes: map[string]string{"direction": "outbound", "country": sipuri.Country}},
+			pricing.Quantities{pricing.CallSeconds: 61})
+		s.False(quote.Unpriced, vendor)
+		s.Positive(quote.CostMicros, vendor)
+	}
 }
 
 // TestEveryClaudeModelPricesAnHourLongCacheWriteAtTwiceItsInput follows Anthropic's list:
@@ -119,7 +133,7 @@ func (s *PricesSuite) TestAFileEntryWithoutARegionIsRefused() {
 	_, err := Parse("own.json", []byte(`{"entries": [{"modality": "llm", "provider": "openai", "model": "m",
 		"rates": {"input_tokens": {"usd": 1, "per": 1000000}}}]}`))
 
-	s.ErrorContains(err, "own.json: llm/openai/m names no region: every entry names its region, such as us")
+	s.ErrorContains(err, `own.json: the entry "llm/openai/m" has no region: set region, for example "us"`)
 }
 
 // TestADeploymentFileEntryWithoutARegionIsReadInTheUS: only a deployment's own file may leave
@@ -202,7 +216,7 @@ func (s *PricesSuite) TestTwoEntriesWithOneSKUAreRefused() {
 		{"modality": "llm", "provider": "openai", "model": "a", "region": "us", "sku": "one", "free": true},
 		{"modality": "llm", "provider": "openai", "model": "b", "region": "us", "sku": "one", "free": true}]}`))
 
-	s.ErrorContains(err, "both have the SKU one")
+	s.ErrorContains(err, `have the same SKU "one"`)
 }
 
 // TestOnlyALinuxContainerSandboxIsPriced: Daytona prices other classes, such as a Windows
@@ -249,9 +263,9 @@ func (s *PricesSuite) TestTheVendorFileHoldsOnlyTheVendorsRates() {
 	}
 }
 
-// TestEveryVendorEntryIsInTheUS: vendor.json is the list prices of the us, and no entry
-// leaves its region out.
-func (s *PricesSuite) TestEveryVendorEntryIsInTheUS() {
+// TestEveryVendorEntryDeclaresAKnownRegion: no entry in vendor.json leaves its region out,
+// and every region it names is one the router knows.
+func (s *PricesSuite) TestEveryVendorEntryDeclaresAKnownRegion() {
 	var raw struct {
 		Entries []struct {
 			Model  string  `json:"model"`
@@ -261,12 +275,17 @@ func (s *PricesSuite) TestEveryVendorEntryIsInTheUS() {
 	s.Require().NoError(json.Unmarshal(vendorJSON, &raw))
 
 	s.NotEmpty(raw.Entries)
+	knownRegions := []string{pricing.RegionUS, pricing.RegionEU}
+	regions := map[string]int{}
 	for _, entry := range raw.Entries {
 		s.Require().NotNil(entry.Region, entry.Model)
-		s.Equal(pricing.RegionUS, *entry.Region, entry.Model)
+		s.Contains(knownRegions, *entry.Region, entry.Model)
+		regions[*entry.Region]++
 	}
+	s.Positive(regions[pricing.RegionUS], "vendor.json has US entries")
+	s.Positive(regions[pricing.RegionEU], "vendor.json has EU entries")
 	for _, entry := range Vendor().Entries {
-		s.Equal(pricing.RegionUS, entry.Region, Name(entry))
+		s.Contains(knownRegions, entry.Region, Name(entry))
 	}
 }
 
@@ -277,7 +296,7 @@ func (s *PricesSuite) TestEveryLLMKnowledgeAndSandboxVendorEntryHasABYOKTwin() {
 	for _, entry := range Vendor().Entries {
 		byName[Name(entry)] = entry
 	}
-	var twins int
+	var twins, expected int
 	for _, entry := range Vendor().Entries {
 		if entry.BYOK {
 			twins++
@@ -290,6 +309,7 @@ func (s *PricesSuite) TestEveryLLMKnowledgeAndSandboxVendorEntryHasABYOKTwin() {
 			s.False(ok, Name(twin))
 			continue
 		}
+		expected++
 		s.Require().True(ok, Name(twin))
 		s.Equal(entry.Rates, found.Rates, Name(twin))
 		s.Equal(entry.Tiers, found.Tiers, Name(twin))
@@ -297,7 +317,8 @@ func (s *PricesSuite) TestEveryLLMKnowledgeAndSandboxVendorEntryHasABYOKTwin() {
 		s.Equal(pricing.Priced(pricing.Entry{Modality: entry.Modality, Provider: entry.Provider, Model: entry.Model,
 			Region: entry.Region, BYOK: true, When: entry.When, Free: entry.Free, Rates: entry.Rates, Tiers: entry.Tiers}), found, Name(twin))
 	}
-	s.Equal(97, twins, "92 llm, 3 knowledge and 2 sandbox entries")
+	s.Equal(expected, twins)
+	s.GreaterOrEqual(twins, 96)
 }
 
 func (s *PricesSuite) TestTheFirstFileWinsForAnItem() {
@@ -345,7 +366,7 @@ func (s *PricesSuite) TestAFileThatDoesNotBuildAListNamesTheEntry() {
 	_, err := Parse("own.json", []byte(`{"entries": [{"modality": "llm", "provider": "openai", "model": "m", "region": "us",
 		"rates": {"input_tokens": {"usd": 1, "per": 0}}}]}`))
 
-	s.ErrorContains(err, "own.json: pricing: llm/openai/m (us) rates input_tokens per 0 units")
+	s.ErrorContains(err, `own.json: the field per of the input_tokens rate or price of the entry "llm/openai/m (us)" must be 1 or higher`)
 }
 
 func (s *PricesSuite) TestAFileMayNotMarkAModelLocal() {

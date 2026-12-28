@@ -3,11 +3,14 @@ package llmrouter
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -46,6 +49,17 @@ type statRecorder interface {
 // holdOutputTokens is what a response that sets no cap is reserved for generating.
 const holdOutputTokens = 4_096
 
+// billedAtMost is a provider that knows the most one response may bill, as it sends the request
+// (anthropic.LLM, openai.LLM, gemini.LLM).
+type billedAtMost interface {
+	MostBilled(llm.ResponseParams) pricing.Quantities
+}
+
+// outputFloor is a provider whose API refuses an output cap below MinOutputTokens.
+type outputFloor interface {
+	MinOutputTokens() int
+}
+
 // reserveRenewEvery is how often the reservation of a response still streaming is renewed, for
 // twice as long, so a long answer stays held until its row settles it; maxReserved is how long
 // one is renewed at most, for a stream nobody drains.
@@ -67,6 +81,15 @@ type reservation struct {
 type reservationKey struct{}
 
 type quotaHoldKey struct{}
+
+// admissionKey carries what the session's own admission allowed to the fallback and hedge
+// children that answer the same response, so each fits the output cap to its own model.
+type admissionKey struct{}
+
+func admissionOf(ctx context.Context) routing.Admission {
+	admission, _ := ctx.Value(admissionKey{}).(routing.Admission)
+	return admission
+}
 
 // claim is the reservation for the response ctx asks for, the first time it is asked; nil after
 // that, or when nothing was reserved.
@@ -116,14 +139,90 @@ func (s *Session) keep(ctx context.Context, held *reservation) func() {
 	return func() { once.Do(func() { close(done) }) }
 }
 
-// reserve sets aside what the response may cost, on its prompt and on the most it may
-// generate, before the provider is asked; ctx carries what was reserved to the row.
-func (s *Session) reserve(ctx context.Context, params llm.ResponseParams) (context.Context, error) {
-	output := int64(params.MaxOutputTokens)
-	if output <= 0 {
-		output = holdOutputTokens
+// estimate is what the response may cost, on its prompt and on the most it may generate. For an
+// unfunded organization it is the most the provider may bill, when the provider knows it,
+// because the reservation is what keeps such an organization within its balance.
+func (s *Session) estimate(params llm.ResponseParams, unfunded bool) pricing.Quantities {
+	estimate := pricing.Quantities{pricing.InputTokens: llm.Compose(params).Total(), pricing.OutputTokens: int64(params.MaxOutputTokens)}
+	if bounded, ok := unwrapped(s.provider).(billedAtMost); ok && unfunded {
+		estimate = bounded.MostBilled(params)
 	}
-	estimate := pricing.Quantities{pricing.InputTokens: llm.Compose(params).Total(), pricing.OutputTokens: output}
+	if estimate[pricing.OutputTokens] <= 0 {
+		estimate[pricing.OutputTokens] = holdOutputTokens
+	}
+	return estimate
+}
+
+// fitted gives a response that set no output cap the most tokens the per-request cost limit pays
+// for after the prompt, and the balance too for an unfunded organization. A long answer is then
+// cut short instead of refused. A cap the caller set is never lowered, and a prompt that leaves
+// nothing for output is left for the reservation to refuse.
+func (s *Session) fitted(params llm.ResponseParams, admission routing.Admission) llm.ResponseParams {
+	params, _ = s.fit(params, admission)
+	return params
+}
+
+// fittedChild is fitted for a fallback or hedge model, and says whether the limit and the balance
+// leave it any room to answer. A model with no room is skipped. The session's own model is
+// refused by its reservation instead.
+func (s *Session) fittedChild(params llm.ResponseParams, admission routing.Admission) (llm.ResponseParams, bool) {
+	fitted, noRoom := s.fit(params, admission)
+	if noRoom {
+		return params, false
+	}
+	return fitted, true
+}
+
+// fit is fitted, and says whether the per-request limit or the balance leaves the model no room
+// to answer.
+func (s *Session) fit(params llm.ResponseParams, admission routing.Admission) (llm.ResponseParams, bool) {
+	bounded, ok := unwrapped(s.provider).(billedAtMost)
+	if !ok || params.MaxOutputTokens > 0 || admission.Limits == nil || !s.recorder.Billable(s.config) {
+		return params, false
+	}
+	maxCost, capped := admission.Limits.MaxRequestCost()
+	if !capped {
+		return params, false
+	}
+	estimate := s.estimate(params, admission.Unfunded)
+	most := int(bounded.MostBilled(params)[pricing.OutputTokens])
+	least := 1
+	if floor, ok := bounded.(outputFloor); ok {
+		least = floor.MinOutputTokens()
+	}
+	// affordable is the most output tokens whose estimate costs no more than budget, or 0 when
+	// that is fewer than the provider takes.
+	affordable := func(budget int64) int {
+		output := sort.Search(most, func(n int) bool {
+			estimate[pricing.OutputTokens] = int64(n + 1)
+			var entry routing.Stat
+			entry.Use(estimate)
+			return s.recorder.QuoteStat(s.config, entry).CostMicros > budget
+		})
+		if output < least {
+			return 0
+		}
+		return output
+	}
+	output := affordable(maxCost)
+	noRoom := output == 0
+	// A balance that does not pay for the prompt keeps the cap the limit affords, so the
+	// reservation refuses the response for the balance rather than for the limit.
+	if admission.Unfunded && admission.Available < maxCost {
+		if fits := affordable(admission.Available); fits > 0 {
+			output = fits
+		} else {
+			noRoom = true
+		}
+	}
+	params.MaxOutputTokens = output
+	return params, noRoom
+}
+
+// reserve sets aside the response's estimate before the provider is asked; ctx carries what was
+// reserved to the row.
+func (s *Session) reserve(ctx context.Context, params llm.ResponseParams, unfunded bool) (context.Context, error) {
+	estimate := s.estimate(params, unfunded)
 	id := uuid.Must(uuid.NewV7())
 	if err := s.recorder.Reserve(s.config, s.owner, id, estimate, 2*reserveRenewEvery); err != nil {
 		return ctx, err
@@ -146,7 +245,7 @@ type Session struct {
 	fallback  func(context.Context, llm.ResponseParams) (*llm.Stream, error)
 	// hedge opens a session on another candidate of the same target, and hedgeAfter is how
 	// long a reply may say nothing before it is asked of that one as well, flowHedgeAfter the
-	// same for a flow decision. All are unset on a fallback child, which is only ever asked for
+	// same for a request to the flow controller's model. All are unset on a fallback child, which is only ever asked for
 	// a response its parent has chosen it for.
 	hedge          func(context.Context, llm.ResponseParams) (*Session, error)
 	hedgeAfter     time.Duration
@@ -202,7 +301,7 @@ func (s *Session) attempt(ctx context.Context, params llm.ResponseParams, hedge 
 			attribute.String("llm.model", s.config.Model)))
 	// Each attempt is traced on its own, so a hedge's stages are its own provider's.
 	traced, stages := traceStages(ctx)
-	stream, err := s.provider.Create(keypool.WithCaller(traced, string(routing.LLM), s.config.Model), params)
+	stream, err := s.providerCreate(keypool.WithCaller(traced, string(routing.LLM), s.config.Model), params)
 	tracing.Fail(span, err)
 	span.End()
 	passed := stages.observe(s.config)
@@ -249,7 +348,7 @@ func (s *Session) attempt(ctx context.Context, params llm.ResponseParams, hedge 
 				TurnID: params.TurnID, Provider: s.config.Provider, Model: s.config.Model,
 				DurationMs: durationMs, Success: false, ErrorCode: code, ErrorMessage: store.SafeLogText(message)})
 		}
-		return nil, err
+		return nil, s.callFailure(err)
 	}
 	// The stream's clock starts where its provider says the request was sent, which for one
 	// that waits on headers is before Create returned: what it measures from then is not
@@ -302,14 +401,19 @@ func (s *Session) loggedCall(stat routing.Stat) []any {
 // its default endpoint's host too, so every call names where it ran. A provider that says
 // nothing is one with no endpoint to name (mock).
 func vendorHost(provider Provider) string {
-	var inner any = provider
-	if wrapped, ok := provider.(started); ok {
-		inner = wrapped.LLM
-	}
-	if hosted, ok := inner.(interface{ Host() string }); ok {
+	if hosted, ok := unwrapped(provider).(interface{ Host() string }); ok {
 		return hosted.Host()
 	}
 	return ""
+}
+
+// unwrapped is the provider inside the router's Started wrapper. Only that provider has the
+// optional methods, such as Host.
+func unwrapped(provider Provider) any {
+	if wrapped, ok := provider.(started); ok {
+		return wrapped.LLM
+	}
+	return provider
 }
 
 // label puts on a response's row what its caller and its hedge say about it. The response
@@ -328,6 +432,9 @@ func label(stat *routing.Stat, params llm.ResponseParams, hedge *hedgeAttempt) {
 	stat.Attribute(routing.AttributeHedge, id)
 	kept = kept && stat.Attributes[routing.AttributeKept] != "false"
 	stat.Attribute(routing.AttributeKept, strconv.FormatBool(kept))
+	if stat.HedgeLost {
+		stat.Attribute(routing.AttributeHedgeLost, "true")
+	}
 }
 
 // Provider is the provider serving this session.
@@ -337,7 +444,24 @@ func (s *Session) Provider() string { return s.config.Provider }
 func (s *Session) Model() string { return s.config.Model }
 
 // Capabilities is what the model serving this session accepts.
-func (s *Session) Capabilities() llm.Capabilities { return s.provider.Capabilities() }
+func (s *Session) Capabilities() llm.Capabilities {
+	capabilities := s.provider.Capabilities()
+	// The route, not the model, says what such a model sees: nothing unless it was named.
+	if s.config.SeesOnlyWhenNamed {
+		capabilities.InputModalities = s.config.InputModalities
+	}
+	return capabilities
+}
+
+// providerCreate is the provider's Create, held to what this session's route lets it see.
+func (s *Session) providerCreate(ctx context.Context, params llm.ResponseParams) (*llm.Stream, error) {
+	if s.config.SeesOnlyWhenNamed {
+		if err := s.Capabilities().Validate(params); err != nil {
+			return nil, stack.Wrap(fmt.Errorf("%s: %w", s.config.Provider, err))
+		}
+	}
+	return s.provider.Create(ctx, params)
+}
 
 // Quote is what that usage of this session's provider costs on its tokens alone, with no
 // cache writes and at the default service tier. QuoteResponse prices a response as its
@@ -472,14 +596,17 @@ func (s *Session) observe(ctx context.Context, startedAt, createdAt time.Time, p
 		logged = append(logged, "error", store.SafeLogText(stat.ErrorMessage), "transient", transient)
 	}
 	slog.Info("model call timing", logged...)
-	if params.OnTiming != nil {
-		params.OnTiming(llm.CallTiming{OperationID: response.ID, Purpose: params.Purpose,
-			TurnID: params.TurnID, Provider: s.config.Provider, Model: s.config.Model,
-			TTFTMs: ttftMs, DurationMs: durationMs,
-			Success: served(response), ErrorCode: code, ErrorMessage: store.SafeLogText(stat.ErrorMessage),
-			InputTokens: usage.InputTokens, CachedInputTokens: usage.CachedInputTokens,
-			OutputTokens: usage.OutputTokens, CostMicros: cost})
-	}
+		if params.OnTiming != nil {
+			params.OnTiming(llm.CallTiming{OperationID: response.ID, Purpose: params.Purpose,
+				TurnID: params.TurnID, Provider: s.config.Provider, Model: s.config.Model,
+				TTFTMs: ttftMs, DurationMs: durationMs,
+				Success: served(response), ErrorCode: code, ErrorMessage: store.SafeLogText(stat.ErrorMessage),
+				InputTokens: usage.InputTokens, CachedInputTokens: usage.CachedInputTokens,
+				CacheWriteTokens: response.Usage.InputTokensDetails.CacheWriteTokens,
+				OutputTokens:     usage.OutputTokens,
+				ReasoningTokens:  response.Usage.OutputTokensDetails.ReasoningTokens,
+				CostMicros:       cost})
+		}
 
 	// One message and an estimated token hold were reserved in Create; reconcile the hold
 	// here with the actual tokens once the response settles. A losing hedge attempt records
@@ -606,6 +733,7 @@ func (s *Session) Create(ctx context.Context, params llm.ResponseParams) (*llm.S
 	enteredAt := time.Now()
 	ctx, span := tracer.Start(ctx, "llm.create")
 	defer span.End()
+	caller := params
 	// The limit is reserved here rather than only checked when the session was opened, because
 	// a session answers many turns and concurrent turns share the same daily allowance.
 	quotaHold, err := s.reserveQuota(ctx, params)
@@ -630,8 +758,11 @@ func (s *Session) Create(ctx context.Context, params llm.ResponseParams) (*llm.S
 			return nil, stack.Wrap(admission.Spend)
 		}
 		// Admitted, the response's money is set aside before the provider is asked, so the
-		// other routers count it while it is generated.
-		if ctx, err = s.reserve(ctx, params); err != nil {
+		// other routers count it while it is generated. The cap it is fitted to is this
+		// model's: a fallback or a hedge child fits the caller's params to its own model.
+		params = s.fitted(params, admission)
+		ctx = context.WithValue(ctx, admissionKey{}, admission)
+		if ctx, err = s.reserve(ctx, params, admission.Unfunded); err != nil {
 			return nil, stack.Wrap(err)
 		}
 	}
@@ -643,14 +774,16 @@ func (s *Session) Create(ctx context.Context, params llm.ResponseParams) (*llm.S
 	}
 	open := s.create
 	if s.hedges(params) {
-		open = s.hedged
+		open = func(ctx context.Context, fitted llm.ResponseParams) (*llm.Stream, error) {
+			return s.hedged(ctx, fitted, caller)
+		}
 	}
 	// Measured once per request, up to its first attempt: a hedge or a fallback starts later by
 	// design, which is not the router's own time.
 	routing.ObserveLLMStage(s.config, routing.StageRouter, time.Since(enteredAt))
 	passedOver := s.passesOver(params)
 	if passedOver {
-		if alternate, err := s.fallback(ctx, params); err == nil {
+		if alternate, err := s.fallback(ctx, caller); err == nil {
 			handed = true
 			return screened(ctx, alternate, verdict), nil
 		}
@@ -668,9 +801,9 @@ func (s *Session) Create(ctx context.Context, params llm.ResponseParams) (*llm.S
 	if errors.As(err, &apiError) && apiError.StatusCode < 500 && apiError.StatusCode != 401 && apiError.StatusCode != 402 && apiError.StatusCode != 403 && apiError.StatusCode != 404 && apiError.StatusCode != 408 && apiError.StatusCode != 429 {
 		return nil, stack.Wrap(err)
 	}
-	alternate, fallbackErr := s.fallback(ctx, params)
+	alternate, fallbackErr := s.fallback(ctx, caller)
 	if fallbackErr != nil {
-		return nil, stack.Wrap(routing.Join(err, fallbackErr))
+		return nil, stack.Wrap(routing.Join(fmt.Errorf("for the model %q, %w", s.config.Name(), err), fallbackErr))
 	}
 	routing.CountHandover(routing.LLM, s.config, err)
 	handed = true
@@ -768,6 +901,25 @@ func (s *Session) releaseChild(child *Session) {
 	s.mu.Unlock()
 }
 
+// callFailure is err as llm.CallFailure: the status and error code the provider answered a
+// request that failed before its stream began, and whether the request ran on the customer's
+// own account (their own key or their own model), which only this session knows. A caller is
+// told an account is out of quota or its key refused only on that account (llm.FailureReason).
+func (s *Session) callFailure(err error) error {
+	failure := &llm.CallFailure{Err: err, CustomerAccount: s.config.BYOK || s.config.Provider == routing.CustomProvider}
+	if refused, ok := errors.AsType[*openai.Error](err); ok {
+		failure.Status, failure.Code = refused.StatusCode, cmp.Or(refused.Code, refused.Type)
+	} else if refused, ok := errors.AsType[*anthropic.Error](err); ok {
+		failure.Status, failure.Code = refused.StatusCode, string(refused.Type())
+		// Anthropic answers an account with no credit left as a 400 invalid_request_error that
+		// only its message tells from a bad request (keypool's creditTooLow).
+		if failure.Status == http.StatusBadRequest && strings.HasPrefix(anthropicMessage(refused), "Your credit balance is too low") {
+			failure.Code = llm.CreditTooLow
+		}
+	}
+	return failure
+}
+
 // keyRefused reports whether the vendor refused the key a request was made with: 401 for a key
 // it does not know, 403 for one it does not let at the model. Every vendor whose factory takes a
 // key of the instance's own answers through OpenAI's client or Anthropic's.
@@ -788,4 +940,17 @@ func createErrorCode(ctx context.Context) string {
 		return routing.ErrorCancelled
 	}
 	return "create_failed"
+}
+
+// anthropicMessage is the message of the error object in refused's body, or "".
+func anthropicMessage(refused *anthropic.Error) string {
+	var body struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal([]byte(refused.RawJSON()), &body) != nil {
+		return ""
+	}
+	return body.Error.Message
 }

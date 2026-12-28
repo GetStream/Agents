@@ -14,4 +14,4 @@ What the other SDKs will meet when they add it:
 - On a phone, keep the socket only for the time the OS gives the app in the background (iOS: one background task; Stream Chat's `staysConnectedInBackground`), then close it and resume when the app comes back; make no attempt in the background. Watch the app's state from before the first socket opens, and let go of a socket that opens in the background with no time left: the app can go while one is opening. A session moved onto a call keeps its socket there, as Video exempts a call in progress: the call keeps the app running and its tools are still called. End the background task on every way out, or the OS kills the app.
 - Check what the socket library reports for 1012. URLSession has no name for it and reports 1005, no code, with the whole close payload as the reason; read as it says, a router restart looks like the session ending.
 
-Kotlin (`SessionSocket.kt`) and Dart (`socket.dart`) still say there is nothing to resume from.
+Kotlin (#2810, #2872) and Dart (FLU-1410) resume their sockets too, calls included.

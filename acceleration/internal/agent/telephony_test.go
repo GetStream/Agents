@@ -26,21 +26,45 @@ type stubTelephony struct {
 	mu           sync.Mutex
 	transferred  []string
 	tried        []string
+	rings        []time.Duration
 	pressed      []string
 	placed       bool
 	transferErr  error
 	sendDigitErr error
+	// stopped are the legs that StopRinging was asked to hang up.
+	stopped []string
+	// dialling, if set, is closed by the first transfer, which then waits until it is cancelled
+	// before it answers.
+	dialling chan struct{}
 }
 
-func (t *stubTelephony) Transfer(_ context.Context, to string) error {
+func (t *stubTelephony) Transfer(ctx context.Context, to string, ring time.Duration) (string, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.tried = append(t.tried, to)
+	t.rings = append(t.rings, ring)
+	if dialling := t.dialling; dialling != nil {
+		t.dialling = nil
+		close(dialling)
+		<-ctx.Done()
+	}
 	if t.transferErr != nil {
-		return t.transferErr
+		return "", t.transferErr
 	}
 	t.transferred = append(t.transferred, to)
-	return nil
+	return fmt.Sprintf("leg-%d", len(t.tried)), nil
+}
+
+func (t *stubTelephony) StopRinging(_ context.Context, leg string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.stopped = append(t.stopped, leg)
+}
+
+func (t *stubTelephony) hungUp() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return append([]string(nil), t.stopped...)
 }
 
 func (t *stubTelephony) SendDigits(_ context.Context, digits string) error {
@@ -66,6 +90,20 @@ func (t *stubTelephony) attempted() []string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return append([]string(nil), t.tried...)
+}
+
+// rang returns the ring time that each transfer asked for.
+func (t *stubTelephony) rang() []time.Duration {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return append([]time.Duration(nil), t.rings...)
+}
+
+// fails makes the transfers from now on fail with err, or work again when it is nil.
+func (t *stubTelephony) fails(err error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.transferErr = err
 }
 
 func (t *stubTelephony) keypad() []string {
@@ -431,16 +469,16 @@ func (s *AgentSuite) TestTheModelIsOfferedTheToolsItCanRun() {
 func (s *AgentSuite) TestAColdTransferBringsTheHumanOnAndTheAgentLeaves() {
 	s.onACall()
 	s.join(false)
-	s.agent.prompt = "Hand callers who want a person to +15550001111."
+	s.agent.prompt = "Hand callers who want a person to " + salesNumber + "."
 	s.model.reply = []string{"Putting you through now."}
-	s.asksFor("transfer", `{"to":"+15550001111"}`)
+	s.asksFor("transfer", `{"to":"`+salesNumber+`"}`)
 	participant := stt.Participant{ID: "alice"}
 	s.speak(participant)
 
 	s.says(participant, "I want to speak to a person")
 
 	s.eventually(func() bool { return len(s.line.handedOver()) == 1 }, "nobody was dialled")
-	s.Equal("+15550001111", s.line.handedOver()[0])
+	s.Equal(salesNumber, s.line.handedOver()[0])
 
 	s.eventually(func() bool { return len(transferredIn(s.reported())) == 1 },
 		"the handover was never reported")
@@ -455,9 +493,9 @@ func (s *AgentSuite) TestAWarmTransferIntroducesTheCallerOnceTheHumanIsOn() {
 		// once there is somebody new to hear it.
 		s.onACall()
 		s.join(false)
-		s.agent.prompt = "Hand callers who want a person to +15550001111."
+		s.agent.prompt = "Hand callers who want a person to " + salesNumber + "."
 		s.model.reply = []string{"One moment."}
-		s.asksFor("transfer", `{"to":"+15550001111","summary":"Alice needs a refund on order 12."}`)
+		s.asksFor("transfer", `{"to":"`+salesNumber+`","summary":"`+aliceSummary+`"}`)
 		participant := stt.Participant{ID: "alice"}
 		s.speak(participant)
 
@@ -470,7 +508,7 @@ func (s *AgentSuite) TestAWarmTransferIntroducesTheCallerOnceTheHumanIsOn() {
 		// The human answering is the agent hearing a voice it has not heard before.
 		s.speak(stt.Participant{ID: "human"})
 
-		s.eventually(func() bool { return s.spokenText("Alice needs a refund on order 12.") },
+		s.eventually(func() bool { return s.spokenText(aliceSummary) },
 			"the human was never introduced to the caller")
 		s.eventually(s.left, "the agent stayed on a call it had handed over")
 	})
@@ -504,8 +542,8 @@ func (s *AgentSuite) TestAnAgentThatWasCalledIsNotOfferedTheKeypad() {
 func (s *AgentSuite) TestATransferToADestinationDialsItsNumber() {
 	s.onACall()
 	s.offerDestinations(
-		Destination{Name: "Sales", Number: "+15550001111", When: "buying"},
-		Destination{Name: "Support", Number: "+15550002222", When: "broken"},
+		Destination{Name: "Sales", Number: salesNumber, When: "buying"},
+		Destination{Name: "Support", Number: supportNumber, When: "broken"},
 	)
 	s.join(false)
 	s.model.reply = []string{"One moment."}
@@ -516,14 +554,14 @@ func (s *AgentSuite) TestATransferToADestinationDialsItsNumber() {
 	s.says(participant, "I want to buy")
 
 	s.eventually(func() bool { return len(s.line.handedOver()) == 1 }, "nobody was dialled")
-	s.Equal([]string{"+15550001111"}, s.line.handedOver())
+	s.Equal([]string{salesNumber}, s.line.handedOver())
 	s.eventually(s.left, "the agent stayed on a call it had handed over")
-	s.Equal("+15550001111", transferredIn(s.reported())[0].To, "the operator's event lost the number")
+	s.Equal(salesNumber, transferredIn(s.reported())[0].To, "the operator's event lost the number")
 }
 
 func (s *AgentSuite) TestADestinationNameIgnoresCaseAndSpaces() {
 	s.onACall()
-	s.offerDestinations(Destination{Name: "Sales", Number: "+15550001111"})
+	s.offerDestinations(Destination{Name: "Sales", Number: salesNumber})
 	s.join(false)
 	s.model.reply = []string{"One moment."}
 	s.asksFor("transfer", `{"destination":" sales "}`)
@@ -531,15 +569,15 @@ func (s *AgentSuite) TestADestinationNameIgnoresCaseAndSpaces() {
 	s.speak(participant)
 	s.says(participant, "sales please")
 	s.eventually(func() bool { return len(s.line.handedOver()) == 1 }, "a name differing in case and spaces was refused")
-	s.Equal([]string{"+15550001111"}, s.line.handedOver())
+	s.Equal([]string{salesNumber}, s.line.handedOver())
 }
 
 func (s *AgentSuite) TestAnUnknownDestinationDialsNothingAndNamesTheValidOnes() {
 	s.onFakeClock(func() {
 		s.onACall()
 		s.offerDestinations(
-			Destination{Name: "Sales", Number: "+15550001111"},
-			Destination{Name: "Support", Number: "+15550002222"},
+			Destination{Name: "Sales", Number: salesNumber},
+			Destination{Name: "Support", Number: supportNumber},
 		)
 		s.join(false)
 		s.model.reply = []string{"One moment."}
@@ -560,7 +598,7 @@ func (s *AgentSuite) TestAnUnknownDestinationDialsNothingAndNamesTheValidOnes() 
 func (s *AgentSuite) TestWithDestinationsANumberIsNeverDialled() {
 	s.onFakeClock(func() {
 		s.onACall()
-		s.offerDestinations(Destination{Name: "Sales", Number: "+15550001111"})
+		s.offerDestinations(Destination{Name: "Sales", Number: salesNumber})
 		s.join(false)
 		s.agent.prompt = "Hand callers who want a person to +15550009999."
 		s.model.reply = []string{"One moment."}
@@ -577,8 +615,8 @@ func (s *AgentSuite) TestWithDestinationsANumberIsNeverDialled() {
 
 func (s *AgentSuite) TestAFailedTransferToADestinationDoesNotTellTheModelTheNumber() {
 	s.onACall()
-	s.line.transferErr = errors.New("+15550001111 refused")
-	s.offerDestinations(Destination{Name: "Sales", Number: "+15550001111"})
+	s.line.transferErr = errors.New(salesNumber + " refused")
+	s.offerDestinations(Destination{Name: "Sales", Number: salesNumber})
 	s.join(false)
 	s.model.reply = []string{"One moment."}
 	s.asksFor("transfer", `{"destination":"Sales"}`)
@@ -593,10 +631,10 @@ func (s *AgentSuite) TestAFailedTransferToADestinationDoesNotTellTheModelTheNumb
 
 func (s *AgentSuite) TestAColdDestinationDropsTheSummary() {
 	s.onACall()
-	s.offerDestinations(Destination{Name: "Sales", Number: "+15550001111"})
+	s.offerDestinations(Destination{Name: "Sales", Number: salesNumber})
 	s.join(false)
 	s.model.reply = []string{"One moment."}
-	s.asksFor("transfer", `{"destination":"Sales","summary":"Alice needs a refund on order 12."}`)
+	s.asksFor("transfer", `{"destination":"Sales","summary":"`+aliceSummary+`"}`)
 	participant := stt.Participant{ID: "alice"}
 	s.speak(participant)
 	s.says(participant, "I want a person")
@@ -610,10 +648,10 @@ func (s *AgentSuite) TestAColdDestinationDropsTheSummary() {
 func (s *AgentSuite) TestAWarmDestinationIntroducesTheCaller() {
 	s.onFakeClock(func() {
 		s.onACall()
-		s.offerDestinations(Destination{Name: "Sales", Number: "+15550001111", Warm: true})
+		s.offerDestinations(Destination{Name: "Sales", Number: salesNumber, Warm: true})
 		s.join(false)
 		s.model.reply = []string{"One moment."}
-		s.asksFor("transfer", `{"destination":"Sales","summary":"Alice needs a refund on order 12."}`)
+		s.asksFor("transfer", `{"destination":"Sales","summary":"`+aliceSummary+`"}`)
 		participant := stt.Participant{ID: "alice"}
 		s.speak(participant)
 		s.says(participant, "I want a person")
@@ -623,7 +661,7 @@ func (s *AgentSuite) TestAWarmDestinationIntroducesTheCaller() {
 
 		s.speak(stt.Participant{ID: "human"})
 
-		s.eventually(func() bool { return s.spokenText("Alice needs a refund on order 12.") },
+		s.eventually(func() bool { return s.spokenText(aliceSummary) },
 			"the human was never introduced to the caller")
 		s.eventually(s.left, "the agent stayed on a call it had handed over")
 	})
@@ -632,9 +670,9 @@ func (s *AgentSuite) TestAWarmDestinationIntroducesTheCaller() {
 func (s *AgentSuite) TestTheModelIsOfferedDestinationsNotNumbers() {
 	s.onACall()
 	s.offerDestinations(
-		Destination{Name: "Sales", Number: "+15550001111", When: "buying"},
-		Destination{Name: "Support", Number: "+15550002222", When: "broken"},
-		Destination{Name: "Billing", Number: "+15550003333"},
+		Destination{Name: "Sales", Number: salesNumber, When: "buying"},
+		Destination{Name: "Support", Number: supportNumber, When: "broken"},
+		Destination{Name: "Billing", Number: billingNumber},
 	)
 	s.join(false)
 
@@ -653,8 +691,148 @@ func (s *AgentSuite) TestTheModelIsOfferedDestinationsNotNumbers() {
 	s.Contains(tool.Description, "- Billing")
 	s.NotContains(tool.Description, "Billing:")
 
-	s.Contains(DestinationTransfer([]Destination{{Name: "Sales", Number: "+15550001111", Warm: true}}).
+	s.Contains(DestinationTransfer([]Destination{{Name: "Sales", Number: salesNumber, Warm: true}}).
 		Parameters["properties"], "summary")
+}
+
+const (
+	sayGoodbye = "so say goodbye in the same reply"
+	askToHold  = "tell the caller that you are connecting them and ask them to hold. Do not say goodbye"
+)
+
+func (s *AgentSuite) TestAColdTransferIsDescribedAsBefore() {
+	s.onACall()
+	s.offerDestinations(
+		Destination{Name: "Sales", Number: salesNumber, When: "buying"},
+		Destination{Name: "Billing", Number: billingNumber},
+	)
+	s.join(false)
+
+	tool, ok := s.offeredTool("transfer")
+	s.Require().True(ok)
+	s.Equal("Hand the caller to a human and leave the call. Use it when they ask for a person, or when what "+
+		"they need is beyond you. You stop being on the call once the human answers, so say goodbye in the "+
+		"same reply. Choose who to hand them to:\n- Sales: buying\n- Billing", tool.Description)
+	s.Equal([]string{"destination"}, tool.Parameters["required"])
+}
+
+func (s *AgentSuite) TestAWarmTransferNeedsASummaryAndNoGoodbye() {
+	s.onACall()
+	s.offerDestinations(
+		Destination{Name: "Sales", Number: salesNumber, When: "buying", Warm: true},
+		Destination{Name: "Billing", Number: billingNumber, Warm: true},
+	)
+	s.join(false)
+
+	tool, ok := s.offeredTool("transfer")
+	s.Require().True(ok)
+	s.Equal([]string{"destination", "summary"}, tool.Parameters["required"])
+	s.Contains(tool.Description, "You stay on the call until the human answers, introduce the caller to them with your summary, and then leave.")
+	s.Contains(tool.Description, askToHold)
+	s.NotContains(tool.Description, sayGoodbye)
+	s.Contains(tool.Description, "Choose who to hand them to:\n- Sales: buying\n- Billing")
+}
+
+func (s *AgentSuite) TestWarmAndColdDestinationsEachGetTheirOwnRule() {
+	s.onACall()
+	s.offerDestinations(
+		Destination{Name: "Sales", Number: salesNumber, When: "buying", Warm: true},
+		Destination{Name: "Billing", Number: billingNumber},
+		Destination{Name: "Support", SipURI: "sips:support@pbx.example.com", Warm: true},
+		Destination{Name: "Returns", SipURI: "sips:returns@pbx.example.com"},
+	)
+	s.join(false)
+
+	tool, ok := s.offeredTool("transfer")
+	s.Require().True(ok)
+	s.Equal([]string{"destination", "summary"}, tool.Parameters["required"])
+	list, rules, found := strings.Cut(tool.Description, "\n\nFor Sales, Support: ")
+	s.Require().True(found, "the warm destinations have no rule of their own")
+	s.Contains(list, "Choose who to hand them to:\n- Sales: buying\n- Billing\n- Support\n- Returns")
+	s.NotContains(list, "goodbye")
+	warm, cold, found := strings.Cut(rules, "\nFor Billing, Returns: ")
+	s.Require().True(found, "the cold destinations have no rule of their own")
+	s.Contains(warm, askToHold)
+	s.NotContains(warm, sayGoodbye)
+	s.Contains(cold, sayGoodbye)
+	s.NotContains(cold, askToHold)
+	encoded, err := json.Marshal(tool)
+	s.Require().NoError(err)
+	s.NotContains(string(encoded), "555000")
+	s.NotContains(string(encoded), "pbx.example.com")
+}
+
+func (s *AgentSuite) TestATransferToASipDestinationHandsOverItsAddress() {
+	s.onACall()
+	s.offerDestinations(
+		Destination{Name: "Sales", Number: salesNumber},
+		Destination{Name: "Queue", SipURI: "sips:queue@pbx.example.com", When: "broken"},
+	)
+	s.join(false)
+	s.model.reply = []string{"One moment."}
+	s.asksFor("transfer", `{"destination":"Queue"}`)
+	participant := stt.Participant{ID: "alice"}
+	s.speak(participant)
+
+	s.says(participant, "it is broken")
+
+	s.eventually(func() bool { return len(s.line.handedOver()) == 1 }, "nobody was dialled")
+	s.Equal([]string{"sips:queue@pbx.example.com"}, s.line.handedOver())
+	s.eventually(s.left, "the agent stayed on a call it had handed over")
+}
+
+func (s *AgentSuite) TestTheModelIsOfferedASipDestinationByNameOnly() {
+	s.onACall()
+	s.offerDestinations(Destination{Name: "Queue", SipURI: "sips:queue@pbx.example.com", When: "broken"})
+	s.join(false)
+
+	tool, ok := s.offeredTool("transfer")
+	s.Require().True(ok)
+	encoded, err := json.Marshal(tool)
+	s.Require().NoError(err)
+	s.Contains(string(encoded), "Queue")
+	s.NotContains(string(encoded), "pbx.example.com")
+}
+
+func (s *AgentSuite) TestAFailedTransferToASipDestinationDoesNotTellTheModelTheAddress() {
+	s.onACall()
+	s.line.transferErr = errors.New("sips:queue@pbx.example.com refused")
+	s.offerDestinations(Destination{Name: "Queue", SipURI: "sips:queue@pbx.example.com"})
+	s.join(false)
+	s.model.reply = []string{"One moment."}
+	s.asksFor("transfer", `{"destination":"Queue"}`)
+	participant := stt.Participant{ID: "alice"}
+	s.speak(participant)
+	s.says(participant, "the queue please")
+
+	ran := s.awaitToolRan()
+	s.Contains(ran.Result, "Queue")
+	s.NotContains(ran.Result, "pbx.example.com")
+}
+
+func (s *AgentSuite) TestASipAddressTheModelWritesIsNeverDialled() {
+	for _, to := range []string{"sip:queue@pbx.example.com", "SIPS:queue@pbx.example.com", " sips:queue@pbx.example.com"} {
+		s.Run(to, func() {
+			s.onFakeClock(func() {
+				s.onACall()
+				s.join(false)
+				// The agent does not dial a SIP address that the model writes, even one the operator
+				// wrote in the prompt, since only a SIP destination is dialled.
+				s.agent.prompt = "Hand callers who want a person to sips:queue@pbx.example.com."
+				s.model.reply = []string{"Putting you through."}
+				s.asksFor("transfer", fmt.Sprintf(`{"to":%q}`, to))
+				participant := stt.Participant{ID: "alice"}
+				s.speak(participant)
+
+				s.says(participant, "Please put me through to a person")
+
+				ran := s.awaitToolRan()
+				s.Contains(ran.Result, "SIP destination")
+				s.Empty(s.line.attempted(), "a SIP address the model wrote was dialled")
+				s.never(s.left, "the agent left a call it never transferred")
+			})
+		})
+	}
 }
 
 func (s *AgentSuite) TestATransferToANumberOnlyTheCallerSaidIsRefused() {
@@ -686,21 +864,21 @@ func (s *AgentSuite) TestATransferToANumberOnlyTheCallerSaidIsRefused() {
 func (s *AgentSuite) TestATransferToANumberInTheInstructionsStillGoesThrough() {
 	s.onACall()
 	s.join(false)
-	s.agent.prompt = "Hand callers who want a person to +15550001111."
+	s.agent.prompt = "Hand callers who want a person to " + salesNumber + "."
 	s.model.reply = []string{"Putting you through."}
-	s.asksFor("transfer", `{"to":"+15550001111"}`)
+	s.asksFor("transfer", `{"to":"`+salesNumber+`"}`)
 	participant := stt.Participant{ID: "alice"}
 	s.speak(participant)
 
 	s.says(participant, "I want to speak to a person")
 
 	s.eventually(func() bool { return len(s.line.handedOver()) == 1 }, "nobody was dialled")
-	s.Equal("+15550001111", s.line.handedOver()[0])
+	s.Equal(salesNumber, s.line.handedOver()[0])
 }
 
 func (s *AgentSuite) TestATransferToANumberFromAToolResultStillGoesThrough() {
 	s.onACall()
-	s.runner = &stubToolRunner{result: "call +15550003333"}
+	s.runner = &stubToolRunner{result: "call " + billingNumber}
 	s.tools.Tools = append(s.tools.Tools, harness.Tool{
 		Name:        "find_agent_line",
 		Description: "the number of the person on duty",
@@ -715,11 +893,11 @@ func (s *AgentSuite) TestATransferToANumberFromAToolResultStillGoesThrough() {
 
 	s.agent.runTool(harness.ToolRequested{
 		TurnID: "turn-1",
-		Call:   llm.ToolCall{ID: "call-9", Name: "transfer", Arguments: `{"to":"+15550003333"}`},
+		Call:   llm.ToolCall{ID: "call-9", Name: "transfer", Arguments: `{"to":"` + billingNumber + `"}`},
 	})
 
 	s.eventually(func() bool { return len(s.line.handedOver()) == 1 }, "nobody was dialled")
-	s.Equal("+15550003333", s.line.handedOver()[0])
+	s.Equal(billingNumber, s.line.handedOver()[0])
 }
 
 func (s *AgentSuite) TestPressStillTakesDigitsTheCallerSaid() {
@@ -734,6 +912,31 @@ func (s *AgentSuite) TestPressStillTakesDigitsTheCallerSaid() {
 
 	s.eventually(func() bool { return len(s.line.keypad()) == 1 }, "nothing was pressed")
 	s.Equal("441", s.line.keypad()[0])
+}
+
+// The digits pressed are often a PIN or an account number, so a press that fails logs the
+// failure without them.
+func (s *AgentSuite) TestAFailedPressLogsNoDigits() {
+	// The keys hold * and #, which no timestamp or id in the log can contain.
+	s.onFakeClock(func() {
+		s.logs = &logLines{}
+		s.onACall()
+		s.line.sendDigitErr = errors.New("phone: no such call")
+		s.join(false)
+		s.model.reply = nil
+		s.asksFor("press", `{"digits":"*9071#"}`)
+		menu := stt.Participant{ID: "menu"}
+		s.speak(menu)
+
+		s.says(menu, "enter your account number")
+
+		s.eventually(func() bool { return len(s.logs.records("a tool call came back")) == 1 }, "the press was never logged")
+		s.Equal("error", s.logs.records("a tool call came back")[0]["outcome"])
+		s.logs.mu.Lock()
+		logged := s.logs.buf.String()
+		s.logs.mu.Unlock()
+		s.NotContains(logged, "*9071#")
+	})
 }
 
 func (s *AgentSuite) TestPressingAMenuOptionDoesNotEndTheCall() {
@@ -762,10 +965,10 @@ func (s *AgentSuite) TestATransferThatFailsIsToldToTheModelRatherThanEndingTheCa
 		s.onACall()
 		s.line.transferErr = errors.New("the trunk is down")
 		s.join(false)
-		s.agent.prompt = "Hand callers who want a person to +15550001111."
+		s.agent.prompt = "Hand callers who want a person to " + salesNumber + "."
 		s.model.reply = []string{"Putting you through."}
 		s.model.then = []string{"Sorry, I could not put you through."}
-		s.asksFor("transfer", `{"to":"+15550001111"}`)
+		s.asksFor("transfer", `{"to":"`+salesNumber+`"}`)
 		participant := stt.Participant{ID: "alice"}
 		s.speak(participant)
 
@@ -795,10 +998,10 @@ func (s *AgentSuite) TestAToolThatKeepsFailingIsNotAnsweredForever() {
 		s.onACall()
 		s.line.transferErr = errors.New("the trunk is down")
 		s.join(false)
-		s.agent.prompt = "Hand callers who want a person to +15550001111."
+		s.agent.prompt = "Hand callers who want a person to " + salesNumber + "."
 		s.model.reply = []string{"Putting you through."}
 		s.model.keepCalling = true
-		s.asksFor("transfer", `{"to":"+15550001111"}`)
+		s.asksFor("transfer", `{"to":"`+salesNumber+`"}`)
 		participant := stt.Participant{ID: "alice"}
 		s.speak(participant)
 
@@ -1631,9 +1834,9 @@ func (s *AgentSuite) TestATelephonyToolIsNotHandedToTheCallersRunner() {
 	s.onACall()
 	s.runner = &stubToolRunner{result: "not mine to answer"}
 	s.join(false)
-	s.agent.prompt = "Hand callers who want a person to +15550001111."
+	s.agent.prompt = "Hand callers who want a person to " + salesNumber + "."
 	s.model.reply = []string{"Putting you through."}
-	s.asksFor("transfer", `{"to":"+15550001111"}`)
+	s.asksFor("transfer", `{"to":"`+salesNumber+`"}`)
 	participant := stt.Participant{ID: "alice"}
 	s.speak(participant)
 
@@ -1812,6 +2015,7 @@ func (s *AgentSuite) TestASpokenInterruptionLeavesAToolRunningUntilTheModelDrops
 		s.eventually(func() bool { return s.spokenText("stopped that") }, "the withdrawal was not answered")
 		s.never(func() bool { return countOf[Responded](s.reported()) > 2 },
 			"a dropped tool still earned a reply of its own")
+		s.False(s.inHistory(fmt.Sprintf(lateResult, "lookup_order", "call-1")), "the result of a dropped tool was kept")
 	})
 }
 
@@ -2212,4 +2416,84 @@ func (s *AgentSuite) TestAnEndCallCancelledBeforeItRanTellsTheModelTheCallIsOpen
 	s.Equal(endCallCancelled, llm.TextOf(parts), "the model is told the call is still open")
 	s.False(left)
 	s.Zero(s.ender.ends(), "the call ended on a caller who talked over the goodbye")
+}
+
+type slowLeaveEdge struct {
+	*loopbackEdge
+	onLeave func()
+}
+
+func (e *slowLeaveEdge) Leave() error {
+	if e.onLeave != nil {
+		e.onLeave()
+	}
+	return e.loopbackEdge.Leave()
+}
+
+// When the agent closes while a tool call (such as a held approval) is blocked on its context,
+// cancel() unblocks the tool before emitter.Close() runs. The tool must not race to emit
+// ToolRan{Err: context.Canceled}, which would mark an awaiting approval failed before
+// Conversation.Release() can cancel or expire it.
+func (s *AgentSuite) TestAToolCancelledByAgentCloseEmitsNoToolRan() {
+	started := make(chan struct{})
+	cancelled := make(chan struct{})
+	s.edgeFactory = func(base *loopbackEdge) Edge {
+		return &slowLeaveEdge{
+			loopbackEdge: base,
+			onLeave: func() {
+				// Hold Agent.close() between cancel() and emitter.Close() until the cancelled
+				// executeTool goroutine has returned (its defer removes its entry from toolCancels).
+				<-cancelled
+				s.eventually(func() bool {
+					s.agent.mu.Lock()
+					defer s.agent.mu.Unlock()
+					return len(s.agent.toolCancels) == 0
+				}, "the cancelled tool never returned")
+			},
+		}
+	}
+	s.ownsTools("ok")
+	s.runner.run = func(ctx context.Context, call llm.ToolCall) ([]llm.ContentPart, error) {
+		close(started)
+		<-ctx.Done()
+		close(cancelled)
+		return nil, ctx.Err()
+	}
+	s.join(false)
+	s.agent.options.ToolRunner = s.runner
+	s.model.reply = []string{"Let me check."}
+	s.asksFor("lookup_order", `{"order":"1"}`)
+	participant := stt.Participant{ID: "alice"}
+	s.speak(participant)
+	s.says(participant, "check order 1")
+
+	select {
+	case <-started:
+	case <-time.After(settleFor):
+		s.FailNow("the tool never started")
+	}
+	s.Require().NoError(s.agent.Close())
+
+	s.Zero(countOf[ToolRan](s.reported()), "a tool cancelled by Agent.Close() must not emit ToolRan")
+}
+
+func (s *AgentSuite) TestAColdTransferWaitsForTheHandoverAnnouncementBeforeLeaving() {
+	s.onFakeClock(func() {
+		s.onACall()
+		s.join(false)
+		s.agent.prompt = "Hand callers who want a person to " + salesNumber + "."
+		s.edge.holdSpeech(true)
+		s.model.reply = []string{"Putting you through now."}
+		s.asksFor("transfer", `{"to":"`+salesNumber+`"}`)
+		participant := stt.Participant{ID: "alice"}
+		s.speak(participant)
+
+		s.says(participant, "I want to speak to a person")
+		s.eventually(func() bool { return len(s.line.handedOver()) == 1 }, "nobody was dialled")
+		s.eventually(func() bool { return s.spokenText("Putting you through now.") }, "the handover announcement was never said")
+		s.never(s.left, "the agent left while its handover announcement was still queued")
+
+		s.edge.holdSpeech(false)
+		s.eventually(s.left, "the agent stayed after the handover announcement finished")
+	})
 }

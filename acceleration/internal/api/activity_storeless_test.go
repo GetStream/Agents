@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -37,4 +38,14 @@ func TestTheActivityListOfADeploymentWithNoDatabaseIsNotConfigured(t *testing.T)
 	_, err := (&Server{}).listActivity(context.Background(), &listActivityRequest{From: day, To: day})
 
 	require.Equal(t, errNoActivity, err)
+}
+
+func TestTheActivityListOfADeploymentWithNoDatabaseSetsTheFeature(t *testing.T) {
+	day := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+
+	_, err := (&Server{}).listActivity(context.Background(), &listActivityRequest{From: day, To: day})
+
+	failure, ok := errors.AsType[APIError](err)
+	require.True(t, ok, "%v", err)
+	require.Equal(t, "activity", failure.Feature)
 }

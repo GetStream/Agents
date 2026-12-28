@@ -22,6 +22,9 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
+// pinGoneRevision points a connection at a revision of its connector that the store does not hold.
+const pinGoneRevision = "UPDATE connector_connections SET definition_revision = 99 WHERE id = ?"
+
 // TestAResolverFaultIsAnsweredAndStoredAsAFixedSentence: a validate whose resolver failed on the
 // router's side (here the store holds no definition for the revision the connection reads) says
 // so in a fixed sentence, in the answer and in the last validation GET shows. The store's own
@@ -29,7 +32,7 @@ import (
 func (s *ConnectionToolsSuite) TestAResolverFaultIsAnsweredAndStoredAsAFixedSentence() {
 	id := s.connected(bearer.Name)
 	_, err := s.store.GlobalDB().ExecContext(s.T().Context(),
-		"UPDATE connector_connections SET definition_revision = 99 WHERE id = ?", id)
+		pinGoneRevision, id)
 	s.Require().NoError(err)
 
 	response := s.serverClient.raw(http.MethodPost, "/v1/agents/connections/"+id+"/validate", nil)
@@ -66,7 +69,7 @@ func (s *ConnectionToolsSuite) TestAConnectionThatNeedsAReconnectKeepsItsAnswer(
 	validation := s.validate(id)
 
 	s.Equal(validationFailed, string(validation.Status))
-	s.Equal("resolver: the connection is not connected: revision 1 of "+connector+" is broken (reads the wrong path); reconnect it", validation.Error)
+	s.Equal(`revision 1 of the connector "`+connector+`" is broken: reconnect the connection`, validation.Error)
 }
 
 // TestAProviderFailureKeepsTheProvidersWordsInTheAnswer is the control for the fixed sentence:
@@ -79,7 +82,7 @@ func (s *ConnectionToolsSuite) TestAProviderFailureKeepsTheProvidersWordsInTheAn
 	validation := s.validate(id)
 
 	s.Equal(validationFailed, string(validation.Status))
-	said := "mcp: connect to " + s.get(id).ConnectorID + `: calling "initialize": rejected by transport: sending "initialize": Service Unavailable`
+	said := `calling "initialize": rejected by transport: sending "initialize": Service Unavailable`
 	s.Equal(said, validation.Error)
 	s.Equal(said, s.get(id).LastValidation.Error)
 }
@@ -94,7 +97,7 @@ func (s *ConnectionToolsSuite) TestAResolverFaultDuringTheListingIsAnsweredAndSt
 	var moved error
 	mcpURL := s.mcpThatRunsOnce(func() {
 		_, moved = s.store.GlobalDB().ExecContext(context.Background(),
-			"UPDATE connector_connections SET definition_revision = 99 WHERE id = ?", id)
+			pinGoneRevision, id)
 		s.dropCached(id)
 	})
 	id = s.connectionTo(s.connectorAt(mcpURL))
@@ -150,7 +153,7 @@ func (s *ConnectionToolsSuite) TestAReconnectTheListingRunsIntoKeepsItsAnswer() 
 	requestID := response.Header.Get(RequestIDHeader)
 	served := func() string { return lineWith(s.logged, `msg="served a request"`, " request_id="+requestID) }
 	s.Require().Eventually(func() bool { return served() != "" }, 5*time.Second, 20*time.Millisecond)
-	s.Contains(served(), "revision 1 of "+connector+" is broken", "the transport's credential was refused with a reconnect")
+	s.Contains(served(), "is broken: reconnect the connection", "the transport's credential was refused with a reconnect")
 }
 
 // TestARefusedRenewalEndpointKeepsItsAnswer is the control for the fixed sentence: a renewal
@@ -175,7 +178,7 @@ func (s *ConnectionToolsSuite) TestARefusedRenewalEndpointKeepsItsAnswer() {
 	validation := s.validate(id)
 
 	s.Equal(validationFailed, string(validation.Status))
-	said := `oauth2code: endpoint "` + refresh + `" is not an https URL of a public host that resolves`
+	said := `the endpoint "` + refresh + `" must be an https URL of a public host that has a DNS record`
 	s.Equal(said, validation.Error)
 	s.Equal(said, s.get(id).LastValidation.Error)
 }

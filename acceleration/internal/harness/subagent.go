@@ -2,6 +2,7 @@ package harness
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
@@ -56,10 +57,16 @@ func (m *manager) current() *opening {
 
 func (m *manager) model(ctx context.Context) (*llmrouter.Session, error) {
 	current := m.current()
+	if current == nil {
+		return nil, errors.New("harness: no subagent session")
+	}
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-current.ready:
+		if current.session == nil && current.err == nil {
+			return nil, errors.New("harness: no subagent session")
+		}
 		return current.session, current.err
 	}
 }

@@ -36,12 +36,6 @@ func RateLimited(t testing.TB, keyVar, key string) float64 {
 	return value
 }
 
-// Remaining is the headroom gauge under keyVar, key and limit, and whether it has a series.
-func Remaining(t testing.TB, keyVar, key, limit string) (float64, bool) {
-	t.Helper()
-	return series(t, "router_vendor_ratelimit_remaining", map[string]string{"key_var": keyVar, "key": key, "limit": limit})
-}
-
 // Series is every series of the vendor metric name under keyVar, by its other labels joined
 // with "/" in their name order, so a test can tell no series was made.
 func Series(t testing.TB, name, keyVar string) map[string]float64 {

@@ -25,6 +25,9 @@ var (
 	// anyAppCaller is an endpoint anyone holding the app's key may call, including a device
 	// that has not signed anybody in.
 	anyAppCaller = posture{anonymous, guest, user, server}
+	// signedInOnly is an endpoint the permission map opens to a signed-in user and the backend,
+	// and not to a guest or an anonymous caller.
+	signedInOnly = posture{user, server}
 	// serverOnly is an endpoint only the app's own backend may call.
 	serverOnly = posture{server}
 )

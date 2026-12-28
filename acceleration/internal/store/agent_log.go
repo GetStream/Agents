@@ -241,7 +241,7 @@ func (r *AgentLogs) Insert(ctx context.Context, entry *AgentLog) error {
 	}
 	entry.IngestedAt = time.Now().UTC()
 	err := r.store.shard.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		if err := lockUntilCommit(ctx, tx, entry.CustomerID, agentLogLockSeed); err != nil {
+		if err := lockUntilCommit(ctx, tx, agentLogLockSeed, entry.CustomerID); err != nil {
 			return err
 		}
 		_, err := tx.NewInsert().Model(entry).Exec(ctx)
@@ -255,7 +255,7 @@ func (r *AgentLogs) Insert(ctx context.Context, entry *AgentLog) error {
 
 // logRequests writes the provider_request log row of each written request, in calls' order:
 // the call each happened in read from calls in one query, and the rows written to logs in one
-// statement under every customer's lock, taken in customer order as every batch takes them, in
+// statement under every customer's lock, taken in key order as every batch takes them, in
 // the shard's transaction that wrote the requests.
 func (r *AgentLogs) logRequests(ctx context.Context, tx bun.Tx, requests []Request) error {
 	if len(requests) == 0 {
@@ -266,17 +266,12 @@ func (r *AgentLogs) logRequests(ctx context.Context, tx bun.Tx, requests []Reque
 		return err
 	}
 	entries := make([]AgentLog, len(requests))
-	customers := make([]string, 0, len(requests))
+	keys := make([]int64, 0, len(requests))
 	for i, request := range requests {
 		entries[i] = requestLogEntry(request, found[i])
-		customers = append(customers, request.CustomerID)
+		keys = append(keys, AdvisoryLockKey(agentLogLockSeed, request.CustomerID))
 	}
-	slices.Sort(customers)
-	customers = slices.Compact(customers)
-	// unnest reads the array in order, so the locks are taken in it.
-	if _, err := tx.ExecContext(ctx,
-		"SELECT pg_advisory_xact_lock(hashtextextended(customer, ?)) FROM unnest(?::text[]) AS customer",
-		agentLogLockSeed, pgdialect.Array(customers)); err != nil {
+	if err := lockAllUntilCommit(ctx, tx, keys); err != nil {
 		return err
 	}
 	_, err = tx.NewInsert().Model(&entries).Exec(ctx)
@@ -483,8 +478,9 @@ func (r *AgentLogs) DeleteUser(ctx context.Context, appID, userID string) (int64
 	db := r.store.shard
 	var deleted int64
 	for {
+		limit := r.store.currentWriteBatch()
 		batch := db.NewSelect().Model((*AgentLog)(nil)).Column("id").
-			Where("customer_id = ? AND user_id = ?", appID, userID).Limit(writeBatch)
+			Where("customer_id = ? AND user_id = ?", appID, userID).Limit(limit)
 		result, err := db.NewDelete().Model((*AgentLog)(nil)).Where("customer_id = ? AND id IN (?)", appID, batch).Exec(ctx)
 		if err != nil {
 			return deleted, stack.Wrap(fmt.Errorf("store: delete user logs: %w", err))
@@ -494,7 +490,7 @@ func (r *AgentLogs) DeleteUser(ctx context.Context, appID, userID string) (int64
 			return deleted, stack.Wrap(fmt.Errorf("store: delete user logs: %w", err))
 		}
 		deleted += n
-		if n < int64(writeBatch) {
+		if n < int64(limit) {
 			break
 		}
 	}

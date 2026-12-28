@@ -68,10 +68,14 @@ var (
 	// one (RFC 9207 section 2.4).
 	ErrIssuerMissing = errors.New("oauth2code: callback has no iss, and the authorization server sends one")
 	// ErrNoClient means no client the manifest's client.registration allows is available.
-	ErrNoClient = errors.New("oauth2code: no OAuth client available for this connector")
+	ErrNoClient = errors.New("the connector has no OAuth client")
+	// ErrNoAuthorizationServer is the caller's text for a DiscoveryError, whose own text has each
+	// URL tried and why, for the log.
+	ErrNoAuthorizationServer = errors.New("the router cannot find the authorization server of the connector")
 	// ErrRegistration is a dynamic client registration (RFC 7591) that gave no client: the
 	// endpoint was unreachable, refused it, or answered without a client this scheme can use.
-	ErrRegistration = errors.New("oauth2code: register")
+	// Its text reaches the backend that started the consent, so it has no package prefix.
+	ErrRegistration = errors.New("the provider did not register an OAuth client")
 )
 
 // ManifestError is a consent the connector's own configuration cannot start: endpoints it
@@ -82,7 +86,25 @@ type ManifestError struct {
 	Reason string
 }
 
-func (e *ManifestError) Error() string { return "oauth2code: " + e.Reason }
+func (e *ManifestError) Error() string { return e.Reason }
+
+// DiscoveryError is a consent that found no usable metadata at URL: the protected resource
+// metadata of an MCP endpoint (RFC 9728) or the authorization server metadata of an issuer
+// (RFC 8414). The server did not answer, answered with no document, or with one this scheme
+// cannot use. Err says which for each URL tried, and names hosts and addresses. A log line
+// (core.LoggedError) keeps each URL in it to its scheme and host, since a custom connector's
+// endpoint can carry a token in its path (core.HostsLogged).
+type DiscoveryError struct {
+	URL string
+	Err error
+}
+
+func (e *DiscoveryError) Error() string { return e.Err.Error() }
+
+// LoggedWithHostsOnly makes a DiscoveryError a core.HostsLogged.
+func (e *DiscoveryError) LoggedWithHostsOnly() {}
+
+func (e *DiscoveryError) Unwrap() error { return e.Err }
 
 // AuthorizationError is the error a provider sent back to the callback (RFC 6749 section
 // 4.1.2.1), such as access_denied when the user declined.
@@ -140,7 +162,25 @@ var (
 	_ core.Exporter      = (*Scheme)(nil)
 	_ core.Fingerprinter = (*Scheme)(nil)
 	_ core.ClientNamer   = (*Scheme)(nil)
+	_ core.TokenSharer   = (*Scheme)(nil)
 )
+
+// SharesToken reports whether a and b share a non-empty access token or refresh token, so
+// revoking one at the provider could invalidate the other.
+func (*Scheme) SharesToken(a, b core.StoredCredentials) bool {
+	pa, err := open(a)
+	if err != nil {
+		return false
+	}
+	pb, err := open(b)
+	if err != nil {
+		return false
+	}
+	if subtle.ConstantTimeCompare([]byte(pa.AccessToken), []byte(pb.AccessToken)) == 1 {
+		return true
+	}
+	return pa.RefreshToken != "" && subtle.ConstantTimeCompare([]byte(pa.RefreshToken), []byte(pb.RefreshToken)) == 1
+}
 
 // New checks cfg and returns the scheme.
 func New(cfg Config) (*Scheme, error) {
@@ -296,6 +336,12 @@ func (s *Scheme) Begin(ctx context.Context, in core.BeginInput) (core.BeginOutpu
 		return core.BeginOutput{}, err
 	}
 	return core.BeginOutput{AuthorizeURL: authorize.String(), State: raw}, nil
+}
+
+// UsesCustomerClient reports whether an attempt state was started with a customer-registered OAuth client.
+func UsesCustomerClient(state []byte) bool {
+	var a attempt
+	return json.Unmarshal(state, &a) == nil && a.Client.RegistrationMethod == core.ClientCustomer
 }
 
 // Complete checks the callback against the attempt, redeems the code and applies the

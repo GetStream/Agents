@@ -47,6 +47,16 @@ type DayDigest struct {
 	// FirstConversations are the organizations whose apps had a conversation answered for the
 	// first time on Day.
 	FirstConversations []store.FirstAnswer
+	// Known are the organizations the digest names, by id. One missing is named by its id.
+	Known map[string]store.Organization
+}
+
+// organization is the organization with id as the digest names it.
+func (d DayDigest) organization(id string) store.Organization {
+	if known, ok := d.Known[id]; ok {
+		return known
+	}
+	return store.Organization{ID: id}
 }
 
 // OrganizationDay is what one organization's apps did on the digest's day.
@@ -187,12 +197,12 @@ func digestMessage(environment string, links Links, digest DayDigest) string {
 			requests, _ := organization.counts()
 			detail = fmt.Sprintf("all %s refused%s", countOf(requests), inParentheses(organization.refusalCode()))
 		}
-		return fmt.Sprintf("%s   reached: %s   %s", organizationName(links, organization.ID), reached, detail)
+		return fmt.Sprintf("%s   reached: %s   %s", organizationName(links, digest.organization(organization.ID)), reached, detail)
 	})
 	fmt.Fprintf(&b, "\nAll requests refused: %d", len(refused))
 	writeList(&b, refused, func(organization OrganizationDay) string {
 		requests, _ := organization.counts()
-		return fmt.Sprintf("%s   %s%s", organizationName(links, organization.ID), countOf(requests),
+		return fmt.Sprintf("%s   %s%s", organizationName(links, digest.organization(organization.ID)), countOf(requests),
 			inParentheses(organization.refusalCode()))
 	})
 	// The two lists below are left out when empty, so a day with none reads as it did before them.
@@ -200,14 +210,14 @@ func digestMessage(environment string, links Links, digest DayDigest) string {
 		fmt.Fprintf(&b, "\nStuck: %d", len(stuck))
 		writeList(&b, stuck, func(organization OrganizationDay) string {
 			requests, refused := organization.counts()
-			return fmt.Sprintf("%s   %d%% of %s refused%s", organizationName(links, organization.ID),
+			return fmt.Sprintf("%s   %d%% of %s refused%s", organizationName(links, digest.organization(organization.ID)),
 				refused*100/requests, countOf(requests), inParentheses(organization.refusalCode()))
 		})
 	}
 	if len(digest.FirstConversations) > 0 {
 		fmt.Fprintf(&b, "\nFirst conversation: %d", len(digest.FirstConversations))
 		writeList(&b, digest.FirstConversations, func(first store.FirstAnswer) string {
-			return fmt.Sprintf("%s   %s after its first request", organizationName(links, first.OrganizationID),
+			return fmt.Sprintf("%s   %s after its first request", organizationName(links, digest.organization(first.OrganizationID)),
 				daysOf(first.Days))
 		})
 	}
@@ -226,12 +236,16 @@ func writeList[T any](b *strings.Builder, organizations []T, line func(T) string
 	}
 }
 
-// organizationName is the organization's id, linked to its Staff page when there is one.
-func organizationName(links Links, organization string) string {
-	if staff := link(links.Staff, store.LimitNotice{OrganizationID: organization}); staff != "" {
-		return "<" + staff + "|" + organization + ">"
+// organizationName is the organization's id, linked to its Staff page when there is one,
+// followed by its name when it has one.
+func organizationName(links Links, organization store.Organization) string {
+	if staff := link(links.Staff, store.LimitNotice{OrganizationID: organization.ID}); staff != "" {
+		if organization.Name == "" {
+			return "<" + staff + "|" + organization.ID + ">"
+		}
+		return "<" + staff + "|" + organization.ID + "> (" + organization.Name + ")"
 	}
-	return "`" + organization + "`"
+	return named(organization.ID, organization.Name)
 }
 
 // countOf is how many requests there were, in words.
@@ -283,6 +297,13 @@ func (a *Anomalies) postDigest(ctx context.Context, now time.Time) {
 			a.logger.Error("could not read the activity digest; it is retried", "day", day.Format(time.DateOnly), "error", err)
 		}
 		return
+	}
+	digest.Known = map[string]store.Organization{}
+	for _, organization := range digest.Organizations {
+		digest.Known[organization.ID] = a.sender.organization(ctx, organization.ID)
+	}
+	for _, first := range digest.FirstConversations {
+		digest.Known[first.OrganizationID] = a.sender.organization(ctx, first.OrganizationID)
 	}
 	if err := a.sender.poster.Post(ctx, digestMessage(a.sender.environment, a.sender.links, digest)); err != nil {
 		a.logger.Error("could not post the activity digest; it is retried", "day", day.Format(time.DateOnly), "error", err)

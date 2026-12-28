@@ -173,7 +173,7 @@ func (s *StoreSuite) TestARouterConfigSaveMadeFromACopyAnotherWriteReplacedWrite
 
 	mine := read
 	mine.SyncHash = "hash-two"
-	s.Require().ErrorIs(s.store.RouterConfigs.Save(s.ctx, &mine, read.UpdatedAt), ErrStaleRouterConfig)
+	s.Require().ErrorIs(s.store.RouterConfigs.UpdateIfUnchanged(s.ctx, &mine, read.UpdatedAt), ErrStaleRouterConfig)
 
 	stored, err := s.store.RouterConfigs.Get(s.ctx, "acme-app", read.ID)
 	s.Require().NoError(err)
@@ -188,7 +188,7 @@ func (s *StoreSuite) TestARouterConfigSaveMadeFromTheStoredCopyIsWritten() {
 
 	mine := read
 	mine.SyncHash = "hash-two"
-	s.Require().NoError(s.store.RouterConfigs.Save(s.ctx, &mine, read.UpdatedAt))
+	s.Require().NoError(s.store.RouterConfigs.UpdateIfUnchanged(s.ctx, &mine, read.UpdatedAt))
 
 	stored, err := s.store.RouterConfigs.Get(s.ctx, "acme-app", read.ID)
 	s.Require().NoError(err)
@@ -209,7 +209,7 @@ func (s *StoreSuite) TestARefusedRouterConfigSaveForgetsTheCachedCopy() {
 
 	mine := cachedCopy
 	mine.SyncHash = "hash-two"
-	s.Require().ErrorIs(s.store.RouterConfigs.Save(s.ctx, &mine, cachedCopy.UpdatedAt), ErrStaleRouterConfig)
+	s.Require().ErrorIs(s.store.RouterConfigs.UpdateIfUnchanged(s.ctx, &mine, cachedCopy.UpdatedAt), ErrStaleRouterConfig)
 
 	stored, err := s.store.RouterConfigs.Get(s.ctx, "acme-app", config.ID)
 	s.Require().NoError(err)
@@ -228,7 +228,7 @@ func (s *StoreSuite) TestARouterConfigSaveWaitsForARowLockAndRefuses() {
 	mine := read
 	mine.SyncHash = "hash-two"
 	done := make(chan error, 1)
-	go func() { done <- s.store.RouterConfigs.Save(s.ctx, &mine, read.UpdatedAt) }()
+	go func() { done <- s.store.RouterConfigs.UpdateIfUnchanged(s.ctx, &mine, read.UpdatedAt) }()
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		var waiting int

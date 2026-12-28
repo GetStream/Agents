@@ -196,7 +196,9 @@ func (s *ForkReopenSuite) TestAWholeForkOfAParentWithoutAChannelIsReopenedWithIt
 	for path, end := range s.ends() {
 		s.Run(path, func() {
 			spec := session.FromConfig(s.recitingConfigRow())
+			spec.Origin = session.OriginBackend
 			spec.CustomerID, spec.Text, spec.CallerKind = s.customerID(), true, auth.KindServer
+			spec.Origin = session.OriginOf(spec.Caller.ServerSide, spec.CallerKind)
 			spec.Attribution = routing.Attribution{APIKey: s.app.key}
 			created, err := s.manager.Create(context.Background(), spec)
 			s.Require().NoError(err)
@@ -357,7 +359,8 @@ func (s *ForkReopenSuite) forkPointOf(id string) store.ForkPoint {
 	return *row.ForkPoint
 }
 
-func (s *ForkReopenSuite) stopped(id string) {
+// stopped closes session id once its row is written, so the next request continues it from the row.
+func (s *RouterSuite) stopped(id string) {
 	s.Require().Eventually(func() bool {
 		_, err := s.store.Sessions.Get(context.Background(), s.customerID(), id)
 		return err == nil
@@ -369,8 +372,14 @@ func (s *ForkReopenSuite) stopped(id string) {
 
 // ends are the ways a fork ends before it is carried on: stopped, so it is carried on from its
 // row, or ended here, so it is from the spec it ran on.
-func (s *ForkReopenSuite) ends() map[string]func(id string) {
+func (s *RouterSuite) ends() map[string]func(id string) {
 	return map[string]func(id string){"stopped": s.stopped, "ended here": s.endHere}
+}
+
+// stored is whether session id has a row.
+func (s *RouterSuite) stored(id string) bool {
+	_, err := s.store.Sessions.Get(context.Background(), s.customerID(), id)
+	return err == nil
 }
 
 func firstLine(text string) string {

@@ -20,6 +20,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -167,7 +168,7 @@ func webhookCheck(line Account, query url.Values) Answer {
 	rule := core.ChannelRule{Handshake: core.HandshakeHubChallenge}
 	challenge, agreed := rule.AnswerHandshake(query, line.Challenge)
 	if line.Kind != WhatsApp || !agreed {
-		return Answer{Status: http.StatusForbidden, Body: failure("this line does not agree to that webhook check")}
+		return Answer{Status: http.StatusForbidden, Body: failure("the line does not accept this webhook check")}
 	}
 	return Answer{Status: http.StatusOK, Text: challenge}
 }
@@ -182,7 +183,7 @@ func (s *Service) Receive(ctx context.Context, token string, header http.Header,
 	}
 	provider, ok := For(line.Kind, s.transport)
 	if !ok {
-		return Answer{Status: http.StatusGone, Body: failure("no channel called " + string(line.Kind))}
+		return Answer{Status: http.StatusGone, Body: failure(fmt.Sprintf("the channel kind %q is not available", line.Kind))}
 	}
 	if err := provider.Verify(line, header, body, time.Now()); err != nil {
 		return Answer{Status: http.StatusUnauthorized, Body: failure(err.Error())}
@@ -606,8 +607,8 @@ func (s *Service) openAccount(ctx context.Context, account store.ChannelAccount)
 const somethingWentWrong = "something went wrong"
 
 var (
-	errNoLine   = errors.New("no line is connected at this address")
-	errUnopened = errors.New("this line's credentials cannot be opened: connect it again")
+	errNoLine   = errors.New("no line is connected at this webhook URL")
+	errUnopened = errors.New("the router cannot read the credentials of the line: connect the line again")
 	// errKeysUnavailable is a line under the app's data key that could not be opened because KMS
 	// failed or this router has no data keys. The credentials are fine, so the line is not gone.
 	errKeysUnavailable = errors.New("channels: this line's credentials cannot be opened right now")
@@ -687,6 +688,7 @@ func (s *Service) answer(parent context.Context, account store.ChannelAccount, l
 	spec.SetCustom("channel_number", account.E164)
 	spec.SetCustom("channel_from", message.From)
 
+	spec.Origin = session.OriginRouter
 	created, err := s.sessions.Create(ctx, spec)
 	if err == nil && identity.ConversationID == "" {
 		created, err = s.recordConversation(ctx, created, spec, &identity, logger)
@@ -707,16 +709,39 @@ func (s *Service) answer(parent context.Context, account store.ChannelAccount, l
 	defer detach()
 
 	sending := make(chan struct{})
+	var sent bool
 	go func() {
 		defer close(sending)
-		s.send(ctx, created, answering(account.CustomerID, identity.UserID), line, provider, message, events)
+		sent = s.send(ctx, created, answering(account.CustomerID, identity.UserID), line, provider, message, events)
 	}()
 	// The provider's own message id is the command id, so the durable conversation refuses a
 	// repeat for the same reason the delivery table does.
-	if _, _, err := created.RespondCommand(ctx, message.ID, message.Text, "", nil, options.LLM{}); err != nil {
+	receipt, _, err := created.RespondCommand(ctx, message.ID, message.Text, "", nil, options.LLM{})
+	if err != nil {
 		logger.Error("the agent could not take a channel message", "session", created.ID(), "error", err)
 	}
 	<-sending
+	// A turn that failed before it wrote anything back is told to the person, rather than left
+	// unanswered. One that wrote back part of its answer, such as its words before a tool ran,
+	// is not: the person has a reply. Why: a provider delivers a message again when it did not
+	// see the first answer in time, and that delivery is answered with the first one's receipt
+	// (Duplicate) without running the turn, so only the delivery that ran it tells them.
+	if state, _, _ := created.FollowUpReply(message.ID); err == nil && !receipt.Duplicate && !sent &&
+		conversation.NoticeOwed(state, created.FollowUpFailure(message.ID)) {
+		s.noticeFailedTurn(ctx, line, provider, message, answering(account.CustomerID, identity.UserID))
+	}
+}
+
+// noticeFailedTurn sends the person conversation.FailedTurnNotice through the gate, as a
+// reply goes (send).
+func (s *Service) noticeFailedTurn(ctx context.Context, line Account, provider Provider, message Message, owner routing.Owner) {
+	if err := s.gate.Allow(ctx, owner.CustomerID, string(line.Kind), message.From); err != nil {
+		s.logGateRefusal("not telling a channel that its turn failed", owner.CustomerID, string(line.Kind), err)
+		return
+	}
+	if s.say(ctx, line, provider, message, Reply{Text: conversation.FailedTurnNotice}, owner) {
+		s.gate.Sent(ctx, owner.CustomerID, string(line.Kind), message.From)
+	}
 }
 
 // recordConversation records the conversation a person's first message opened, and returns
@@ -738,6 +763,7 @@ func (s *Service) recordConversation(ctx context.Context, created *session.Sessi
 	// is left empty, and closed only once the kept one is open: if that fails, the message is
 	// still answered here rather than dropped.
 	spec.ConversationID = identity.ConversationID
+	spec.Origin = session.OriginRouter
 	kept, err := s.sessions.Create(ctx, spec)
 	if err != nil {
 		logger.Error("could not open the conversation another router recorded first, answering in this one",
@@ -827,9 +853,10 @@ func (s *Service) identify(ctx context.Context, config store.AgentConfig, accoun
 }
 
 // send writes back what the agent says, as it says it, and returns once the turn has
-// settled: one message can earn several replies, and work it hands off produces files.
+// settled: one message can earn several replies, and work it hands off produces files. It
+// reports whether the provider took any of them.
 func (s *Service) send(ctx context.Context, created *session.Session, owner routing.Owner, line Account,
-	provider Provider, message Message, events <-chan session.Event) {
+	provider Provider, message Message, events <-chan session.Event) (sent bool) {
 	customerID := owner.CustomerID
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
@@ -862,6 +889,7 @@ func (s *Service) send(ctx context.Context, created *session.Session, owner rout
 		// Only a reply the provider took counts against the day: an outage uses none of it.
 		if s.say(ctx, line, provider, message, reply, owner) {
 			s.gate.Sent(ctx, customerID, string(line.Kind), message.From)
+			sent = true
 		}
 	}
 }

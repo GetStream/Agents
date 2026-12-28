@@ -27,10 +27,11 @@ var graphQLKeys = map[string]bool{"query": true, "operationName": true, "variabl
 
 // onlyQueries says whether r is one GraphQL request whose every operation is a query, or why
 // not. It reads the body and puts back the same bytes, so the host gets them as
-// the sandbox sent them. Each check refuses a request whose operation the host could read
-// another way than the proxy: from the URL, another media type or charset, a member the proxy
-// does not read, or a key sent twice.
-func onlyQueries(r *http.Request) error {
+// the sandbox sent them. release gives back the body's share of the budget of kept bodies; it
+// runs once the request has gone to the host. Each check refuses a request whose operation the
+// host could read another way than the proxy: from the URL, another media type or charset, a
+// member the proxy does not read, or a key sent twice.
+func onlyQueries(r *http.Request, release func()) error {
 	if r.URL.RawQuery != "" {
 		return errors.New("a GraphQL POST with a URL query")
 	}
@@ -51,7 +52,7 @@ func onlyQueries(r *http.Request) error {
 	}
 	// A body cut short is checked as far as it came, and the host gets those bytes.
 	body, _ := io.ReadAll(io.LimitReader(r.Body, maxGraphQLBody+1))
-	keep(r, body, nil)
+	keep(r, body, release)
 	switch {
 	case len(body) > maxGraphQLBody:
 		return errors.New("a GraphQL POST over the size the proxy reads")

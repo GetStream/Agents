@@ -23,6 +23,9 @@ const (
 	EpisodeChat = "chat"
 )
 
+// EpisodeSources is every value an episode's source may hold.
+var EpisodeSources = []string{EpisodeCall, EpisodeSlack, EpisodeIMessage, EpisodeSMS, EpisodeWhatsApp, EpisodeChat}
+
 // episodeInProgress is an episode not closed yet, the status its card is written with.
 const episodeInProgress = "in_progress"
 
@@ -83,7 +86,7 @@ func (e *Episode) Validate() error {
 	return validate("episode").
 		required("customer_id", e.CustomerID).
 		required("contact_id", e.ContactID).
-		oneOf("source", e.Source, EpisodeCall, EpisodeSlack, EpisodeIMessage, EpisodeSMS, EpisodeWhatsApp, EpisodeChat).
+		oneOf("source", e.Source, EpisodeSources...).
 		required("thread_channel", e.ThreadChannel).
 		check((e.Source == EpisodeCall) == (e.SessionID != ""), "session_id", "is named by a call episode, and only by one").
 		required("card_message_id", e.CardMessageID).
@@ -452,7 +455,7 @@ func (r *Episodes) closeCardsWithSessions(ctx context.Context, customerID string
 	if len(ids) == 0 {
 		return nil
 	}
-	lists, err := indexedLists(ctx, r.store, indexedSessions, customerID, func(query *bun.SelectQuery) *bun.SelectQuery {
+	lists, err := indexedLists(ctx, r.store, indexedSessions, func(query *bun.SelectQuery) *bun.SelectQuery {
 		return query.Column("id", "closed_at").
 			Where("?TableAlias.customer_id = ?", customerID).
 			Where("?TableAlias.id IN (?)", bun.In(ids)).

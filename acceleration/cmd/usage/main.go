@@ -26,6 +26,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/alerts"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/slowclient"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage/ledger"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage/server"
@@ -56,6 +57,10 @@ var (
 	// connection Prometheus is about to reuse. 10 min is twice that, as the router's
 	// idleTimeout (cmd/router/main.go).
 	metricsIdleTimeout = 10 * time.Minute
+	// sendTimeout closes a connection when the client takes none of the bytes of an answer for this long. It is nginx's
+	// send_timeout default (https://nginx.org/en/docs/http/ngx_http_core_module.html#send_timeout), as the router's
+	// (cmd/router/main.go).
+	sendTimeout = 60 * time.Second
 )
 
 const (
@@ -81,18 +86,22 @@ const usageText = `usage: usage [command]
   openapi                  write the API's OpenAPI document to ` + specPath + `, or to the path given
   healthcheck              exit 0 when the service on USAGE_ADDR is healthy, for a container's health check
   tiers check --file PATH  check a tier file, and exit non-zero on its first error
-  tiers sync --dry-run     print the tiers the next start would add (USAGE_POSTGRES_DSN, USAGE_TIERS_FILE)
+  tiers sync --dry-run     print what the next start would change in the tiers, and exit non-zero when the start would keep
+                           a tier that differs from the file or that it cannot read (USAGE_POSTGRES_DSN, USAGE_TIERS_FILE)
 
 The service reads its settings from the environment:
 
   USAGE_ADDR           API listener (default :8070)
   USAGE_METRICS_ADDR   /metrics on a listener of its own (default: none)
   USAGE_POSTGRES_DSN   the service's own database (required)
-  USAGE_INGEST_TOKEN   bearer token of /v1/events, /v1/windows and /v1/standings (required)
+  USAGE_INGEST_TOKEN   bearer token of /v1/events, /v1/windows, /v1/standings, /v1/tiers,
+                       /v1/accounts/{organization_id} and its /credits, /teams and /usage,
+                       /v1/reports/usage-days and /v1/reports/credit-days (required)
   USAGE_REDIS_URL      the routers' Redis, where window totals are mirrored (default: none)
   USAGE_MANAGE_KEY     X-Manage-Key of the management API, /v1/manage (default: none, the API answers 404)
-  USAGE_TIERS_FILE     a tier file: its tiers the database lacks are added at start (default: none,
-                       only the built-in default tier, which fails closed)
+  USAGE_TIERS_FILE     a tier file: each start adds its tiers the database lacks, and updates the ones the
+                       start wrote itself; a tier changed through the management API is kept and logged
+                       (default: none, only the built-in default tier, which fails closed)
   SENTRY_DSN           where alerts go (default: logged only)
   SENTRY_ENVIRONMENT   the Sentry environment
 `
@@ -223,7 +232,7 @@ func tiers(ctx context.Context, args []string, environ func() []string, out io.W
 		return err
 	case "sync":
 		if !*dryRun {
-			return errors.New("usage: tiers sync takes --dry-run: the service adds the tiers itself as it starts")
+			return errors.New("usage: tiers sync takes --dry-run: the service syncs the tiers itself as it starts")
 		}
 		loaded, err := read(environ)
 		if err != nil {
@@ -246,38 +255,92 @@ func tiers(ctx context.Context, args []string, environ func() []string, out io.W
 			return err
 		}
 		defer opened.Close() //nolint:errcheck // the process is ending
-		added, err := opened.PlanTierSync(ctx, file)
+		plan, err := opened.PlanTierSync(ctx, file)
 		if err != nil {
 			return err
 		}
-		if len(added) == 0 {
-			_, err = fmt.Fprintln(out, "the next start adds no tier")
-			return err
-		}
-		_, err = fmt.Fprintf(out, "the next start adds: %s\n", strings.Join(added, ", "))
-		return err
+		return printTierSync(out, plan)
 	}
 	return fmt.Errorf("usage: unknown tiers command %q: check or sync", args[0])
 }
 
-// seedTiers adds the tier file's tiers the database lacks, and the built-in default tier
-// when it has none. When the database fails it logs, and tries again every tierRetry in the
-// background until it succeeds or ctx is done: the service serves meanwhile, a tier with no
-// row answering the built-in default.
+// printTierSync prints what the next start would change in the tiers. It fails when the start would keep a tier that
+// differs from the file or that it cannot read, so a deploy step can stop on it.
+func printTierSync(out io.Writer, plan ledger.TierSync) error {
+	var lines []string
+	if len(plan.Added) > 0 {
+		lines = append(lines, fmt.Sprintf("the next start adds: %s", strings.Join(plan.Added, ", ")))
+	}
+	for _, change := range plan.Updated {
+		lines = append(lines, fmt.Sprintf("the next start updates %s to the tier file (differs: %s)", change.Name, strings.Join(change.Settings, ", ")))
+	}
+	if len(plan.TakenBack) > 0 {
+		lines = append(lines, fmt.Sprintf("the next start takes back: %s", strings.Join(plan.TakenBack, ", ")))
+	}
+	for _, change := range plan.Kept {
+		why := "which a start did not write last"
+		if change.Unreadable != "" {
+			why = "since " + string(change.Unreadable)
+		}
+		detail := "updated_by: " + change.UpdatedBy
+		if len(change.Settings) > 0 {
+			detail += "; differs: " + strings.Join(change.Settings, ", ")
+		}
+		lines = append(lines, fmt.Sprintf("the next start keeps %s, %s (%s)", change.Name, why, detail))
+	}
+	if len(lines) == 0 {
+		lines = append(lines, "the next start changes no tier")
+	}
+	if _, err := fmt.Fprintln(out, strings.Join(lines, "\n")); err != nil {
+		return err
+	}
+	if len(plan.Kept) > 0 {
+		names := make([]string, 0, len(plan.Kept))
+		for _, change := range plan.Kept {
+			names = append(names, change.Name)
+		}
+		return fmt.Errorf("usage: the next start keeps these tiers as they are, since each differs from the tier file or could not be read (%s). Set each through the management API; for one that differs, you can also change the tier file to match", strings.Join(names, ", "))
+	}
+	return nil
+}
+
+// seedTiers syncs the tier rows with the tier file and adds the built-in default tier when there is no default.
+// When the database fails it logs and retries every tierRetry until it works or ctx is done. Meanwhile the service
+// serves, and a tier with no row gets the built-in default.
 func seedTiers(ctx context.Context, opened *ledger.Ledger, file *ledger.TierFile, logger *slog.Logger, wg *sync.WaitGroup) {
 	attempt := func() bool {
 		// Bounded, so a database that hangs rather than fails does not hold the start.
 		bounded, cancel := context.WithTimeout(ctx, seedTimeout)
 		defer cancel()
-		added, err := opened.SyncTiers(bounded, file, release)
+		synced, err := opened.SyncTiers(bounded, file, release)
 		if err != nil {
 			if ctx.Err() == nil {
 				logger.Error("could not seed the tiers; trying again", "in", tierRetry, "error", err)
 			}
 			return false
 		}
-		if len(added) > 0 {
-			logger.Info("seeded tiers", "tiers", added)
+		if len(synced.Added) > 0 {
+			logger.Info("seeded tiers", "tiers", synced.Added)
+		}
+		for _, change := range synced.Updated {
+			logger.Info("updated a tier to the tier file", "tier", change.Name, "settings", change.Settings)
+		}
+		if len(synced.TakenBack) > 0 {
+			logger.Info("took back tiers that equal the tier file", "tiers", synced.TakenBack)
+		}
+		for _, change := range synced.Kept {
+			attrs := []any{"tier", change.Name, "updated_by", change.UpdatedBy}
+			if len(change.Settings) > 0 {
+				attrs = append(attrs, "settings", change.Settings)
+			}
+			switch change.Unreadable {
+			case ledger.UnreadableSeedRecord:
+				logger.Warn("kept a tier that differs from the tier file, since its seed record could not be read", attrs...)
+			case ledger.UnreadableStoredSettings:
+				logger.Warn("kept a tier, since its stored settings could not be read", attrs...)
+			default:
+				logger.Warn("kept a tier that differs from the tier file, since a start did not write it last", attrs...)
+			}
 		}
 		return true
 	}
@@ -302,6 +365,8 @@ func seedTiers(ctx context.Context, opened *ledger.Ledger, file *ledger.TierFile
 
 // serve runs the service until ctx is done, then drains it.
 func serve(ctx context.Context, settings settings, logger *slog.Logger) error {
+	// Read here, since a test shortens it while the goroutines below may still be running.
+	send := sendTimeout
 	var tierFile *ledger.TierFile
 	if settings.TiersFile != "" {
 		var err error
@@ -323,6 +388,10 @@ func serve(ctx context.Context, settings settings, logger *slog.Logger) error {
 	}
 	defer opened.Close() //nolint:errcheck // the process is ending
 	if err := opened.Migrate(ctx); err != nil {
+		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			logger.Info("usage service stopped while it waited to migrate")
+			return nil
+		}
 		return err
 	}
 	api, err := server.New(server.Options{Ledger: opened, IngestToken: settings.IngestToken, ManageKey: settings.ManageKey, Logger: logger})
@@ -343,18 +412,21 @@ func serve(ctx context.Context, settings settings, logger *slog.Logger) error {
 		alerts.New(alerts.Options{Logger: logger, Source: "usage/" + host}, server.Conditions()...).Run(background)
 	})
 	wg.Go(func() { prune(background, opened, logger) })
+	// An unread request body waits readTimeout, the same 30 s the API server allows a whole request, since a client
+	// still sending after that would have been cut off by ReadTimeout had the handler read the body.
 	if settings.MetricsAddr != "" {
-		metrics := &http.Server{Addr: settings.MetricsAddr, Handler: metricsHandler(), ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: metricsIdleTimeout}
-		wg.Go(func() { listen(metrics, "metrics", logger) })
+		metrics := &http.Server{Addr: settings.MetricsAddr, Handler: slowclient.UnreadBodies(metricsHandler(), readTimeout),
+			ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: metricsIdleTimeout}
+		wg.Go(func() { listen(metrics, "metrics", send, logger) })
 		defer metrics.Close() //nolint:errcheck // the process is ending
 	}
 
 	httpServer := &http.Server{
-		Addr: settings.Addr, Handler: api.Handler(),
+		Addr: settings.Addr, Handler: slowclient.UnreadBodies(api.Handler(), readTimeout),
 		ReadHeaderTimeout: readHeaderTimeout, ReadTimeout: readTimeout, IdleTimeout: idleTimeout,
 	}
 	failed := make(chan error, 1)
-	go func() { failed <- httpServer.ListenAndServe() }()
+	go func() { failed <- listenAndServe(httpServer, send) }()
 	logger.Info("usage service serving", "address", settings.Addr, "metrics", settings.MetricsAddr, "mirror", mirror != nil,
 		"management", settings.ManageKey != "", "tiers_file", settings.TiersFile)
 
@@ -379,9 +451,18 @@ func metricsHandler() http.Handler {
 	return mux
 }
 
+// listenAndServe is server.ListenAndServe with the send timeout on each connection the server takes.
+func listenAndServe(server *http.Server, send time.Duration) error {
+	listener, err := net.Listen("tcp", server.Addr)
+	if err != nil {
+		return err
+	}
+	return server.Serve(slowclient.Listener(listener, send))
+}
+
 // listen serves server until it is closed.
-func listen(server *http.Server, name string, logger *slog.Logger) {
-	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+func listen(server *http.Server, name string, send time.Duration, logger *slog.Logger) {
+	if err := listenAndServe(server, send); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		logger.Error("a listener stopped", "listener", name, "address", server.Addr, "error", err)
 	}
 }

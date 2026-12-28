@@ -32,6 +32,7 @@ type RefusedReviewSuite struct {
 }
 
 func TestRefusedReviewSuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(RefusedReviewSuite))
 }
 
@@ -43,7 +44,7 @@ func (s *RefusedReviewSuite) SetupSuite() {
 	s.ctx = context.Background()
 	db, err := store.Open(testenv.Database(dsn, "refused_review"))
 	s.Require().NoError(err)
-	s.Require().NoError(db.Migrate(s.ctx))
+	s.Require().NoError(migrateSharedOnce(s.ctx, db))
 	s.store = db
 	s.T().Cleanup(func() { s.Require().NoError(db.Close()) })
 }
@@ -52,9 +53,10 @@ func (s *RefusedReviewSuite) TestACallWithARefusedTurnIsReviewedWhenItStops() {
 	logs := &lockedBuffer{}
 	// One model answers the call and reviews it, behind the screen that refuses injected.
 	manager, err := NewManager(ManagerOptions{
-		LLM:    screenedBy(&s.Suite, stubConfig(), &llmtest.Thinker{Answer: reviewAnswer}),
-		Store:  s.store,
-		Logger: slog.New(slog.NewTextHandler(logs, nil)),
+		Permissions: testPermissions,
+		LLM:         screenedBy(&s.Suite, stubConfig(), &llmtest.Thinker{Answer: reviewAnswer}),
+		Store:       s.store,
+		Logger:      slog.New(slog.NewTextHandler(logs, nil)),
 		Edge: func(context.Context, Spec, streamapp.Bound, *slog.Logger) (agent.Edge, error) {
 			return newQuietEdge(), nil
 		},
@@ -62,7 +64,7 @@ func (s *RefusedReviewSuite) TestACallWithARefusedTurnIsReviewedWhenItStops() {
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { manager.Shutdown() })
 	customer := "refused-" + uuid.NewString()
-	created, err := manager.Create(s.ctx, Spec{Text: true, CustomerID: customer, LLMTarget: "en-low-latency"})
+	created, err := manager.Create(s.ctx, Spec{Origin: OriginBackend, Text: true, CustomerID: customer, LLMTarget: "en-low-latency"})
 	s.Require().NoError(err)
 
 	_, err = created.Respond(s.ctx, "Where is order 3825?", nil, options.LLM{})
@@ -114,7 +116,7 @@ func (s *RefusedReviewSuite) conversed(responses ...storedResponse) (string, str
 			response.items[i].At = started.Add(time.Duration(i) * time.Second)
 		}
 		s.Require().NoError(s.store.ResponseItems.InsertMany(s.ctx, response.items))
-		s.Require().NoError(s.store.Responses.Finish(s.ctx, customer, id, response.status, "", started.Add(time.Second)))
+		s.Require().NoError(s.store.Responses.Finish(s.ctx, customer, id, response.status, "", "", started.Add(time.Second)))
 	}
 	return customer, cid
 }

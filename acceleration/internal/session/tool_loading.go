@@ -16,7 +16,7 @@ import (
 
 // ErrToolNotConfigured is a function a session under an agent config was asked to offer that
 // none of the config's tool groups names.
-var ErrToolNotConfigured = errors.New("session: no tool group of the agent's config names the tool")
+var ErrToolNotConfigured = errors.New("no tool group of the agent config has the tools")
 
 // toolLoading is how a session offers each of its tools: a function an SDK provides by the
 // config's tool group naming it, a connector's tool by its binding, and the router's own
@@ -157,7 +157,7 @@ func (s *Session) ToolLoading(name string) string { return s.loading.mode(name) 
 // definition costs every turn that carries it, whole and as a summary: what choosing its
 // loading weighs. A tool the session does not describe, such as a built-in, adds nothing.
 func (s *Session) describeOffer(payload map[string]any, name string) {
-	all := slices.Concat(s.declaredTools(), s.otherTools)
+	all := slices.Concat(s.declaredTools(), s.others())
 	at := slices.IndexFunc(all, named(name))
 	if at < 0 {
 		return
@@ -180,7 +180,7 @@ func (s *Session) summarised(name string) (harness.Tool, bool) {
 	if s.loading.mode(name) != store.ToolLoadingSummary {
 		return harness.Tool{}, false
 	}
-	all := slices.Concat(s.declaredTools(), s.otherTools)
+	all := slices.Concat(s.declaredTools(), s.others())
 	at := slices.IndexFunc(all, named(name))
 	if at < 0 {
 		return harness.Tool{}, false

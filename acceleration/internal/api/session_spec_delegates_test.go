@@ -6,10 +6,17 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/controller"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
+
+func testSessionSpec(request CreateSessionRequest, customerID string, config *store.AgentConfig) session.Spec {
+	return controller.NewSessionSpec(request, reqctx.Identity{AppID: customerID, Kind: auth.KindServer, ServerSide: true}, config)
+}
 
 type SessionSpecDelegatesSuite struct {
 	suite.Suite
@@ -21,7 +28,7 @@ func TestSessionSpecDelegatesSuite(t *testing.T) {
 
 // A delegate that dropped the config would open the session under a fresh agent id, not the config's.
 func (s *SessionSpecDelegatesSuite) TestANewSessionTakesTheAgentIDOfItsConfig() {
-	spec := specOf(CreateSessionRequest{}, "acme", &store.AgentConfig{Identity: s.identity()})
+	spec := testSessionSpec(CreateSessionRequest{}, "acme", &store.AgentConfig{Identity: s.identity()})
 
 	s.Equal("support", spec.AgentID)
 	s.Equal("Support", spec.AgentIDName)
@@ -30,7 +37,7 @@ func (s *SessionSpecDelegatesSuite) TestANewSessionTakesTheAgentIDOfItsConfig() 
 
 // A delegate that dropped the tool, or the overwrites, would run the session without what its caller declared.
 func (s *SessionSpecDelegatesSuite) TestANewSessionTakesTheToolsAndModelsOfItsRequest() {
-	spec := specOf(CreateSessionRequest{
+	spec := testSessionSpec(CreateSessionRequest{
 		Tools:           &[]SessionTool{{Name: "lookup", TimeoutMs: new(5000)}},
 		ModelOverwrites: &ModelOverwrites{Llm: new("noted/noted-model")},
 	}, "acme", nil)

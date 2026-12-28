@@ -4,9 +4,13 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 )
 
 type RouterConfigsSuite struct {
@@ -57,6 +61,22 @@ func (s *RouterConfigsSuite) TestARouterConfigSurvivesBeingStoredAndReadBack() {
 	s.Equal([]string{"stub/stub-model", "en-low-latency"}, value(read.Search.Providers))
 }
 
+func (s *RouterConfigsSuite) TestARouterConfigDoesNotStoreAChunkSchedule() {
+	created := s.createConfig(map[string]any{
+		"name": "chunked",
+		"tts":  map[string]any{"target": "en-low-latency", "chunk_schedule": []int{50, 120}},
+	})
+
+	status, payload := s.serverClient.call(http.MethodGet, "/v1/router/configs/"+created.Id, nil)
+	s.Require().Equal(http.StatusOK, status, string(payload))
+	var read struct {
+		Tts map[string]json.RawMessage `json:"tts"`
+	}
+	s.Require().NoError(json.Unmarshal(payload, &read), string(payload))
+	s.Require().NotNil(read.Tts, string(payload))
+	s.NotContains(read.Tts, "chunk_schedule")
+}
+
 func (s *RouterConfigsSuite) TestAConfigFallingBackToASearchNobodyOffersIsRefused() {
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/router/configs",
 		map[string]any{
@@ -66,6 +86,27 @@ func (s *RouterConfigsSuite) TestAConfigFallingBackToASearchNobodyOffersIsRefuse
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(failure, "altavista")
+}
+
+// A config holding a priority list that routing refuses would fail every request made under it.
+func (s *RouterConfigsSuite) TestAConfigWhosePriorityListIsTooLongIsRefusedNamingIt() {
+	tooLong := slices.Repeat([]string{"stub/stub-model"}, routing.MaxPriorityList+1)
+	for _, block := range []string{"stt", "tts", "sts", "llm", "search"} {
+		status, failure := s.serverClient.failure(http.MethodPost, "/v1/router/configs",
+			map[string]any{"name": "clinic", block: map[string]any{"providers": tooLong}})
+
+		s.Equal(http.StatusBadRequest, status, block)
+		s.Equal(block+".providers must have 16 items or fewer", failure, block)
+	}
+}
+
+func (s *RouterConfigsSuite) TestAConfigWhosePriorityListIsAtTheLimitIsStored() {
+	atTheLimit := slices.Repeat([]string{"stub/stub-model"}, routing.MaxPriorityList)
+
+	created := s.createConfig(map[string]any{"name": "clinic",
+		"stt": map[string]any{"providers": atTheLimit}, "llm": map[string]any{"providers": atTheLimit}})
+
+	s.Equal(atTheLimit, value(s.readConfig(created.Id).Llm.Providers))
 }
 
 func (s *RouterConfigsSuite) TestARouterConfigIsFoundByNameAsWellAsById() {
@@ -113,7 +154,7 @@ func (s *RouterConfigsSuite) TestAConfigWithOverwritesForAVoiceNobodyOffersIsRef
 		}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "no voice for")
+	s.Contains(failure, "in tts.overwrites has no voice in this deployment")
 }
 
 func (s *RouterConfigsSuite) TestAConfigWhoseOverwriteVoiceIdIsNotTheVendorsIsRefusedNamingIt() {
@@ -132,7 +173,7 @@ func (s *RouterConfigsSuite) TestAConfigWhoseOverwriteVoiceIdIsNotTheVendorsIsRe
 	// This deployment has no ElevenLabs voice, which is the only thing a voice it hands out
 	// is refused for.
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(`there are overwrites for "elevenlabs", which this deployment has no voice for`, failure)
+	s.Equal(`the provider "elevenlabs" in tts.overwrites has no voice in this deployment`, failure)
 }
 
 func (s *RouterConfigsSuite) TestAConfigAskingAVoiceForARetentionNothingCanBeComparedAgainstIsRefused() {
@@ -168,7 +209,16 @@ func (s *RouterConfigsSuite) TestARouterConfigNobodyHasIsRefusedRatherThanIgnore
 		})
 
 	s.Equal(http.StatusNotFound, status)
-	s.Contains(failure, errUnknownRouterConfig.Message)
+	s.Equal(`the router config with the ID or name "nope" does not exist`, failure)
+}
+
+func (s *RouterConfigsSuite) TestAnUnknownRouterConfigErrorContainsTheConfigID() {
+	missing := s.utils.uuid()
+
+	status, failure := s.serverClient.failure(http.MethodGet, "/v1/router/configs/"+missing, nil)
+
+	s.Equal(http.StatusNotFound, status)
+	s.Equal(fmt.Sprintf("the router config with ID %q does not exist", missing), failure)
 }
 
 func (s *RouterConfigsSuite) TestAnotherAppsRouterConfigIsNotFound() {

@@ -43,7 +43,7 @@ func (s *AuthorizationsSuite) TestDeletingAConnectionWhoseManifestOptsInEndsItsG
 
 	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
 	// The refresh token, which a provider must revoke (RFC 7009 section 2); an access token
-	// past its expiry may revoke nothing, as at Nessy.
+	// past its expiry may revoke nothing.
 	s.Equal([]string{"refresh_token"}, s.provider.Revoked()[revoked:])
 	var refused *core.OutcomeError
 	s.Require().ErrorAs(s.renew(stored, manifest), &refused)
@@ -85,7 +85,7 @@ func (s *AuthorizationsSuite) TestARefusedDeleteRevokesNothing() {
 	s.connect(id)
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", map[string]any{
 		"name": "binder-" + s.utils.uuid(), "connectors": []map[string]any{{"name": "crm", "connector_id": s.get(id).ConnectorID,
-			"connection": map[string]any{"type": "fixed", "connection_id": id}, "tools": []map[string]any{}}},
+			"connection": map[string]any{"type": "fixed", "connection_id": id}, "tools": []map[string]any{}, "tool_patterns": []string{"*"}}},
 	}, nil))
 	before := s.provider.Hits(fakeprovider.PathRevoke)
 
@@ -102,7 +102,7 @@ func (s *AuthorizationsSuite) TestAForcedDeleteOfABoundConnectionEndsItsGrantAtT
 	s.connect(id)
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", map[string]any{
 		"name": "binder-" + s.utils.uuid(), "connectors": []map[string]any{{"name": "crm", "connector_id": s.get(id).ConnectorID,
-			"connection": map[string]any{"type": "fixed", "connection_id": id}, "tools": []map[string]any{}}},
+			"connection": map[string]any{"type": "fixed", "connection_id": id}, "tools": []map[string]any{}, "tool_patterns": []string{"*"}}},
 	}, nil))
 	stored, manifest := s.held(id)
 	before := s.provider.Hits(fakeprovider.PathRevoke)
@@ -156,7 +156,7 @@ func (s *AuthorizationsSuite) TestACallerThatHangsUpStillEndsTheGrantAtTheProvid
 
 	ctx, hangUp := context.WithCancel(context.Background())
 	defer hangUp()
-	request, err := http.NewRequestWithContext(ctx, http.MethodDelete, s.server.URL+"/v1/agents/connections/"+id, nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodDelete, s.serverClient.requestURL(s.server.URL, "/v1/agents/connections/"+id), nil)
 	s.Require().NoError(err)
 	request.Header = s.serverClient.header.Clone()
 	answered := make(chan error, 1)
@@ -208,36 +208,11 @@ func (s *AuthorizationsSuite) TestACallerThatHangsUpAfterTheDeleteStillLeavesIts
 	s.Equal(store.AuditReasonDeleted, events[0].Reason)
 }
 
-// The client a consent's credentials name is kept although its caller hung up once the
-// consent committed (AI-2163): only the next consent would write it again.
-func (s *AuthorizationsSuite) TestTheClientOfAConsentWhoseCallerHungUpIsKept() {
-	consented := s.revokingConnection(s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
-	s.connect(consented)
-	stored, _ := s.held(consented)
-	ctx := context.Background()
-	recorded, err := s.store.ConnectorConnections.Get(ctx, s.customerID(), consented)
-	s.Require().NoError(err)
-	s.Require().NotEmpty(recorded.Client.ClientID, "the consent records its client")
-	pending := s.revokingConnection(s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
-
-	gone, hangUp := context.WithCancel(ctx)
-	hangUp()
-	s.router.recordClient(gone, s.customerID(), pending, stored)
-
-	kept, err := s.store.ConnectorConnections.Get(ctx, s.customerID(), pending)
-	s.Require().NoError(err)
-	s.Equal(recorded.Client.ClientID, kept.Client.ClientID)
-}
-
-// A detached write gives up at auditWriteTimeout when the pool has no free connection
-// (AI-2163): database/sql waits for one without a limit. The test holds every connection of
-// the suite's pool, runs the four detached writes at once and reads, per write, how long it
-// took to return.
+// A detached write gives up after auditWriteTimeout when the pool has no free connection, because
+// database/sql waits for a connection without a limit. The test holds every connection of the
+// suite's pool, runs the three detached writes at once and reads how long each took to return.
 func (s *AuthorizationsSuite) TestADetachedWriteGivesUpWhenThePoolIsFull() {
 	ctx := context.Background()
-	consented := s.revokingConnection(s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
-	s.connect(consented)
-	stored, _ := s.held(consented)
 	var held []*sql.Conn
 	defer func() {
 		for _, conn := range held {
@@ -261,8 +236,7 @@ func (s *AuthorizationsSuite) TestADetachedWriteGivesUpWhenThePoolIsFull() {
 			s.router.auditGrant(gone, connection.CustomerID, connection.ID, connection.ConnectorID, connection.OwnerType,
 				store.AuditGrantRevoked, store.AuditReasonDeleted, 0, "", core.CredentialChange{})
 		},
-		"client": func() { s.router.recordClient(gone, connection.CustomerID, connection.ID, stored) },
-		"proxy":  func() { s.router.auditProxyCall(gone, connection, "example.com", nil, 1) },
+		"proxy": func() { s.router.auditProxyCall(gone, connection, "example.com", nil, 1) },
 	}
 	took := make(map[string]time.Duration, len(writes))
 	var mu sync.Mutex

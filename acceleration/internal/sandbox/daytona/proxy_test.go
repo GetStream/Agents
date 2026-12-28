@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -22,7 +23,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox/egress"
-	_ "github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/redisready"
 )
 
@@ -41,7 +42,7 @@ type ProxySuite struct {
 }
 
 func TestProxySuite(t *testing.T) {
-	suite.Run(t, new(ProxySuite))
+	testenv.RunParallelSuite(t, 8, func(int) *ProxySuite { return new(ProxySuite) })
 }
 
 func (s *ProxySuite) SetupSuite() {
@@ -87,6 +88,45 @@ func (s *ProxySuite) proxied(config sandbox.Config, proxy string, more ...sandbo
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = box.Close() })
 	return box
+}
+
+// TestARefusedConnectBehindTheProxyNamesTheAllowedDomainsAndHeldGrants: the proxy lets
+// through the allowed domains and each grant the broker holds, and refuses a grant it left out.
+func (s *ProxySuite) TestARefusedConnectBehindTheProxyNamesTheAllowedDomainsAndHeldGrants() {
+	box := s.proxied(sandbox.Config{AllowedDomains: []string{"pypi.org"}}, "http://203.0.113.7:8091", disconnected)
+	s.platform.mu.Lock()
+	s.platform.runBody = `{"result":"URLError: <urlopen error Tunnel connection failed: 403 Forbidden>","exitCode":1}`
+	s.platform.mu.Unlock()
+
+	result, err := box.Run(s.ctx, "urllib.request.urlopen('https://api.linear.app')", nil)
+
+	s.Require().NoError(err)
+	s.Require().NotNil(result.Refused)
+	s.Equal(append([]string{"pypi.org"}, github.Hosts...), result.Refused.Reachable, "linear has no credential, so it is not reachable")
+	s.True(result.Refused.Router)
+}
+
+// TestAPortOrAnAddressTheProxyRefusesIsARefusalOfTheRouters: the router's egress proxy refuses
+// a port other than 443 and an IP address with the same bare 403 as a host, so the refusal says
+// it is the router's, whose hint names the port and the address rule as well as the hosts.
+func (s *ProxySuite) TestAPortOrAnAddressTheProxyRefusesIsARefusalOfTheRouters() {
+	for _, refused := range []string{
+		"curl: (56) CONNECT tunnel failed, response 403",                    // curl https://pypi.org:8443
+		"URLError: <urlopen error Tunnel connection failed: 403 Forbidden>", // urlopen('https://93.184.215.14')
+	} {
+		box := s.proxied(sandbox.Config{AllowedDomains: []string{"pypi.org"}}, "http://203.0.113.7:8091")
+		printed, err := json.Marshal(map[string]any{"result": refused, "exitCode": 1})
+		s.Require().NoError(err)
+		s.platform.mu.Lock()
+		s.platform.runBody = string(printed)
+		s.platform.mu.Unlock()
+
+		result, err := box.Run(s.ctx, "fetch()", nil)
+
+		s.Require().NoError(err)
+		s.Require().NotNil(result.Refused, refused)
+		s.True(result.Refused.Router, refused)
+	}
 }
 
 // TestTheSandboxReachesTheProxyAlone: Daytona's network allow list is the proxy's address
@@ -414,7 +454,8 @@ func (s *ProxySuite) TestACallerGivingUpDuringTheCodeEndsTheRun() {
 }
 
 // TestCodeOverItsBudgetIsCutAsOnBase is the control: with a quick check, code still has the
-// run's 5.01 s and no more. Its expected error is the one base (54fb4b288) gives.
+// run's 5.01 s and no more. Its expected error is the one base (54fb4b288) gives: Daytona never
+// answered, so it is not taken for the code's timeout.
 func (s *ProxySuite) TestCodeOverItsBudgetIsCutAsOnBase() {
 	box := s.slowed(sandbox.Config{TimeoutMs: 10}, 0, 6*time.Second)
 	started := time.Now()
@@ -422,6 +463,8 @@ func (s *ProxySuite) TestCodeOverItsBudgetIsCutAsOnBase() {
 	_, err := box.Run(s.ctx, "print(2)", nil)
 
 	s.ErrorContains(err, `/process/code-run": context deadline exceeded`)
+	_, timedOut := errors.AsType[*sandbox.TimedOut](err)
+	s.False(timedOut)
 	s.Less(time.Since(started), 6*time.Second, "cut at the run's budget, before the code's end")
 }
 

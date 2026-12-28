@@ -13,6 +13,7 @@ import (
 	"github.com/getsentry/sentry-go"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -117,33 +118,33 @@ func (f *Failure) Error() string { return f.Err.Error() }
 
 // The reasons a failed run gives: short codes a device may show or act on.
 const (
-	ReasonFailed      = "delivery_failed"
-	ReasonOutOfTime   = "timed_out"
-	ReasonUnreadable  = "schedule_unreadable"
-	ReasonOnACall     = "user_on_call"
-	ReasonUnreachable = "channel_unreachable"
-	ReasonNoReply     = "no_reply"
-	ReasonReplyFailed = "reply_failed"
-	ReasonNoNumber    = "no_phone_number"
-	ReasonNoLine      = "no_agent_number"
-	ReasonNotAnswered = "not_answered"
-	ReasonRungAlready = "already_called"
+	ReasonFailed      = errcode.DeliveryFailed
+	ReasonOutOfTime   = errcode.TimedOut
+	ReasonUnreadable  = errcode.ScheduleUnreadable
+	ReasonOnACall     = errcode.UserOnCall
+	ReasonUnreachable = errcode.ChannelUnreachable
+	ReasonNoReply     = errcode.NoReply
+	ReasonReplyFailed = errcode.ReplyFailed
+	ReasonNoNumber    = errcode.NoPhoneNumber
+	ReasonNoLine      = errcode.NoAgentNumber
+	ReasonNotAnswered = errcode.NotAnswered
+	ReasonRungAlready = errcode.AlreadyCalled
 	// ReasonOutsideWindow is a thread whose person last wrote longer ago than the provider
 	// takes free text (WhatsApp's 24 h), with no template to send after it.
-	ReasonOutsideWindow = "outside_window"
+	ReasonOutsideWindow = errcode.OutsideWindow
 	// ReasonThreadGone is a task's thread that no longer exists, or is no longer its user's.
-	ReasonThreadGone = "thread_gone"
+	ReasonThreadGone = errcode.ThreadGone
 	// ReasonConnectionRemoved is a task's thread whose connection, its line, was removed.
-	ReasonConnectionRemoved = "connection_removed"
+	ReasonConnectionRemoved = errcode.ConnectionRemoved
 	// ReasonTierLimit is a call or a text its organization's tier limits refuse.
-	ReasonTierLimit = "tier_limit_reached"
+	ReasonTierLimit = errcode.TierLimitReached
 	// ReasonNotInTeam is a task its end user made on an agent config of a team they are no
 	// longer in, in an app that keeps each team's configs to its own users.
-	ReasonNotInTeam = "not_in_team"
+	ReasonNotInTeam = errcode.NotInTeam
 	// ReasonPaused is not a failure: it is on the missed run of a one-shot
 	// whose time came while the task was paused, and of an occurrence the
 	// cut-over of a move skipped whose run the source had started.
-	ReasonPaused = "task_paused"
+	ReasonPaused = errcode.TaskPaused
 )
 
 // SleptThrough is the missed run of the occurrence a paused one-shot slept

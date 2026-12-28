@@ -120,6 +120,11 @@ type inboundStream struct {
 	jitter        float64
 }
 
+// rtpBufferSource is the non-allocating read method on webrtc.TrackRemote.
+type rtpBufferSource interface {
+	Read(b []byte) (int, interceptor.Attributes, error)
+}
+
 // ReadRTP reads the next packet and counts it, satisfying audiortc.RTPSource.
 func (s *inboundStream) ReadRTP() (*rtp.Packet, interceptor.Attributes, error) {
 	packet, attributes, err := s.source.ReadRTP()
@@ -127,6 +132,25 @@ func (s *inboundStream) ReadRTP() (*rtp.Packet, interceptor.Attributes, error) {
 		s.arrived(packet.SequenceNumber, packet.Timestamp, s.now())
 	}
 	return packet, attributes, err
+}
+
+// readInto reads the next packet into buf/pkt without allocating a per-packet receive slice
+// when the underlying track supports Read([]byte).
+func (s *inboundStream) readInto(buf []byte, pkt *rtp.Packet) (*rtp.Packet, error) {
+	if raw, ok := s.source.(rtpBufferSource); ok {
+		n, _, err := raw.Read(buf)
+		if err != nil {
+			return nil, err
+		}
+		*pkt = rtp.Packet{}
+		if err := pkt.Unmarshal(buf[:n]); err != nil {
+			return nil, err
+		}
+		s.arrived(pkt.SequenceNumber, pkt.Timestamp, s.now())
+		return pkt, nil
+	}
+	packet, _, err := s.ReadRTP()
+	return packet, err
 }
 
 func (s *inboundStream) arrived(seq uint16, timestamp uint32, at time.Time) {
@@ -381,10 +405,16 @@ func iceRoundTrip(pc *webrtc.PeerConnection) *float64 {
 	if pc == nil {
 		return nil
 	}
-	// pion makes the DTLS and ICE transports with the connection, so neither is nil. No selected
-	// pair reads as one with no responses, and so does a pair the controlled side selected on the
-	// remote's nomination before any check of its own came back.
-	pair, _ := pc.SCTP().Transport().ICETransport().GetSelectedCandidatePairStats()
+	// pion makes the DTLS and ICE transports with the connection, so neither is nil. Skip
+	// while ICE is still New: pion's GetSelectedCandidatePairStats reads t.gatherer without
+	// t.lock, racing with ICETransport.StartContext when Leave runs right after Join returns.
+	transport := pc.SCTP().Transport().ICETransport()
+	if transport.State() == webrtc.ICETransportStateNew {
+		return nil
+	}
+	// No selected pair reads as one with no responses, and so does a pair the controlled side
+	// selected on the remote's nomination before any check of its own came back.
+	pair, _ := transport.GetSelectedCandidatePairStats()
 	if pair.ResponsesReceived == 0 {
 		return nil
 	}

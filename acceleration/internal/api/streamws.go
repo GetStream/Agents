@@ -8,13 +8,16 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/decisionrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/detectionrouter"
@@ -23,8 +26,10 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/ocrrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/searchrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
@@ -37,7 +42,7 @@ import (
 
 // errNoStreams is what the modality socket says on a deployment that inspects routing without
 // serving it.
-var errNoStreams = notConfigured("this deployment does not stream")
+var errNoStreams = notConfigured("streams", "this deployment cannot route models over a socket")
 
 // startWait bounds how long a socket waits to be told what it is for. A caller that
 // upgraded and then said nothing is holding a connection and a goroutine for no reason.
@@ -119,6 +124,19 @@ type start struct {
 	STS options.STS `json:"sts"`
 }
 
+// Validate refuses a start frame whose tags or request identifiers cannot be recorded.
+func (s start) Validate() error {
+	if err := tagsSent(&s.Tags).Validate(); err != nil {
+		return err
+	}
+	for _, id := range [][2]string{{"agent_id", s.AgentID}, {"call_id", s.CallID}} {
+		if err := validation.RequestID(id[0], id[1]); err != nil {
+			return stack.Wrap(fmt.Errorf("%s %s", err.Field, err.Message))
+		}
+	}
+	return nil
+}
+
 // options merges what the start frame said over what its config holds, filling in the
 // three fields the frame has always carried at the top level so a caller written before
 // the blocks existed keeps working.
@@ -161,6 +179,11 @@ func (s *Server) streamModality(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	modality := routing.Modality(r.PathValue("modality"))
+	if !Modality(modality).Valid() {
+		writeError(w, APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed,
+			Message: fmt.Sprintf("the modality %q does not exist", quote.Value(string(modality)))})
+		return
+	}
 	if s.streams == nil {
 		writeError(w, errNoStreams)
 		return
@@ -182,7 +205,7 @@ func (s *Server) streamModality(w http.ResponseWriter, r *http.Request) {
 	// all, with the stack it entered on.
 	record := func(err error) {
 		trace := ""
-		if dependencyFailed(err) {
+		if session.DependencyFailed(err) {
 			trace = stack.Trace(err)
 		}
 		recordFailure(r.Context(), err, trace)
@@ -193,6 +216,12 @@ func (s *Server) streamModality(w http.ResponseWriter, r *http.Request) {
 		record(err)
 		out.failed(err)
 		recordClose(r.Context(), out.end(err))
+		return
+	}
+	if err := opening.Validate(); err != nil {
+		record(err)
+		out.failed(startRefused{err})
+		recordClose(r.Context(), out.end(startRefused{err}))
 		return
 	}
 
@@ -221,13 +250,8 @@ func (s *Server) streamModality(w http.ResponseWriter, r *http.Request) {
 		CallID:     opening.CallID,
 		Tags:       tagsSent(&opening.Tags),
 	}
-	if err := request.Tags.Validate(); err != nil {
-		record(err)
-		out.failed(startRefused{err})
-		recordClose(r.Context(), out.end(startRefused{err}))
-		return
-	}
 
+	turns := s.newStreamTurnLogger(r, customerID, opening)
 	stopWatching := s.watchBalance(ctx, out, customerID, OrganizationFrom(r.Context()))
 	switch modality {
 	case routing.STT:
@@ -241,12 +265,12 @@ func (s *Server) streamModality(w http.ResponseWriter, r *http.Request) {
 		if model.Target == "" {
 			model.Target = llmDefaultTarget
 		}
-		err = s.streamLLM(ctx, out, request, model)
+		err = s.streamLLM(ctx, out, request, model, turns)
 	case routing.STS:
 		if conversation.Target == "" {
 			conversation.Target = stsDefaultTarget
 		}
-		err = s.streamSTS(ctx, out, request, conversation, opening.Tools, opening.SampleRate)
+		err = s.streamSTS(ctx, out, request, conversation, opening.Tools, opening.SampleRate, turns)
 	default:
 		err = unknownModality(Modality(modality))
 	}
@@ -290,8 +314,7 @@ func (s *Server) streamSTT(
 	// The cap a session is held to, counted the same way. Deepgram takes whatever it is
 	// sent, and the providers that do refuse a long list each word it differently.
 	if keyterms := stt.CleanKeyterms(held.Keyterms); len(keyterms) > stt.MaxKeyterms {
-		return startRefused{stack.Wrap(fmt.Errorf("stt: at most %d keyterms may be named, and this asks for %d",
-			stt.MaxKeyterms, len(keyterms)))}
+		return startRefused{stack.Wrap(fmt.Errorf("keyterms must have %d items or fewer", stt.MaxKeyterms))}
 	}
 
 	session, err := s.streams.STT.Start(ctx, sttrouter.Request{
@@ -322,7 +345,7 @@ func (s *Server) streamSTT(
 
 	// The two directions run at once: audio keeps arriving while transcripts come back,
 	// and a reader that waited for each would transcribe at the speed of the answers.
-	cost := unitCostOf(ctx)
+	cost := unitCostFrom(ctx)
 	var writing sync.WaitGroup
 	writing.Add(1)
 	go func() {
@@ -339,9 +362,10 @@ func (s *Server) streamSTT(
 				if transcript, settled := event.(stt.Transcript); settled && transcript.Final() {
 					cost.stamp(encoded)
 				}
-				if err := out.frame(encoded); err != nil {
-					return
-				}
+				// After a failed write the loop keeps reading and drops the events. The session stops at the
+				// first event nobody takes, and what it would have billed after that is lost. The connection
+				// fails every later write at once, so the dropped events cost no I/O.
+				_ = out.frame(encoded)
 			}
 		}
 	}()
@@ -375,6 +399,15 @@ func (s *Server) streamSTT(
 	writing.Wait()
 	return unpaid
 }
+
+// maxUtteranceIDLength is the longest id, in bytes, that a speak frame may carry. The session
+// remembers the last 256 ids it settled, so an id of megabytes would stay in memory for as long as
+// the socket is open. It is the length a request_id may have on the HTTP API (maxEchoedID).
+const maxUtteranceIDLength = maxEchoedID
+
+// errUtteranceIDTooLong answers a speak frame whose id is over maxUtteranceIDLength.
+var errUtteranceIDTooLong = invalidRequest(fmt.Sprintf(
+	"the id of the speak frame must have %d bytes or fewer", maxUtteranceIDLength))
 
 // streamTTS speaks what the caller sends and returns the audio as binary frames.
 func (s *Server) streamTTS(
@@ -416,15 +449,16 @@ func (s *Server) streamTTS(
 	}
 	out.frame(started)
 
-	cost := unitCostOf(ctx)
+	cost := unitCostFrom(ctx)
 	var writing sync.WaitGroup
 	writing.Add(1)
 	go func() {
 		defer writing.Done()
 		for event := range session.Events() {
-			if err := writeTTS(out, event, cost); err != nil {
-				return
-			}
+			// After a failed write the loop keeps reading and drops the events. The session stops at the
+			// first event nobody takes, and what it would have billed after that is lost. The connection
+			// fails every later write at once, so the dropped events cost no I/O.
+			_ = writeTTS(out, event, cost)
 		}
 	}()
 
@@ -445,6 +479,10 @@ func (s *Server) streamTTS(
 
 		switch command.Type {
 		case "speak":
+			if len(command.ID) > maxUtteranceIDLength {
+				out.failed(errUtteranceIDTooLong)
+				continue
+			}
 			final := true
 			if command.Final != nil {
 				final = *command.Final
@@ -476,6 +514,7 @@ func (s *Server) streamLLM(
 	out *socket,
 	request routing.Request,
 	held options.LLM,
+	turns *streamTurnLogger,
 ) error {
 	session, err := s.streams.LLM.Start(ctx, llmrouter.Request{
 		CustomerID:    request.CustomerID,
@@ -501,9 +540,13 @@ func (s *Server) streamLLM(
 
 	// Each response is drained by a goroutine of its own, since a caller may have several
 	// in flight and each one arrives on its own stream. The socket serialises the frames.
+	type activeLLM struct {
+		stream      *llm.Stream
+		interrupted atomic.Bool
+	}
 	var writing sync.WaitGroup
 	var mu sync.Mutex
-	inFlight := map[string]*llm.Stream{}
+	inFlight := map[string]*activeLLM{}
 
 	for {
 		var command respond
@@ -519,33 +562,63 @@ func (s *Server) streamLLM(
 				continue
 			}
 			if llm.HasImage(params.Input) && !session.Capabilities().Accepts(llm.ModalityImage) {
-				out.failed(invalidRequest(fmt.Sprintf("llm: %s does not accept %s input",
+				out.failed(invalidRequest(fmt.Sprintf("the model %q does not accept %s input",
 					session.Model(), llm.ModalityImage)))
 				continue
+			}
+			startedAt := time.Now()
+			ordinal := turns.nextOrdinal()
+			var timingMu sync.Mutex
+			var timing *llm.CallTiming
+			if turns != nil {
+				params.OnTiming = func(call llm.CallTiming) {
+					timingMu.Lock()
+					copied := call
+					timing = &copied
+					timingMu.Unlock()
+				}
 			}
 			// Responses overlap, so a backend's each add up what they cost apart.
 			asked := ctx
 			var spent *routing.Spent
-			if unitCostOf(ctx) != nil {
+			if unitCostFrom(ctx) != nil {
 				asked, spent = routing.WithSpent(ctx)
 			}
 			stream, err := session.Create(asked, params)
 			if err != nil {
+				timingMu.Lock()
+				recorded := timing
+				timingMu.Unlock()
+				turns.logLLMCreateFailure(command.ID, ordinal, startedAt, params, session.Provider(), session.Model(), recorded, err)
 				out.failed(err)
 				continue
 			}
 
+			active := &activeLLM{stream: stream}
 			mu.Lock()
-			inFlight[command.ID] = stream
+			inFlight[command.ID] = active
 			mu.Unlock()
 
 			writing.Add(1)
-			go func(id string, stream *llm.Stream) {
+			go func(id string, ordinal int, startedAt time.Time, params llm.ResponseParams, active *activeLLM, spent *routing.Spent, timingMu *sync.Mutex, timing **llm.CallTiming) {
 				defer writing.Done()
-				defer stream.Close()
+				defer active.stream.Close()
 
-				for stream.Next() {
-					event := stream.Current()
+				var completed *llm.Response
+				var failureErr error
+				writeFailed := false
+				for active.stream.Next() {
+					event := active.stream.Current()
+					if failed, ok := event.(llm.ResponseFailed); ok {
+						failureErr = failed.Err
+					}
+					if done, ok := event.(llm.ResponseCompleted); ok {
+						copied := done.Response
+						completed = &copied
+					}
+					if writeFailed {
+						continue
+					}
 					encoded, ok := llmFrame(event)
 					if !ok {
 						continue
@@ -554,20 +627,27 @@ func (s *Server) streamLLM(
 						stampSpent(encoded, spent)
 					}
 					if err := out.frame(encoded); err != nil {
-						break
+						writeFailed = true
+						_ = active.stream.Close()
 					}
 				}
+
+				timingMu.Lock()
+				recorded := *timing
+				timingMu.Unlock()
+				turns.logLLMResponse(id, ordinal, startedAt, params, session.Provider(), session.Model(), completed, recorded, failureErr, active.interrupted.Load())
 
 				mu.Lock()
 				delete(inFlight, id)
 				mu.Unlock()
-			}(command.ID, stream)
+			}(command.ID, ordinal, startedAt, params, active, spent, &timingMu, &timing)
 
 		case "interrupt":
 			mu.Lock()
 			for _, id := range command.ResponseIDs {
-				if stream, running := inFlight[id]; running {
-					stream.Close()
+				if active, running := inFlight[id]; running {
+					active.interrupted.Store(true)
+					active.stream.Close()
 				}
 			}
 			mu.Unlock()
@@ -595,11 +675,17 @@ func (s *Server) streamSTS(
 	held options.STS,
 	tools []llm.Tool,
 	sampleRate int,
+	turns *streamTurnLogger,
 ) error {
 	// A start frame is options the same way a stored config is, so a turn detector
 	// nothing recognises is refused rather than ignored.
 	if err := held.Validate(); err != nil {
 		return startRefused{err}
+	}
+
+	spent := routing.SpentFrom(ctx)
+	if turns != nil && spent == nil {
+		ctx, spent = routing.WithSpent(ctx)
 	}
 
 	session, err := s.streams.STS.Start(ctx, stsrouter.Request{
@@ -631,6 +717,8 @@ func (s *Server) streamSTS(
 		sampleRate = defaultSampleRate
 	}
 	updates := newCallUpdates(session, held.Instructions, s.logger)
+	cost := unitCostFrom(ctx)
+	stsTurns := newSTSTurnTracker(turns, spent, session.Provider(), session.Model())
 
 	var writing sync.WaitGroup
 	writing.Add(1)
@@ -638,9 +726,11 @@ func (s *Server) streamSTS(
 		defer writing.Done()
 		for event := range session.Events() {
 			updates.heard(event)
-			if err := writeSTS(out, event); err != nil {
-				return
-			}
+			stsTurns.observe(event)
+			// After a failed write the loop keeps reading and drops the events. The session stops at the
+			// first event nobody takes, and what it would have billed after that is lost. The connection
+			// fails every later write at once, so the dropped events cost no I/O.
+			_ = writeSTS(out, event, cost)
 		}
 	}()
 
@@ -668,6 +758,7 @@ func (s *Server) streamSTS(
 		}
 	}()
 
+	var unpaid error
 	speaker := stt.Participant{ID: "caller"}
 	for {
 		kind, payload, err := out.connection.ReadMessage()
@@ -680,6 +771,10 @@ func (s *Server) streamSTS(
 		if kind == websocket.BinaryMessage {
 			pcm := audio.FromBytes(payload, sampleRate, 1)
 			if err := session.ProcessAudio(pcm, speaker); err != nil {
+				if _, refused := moneyError(err); refused {
+					unpaid = err
+					break
+				}
 				out.failed(err)
 			}
 			continue
@@ -687,17 +782,29 @@ func (s *Server) streamSTS(
 
 		var command converse
 		if err := json.Unmarshal(payload, &command); err != nil {
-			out.failed(invalidRequest("unreadable frame: " + err.Error()))
+			out.failed(errUnreadableFrame)
 			continue
 		}
 		if err := command.apply(session, updates, out, speaker); err != nil {
+			if _, refused := moneyError(err); refused {
+				unpaid = err
+				break
+			}
 			out.failed(err)
+		} else {
+			switch command.Type {
+			case "text":
+				stsTurns.typed(command.Text)
+			case "frame":
+				stsTurns.framed()
+			}
 		}
 	}
 
 	session.Close()
 	writing.Wait()
-	return nil
+	stsTurns.close()
+	return unpaid
 }
 
 // converse is a JSON frame on the speech-to-speech socket. Type says which fields matter.
@@ -750,7 +857,7 @@ func (c converse) apply(session *stsrouter.Session, updates *callUpdates, out *s
 		var text string
 		for _, part := range parts {
 			if part.Image != nil {
-				return invalidRequest("a speech-to-speech model takes a tool's result as text, not as an image")
+				return invalidRequest("the output of a tool_result for a speech-to-speech model must be text: remove the image")
 			}
 			text += part.Text
 		}
@@ -773,7 +880,7 @@ func (c converse) apply(session *stsrouter.Session, updates *callUpdates, out *s
 	case "interrupt":
 		return session.Interrupt(c.PlayedMs)
 	default:
-		return invalidRequest(fmt.Sprintf("unknown frame %q", c.Type))
+		return invalidRequest(fmt.Sprintf("the frame type %q does not exist", quote.Value(c.Type)))
 	}
 }
 
@@ -807,33 +914,57 @@ func stsAudioMessage(chunk sts.AudioChunk) []byte {
 
 // writeSTS sends one conversation event: binary for the model's voice, JSON for everything
 // it heard, said and asked for.
-func writeSTS(out *socket, event sts.Event) error {
+func writeSTS(out *socket, event sts.Event, cost *unitCost) error {
 	switch typed := event.(type) {
 	case sts.AudioChunk:
 		return out.binary(stsAudioMessage(typed))
 	case sts.SpeechStarted:
-		return out.frame(frame{"type": "speech_started", "participant": typed.Participant.ID})
+		encoded := frame{"type": "speech_started", "participant": typed.Participant.ID}
+		if typed.ItemID != "" {
+			encoded["segment_id"] = typed.ItemID
+		}
+		if typed.AudioStartMs != nil {
+			encoded["audio_start_ms"] = *typed.AudioStartMs
+		}
+		return out.frame(encoded)
 	case sts.SpeechStopped:
-		return out.frame(frame{"type": "speech_stopped", "participant": typed.Participant.ID})
+		encoded := frame{"type": "speech_stopped", "participant": typed.Participant.ID}
+		if typed.ItemID != "" {
+			encoded["segment_id"] = typed.ItemID
+		}
+		if typed.AudioEndMs != nil {
+			encoded["audio_end_ms"] = *typed.AudioEndMs
+		}
+		if typed.Answered {
+			encoded["answered"] = true
+		}
+		return out.frame(encoded)
 	case sts.InputTranscript:
-		return out.frame(frame{
+		encoded := frame{
 			"type":        "input_transcript",
 			"participant": typed.Participant.ID,
 			"mode":        string(typed.Mode),
 			"text":        typed.Text,
 			"language":    typed.Language,
-		})
+		}
+		stampTranscriptMeta(encoded, typed.SegmentID, typed.EventID, typed.Revision, typed.Snapshot, typed.ProviderFinality, typed.GroupClosed, typed.CaptureStatus, typed.StartMs, typed.EndMs)
+		return out.frame(encoded)
 	case sts.OutputTranscript:
-		return out.frame(frame{
+		encoded := frame{
 			"type": "output_transcript",
 			"id":   typed.ResponseID,
 			"mode": string(typed.Mode),
 			"text": typed.Text,
-		})
+		}
+		if typed.Generation > 0 {
+			encoded["generation"] = typed.Generation
+		}
+		stampTranscriptMeta(encoded, typed.SegmentID, typed.EventID, typed.Revision, typed.Snapshot, typed.ProviderFinality, typed.GroupClosed, typed.CaptureStatus, typed.StartMs, typed.EndMs)
+		return out.frame(encoded)
 	case sts.ResponseStarted:
 		return out.frame(frame{"type": "response_started", "id": typed.ResponseID, "generation": typed.Generation})
 	case sts.ResponseComplete:
-		return out.frame(frame{
+		encoded := frame{
 			"type":                  "response_complete",
 			"id":                    typed.ResponseID,
 			"generation":            typed.Generation,
@@ -848,7 +979,21 @@ func writeSTS(out *socket, event sts.Event) error {
 			"output_tokens":         typed.Usage.OutputTokens,
 			"input_audio_tokens":    typed.Usage.InputAudioTokens,
 			"output_audio_tokens":   typed.Usage.OutputAudioTokens,
-		})
+		}
+		if typed.Text != "" {
+			encoded["text"] = typed.Text
+		}
+		if typed.Usage.InputTextTokens > 0 {
+			encoded["input_text_tokens"] = typed.Usage.InputTextTokens
+		}
+		if typed.Usage.OutputTextTokens > 0 {
+			encoded["output_text_tokens"] = typed.Usage.OutputTextTokens
+		}
+		if typed.Usage.ReasoningTokens > 0 {
+			encoded["reasoning_tokens"] = typed.Usage.ReasoningTokens
+		}
+		cost.stamp(encoded)
+		return out.frame(encoded)
 	case sts.ToolCall:
 		return out.frame(frame{
 			"type":      "tool_call",
@@ -862,15 +1007,48 @@ func writeSTS(out *socket, event sts.Event) error {
 	case sts.SessionExpiring:
 		return out.frame(frame{"type": "session_expiring", "time_left_ms": typed.TimeLeft.Milliseconds()})
 	case sts.Error:
-		return out.frame(frame{
-			"type":    "error",
+		return out.frame(errorFrame(socketFailure(typed.Err), frame{
 			"id":      typed.ResponseID,
-			"error":   errorText(typed.Err),
 			"context": typed.Context,
 			"fatal":   typed.Fatal,
-		})
+		}))
 	default:
 		return nil
+	}
+}
+
+func stampTranscriptMeta(
+	encoded frame,
+	segmentID, eventID string,
+	revision int,
+	snapshot string,
+	finality sts.Finality,
+	groupClosed bool,
+	status sts.CaptureStatus,
+	startMs, endMs *int64,
+) {
+	if segmentID != "" {
+		encoded["segment_id"] = segmentID
+	}
+	if eventID != "" {
+		encoded["event_id"] = eventID
+	}
+	if revision > 0 {
+		encoded["revision"] = revision
+		encoded["snapshot"] = snapshot
+	}
+	if finality != "" {
+		encoded["provider_finality"] = string(finality)
+	}
+	encoded["group_closed"] = groupClosed
+	if status != "" {
+		encoded["capture_status"] = string(status)
+	}
+	if startMs != nil {
+		encoded["start_ms"] = *startMs
+	}
+	if endMs != nil {
+		encoded["end_ms"] = *endMs
 	}
 }
 
@@ -911,13 +1089,13 @@ func replayable(reasoning []wireReasoning, text string, calls int) error {
 	for _, block := range reasoning {
 		switch {
 		case block.AfterToolCalls < 0 || block.AfterToolCalls > calls:
-			return fmt.Errorf("reasoning after_tool_calls %d is not a place in a turn with %d tool calls", block.AfterToolCalls, calls)
+			return fmt.Errorf("reasoning.after_tool_calls must be from 0 to %d", calls)
 		case block.AfterText < 0 || block.AfterText > len(text) || block.AfterText < len(text) && !utf8.RuneStart(text[block.AfterText]):
-			return fmt.Errorf("reasoning after_text %d is not a place in the turn's text", block.AfterText)
+			return fmt.Errorf("reasoning.after_text must be from 0 to %d and at the start of a UTF-8 character", len(text))
 		case block.AfterToolCalls > 0 && block.AfterText != 0:
-			return errors.New("reasoning after a tool call follows all of the text and takes no after_text")
+			return errors.New("reasoning.after_text must be 0 if reasoning.after_tool_calls is more than 0")
 		case block.AfterToolCalls < calledBefore || block.AfterToolCalls == calledBefore && block.AfterText < textBefore:
-			return errors.New("reasoning goes back in the order the model wrote it")
+			return errors.New("the reasoning blocks must be in the order that the model wrote them")
 		}
 		calledBefore, textBefore = block.AfterToolCalls, block.AfterText
 	}
@@ -960,23 +1138,32 @@ type respond struct {
 	Conversation       string            `json:"conversation"`
 	PromptCacheKey     string            `json:"prompt_cache_key"`
 	Metadata           map[string]string `json:"metadata"`
+	// AnthropicBeta, Thinking and ContextManagement reach a Claude model as the caller sent
+	// them, and no other model.
+	AnthropicBeta     []string       `json:"anthropic_beta"`
+	Thinking          map[string]any `json:"thinking"`
+	ContextManagement map[string]any `json:"context_management"`
 }
 
 // params turns the frame into a response to generate, with the socket's options behind
 // anything it did not name.
 func (r respond) params(held options.LLM) (llm.ResponseParams, error) {
 	messages := make([]llm.Message, 0, len(r.Messages))
+	// A caller asking for per-turn control wrote its system turns as turns; any other
+	// caller's are told on the user's side, as they always were.
+	relayed := slices.Contains(r.AnthropicBeta, llm.PerTurnControlBeta)
 	for _, message := range r.Messages {
 		text, parts, err := parseContent(message.Content)
 		if err != nil {
 			return llm.ResponseParams{}, err
 		}
 		item := llm.Message{Role: llm.Role(message.Role), ToolCallID: message.ToolCallID}
+		item.Relayed = relayed && item.Role == llm.System
 		if len(message.ToolCalls) > 0 && item.Role != llm.Assistant {
-			return llm.ResponseParams{}, errors.New("tool_calls belong to an assistant message")
+			return llm.ResponseParams{}, errors.New("only a message with the role assistant can have tool_calls")
 		}
 		if len(message.Reasoning) > 0 && item.Role != llm.Assistant {
-			return llm.ResponseParams{}, errors.New("reasoning belongs to an assistant message")
+			return llm.ResponseParams{}, errors.New("only a message with the role assistant can have reasoning")
 		}
 		said := text
 		if len(parts) > 0 {
@@ -989,14 +1176,14 @@ func (r respond) params(held options.LLM) (llm.ResponseParams, error) {
 			item.ReasoningBlocks = append(item.ReasoningBlocks, block.block())
 		}
 		if item.ToolCallID != "" && item.Role != llm.ToolResult {
-			return llm.ResponseParams{}, errors.New("tool_call_id belongs to a tool message")
+			return llm.ResponseParams{}, errors.New("only a message with the role tool can have tool_call_id")
 		}
 		if item.Role == llm.ToolResult && item.ToolCallID == "" {
-			return llm.ResponseParams{}, errors.New("a tool message requires tool_call_id")
+			return llm.ResponseParams{}, errors.New("a message with the role tool must have tool_call_id")
 		}
 		for _, call := range message.ToolCalls {
 			if call.ID == "" || call.Name == "" || !json.Valid([]byte(call.Arguments)) {
-				return llm.ResponseParams{}, errors.New("a tool call requires id, name and JSON arguments")
+				return llm.ResponseParams{}, errors.New("each tool call must have id, name and arguments that are valid JSON")
 			}
 			item.ToolCalls = append(item.ToolCalls, llm.ToolCall{ID: call.ID, Name: call.Name, Arguments: call.Arguments, Signature: call.Signature})
 		}
@@ -1016,12 +1203,15 @@ func (r respond) params(held options.LLM) (llm.ResponseParams, error) {
 		ToolChoice:         fallback(r.ToolChoice, held.ToolChoice),
 		MaxOutputTokens:    firstSet(r.MaxOutputTokens, r.MaxTokens, count(held.MaxOutputTokens)),
 		Temperature:        pick(r.Temperature, held.Temperature),
-		Reasoning:          llm.ReasoningParams{Effort: fallback(r.ReasoningEffort, held.ReasoningEffort)},
+		Reasoning:          thinking(r.Thinking, fallback(r.ReasoningEffort, held.ReasoningEffort)),
 		Store:              truthy(pick(r.Store, held.Store)),
 		PreviousResponseID: r.PreviousResponseID,
 		Conversation:       r.Conversation,
 		PromptCacheKey:     fallback(r.PromptCacheKey, held.PromptCacheKey),
 		Metadata:           r.Metadata,
+		Anthropic: llm.AnthropicParams{
+			Betas: r.AnthropicBeta, Thinking: r.Thinking, ContextManagement: r.ContextManagement,
+		},
 	}
 	params.Text = llm.TextParams{
 		Format:    socketFormat(fallback(r.Format, held.Format)),
@@ -1031,6 +1221,17 @@ func (r respond) params(held options.LLM) (llm.ResponseParams, error) {
 		params.Metadata = held.Metadata
 	}
 	return params, nil
+}
+
+// thinking is how hard to think, capped by the budget_tokens of Anthropic's thinking field
+// when the caller sent one.
+func thinking(field map[string]any, effort string) llm.ReasoningParams {
+	params := llm.ReasoningParams{Effort: effort}
+	// A JSON number decoded into any is a float64.
+	if budget, ok := field["budget_tokens"].(float64); ok && budget > 0 && field["type"] == "enabled" {
+		params.MaxTokens = int(budget)
+	}
+	return params
 }
 
 // socketFormat is the format a socket caller named. json_schema needs a schema a socket
@@ -1086,7 +1287,7 @@ func readStart(out *socket, modality routing.Modality) (start, error) {
 		return start{}, startRefused{errors.New("the first frame must be a start frame")}
 	}
 	if !opening.names(modality) && opening.ConfigID == "" {
-		return start{}, startRefused{errors.New("routing needs a target, either sent or held in a config")}
+		return start{}, startRefused{fmt.Errorf("the start frame must set target, %s.target or config_id", modality)}
 	}
 	return opening, nil
 }
@@ -1116,7 +1317,7 @@ func (s start) names(modality routing.Modality) bool {
 func sttFrame(event stt.Event) (frame, bool) {
 	switch typed := event.(type) {
 	case stt.Transcript:
-		return frame{
+		encoded := frame{
 			"type":       "transcript",
 			"text":       typed.Text,
 			"final":      typed.Final(),
@@ -1130,14 +1331,16 @@ func sttFrame(event stt.Event) (frame, bool) {
 			"model":              typed.Model,
 			"processing_time_ms": typed.ProcessingTimeMs,
 			"audio_duration_ms":  typed.AudioDurationMs,
-		}, true
+		}
+		if len(typed.Words) > 0 {
+			encoded["words"] = sttWordFrames(typed.Words)
+		}
+		return encoded, true
 	case stt.Error:
-		return frame{
-			"type":    "error",
-			"error":   errorText(typed.Err),
+		return errorFrame(socketFailure(typed.Err), frame{
 			"context": typed.Context,
 			"fatal":   typed.Fatal,
-		}, true
+		}), true
 	case stt.Failover:
 		// The next model took the socket over: the caller is told which one transcribes
 		// now the way it was told the first, and the refusal itself is not passed on.
@@ -1149,6 +1352,31 @@ func sttFrame(event stt.Event) (frame, bool) {
 	default:
 		return nil, false
 	}
+}
+
+// sttWordFrames encodes streaming word-level metadata (including per-word language on
+// Deepgram Flux 1.5 multilingual) without adding empty fields that have no meaning on the
+// streaming path.
+func sttWordFrames(words []stt.Word) []frame {
+	out := make([]frame, len(words))
+	for i, w := range words {
+		item := frame{
+			"text":       w.Text,
+			"confidence": w.Confidence,
+		}
+		if w.Language != "" {
+			item["language"] = w.Language
+		}
+		if w.StartMs > 0 || w.EndMs > 0 {
+			item["start_ms"] = w.StartMs
+			item["end_ms"] = w.EndMs
+		}
+		if w.Speaker != "" {
+			item["speaker"] = w.Speaker
+		}
+		out[i] = item
+	}
+	return out
 }
 
 // audioHeader is the size of the header on every audio frame: a sample rate as a
@@ -1194,13 +1422,11 @@ func writeTTS(out *socket, event tts.Event, cost *unitCost) error {
 		cost.stamp(complete)
 		return out.frame(complete)
 	case tts.Error:
-		return out.frame(frame{
-			"type":    "error",
+		return out.frame(errorFrame(socketFailure(typed.Err), frame{
 			"id":      typed.SynthesisID,
-			"error":   errorText(typed.Err),
 			"context": typed.Context,
 			"fatal":   typed.Fatal,
-		})
+		}))
 	default:
 		return nil
 	}
@@ -1251,13 +1477,11 @@ func llmFrame(event llm.Event) (frame, bool) {
 		}
 		return complete, true
 	case llm.ResponseFailed:
-		return withRefusal(frame{
-			"type":    "error",
+		return errorFrame(socketFailure(typed.Err), frame{
 			"id":      typed.ResponseID,
-			"error":   errorText(typed.Err),
 			"context": typed.Context,
 			"fatal":   typed.Fatal,
-		}, typed.Err), true
+		}), true
 	default:
 		return nil, false
 	}
@@ -1332,36 +1556,30 @@ func (s *socket) ping() error {
 	return s.connection.WriteControl(websocket.PingMessage, nil, time.Now().Add(writeWait))
 }
 
-// failed reports a failure to the caller, which is all that can be done about one here. A
-// refusal about money also carries the code and type an HTTP request is refused with, so a
-// caller can send its user to top up.
+// failed sends a failure to the caller. This is all that the router can do about a failure
+// here. The frame has the code and type that an HTTP request is refused with, so a caller can,
+// for example, send its user to top up.
 func (s *socket) failed(err error) {
-	if answer, ok := moneyError(err); ok {
-		s.frame(frame{"type": "error", "error": answer.Message, "code": answer.Code, "error_type": answer.Type})
-		return
-	}
-	failed := frame{"type": "error", "error": store.RedactLogText(refusalText(err))}
-	if answer, ok := errors.AsType[APIError](err); ok && answer.Code == codeInvalidImage {
-		failed["code"] = codeInvalidImage
-	}
-	s.frame(failed)
+	s.frame(errorFrame(socketFailure(err), nil))
 }
 
-// end sends the close frame after the last frame: 1000, or a failure code with the failure,
-// redacted by errorText, as the reason. A request the router refused (routing.ErrRequest),
-// or refused for money, is the caller's to change, so it ends with 1008, policy violation;
-// any other failure, as often a provider's as a caller's, with 1011, an unexpected condition
-// (RFC 6455 section 7.4.1, https://www.rfc-editor.org/rfc/rfc6455#section-7.4.1). It says
-// why the socket closed (closedWith).
+// end sends the close frame after the last frame. The close code is 1000, or a failure code
+// with the code of the failure as the reason. The error frame before it contains the message.
+// A request the router
+// refused (routing.ErrRequest), or refused for money, is the caller's to change, so it ends
+// with 1008, policy violation; any other failure, as often a provider's as a caller's, with
+// 1011, an unexpected condition (RFC 6455 section 7.4.1,
+// https://www.rfc-editor.org/rfc/rfc6455#section-7.4.1). It returns why the socket closed
+// (closedWith).
 func (s *socket) end(failure error) socketEnd {
 	code, reason := websocket.CloseNormalClosure, ""
 	if failure != nil {
-		code, reason = websocket.CloseInternalServerErr, errorText(failure)
+		code, reason = websocket.CloseInternalServerErr, socketFailure(failure).Code
 		if errors.Is(failure, routing.ErrRequest) {
 			code = websocket.ClosePolicyViolation
 		}
-		if answer, refused := moneyError(failure); refused {
-			code, reason = websocket.ClosePolicyViolation, closeReason(answer.Message)
+		if _, refused := moneyError(failure); refused {
+			code = websocket.ClosePolicyViolation
 		}
 	}
 	closeSocket(s.connection, code, reason)
@@ -1435,9 +1653,5 @@ func closeReason(message string) string {
 	if len(message) <= maxCloseReason {
 		return message
 	}
-	cut := maxCloseReason
-	for !utf8.RuneStart(message[cut]) {
-		cut--
-	}
-	return message[:cut]
+	return quote.CutAtRune(message, maxCloseReason)
 }

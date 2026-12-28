@@ -18,12 +18,21 @@ import (
 	"github.com/stretchr/testify/suite"
 	"github.com/uptrace/bun"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/outcome"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/shardmap"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/sttrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/ttsrouter"
 )
 
 type RunnerSuite struct {
@@ -244,6 +253,69 @@ func (s *RunnerSuite) TestAnAnsweredCallGetsItsOutcome() {
 	s.True(contact.Converted)
 	s.Equal(OutcomeSuccess, attempts[0].Outcome)
 	s.Equal("done", attempts[0].ClassifyState)
+}
+
+// A panic in one contact's dial stops that dial alone, not the router and its other calls.
+func (s *RunnerSuite) TestAPanicInOneDialLeavesTheOtherContactsCall() {
+	s.dialer.answer("+15550000002")
+	s.dialer.onDial = func(dial Dial) {
+		if dial.Contact.ToNumber == "+15550000001" {
+			panic("a dial that panics")
+		}
+	}
+	campaign := s.launched(s.single(), 2, "UTC", "+15550000001", "+15550000002")
+
+	s.tick(s.runner)
+
+	contact, attempts := s.contact(campaign, "+15550000002")
+	s.Equal(store.AwaitingOutcome, contact.Stage)
+	s.Len(attempts, 1)
+	s.Zero(s.runner.Running(), "the panicked dial is no longer in flight")
+
+	s.tick(s.runner)
+	s.Len(s.dialer.dialed(), 2, "the contact whose dial panicked waits out its lease, not rung again at once")
+}
+
+// A panic in a tick itself, outside a dial or a reading, ends that tick alone: the router keeps
+// running, and the next tick dials the due contact.
+func (s *RunnerSuite) TestAPanicInATickLeavesTheNextTickDialing() {
+	s.dialer.answer("+15550000001")
+	s.launched(s.single(), 1, "UTC", "+15550000001")
+	var calls atomic.Int64
+	runner, err := New(Options{
+		Store: s.store, Dialer: s.dialer, Transcripts: s.transcripts, Classifier: s.classifier,
+		Owner: "router-b", Tick: 10 * time.Millisecond, Logger: slog.New(slog.DiscardHandler),
+		Now: func() time.Time {
+			if calls.Add(1) == 1 {
+				panic("a clock that panics")
+			}
+			return s.clock.now()
+		},
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(runner.Close)
+
+	s.Require().NoError(runner.Start(s.ctx))
+
+	s.Eventually(func() bool { return len(s.dialer.dialed()) == 1 }, 5*time.Second, 10*time.Millisecond)
+}
+
+// A panic while an answered call is read stops that reading alone, not the router.
+func (s *RunnerSuite) TestAPanicInAReadingLeavesTheRouterRunning() {
+	s.dialer.answer("+15550000001")
+	s.classifier.panics = true
+	campaign := s.launched(s.single(), 1, "UTC", "+15550000001")
+	s.tick(s.runner)
+	_, attempts := s.contact(campaign, "+15550000001")
+	s.Require().Len(attempts, 1)
+	s.transcripts.write(attempts[0].CallID, talked())
+	s.clock.advance(11 * time.Second)
+
+	s.tick(s.runner)
+
+	s.EqualValues(1, s.classifier.asked.Load())
+	_, attempts = s.contact(campaign, "+15550000001")
+	s.NotEqual("done", attempts[0].ClassifyState)
 }
 
 func (s *RunnerSuite) TestAnAnsweredCallIsNotClassifiedBeforeItsTranscriptIsWritten() {
@@ -983,6 +1055,158 @@ func (s *RunnerSuite) TestACampaignWhoseSessionCouldNotOpenPausesBeforeRinging()
 	s.Equal(0, contact.Attempt, "the attempt is unused")
 }
 
+// madeUpSTT is an stt that names no model or shortcut of the deployment.
+const madeUpSTT = "live-chat-stt"
+
+// recordingSTT is a model of the deployment that serves recordings only.
+const (
+	recordingModel = "recorded"
+	recordingSTT   = "stub/" + recordingModel
+)
+
+// hearing is a session manager whose stt router routes one live model, a model of recordings only
+// and the shortcut a session defaults to, for the dialer's check before it rings. It joins no call.
+func (s *RunnerSuite) hearing() *session.Manager {
+	hearing := liveModels()
+	hearing.Providers = append(hearing.Providers,
+		routing.ProviderConfig{Provider: "stub", Model: recordingModel, Languages: []string{"en"}})
+	transcriber, err := sttrouter.New(sttrouter.Options{Config: hearing, Registry: sttrouter.NewRegistry(),
+		Logger: slog.New(slog.DiscardHandler)})
+	s.Require().NoError(err)
+	s.T().Cleanup(transcriber.Close)
+	voice, err := ttsrouter.New(ttsrouter.Options{Config: liveModels(), Registry: ttsrouter.NewRegistry(),
+		Logger: slog.New(slog.DiscardHandler)})
+	s.Require().NoError(err)
+	s.T().Cleanup(voice.Close)
+	return s.sessionsHearingWith(transcriber, voice)
+}
+
+// sessionsHearingWith is a session manager that hears through transcriber and speaks through voice,
+// each nil for a deployment with no such router. It joins no call.
+func (s *RunnerSuite) sessionsHearingWith(transcriber *sttrouter.Router, voice *ttsrouter.Router) *session.Manager {
+	logger := slog.New(slog.DiscardHandler)
+	reasoner, err := llmrouter.New(llmrouter.Options{Config: liveModels(), Registry: llmrouter.NewRegistry(), Logger: logger})
+	s.Require().NoError(err)
+	s.T().Cleanup(reasoner.Close)
+	manager, err := session.NewManager(session.ManagerOptions{Logger: logger, LLM: reasoner, STT: transcriber, TTS: voice,
+		Permissions: permission.NewChecker(config.Permissions{Mode: config.PermissionsEnforce}, logger),
+		Edge: func(context.Context, session.Spec, streamapp.Bound, *slog.Logger) (agent.Edge, error) {
+			return nil, errors.New("no call is joined here")
+		}})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { s.NoError(manager.Shutdown()) })
+	return manager
+}
+
+// liveModels routes one live model and the shortcut a session defaults to.
+func liveModels() routing.ModalityConfig {
+	return routing.ModalityConfig{
+		Providers: []routing.ProviderConfig{{Provider: "stub", Model: "live", Languages: []string{"en"}, Realtime: true}},
+		Aliases:   map[string]routing.Alias{"en-low-latency": {Languages: []string{"en"}, RequireRealtime: true}},
+	}
+}
+
+// ticksACampaignOn runs a campaign whose agent config is config, with no phone service, so a
+// call placed would panic and nobody is rung. It answers the campaign after the tick and the
+// attempts its first contact has used.
+func (s *RunnerSuite) ticksACampaignOn(config store.AgentConfig) (store.Campaign, int) {
+	runner, err := New(Options{
+		Store: s.store, Dialer: NewPhoneDialer(nil, s.hearing(), s.store, slog.New(slog.DiscardHandler)),
+		Transcripts: s.transcripts, Classifier: s.classifier, Owner: "router-p", Now: s.clock.now, Logger: slog.New(slog.DiscardHandler),
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(runner.Close)
+	campaign := s.leavingAMessageWith(config, VoicemailHangUp)
+
+	s.tick(runner)
+
+	contact, _ := s.contact(campaign, "+15550000001")
+	s.Equal(store.Enrolled, contact.Stage)
+	return s.campaignNow(campaign), contact.Attempt
+}
+
+func (s *RunnerSuite) TestACampaignWhoseConfigNamesAnSTTThatDoesNotExistPausesBeforeRinging() {
+	paused, attempts := s.ticksACampaignOn(store.AgentConfig{Models: store.AgentModels{STT: madeUpSTT}})
+
+	s.Equal(store.Paused, paused.State, "every other contact would be refused the same session")
+	s.Equal("session_refused", paused.PausedReason)
+	s.Zero(attempts, "the attempt is unused")
+}
+
+func (s *RunnerSuite) TestACampaignWhoseConfigNamesAnSTTOfRecordingsOnlyPausesBeforeRinging() {
+	paused, attempts := s.ticksACampaignOn(store.AgentConfig{Models: store.AgentModels{STT: recordingSTT}})
+
+	s.Equal(store.Paused, paused.State, "every other contact would be refused the same session")
+	s.Equal("session_refused", paused.PausedReason)
+	s.Zero(attempts, "the attempt is unused")
+}
+
+func (s *RunnerSuite) TestACampaignWhoseConfigLeavesTheSTTToTheRouterIsRung() {
+	s.Equal(reachedThePhone, s.dialedOnSuspendedTelephony(s.hearing(), store.AgentConfig{}),
+		"the call reached the phone service")
+}
+
+func (s *RunnerSuite) TestACampaignOnASpeechToSpeechModelIsRungWhateverItsSTT() {
+	native := store.AgentConfig{Models: store.AgentModels{STS: "stub/stub-sts", STT: madeUpSTT}}
+
+	s.Equal(reachedThePhone, s.dialedOnSuspendedTelephony(s.hearing(), native),
+		"a speech-to-speech model hears for itself, so the call reached the phone service")
+}
+
+func (s *RunnerSuite) TestACampaignOnADeploymentWithNoTranscriberIsLeftToItsSession() {
+	s.Equal(reachedThePhone, s.dialedOnSuspendedTelephony(s.sessionsHearingWith(nil, nil), store.AgentConfig{}),
+		"the call reached the phone service")
+}
+
+// madeUpTTS is a tts that names no model or shortcut of the deployment.
+const madeUpTTS = "cartesia/sonic-3"
+
+func (s *RunnerSuite) TestACampaignWhoseConfigNamesATTSThatDoesNotExistPausesBeforeRinging() {
+	paused, attempts := s.ticksACampaignOn(store.AgentConfig{Models: store.AgentModels{TTS: madeUpTTS}})
+
+	s.Equal(store.Paused, paused.State, "every other contact would be refused the same session")
+	s.Equal("session_refused", paused.PausedReason)
+	s.Zero(attempts, "the attempt is unused")
+}
+
+func (s *RunnerSuite) TestACampaignWhoseConfigNamesATTSTheRouterHasIsRung() {
+	s.Equal(reachedThePhone, s.dialedOnSuspendedTelephony(s.hearing(),
+		store.AgentConfig{Models: store.AgentModels{TTS: "stub/live"}}), "the call reached the phone service")
+}
+
+func (s *RunnerSuite) TestACampaignOnASpeechToSpeechModelIsRungWhateverItsTTS() {
+	native := store.AgentConfig{Models: store.AgentModels{STS: "stub/stub-sts", TTS: madeUpTTS}}
+
+	s.Equal(reachedThePhone, s.dialedOnSuspendedTelephony(s.hearing(), native),
+		"a speech-to-speech model speaks for itself, so the call reached the phone service")
+}
+
+// reachedThePhone is what dialedOnSuspendedTelephony answers for a call that reached the phone service.
+var reachedThePhone = Dialed{Result: Paused, Reason: "telephony_suspended"}
+
+// dialedOnSuspendedTelephony dials a campaign of config, with sessions from sessions. Telephony is
+// suspended, so a call that reaches the phone service fails before any vendor.
+func (s *RunnerSuite) dialedOnSuspendedTelephony(sessions *session.Manager, config store.AgentConfig) Dialed {
+	s.Require().NoError(s.store.TelephonySuspensions.Upsert(s.ctx, &store.TelephonySuspension{
+		CustomerID: s.customerID, Reason: "fraud", SuspendedBy: "ops@getstream.io",
+	}))
+	phones, err := phone.DefaultConfig()
+	s.Require().NoError(err)
+	service, err := phone.NewService(phone.ServiceOptions{Registry: phone.NewRegistry(phones), Store: s.store})
+	s.Require().NoError(err)
+	dialer := NewPhoneDialer(service, sessions, s.store, slog.New(slog.DiscardHandler))
+	campaign := s.leavingAMessageWith(config, VoicemailHangUp)
+	contacts, err := s.store.CampaignContacts.Select(s.ctx, campaign.ID, store.ContactFilter{Limit: 1})
+	s.Require().NoError(err)
+	sequence, err := ParseSequence(campaign.Sequence)
+	s.Require().NoError(err)
+
+	dialed, err := dialer.Dial(s.ctx, Dial{Campaign: campaign, Contact: contacts[0], Step: sequence.First()})
+
+	s.Require().NoError(err)
+	return dialed
+}
+
 func (s *RunnerSuite) TestASpeechToSpeechConfigIsOnlyRefusedAVoicemailMessage() {
 	// Telephony is suspended, so a call that reaches the phone service fails before any vendor.
 	s.Require().NoError(s.store.TelephonySuspensions.Upsert(s.ctx, &store.TelephonySuspension{
@@ -1321,10 +1545,15 @@ type stubClassifier struct {
 	outcome string
 	hold    chan struct{}
 	asked   atomic.Int32
+	// panics, set, makes every reading panic.
+	panics bool
 }
 
 func (c *stubClassifier) Classify(ctx context.Context, _ store.Campaign, _ string, _ Step, _ []chatlog.Spoken) (string, error) {
 	c.asked.Add(1)
+	if c.panics {
+		panic("a reading that panics")
+	}
 	if c.hold != nil {
 		select {
 		case <-c.hold:

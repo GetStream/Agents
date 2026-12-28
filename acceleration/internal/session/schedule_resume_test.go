@@ -29,6 +29,7 @@ type ScheduleResumeSuite struct {
 }
 
 func TestScheduleResumeSuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(ScheduleResumeSuite))
 }
 
@@ -40,7 +41,7 @@ func (s *ScheduleResumeSuite) SetupSuite() {
 	s.ctx = context.Background()
 	db, err := store.Open(testenv.Database(dsn, "schedule_resume"))
 	s.Require().NoError(err)
-	s.Require().NoError(db.Migrate(s.ctx))
+	s.Require().NoError(migrateSharedOnce(s.ctx, db))
 	s.store = db
 	s.T().Cleanup(func() { s.Require().NoError(db.Close()) })
 }
@@ -160,7 +161,7 @@ func (s *ScheduleResumeSuite) pausedInTheSecondPass() (*scheduleRunner, store.Sc
 	s.Require().NoError(err)
 	s.Require().Equal(store.ScheduledTaskPaused, stored.State)
 	s.Require().True(due.Equal(*stored.NextRunAt))
-	spec := Spec{CustomerID: customer, ConfigID: config.ID}
+	spec := Spec{Origin: OriginBackend, CustomerID: customer, ConfigID: config.ID}
 	runner := &scheduleRunner{
 		db: s.store, spec: spec, user: user, kind: auth.KindAuthenticated, now: time.Now,
 		logger: slog.New(slog.DiscardHandler), owned: map[string]bool{"update_scheduled_task": true},

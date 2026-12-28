@@ -75,6 +75,7 @@ TABLE agent_responses
     created_at timestamp with time zone NOT NULL DEFAULT now()
     customer_id text NOT NULL
     error text NOT NULL DEFAULT ''::text
+    error_code text
     finished_at timestamp with time zone
     id text NOT NULL
     parent_response_id text
@@ -118,6 +119,8 @@ TABLE agent_sessions
     forked_from text
     id text NOT NULL
     last_response_at timestamp with time zone
+    max_tool_rounds bigint
+    memory_scope jsonb
     modality text NOT NULL DEFAULT 'voice'::text
     model_overwrites jsonb NOT NULL DEFAULT '{}'::jsonb
     no_ui boolean
@@ -133,6 +136,7 @@ TABLE agent_sessions
     state text NOT NULL
     stream_app_pk bigint
     superseded_at timestamp with time zone
+    tags jsonb
     team text NOT NULL DEFAULT ''::text
     title text NOT NULL DEFAULT ''::text
     tool_timeout_ms integer
@@ -378,6 +382,7 @@ TABLE recordings
     created_at timestamp with time zone NOT NULL DEFAULT now()
     customer_id text NOT NULL
     error text
+    error_code text
     id text NOT NULL
     modality text NOT NULL
     model text
@@ -458,6 +463,12 @@ TABLE requests
     CREATE INDEX requests_to_ship_idx ON public.requests USING btree (started_at) WHERE to_ship
     CREATE UNIQUE INDEX requests_usage_id_idx ON public.requests USING btree (usage_id)
     CREATE INDEX requests_user_spend_idx ON public.requests USING btree (customer_id, user_id, started_at) INCLUDE (cost_micros) WHERE (billable AND (user_id <> ''::text))
+
+TABLE session_heartbeats
+    customer_id text NOT NULL
+    held_at timestamp with time zone NOT NULL
+    session_id text NOT NULL
+    CONSTRAINT session_heartbeats_pkey PRIMARY KEY (customer_id, session_id)
 
 TABLE stats_daily
     audio_ms_total bigint NOT NULL

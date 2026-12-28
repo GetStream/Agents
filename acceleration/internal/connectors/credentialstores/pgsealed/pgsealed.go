@@ -25,7 +25,7 @@ import (
 // that sealed them is gone, or the blob is not this row's at this revision. Either way only a
 // reconnect gives the connection credentials again (core.CredentialState.LastError says what
 // to do).
-const unreadableError = "The stored credential could not be opened; reconnect the account"
+const unreadableError = "the router cannot open the stored credential: reconnect the account, or replace a static credential with PUT /v1/agents/connections/{id}/credentials"
 
 // errRevisionIsTheStores says fn moved CredentialState.Revision. The credential store
 // advances it, by one, whenever the StoredCredentials change, so the revision a blob is
@@ -168,6 +168,8 @@ func (l *locked) state() core.CredentialState {
 		Scopes:      slices.Clone(l.connection.GrantedScopes),
 		// The revision is read under the lock, since a consent moves it with the grant.
 		DefinitionRevision: l.connection.DefinitionRevision,
+		Inputs:             maps.Clone(l.connection.Inputs),
+		Client:             core.OAuthClient{Registration: l.connection.Client.Registration, ID: l.connection.Client.ClientID},
 	}
 	if l.connection.ExpiresAt != nil {
 		state.ExpiresAt = *l.connection.ExpiresAt
@@ -241,6 +243,8 @@ func (b *CredentialStore) commit(ctx context.Context, ref core.ConnectionRef, st
 	connection.Metadata = maps.Clone(state.Metadata)
 	connection.GrantedScopes = slices.Clone(state.Scopes)
 	connection.DefinitionRevision = state.DefinitionRevision
+	connection.Inputs = maps.Clone(state.Inputs)
+	connection.Client.Registration, connection.Client.ClientID = state.Client.Registration, state.Client.ID
 	connection.ExpiresAt = nil
 	if !state.ExpiresAt.IsZero() {
 		expires := state.ExpiresAt.UTC().Truncate(time.Microsecond)

@@ -15,7 +15,7 @@ func TestClassifierSuite(t *testing.T) {
 }
 
 func (s *ClassifierSuite) TestARequestHasToAskSomething() {
-	s.ErrorContains(Request{State: "anything"}.Validate(), "at least one question")
+	s.EqualError(Request{State: "anything"}.Validate(), "questions must have 1 item or more")
 	s.NoError(Request{
 		State:     "anything",
 		Questions: map[string]Question{"heard": Noul("Did anyone speak?", "", "")},
@@ -71,4 +71,38 @@ func (s *ClassifierSuite) TestANoulSaysWhatYesAndNoMeanOnlyWhenTold() {
 		"true":  "A recording listing options.",
 		"false": "A person talking.",
 	}, told.Criteria)
+}
+
+func (s *ClassifierSuite) TestAudioInputRequiresAMIMETypeAndExactlyOneSource() {
+	questions := map[string]Question{"heard": Noul("Did anyone speak?", "", "")}
+
+	s.NoError(Request{
+		Audio:     []Audio{{Data: []byte("wav"), MIMEType: "audio/wav"}},
+		Questions: questions,
+	}.Validate())
+	s.NoError(Request{
+		Audio:     []Audio{{URI: "https://example.test/call.wav", MIMEType: "audio/wav"}},
+		Questions: questions,
+	}.Validate())
+
+	s.ErrorContains(Request{
+		Audio:     []Audio{{Data: []byte("wav")}},
+		Questions: questions,
+	}.Validate(), "mime_type")
+	s.ErrorContains(Request{
+		Audio:     []Audio{{MIMEType: "audio/wav"}},
+		Questions: questions,
+	}.Validate(), "exactly one of data or uri")
+	s.ErrorContains(Request{
+		Audio:     []Audio{{Data: []byte("wav"), URI: "https://example.test/call.wav", MIMEType: "audio/wav"}},
+		Questions: questions,
+	}.Validate(), "exactly one of data or uri")
+	s.ErrorContains(Request{
+		Audio:     []Audio{{Data: []byte("wav"), MIMEType: "audio/wav", Channels: -1}},
+		Questions: questions,
+	}.Validate(), "channels")
+	s.ErrorContains(Request{
+		Audio:     []Audio{{Data: []byte("wav"), MIMEType: "audio/wav", SampleRate: -1}},
+		Questions: questions,
+	}.Validate(), "sample_rate")
 }

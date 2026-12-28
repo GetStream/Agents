@@ -33,6 +33,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/eventforward"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
@@ -412,7 +413,7 @@ func (s *InboundSuite) TestAMessageThatNeverGetsThroughIsGivenUpAndItsDeliveryFo
 	s.queue(thread, "m-1", "hello", forward)
 	s.queue(thread, "m-2", "again", forward)
 
-	s.bridge(&Options{InboundRetries: []time.Duration{time.Millisecond, time.Millisecond}, Unanswered: forwarder.ForwardUnanswered})
+	s.bridge(&Options{InboundRetries: []time.Duration{time.Millisecond, time.Millisecond}, Unhandled: forwarder.Unhandled()})
 
 	s.Require().Eventually(func() bool { return s.row(thread, "m-2").State == store.ChannelInboundFailed }, 5*time.Second, 10*time.Millisecond)
 	s.Equal(store.ChannelInboundFailed, s.row(thread, "m-1").State)
@@ -442,14 +443,7 @@ func (s *InboundSuite) TestADeliveryWhoseForwardFailedIsForwardedByItsNextMessag
 	s.queue(thread, "m-2", "again", forward)
 	s.queue(thread, "m-3", "and again", forward)
 	var calls atomic.Int32
-	unanswered := func(ctx context.Context, event eventforward.Event) error {
-		if calls.Add(1) == 1 {
-			return errors.New("synthetic forward failure")
-		}
-		return forwarder.ForwardUnanswered(ctx, event)
-	}
-
-	s.bridge(&Options{InboundRetries: []time.Duration{time.Millisecond}, Unanswered: unanswered})
+	s.bridge(&Options{InboundRetries: []time.Duration{time.Millisecond}, Unhandled: &failsOnce{calls: &calls, next: forwarder.Unhandled()}})
 
 	s.Require().Eventually(func() bool { return s.row(thread, "m-3").State == store.ChannelInboundFailed }, 5*time.Second, 10*time.Millisecond)
 	s.Equal(store.ChannelInboundFailed, s.row(thread, "m-1").State, "given up although its forward failed")
@@ -471,7 +465,7 @@ func (s *InboundSuite) TestAMessageStreamChatRefusesIsGivenUpAtOnce() {
 	s.answerWith(thread.ChannelID+"/message", http.StatusBadRequest, `{"code":4,"message":"SendMessage failed with error: \"text is too long\"","StatusCode":400}`)
 	s.queue(thread, "m-1", "hello", &store.ChannelInboundForward{ID: "Ev0001"})
 
-	s.bridge(&Options{InboundRetries: []time.Duration{time.Hour}, Unanswered: forwarder.ForwardUnanswered})
+	s.bridge(&Options{InboundRetries: []time.Duration{time.Hour}, Unhandled: forwarder.Unhandled()})
 
 	s.Require().Eventually(func() bool { return s.row(thread, "m-1").State == store.ChannelInboundFailed }, 5*time.Second, 10*time.Millisecond)
 	s.Equal(1, s.row(thread, "m-1").Attempts)
@@ -516,7 +510,7 @@ func (s *InboundSuite) TestAWorkerThatLostItsLeaseGivesNothingUp() {
 	s.Require().NoError(err)
 	s.Require().Len(taken, 1, "another worker took it once the lease ran out")
 
-	s.newBridge(&Options{InboundRetries: []time.Duration{time.Millisecond}, Unanswered: forwarder.ForwardUnanswered}).attempt(stale[0])
+	s.newBridge(&Options{InboundRetries: []time.Duration{time.Millisecond}, Unhandled: forwarder.Unhandled()}).attempt(stale[0])
 
 	row := s.row(thread, "m-1")
 	s.Equal(store.ChannelInboundQueued, row.State)
@@ -631,7 +625,7 @@ func (s *InboundSuite) TestAGivenUpMessageWithNoForwardForwardsNothing() {
 	s.chat.RateLimit("/" + thread.ChannelID + "/message")
 	s.queue(thread, "m-1", "hello", nil)
 
-	s.bridge(&Options{InboundRetries: []time.Duration{time.Millisecond}, Unanswered: forwarder.ForwardUnanswered})
+	s.bridge(&Options{InboundRetries: []time.Duration{time.Millisecond}, Unhandled: forwarder.Unhandled()})
 
 	s.Require().Eventually(func() bool { return s.row(thread, "m-1").State == store.ChannelInboundFailed }, 5*time.Second, 10*time.Millisecond)
 	count, err := s.store.GlobalDB().NewSelect().Model((*store.EventDelivery)(nil)).Where("destination_id = ?", destination).Count(s.ctx)
@@ -1089,6 +1083,19 @@ func (s *InboundSuite) bridge(options *Options) *Bridge {
 	return bridge
 }
 
+// failsOnce fails its first Publish and passes the rest to next.
+type failsOnce struct {
+	calls *atomic.Int32
+	next  publish.Enqueuer[eventforward.Event]
+}
+
+func (p *failsOnce) Enqueue(ctx context.Context, event eventforward.Event) error {
+	if p.calls.Add(1) == 1 {
+		return errors.New("synthetic forward failure")
+	}
+	return p.next.Enqueue(ctx, event)
+}
+
 // newBridge is a Bridge as bridge makes it, whose worker is not started.
 func (s *InboundSuite) newBridge(options *Options) *Bridge {
 	all := Options{
@@ -1096,7 +1103,7 @@ func (s *InboundSuite) newBridge(options *Options) *Bridge {
 		Logger: slog.New(slog.NewTextHandler(s.logs, nil)), InboundPoll: 10 * time.Millisecond,
 	}
 	if options != nil {
-		all.InboundRetries, all.Unanswered = options.InboundRetries, options.Unanswered
+		all.InboundRetries, all.Unhandled = options.InboundRetries, options.Unhandled
 	}
 	bridge, err := New(all)
 	s.Require().NoError(err)

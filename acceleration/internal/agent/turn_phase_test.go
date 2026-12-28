@@ -73,7 +73,7 @@ func (s *AgentSuite) TestSetSettingsWaitsForComposingToFinish() {
 		shortCtx, cancel := context.WithTimeout(s.ctx, 100*time.Millisecond)
 		defer cancel()
 		err := s.agent.SetSettings(shortCtx, Settings{
-			LLMTarget: "other/other-model", STTTarget: "stub/stub-model", TTSTarget: "other/other-model",
+			LLMTarget: otherTarget, STTTarget: "stub/stub-model", TTSTarget: otherTarget,
 		})
 		s.Require().ErrorIs(err, context.DeadlineExceeded, "SetSettings swapped the pipeline while composing a line")
 		s.Same(s.agent.LLM(), s.agent.llm)
@@ -82,7 +82,7 @@ func (s *AgentSuite) TestSetSettingsWaitsForComposingToFinish() {
 		s.eventually(func() bool { return !s.agent.floor().Composing && !s.agent.Busy() }, "compose never finished")
 
 		s.Require().NoError(s.agent.SetSettings(s.ctx, Settings{
-			LLMTarget: "other/other-model", STTTarget: "stub/stub-model", TTSTarget: "other/other-model",
+			LLMTarget: otherTarget, STTTarget: "stub/stub-model", TTSTarget: otherTarget,
 		}))
 	})
 }
@@ -289,7 +289,7 @@ func (s *AgentSuite) TestSwitchingBlocksNewSpeechCompositionAndGreetingHolds() {
 		s.False(s.agent.floor().Composing, "checkIn must not start composing while switching")
 		s.Empty(s.model.composeRequests(), "checkIn must not call the model while switching")
 
-		s.agent.sayComposed(nash, "Still there?", idlePurpose, time.Now())
+		s.agent.sayComposed(s.ctx, nash, "Still there?", idlePurpose, time.Now())
 		s.Empty(s.voice.spoken(), "sayComposed must not speak while switching")
 
 		s.agent.sayToolUpdate()

@@ -46,6 +46,8 @@ type KnowledgeURL struct {
 	State string `bun:"state,notnull"`
 	// Error is why the last read failed, and is empty otherwise.
 	Error string `bun:"error,notnull"`
+	// ErrorCode is the code of Error, from internal/errcode. It is empty when Error is empty.
+	ErrorCode string `bun:"error_code,nullzero"`
 	// Passages is how many the page was last cut into.
 	Passages int `bun:"passages,notnull"`
 	// LastIndexedAt is when it was last read successfully. Nil means never.
@@ -145,7 +147,7 @@ func (r *KnowledgeURLs) Update(ctx context.Context, page *KnowledgeURL) error {
 
 	result, err := r.store.global.NewUpdate().Model(page).
 		Column("title", "declared_title", "description", "refresh_hours",
-			"state", "error", "passages", "last_indexed_at", "updated_at").
+			"state", "error", "error_code", "passages", "last_indexed_at", "updated_at").
 		Where("id = ?", page.ID).
 		Where("customer_id = ?", page.CustomerID).
 		Where("deleted_at IS NULL").

@@ -26,6 +26,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/mcpevents/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -150,8 +151,8 @@ func New(options Options) (*Service, error) {
 	if options.Store == nil || options.Sessions == nil || options.Transports == nil || options.Secrets == nil {
 		return nil, stack.Wrap(errors.New("mcpevents: a store, sessions, transports and a sealer are required"))
 	}
-	if options.PublicURL == "" {
-		return nil, stack.Wrap(errors.New("mcpevents: the router's public url is required"))
+	if !egress.ValidBaseURL(strings.TrimRight(options.PublicURL, "/")) {
+		return nil, stack.Wrap(errors.New("mcpevents: the router's public url must be an http or https URL without userinfo, query or fragment"))
 	}
 	leaseFor := options.Lease
 	if leaseFor <= 0 {
@@ -170,9 +171,9 @@ func New(options Options) (*Service, error) {
 		secrets:    options.Secrets,
 		dataKeys:   options.DataKeys,
 		publicURL:  strings.TrimRight(options.PublicURL, "/"),
-		lease:     leaseFor,
-		tasks:     options.Tasks,
-		logger:    logger,
+		lease:      leaseFor,
+		tasks:      options.Tasks,
+		logger:     logger,
 		kick:       make(chan struct{}, 1),
 		ctx:        ctx,
 		cancel:     cancel,
@@ -535,7 +536,7 @@ func (s *Service) eventSource(ctx context.Context, connection store.ConnectorCon
 		Manifest: manifest,
 		HTTP:     s.transports.Client(core.ConnectionRef{CustomerID: connection.CustomerID, ConnectionID: connection.ID}, scheme),
 	}
-	for _, rule := range manifest.Sources {
+	for _, rule := range manifest.ToolSources {
 		if source, ok := s.registry.ToolSources[rule.Kind].(core.EventSource); ok {
 			return binding, source, nil
 		}
@@ -639,7 +640,7 @@ func (s *Service) owners(configs []store.AgentConfig, connection store.Connector
 func (s *Service) Receive(ctx context.Context, token string, header http.Header, body []byte) Reply {
 	sub, err := s.store.ConnectionEventSubscriptions.GetByToken(ctx, token)
 	if errors.Is(err, store.ErrNoConnectionEventSubscription) {
-		return Reply{Status: http.StatusGone, Body: failure("no such subscription")}
+		return Reply{Status: http.StatusGone, Body: failure("the subscription does not exist")}
 	}
 	if err != nil {
 		s.logger.Error("could not read an MCP event subscription", "error", err)
@@ -651,14 +652,14 @@ func (s *Service) Receive(ctx context.Context, token string, header http.Header,
 		// Early)», so the server sends the delivery again later.
 		s.logger.Error("an MCP event subscription's secret cannot be opened now", "subscription", sub.ID, "error", err)
 		return Reply{Status: http.StatusServiceUnavailable,
-			Body: failure("the subscription's secret cannot be read right now, so send the delivery again later")}
+			Body: failure("the router cannot read the secret of the subscription now: send the delivery again later")}
 	}
 	if err != nil {
 		s.logger.Error("an MCP event subscription's secret does not open", "subscription", sub.ID, "error", err)
 		return Reply{Status: http.StatusInternalServerError, Body: failure("something went wrong")}
 	}
 	if err := webhook.Verify(secret, header, body, time.Now()); err != nil {
-		return Reply{Status: http.StatusUnauthorized, Body: failure("the delivery is not signed with the subscription's secret")}
+		return Reply{Status: http.StatusUnauthorized, Body: failure("the delivery has no valid signature for the secret of the subscription")}
 	}
 	// Only a delivery signed with the secret moves it, so a caller who knows only the token
 	// cannot make the router create the app's data key or rewrite the row.
@@ -667,7 +668,7 @@ func (s *Service) Receive(ctx context.Context, token string, header http.Header,
 
 	var delivered webhook.Event
 	if err := json.Unmarshal(body, &delivered); err != nil {
-		return Reply{Status: http.StatusBadRequest, Body: failure("the delivery is not JSON")}
+		return Reply{Status: http.StatusBadRequest, Body: failure("the body of the delivery is not valid JSON")}
 	}
 	switch delivered.Type {
 	case "verification":
@@ -679,13 +680,13 @@ func (s *Service) Receive(ctx context.Context, token string, header http.Header,
 		return Reply{Status: http.StatusOK, Body: map[string]string{}}
 	}
 	if delivered.Name != sub.Event || delivered.EventID == "" {
-		return Reply{Status: http.StatusBadRequest, Body: failure("not an event this subscription is for")}
+		return Reply{Status: http.StatusBadRequest, Body: failure("the event of the delivery does not match the subscription, or the event has no ID")}
 	}
 
 	connection, err := s.store.ConnectorConnections.Get(ctx, sub.CustomerID, sub.ConnectionID)
 	if gone(connection, err) {
 		s.drop(ctx, sub, "its connection is deleted or disconnected")
-		return Reply{Status: http.StatusGone, Body: failure("the connection is gone")}
+		return Reply{Status: http.StatusGone, Body: failure("the connection of the subscription is deleted or disconnected")}
 	}
 	if err != nil {
 		s.logger.Error("could not read an MCP event subscription's connection", "subscription", sub.ID, "error", err)
@@ -694,7 +695,7 @@ func (s *Service) Receive(ctx context.Context, token string, header http.Header,
 	if connection.Status != store.ConnectionConnected {
 		// A renewal in flight or a reconnect to come: the draft has a receiver not yet ready
 		// answer «a retryable status (503 or 425 Too Early)», and the server sends it again.
-		return Reply{Status: http.StatusServiceUnavailable, Body: failure("the connection is waiting on a renewal or a reconnect")}
+		return Reply{Status: http.StatusServiceUnavailable, Body: failure("the connection of the subscription is not connected now: send the delivery again later")}
 	}
 	owner, held, ok, err := s.declaration(ctx, connection, sub)
 	if err != nil {
@@ -706,7 +707,7 @@ func (s *Service) Receive(ctx context.Context, token string, header http.Header,
 		if err := s.store.ConnectionEventSubscriptions.Due(ctx, sub.ID, time.Now()); err == nil {
 			s.wake()
 		}
-		return Reply{Status: http.StatusGone, Body: failure("the agent no longer subscribes to this event")}
+		return Reply{Status: http.StatusGone, Body: failure("no agent config subscribes to this event now")}
 	}
 	if replaced(sub, held) {
 		// It goes, but still carries this delivery: the server may have sent it before the
@@ -746,7 +747,7 @@ func (s *Service) Receive(ctx context.Context, token string, header http.Header,
 					"subscription", held.ID, "event", delivered.EventID, "error", forgetErr)
 			}
 			s.logger.Error("could not enqueue MCP event task", "subscription", held.ID, "error", err)
-			return Reply{Status: http.StatusServiceUnavailable, Body: failure("could not queue event")}
+			return Reply{Status: http.StatusServiceUnavailable, Body: failure("the router cannot queue the event now: send the delivery again later")}
 		}
 		return Reply{Status: http.StatusAccepted, Body: map[string]string{}}
 	}
@@ -811,6 +812,7 @@ func (s *Service) run(parent context.Context, config store.AgentConfig, declared
 	if declared.Instructions != "" {
 		spec.Instructions = strings.TrimSpace(spec.Instructions + "\n\n" + declared.Instructions)
 	}
+	spec.Origin = session.OriginRouter
 	created, err := s.sessions.Create(ctx, spec)
 	if err != nil {
 		s.logger.Error("could not open a conversation for an MCP event", "connection", sub.ConnectionID,

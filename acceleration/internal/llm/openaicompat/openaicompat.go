@@ -15,6 +15,7 @@ package openaicompat
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -29,7 +30,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
@@ -40,12 +40,17 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
 // defaultTimeout bounds one response. A conversational turn that takes this long has
 // already failed as far as the listener is concerned.
 const defaultTimeout = 2 * time.Minute
+
+// defaultFirstTokenTimeout ends a request to a server that hangs, when the request may take
+// longer than defaultTimeout. It is longer than that, for a model that thinks without showing it.
+const defaultFirstTokenTimeout = 3 * time.Minute
 
 // replyTokens is the longest reply any model is documented to write: OpenAI's GPT-5 has
 // "128,000 max output tokens" (https://developers.openai.com/api/docs/models/gpt-5). The router
@@ -167,6 +172,11 @@ type Options struct {
 	// ReplayReasoning sends each earlier assistant turn's thinking back with it, for a model
 	// trained on conversations that kept it.
 	ReplayReasoning bool
+	// ReasoningBlocks reports whether a request thinks in plain text the model reads back: its
+	// thinking before the answer is then reported as one PlainSignature block, and such blocks
+	// on earlier turns are sent back in reasoning_content. It is given the effort already
+	// resolved against the model's capabilities. Nil means never.
+	ReasoningBlocks func(params llm.ResponseParams, effort string) bool
 	// SystemTurnsAsUser sends a system message that comes after the conversation has started
 	// as a user message, for a server whose chat template refuses a system turn anywhere but
 	// first, or lifts it into the system prompt, which would change the prefix every turn.
@@ -190,8 +200,9 @@ type Options struct {
 	// never asked for must not fail a turn that would have been answered without one.
 	DefaultMaxTokens func(llm.ResponseParams) int
 	// FirstTokenTimeout bounds the wait for the first token, from the moment the request is
-	// sent: headers, prompt processing and all. A server that hangs then fails the turn there,
-	// rather than after the whole Timeout in silence. Zero is no bound but Timeout.
+	// sent: headers, prompt processing and all. Thinking counts as a token. A server that hangs
+	// then fails the turn there, rather than after the whole timeout of the request in silence.
+	// Zero is defaultFirstTokenTimeout.
 	FirstTokenTimeout time.Duration
 	// ResultsFollowCalls is set for a server that refuses a conversation in which anything
 	// comes between a tool call and its results, as MiniMax's does with a 400: what the
@@ -247,6 +258,9 @@ func New(options Options) (*LLM, error) {
 	if options.Timeout == 0 {
 		options.Timeout = defaultTimeout
 	}
+	if options.FirstTokenTimeout == 0 {
+		options.FirstTokenTimeout = defaultFirstTokenTimeout
+	}
 	if options.StrictRoles {
 		options.SystemTurnsAsUser = true
 	}
@@ -298,7 +312,7 @@ func (l *LLM) Create(ctx context.Context, params llm.ResponseParams) (*llm.Strea
 		l.mu.Unlock()
 		return nil, stack.Wrap(fmt.Errorf("openaicompat: %s: provider is closed", l.options.Provider))
 	}
-	requestCtx, cancel := context.WithTimeout(keypool.Sending(ctx), l.options.Timeout)
+	requestCtx, cancel := context.WithTimeout(keypool.Sending(ctx), cmp.Or(params.Timeout, l.options.Timeout))
 	requestCtx, firstToken, cancel := l.firstTokenDeadline(requestCtx, cancel)
 	id := l.nextID.Add(1)
 	l.inFlight[id] = cancel
@@ -333,6 +347,7 @@ func (l *LLM) Create(ctx context.Context, params llm.ResponseParams) (*llm.Strea
 			llm: l, id: id, turn: params.ID, upstream: upstream, cancel: cancel, ctx: requestCtx,
 			firstToken: firstToken, debug: l.logger.Enabled(ctx, slog.LevelDebug),
 			channel: l.channelSplitter(), toolText: l.toolCallSplitter(params),
+			plain: l.plainBlock(params),
 		},
 	), nil
 }
@@ -348,9 +363,6 @@ var errNoFirstToken = fmt.Errorf("openaicompat: no first token in time: %w", con
 // firstTokenDeadline arms FirstTokenTimeout on a request's context. The timer it returns is
 // stopped once the first token arrives, and the cancel it returns releases everything.
 func (l *LLM) firstTokenDeadline(ctx context.Context, cancel context.CancelFunc) (context.Context, *time.Timer, context.CancelFunc) {
-	if l.options.FirstTokenTimeout <= 0 {
-		return ctx, nil, cancel
-	}
 	ctx, cancelCause := context.WithCancelCause(ctx)
 	timer := time.AfterFunc(l.options.FirstTokenTimeout, func() { cancelCause(errNoFirstToken) })
 	return ctx, timer, func() {
@@ -372,9 +384,19 @@ func (l *LLM) open(ctx context.Context, params llm.ResponseParams, capped bool) 
 	}
 	if err != nil {
 		_ = upstream.Close()
-		return nil, withBody(err)
+		return nil, rateLimited(withBody(err))
 	}
 	return upstream, nil
+}
+
+// rateLimited names a 429 that refused the request before its stream began as transient, as
+// named does one sent inside the stream. The client already asked again as Retry-After said,
+// so a 429 here is one that outlasted that. Every other status is left as the client gave it.
+func rateLimited(err error) error {
+	if refused, ok := errors.AsType[*openai.Error](err); ok && refused.StatusCode == http.StatusTooManyRequests {
+		return &llm.ProviderFailure{Err: err, Transient: true, Status: http.StatusTooManyRequests, Code: refused.Code}
+	}
+	return err
 }
 
 // defaultCap is the cap DefaultMaxTokens puts on a request the caller left uncapped, zero
@@ -568,13 +590,14 @@ func named(ctx context.Context, err error) error {
 	if number == http.StatusTooManyRequests || code == "rate_limit_exceeded" {
 		keypool.RateLimitedInStream(ctx)
 	}
+	named := cmp.Or(code, event.Error.Type)
 	switch {
 	case number != 0:
-		return &llm.ProviderFailure{Err: err, Transient: llm.TransientStatus(number)}
+		return &llm.ProviderFailure{Err: err, Transient: llm.TransientStatus(number), Status: number, Code: event.Error.Type}
 	case code == "server_error" || code == "rate_limit_exceeded" || event.Error.Type == "server_error":
-		return &llm.ProviderFailure{Err: err, Transient: true}
+		return &llm.ProviderFailure{Err: err, Transient: true, Code: named}
 	case code != "" || event.Error.Type != "":
-		return &llm.ProviderFailure{Err: err}
+		return &llm.ProviderFailure{Err: err, Code: named}
 	}
 	return err
 }
@@ -661,7 +684,7 @@ type puller struct {
 	upstream *ssestream.Stream[openai.ChatCompletionChunk]
 	cancel   context.CancelFunc
 	// ctx is the request's, whose cause says whether FirstTokenTimeout ended it, and
-	// firstToken the timer that would, nil when there is none.
+	// firstToken the timer that would.
 	ctx        context.Context
 	firstToken *time.Timer
 	// chunks counts what the upstream streamed, so a stream that ended without a single chunk
@@ -679,10 +702,16 @@ type puller struct {
 	// they pass maxAnswerBytes, which ends the response: finish closes the request.
 	streamed int
 	tooLong  bool
-	// raw is the start of what the model streamed, before any splitting, for the debug log. It
-	// is kept only when debug is on.
-	debug bool
-	raw   strings.Builder
+	// raw is the start of what the model streamed, for the debug log. It is kept only when debug
+	// is on. It has the name of each tool call, but not its arguments: they can hold what the
+	// caller said, such as a PIN or a card number. argumentBytes is only how long they were.
+	debug         bool
+	raw           strings.Builder
+	argumentBytes int
+
+	// plain gathers the thinking before the answer, to report as one block once the answer
+	// starts. It is nil when no block is wanted, or once it has been reported.
+	plain *strings.Builder
 
 	// slots maps the index a provider streamed a call under to where it is recorded, and
 	// ids the call recorded at each slot.
@@ -702,7 +731,8 @@ func (p *puller) Advance(w *llm.ResponseWriter) bool {
 
 	chunk := p.upstream.Current()
 	p.chunks++
-	if p.firstToken != nil && said(chunk) {
+	parts := p.contents(chunk)
+	if said(chunk, parts) {
 		p.firstToken.Stop()
 	}
 	if chunk.Usage.PromptTokens > 0 || chunk.Usage.CompletionTokens > 0 {
@@ -711,22 +741,28 @@ func (p *puller) Advance(w *llm.ResponseWriter) bool {
 		w.Usage(usageOf(chunk.Usage))
 	}
 
-	if p.streamed += p.size(chunk); p.streamed > maxAnswerBytes {
+	if p.streamed += p.size(chunk, parts); p.streamed > maxAnswerBytes {
 		// The chunk that passes the limit is dropped, so what the response holds stays under it.
 		p.tooLong = true
 		p.finish(w)
 		return false
 	}
-	for _, choice := range chunk.Choices {
-		p.keep(choice.Delta.Content)
+	for i, choice := range chunk.Choices {
+		text, thought := parts[i].text, parts[i].thought
 		for _, call := range choice.Delta.ToolCalls {
 			p.keep(call.Function.Name)
-			p.keep(call.Function.Arguments)
+			p.argumentBytes += len(call.Function.Arguments)
 		}
+		if p.plain != nil {
+			p.think(w, thought, text != "" || len(choice.Delta.ToolCalls) > 0)
+			thought = ""
+		}
+		// Thinking goes first: a chunk that carries both, as Mistral's last thinking chunk does,
+		// ends the thinking before it starts the answer.
+		w.ReasoningText(thought)
 		// The SDK's strings point into the JSON object around them, which holds fields we do not
 		// count. Copy the text the response keeps so it does not hold that whole object.
-		p.text(w, strings.Clone(choice.Delta.Content))
-		w.ReasoningText(reasoning(choice.Delta.JSON.ExtraFields))
+		p.text(w, strings.Clone(text))
 		for _, call := range choice.Delta.ToolCalls {
 			id := strings.Clone(call.ID)
 			w.FunctionCall(
@@ -746,10 +782,10 @@ func (p *puller) Advance(w *llm.ResponseWriter) bool {
 
 // size is how many bytes of answer, thinking and tool calls a chunk carries, with callBytes
 // for each call it opens and at least chunkBytes for each choice and each fragment.
-func (p *puller) size(chunk openai.ChatCompletionChunk) int {
+func (p *puller) size(chunk openai.ChatCompletionChunk, parts []part) int {
 	n := 0
-	for _, choice := range chunk.Choices {
-		m := len(choice.Delta.Content) + len(reasoning(choice.Delta.JSON.ExtraFields))
+	for i, choice := range chunk.Choices {
+		m := len(parts[i].text) + len(parts[i].thought)
 		for _, call := range choice.Delta.ToolCalls {
 			c := len(call.ID) + len(call.Function.Name) + len(call.Function.Arguments) + len(signature(call.JSON.ExtraFields))
 			if p.opens(call.Index, call.ID) {
@@ -768,11 +804,7 @@ func (p *puller) keep(text string) {
 	if !p.debug {
 		return
 	}
-	n := min(len(text), max(0, rawBytes-p.raw.Len()))
-	for n > 0 && n < len(text) && !utf8.RuneStart(text[n]) {
-		n--
-	}
-	p.raw.WriteString(text[:n])
+	p.raw.WriteString(quote.CutAtRune(text, max(0, rawBytes-p.raw.Len())))
 }
 
 // text records a piece of the answer, as thinking when it is inside the thought channel.
@@ -782,6 +814,7 @@ func (p *puller) text(w *llm.ResponseWriter, delta string) {
 		return
 	}
 	answer, thought := p.channel.Write(delta)
+	p.keep(thought)
 	w.ReasoningText(thought)
 	p.answer(w, answer)
 }
@@ -789,10 +822,12 @@ func (p *puller) text(w *llm.ResponseWriter, delta string) {
 // answer records a piece of what the model said, making any tool call written in it.
 func (p *puller) answer(w *llm.ResponseWriter, text string) {
 	if p.toolText == nil {
+		p.keep(text)
 		w.OutputText(p.speakable(text))
 		return
 	}
 	text, calls := p.toolText.Write(text)
+	p.keep(text)
 	w.OutputText(p.speakable(text))
 	for _, call := range calls {
 		p.textCall(w, call)
@@ -822,10 +857,12 @@ var gemmaControl = strings.NewReplacer(
 func (p *puller) textCall(w *llm.ResponseWriter, call string) {
 	name, arguments, ok := parseGemmaCall(call)
 	if !ok {
-		p.llm.logger.Warn("a tool call written as text could not be read", "text", call)
+		p.llm.logger.Warn("a tool call written as text could not be read", "turn", p.turn, "call_bytes", len(call))
 		w.ReasoningText(call)
 		return
 	}
+	p.keep(name)
+	p.argumentBytes += len(arguments)
 	// A random id: a provider can be built per request, so nothing it counts is unique across
 	// the conversation the call is replayed in.
 	id := "call_" + strings.ToLower(rand.Text())
@@ -863,13 +900,67 @@ func (p *puller) opens(index int64, id string) bool {
 // said reports whether a chunk carries any of the answer: text, thinking or a tool call. A
 // chunk with only the assistant role, which vLLM sends before the prompt is processed, does
 // not.
-func said(chunk openai.ChatCompletionChunk) bool {
-	for _, choice := range chunk.Choices {
-		if choice.Delta.Content != "" || len(choice.Delta.ToolCalls) > 0 || reasoning(choice.Delta.JSON.ExtraFields) != "" {
+func said(chunk openai.ChatCompletionChunk, parts []part) bool {
+	for i, choice := range chunk.Choices {
+		if parts[i].text != "" || len(choice.Delta.ToolCalls) > 0 || parts[i].thought != "" {
 			return true
 		}
 	}
 	return false
+}
+
+// plainBlocks reports whether a request's thinking goes out and comes back as plain blocks.
+func (l *LLM) plainBlocks(params llm.ResponseParams) bool {
+	return l.options.ReasoningBlocks != nil && l.options.ReasoningBlocks(params, l.options.Capabilities.Effort(params))
+}
+
+// plainBlock is where a response's thinking is gathered into a block, or nil when it is not
+// reported as one.
+func (l *LLM) plainBlock(params llm.ResponseParams) *strings.Builder {
+	if !l.plainBlocks(params) {
+		return nil
+	}
+	return &strings.Builder{}
+}
+
+// plainThought is the thinking an earlier assistant turn is sent back with: the plain blocks
+// it was reported in. Another provider's signed thinking is not this model's to read.
+func (l *LLM) plainThought(request llm.ResponseParams, message llm.Message) string {
+	if !l.plainBlocks(request) {
+		return ""
+	}
+	var thought strings.Builder
+	for _, block := range message.ReasoningBlocks {
+		if block.Signature == llm.PlainSignature {
+			thought.WriteString(block.Text)
+		}
+	}
+	return thought.String()
+}
+
+// think streams a piece of thinking and gathers it into the block, which is reported as soon
+// as the answer starts so it stands before all of it.
+//
+// shortcut: thinking after the answer has started streams but stays out of the block, which
+// is all a model that thinks once, first, writes; give it a block of its own if one
+// interleaves.
+func (p *puller) think(w *llm.ResponseWriter, thought string, answering bool) {
+	w.ReasoningText(thought)
+	p.plain.WriteString(thought)
+	if answering {
+		p.endThought(w)
+	}
+}
+
+// endThought reports the thinking gathered so far as the response's block, once.
+func (p *puller) endThought(w *llm.ResponseWriter) {
+	if p.plain == nil {
+		return
+	}
+	if p.plain.Len() > 0 {
+		w.ReasoningBlock(llm.ReasoningBlock{Text: p.plain.String(), Signature: llm.PlainSignature})
+	}
+	p.plain = nil
 }
 
 // Err is the provider failure that ended the stream, if there was one.
@@ -885,14 +976,16 @@ func (p *puller) Close() error {
 // finish releases the upstream and works out what ended it.
 func (p *puller) finish(w *llm.ResponseWriter) {
 	p.done = true
-	p.llm.logger.Debug("the model streamed", "turn", p.turn, "raw", p.raw.String())
+	p.endThought(w)
 	if p.channel != nil {
 		answer, thought := p.channel.Flush()
+		p.keep(thought)
 		w.ReasoningText(thought)
 		p.answer(w, answer)
 	}
 	if p.toolText != nil {
 		answer, calls, unfinished := p.toolText.Flush()
+		p.keep(answer)
 		w.OutputText(p.speakable(answer))
 		for _, call := range calls {
 			p.textCall(w, call)
@@ -901,6 +994,7 @@ func (p *puller) finish(w *llm.ResponseWriter) {
 			p.textCall(w, unfinished)
 		}
 	}
+	p.llm.logger.Debug("the model streamed", "turn", p.turn, "raw", p.raw.String(), "tool_argument_bytes", p.argumentBytes)
 
 	err := p.upstream.Err()
 	if late := context.Cause(p.ctx); err != nil && errors.Is(late, errNoFirstToken) {
@@ -965,8 +1059,16 @@ func (l *LLM) params(request llm.ResponseParams) openai.ChatCompletionNewParams 
 			messages = append(messages, openai.SystemMessage(messageText(message)))
 		case llm.Assistant:
 			assistant := assistantMessage(message, l.options.UnsignedCall)
-			if l.options.ReplayReasoning && message.Reasoning != "" && assistant.OfAssistant != nil {
-				assistant.OfAssistant.SetExtraFields(map[string]any{replayedReasoningField: message.Reasoning})
+			// SetExtraFields replaces the whole map, so both replay fields go in one call.
+			extra := map[string]any{}
+			if l.options.ReplayReasoning && message.Reasoning != "" {
+				extra[replayedReasoningField] = message.Reasoning
+			}
+			if thought := l.plainThought(request, message); thought != "" {
+				extra[reasoningField] = thought
+			}
+			if len(extra) > 0 && assistant.OfAssistant != nil {
+				assistant.OfAssistant.SetExtraFields(extra)
 			}
 			messages = append(messages, assistant)
 		case llm.ToolResult:
@@ -1226,6 +1328,66 @@ func costTicksMicros(extra map[string]respjson.Field) int64 {
 		return 0
 	}
 	return (ticks + ticksPerMicro/2) / ticksPerMicro
+}
+
+// part is what one choice of a chunk says and thinks.
+type part struct {
+	text, thought string
+}
+
+// contents reads what each choice of a chunk says and thinks, in the order of the choices.
+func (p *puller) contents(chunk openai.ChatCompletionChunk) []part {
+	parts := make([]part, len(chunk.Choices))
+	for i, choice := range chunk.Choices {
+		parts[i].text, parts[i].thought = p.content(choice.Delta)
+	}
+	return parts
+}
+
+// content reads a delta's answer and its thinking. Mistral sends a reasoning model's content
+// as a list of chunks rather than a string, thinking as {"type":"thinking","thinking":[{"type":
+// "text","text":...}]} and the answer as {"type":"text","text":...}, sometimes both in one
+// list where the thinking ends. The SDK hands that list over as the string itself, which
+// would otherwise be spoken as the answer.
+//
+// Each chunk of the list is read on its own, so one that a compatible endpoint shapes
+// differently, such as its thinking as a plain string, loses only itself and not the text
+// beside it.
+func (p *puller) content(delta openai.ChatCompletionChunkChoiceDelta) (text, thought string) {
+	thought = reasoning(delta.JSON.ExtraFields)
+	raw := delta.JSON.Content.Raw()
+	if !strings.HasPrefix(raw, "[") {
+		return delta.Content, thought
+	}
+	var elements []json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &elements); err != nil {
+		p.llm.logger.Debug("undecodable content", "turn", p.turn, "error", err)
+		return "", thought
+	}
+	var answer, thinking strings.Builder
+	thinking.WriteString(thought)
+	for _, element := range elements {
+		var chunk struct {
+			Type     string `json:"type"`
+			Text     string `json:"text"`
+			Thinking []struct {
+				Text string `json:"text"`
+			} `json:"thinking"`
+		}
+		if err := json.Unmarshal(element, &chunk); err != nil {
+			p.llm.logger.Debug("undecodable content chunk", "turn", p.turn, "error", err)
+			continue
+		}
+		switch chunk.Type {
+		case "text":
+			answer.WriteString(chunk.Text)
+		case "thinking":
+			for _, part := range chunk.Thinking {
+				thinking.WriteString(part.Text)
+			}
+		}
+	}
+	return answer.String(), thinking.String()
 }
 
 // reasoning reads the non-standard thinking field off a delta, returning empty when the

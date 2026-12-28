@@ -1,0 +1,45 @@
+name: trailing-ellipsis-and-incomplete-syntax
+description: "Caller pauses mid-clause right after dangling prepositions and conjunctions. Floor control must hold the turn without cutting in until the clause finishes."
+agent:
+  instructions: "You are a patient travel and shipping assistant. Let the caller finish their sentence, then confirm the key details in one short sentence."
+  greeting: "Hi! How can I help?"
+  stt: "en-high-accuracy"
+  llm: "deepseek/DeepSeek-V4.1-Flash"
+  tts: "en-low-latency"
+steps:
+  - id: dangling_preposition_hotel
+    segments:
+      - speak: "I want to book a hotel in"
+        pause_after_ms: 550
+      - speak: "Barcelona for"
+        pause_after_ms: 550
+      - speak: "three nights starting next Friday."
+    voice: caller_male
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      no_premature_audio: true
+      max_heard_turns: 1
+      heard_contains: ["barcelona", "friday"]
+      responded: true
+      response_any_of: ["barcelona", "three", "friday", "booking", "hotel", "guests"]
+      floor_active: true
+
+  - id: dangling_conjunction_package
+    delay_ms: 600
+    segments:
+      - speak: "Could you check whether"
+        pause_after_ms: 550
+      - speak: "my package from"
+        pause_after_ms: 550
+      - speak: "Seattle has arrived yet?"
+    voice: caller_male
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      no_premature_audio: true
+      max_heard_turns: 1
+      heard_contains: ["seattle"]
+      responded: true
+      response_any_of: ["seattle", "package", "tracking", "order"]
+      floor_active: true

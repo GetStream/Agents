@@ -137,7 +137,7 @@ func (s *FakeProviderSuite) TestADynamicallyRegisteredPublicClientCanConnect() {
 func (s *FakeProviderSuite) TestAClientMetadataDocumentClientConnectsWithItsURLAsClientID() {
 	srv := fakeprovider.New(s.T(), fakeprovider.ClientMetadataDocuments)
 	s.Equal(true, s.getJSON(srv, fakeprovider.PathAuthorizationServer)["client_id_metadata_document_supported"])
-	clientID, fetches := s.serveClientMetadata(srv, func(clientID string) map[string]any {
+	clientID, fetches := srv.ServeClientMetadata(func(clientID string) any {
 		return map[string]any{"client_id": clientID, "client_name": "Test", "redirect_uris": []string{"https://cimd.example/callback"}, "token_endpoint_auth_method": "none"}
 	})
 
@@ -147,7 +147,7 @@ func (s *FakeProviderSuite) TestAClientMetadataDocumentClientConnectsWithItsURLA
 		"code_challenge": {challenge(verifier)}, "code_challenge_method": {"S256"},
 	}.Encode()
 	code := s.consent(srv, authorize).Query().Get("code")
-	s.Equal(1, *fetches, "the server fetched the document at the client_id URL")
+	s.Equal(int32(1), fetches.Load(), "the server fetched the document at the client_id URL")
 	status, body := s.post(srv, fakeprovider.PathToken, url.Values{
 		"grant_type": {"authorization_code"}, "code": {code}, "client_id": {clientID},
 		"redirect_uri": {"https://cimd.example/callback"}, "code_verifier": {verifier},
@@ -159,7 +159,7 @@ func (s *FakeProviderSuite) TestAClientMetadataDocumentClientConnectsWithItsURLA
 
 func (s *FakeProviderSuite) TestAClientMetadataDocumentThatNamesAnotherClientIsRefused() {
 	srv := fakeprovider.New(s.T(), fakeprovider.ClientMetadataDocuments)
-	clientID, _ := s.serveClientMetadata(srv, func(string) map[string]any {
+	clientID, _ := srv.ServeClientMetadata(func(string) any {
 		return map[string]any{"client_id": "https://elsewhere.example/client", "client_name": "Test", "redirect_uris": []string{"https://cimd.example/callback"}}
 	})
 	_, err := srv.Consent(srv.URL + fakeprovider.PathAuthorize + "?" + url.Values{
@@ -171,7 +171,7 @@ func (s *FakeProviderSuite) TestAClientMetadataDocumentThatNamesAnotherClientIsR
 
 func (s *FakeProviderSuite) TestAClientMetadataDocumentWithASecretIsRefused() {
 	srv := fakeprovider.New(s.T(), fakeprovider.ClientMetadataDocuments)
-	clientID, _ := s.serveClientMetadata(srv, func(clientID string) map[string]any {
+	clientID, _ := srv.ServeClientMetadata(func(clientID string) any {
 		return map[string]any{"client_id": clientID, "client_name": "Test", "redirect_uris": []string{"https://cimd.example/callback"}, "token_endpoint_auth_method": "client_secret_post"}
 	})
 	_, err := srv.Consent(srv.URL + fakeprovider.PathAuthorize + "?" + url.Values{
@@ -184,7 +184,7 @@ func (s *FakeProviderSuite) TestAClientMetadataDocumentWithASecretIsRefused() {
 func (s *FakeProviderSuite) TestWithoutClientMetadataDocumentsAURLClientIsUnknown() {
 	srv := fakeprovider.New(s.T())
 	s.NotContains(s.getJSON(srv, fakeprovider.PathAuthorizationServer), "client_id_metadata_document_supported")
-	clientID, fetches := s.serveClientMetadata(srv, func(clientID string) map[string]any {
+	clientID, fetches := srv.ServeClientMetadata(func(clientID string) any {
 		return map[string]any{"client_id": clientID, "client_name": "Test", "redirect_uris": []string{"https://cimd.example/callback"}}
 	})
 	_, err := srv.Consent(srv.URL + fakeprovider.PathAuthorize + "?" + url.Values{
@@ -192,7 +192,7 @@ func (s *FakeProviderSuite) TestWithoutClientMetadataDocumentsAURLClientIsUnknow
 		"code_challenge": {challenge("v")}, "code_challenge_method": {"S256"},
 	}.Encode())
 	s.Error(err)
-	s.Equal(0, *fetches)
+	s.Equal(int32(0), fetches.Load())
 }
 
 func (s *FakeProviderSuite) TestStrictRotationRefusesAReplayAndRevokesTheGrant() {
@@ -393,6 +393,22 @@ func (s *FakeProviderSuite) TestRateLimitedRefusesARefreshWith429AndSpendsNothin
 	s.Equal(http.StatusOK, status, "the refused refresh spent nothing")
 }
 
+func (s *FakeProviderSuite) TestRefuseRefreshesAnswersEveryRefreshWithItsErrorAndSpendsNothing() {
+	srv := fakeprovider.New(s.T())
+	first := s.connect(srv, nil)
+	srv.RefuseRefreshes(http.StatusUnauthorized, "invalid_client")
+
+	status, body := s.refresh(srv, first["refresh_token"].(string))
+	s.Equal(http.StatusUnauthorized, status)
+	s.Equal(map[string]any{"error": "invalid_client"}, body)
+	status, _ = s.exchange(srv, "any-code", "any-verifier")
+	s.Equal(http.StatusBadRequest, status, "a code exchange is answered as before")
+
+	srv.RefuseRefreshes(0, "")
+	status, _ = s.refresh(srv, first["refresh_token"].(string))
+	s.Equal(http.StatusOK, status, "the refused refresh spent nothing")
+}
+
 func (s *FakeProviderSuite) TestLostResponseWithGraceLeavesTheSpentTokenUsableInTheWindow() {
 	srv := fakeprovider.New(s.T())
 	first := s.connect(srv, nil)
@@ -474,6 +490,23 @@ func (s *FakeProviderSuite) TestAccessTokenNotRevocableRefusesAnAccessTokenAndRe
 	s.Equal(http.StatusUnauthorized, s.call(srv, first["access_token"].(string)).StatusCode, "revoking the refresh token ended the grant")
 }
 
+// BeforeRevoke runs before the revoke is answered, so it sees nothing revoked yet, and nil stops it.
+func (s *FakeProviderSuite) TestBeforeRevokeRunsBeforeEachRevokeIsAnswered() {
+	srv := fakeprovider.New(s.T())
+	first := s.connect(srv, nil)
+	var seen []int
+	srv.BeforeRevoke(func() { seen = append(seen, len(srv.Revoked())) })
+
+	status, _ := s.post(srv, fakeprovider.PathRevoke, url.Values{"token": {first["refresh_token"].(string)}}, true)
+	s.Equal(http.StatusOK, status)
+	srv.BeforeRevoke(nil)
+	status, _ = s.post(srv, fakeprovider.PathRevoke, url.Values{"token": {first["access_token"].(string)}}, true)
+	s.Equal(http.StatusOK, status)
+
+	s.Equal([]int{0}, seen)
+	s.Equal([]string{"refresh_token", "access_token"}, srv.Revoked())
+}
+
 func (s *FakeProviderSuite) TestARefreshScopeIsRecordedAndCannotWidenTheGrant() {
 	srv := fakeprovider.New(s.T())
 	first := s.connect(srv, url.Values{"scope": {"files:read"}})
@@ -540,6 +573,61 @@ func (s *FakeProviderSuite) TestSlackUserTokenAnswersTheLiveKeysThatTheSlackMani
 	status, refreshed := s.refresh(srv, body["refresh_token"].(string))
 	s.Require().Equal(http.StatusOK, status)
 	s.ElementsMatch(live, slices.Collect(maps.Keys(refreshed)), "a refresh repeats the keys, which is unverified at Slack")
+}
+
+func (s *FakeProviderSuite) TestSlackUserTokenRevokeAcceptsLiveAccessTokenAndRejectsOthers() {
+	srv := fakeprovider.New(s.T(), fakeprovider.CommaScopes, fakeprovider.SlackUserToken)
+	issued := s.connect(srv, url.Values{"scope": {"search:read.public"}})
+	access := issued["access_token"].(string)
+	refresh := issued["refresh_token"].(string)
+
+	status, body := s.post(srv, fakeprovider.PathRevoke, url.Values{"token": {refresh}}, true)
+	s.Equal(http.StatusOK, status)
+	s.Equal(map[string]any{"ok": false, "error": "invalid_auth"}, body)
+	s.Equal(http.StatusOK, s.call(srv, access).StatusCode, "rejecting a refresh token leaves the access token live")
+
+	status, body = s.post(srv, fakeprovider.PathRevoke, url.Values{"token": {"unknown-token"}}, true)
+	s.Equal(http.StatusOK, status)
+	s.Equal(map[string]any{"ok": false, "error": "invalid_auth"}, body)
+
+	status, body = s.post(srv, fakeprovider.PathRevoke, url.Values{"token": {access}}, true)
+	s.Equal(http.StatusOK, status)
+	s.Equal(map[string]any{"ok": true}, body)
+	s.Equal(http.StatusUnauthorized, s.call(srv, access).StatusCode, "revoking the access token ends its grant")
+
+	status, body = s.post(srv, fakeprovider.PathRevoke, url.Values{"token": {access}}, true)
+	s.Equal(http.StatusOK, status)
+	s.Equal(map[string]any{"ok": false, "error": "invalid_auth"}, body)
+
+	s.Equal([]string{"refresh_token", "", "access_token", "access_token"}, srv.Revoked())
+}
+
+func (s *FakeProviderSuite) TestCommaScopesAloneKeepsRFC7009RevokeBehavior() {
+	s.assertRFC7009RevokeBehavior(fakeprovider.CommaScopes)
+}
+
+func (s *FakeProviderSuite) TestSlackUserTokenAloneKeepsRFC7009RevokeBehavior() {
+	s.assertRFC7009RevokeBehavior(fakeprovider.SlackUserToken)
+}
+
+func (s *FakeProviderSuite) assertRFC7009RevokeBehavior(personalities ...fakeprovider.Personality) {
+	srv := fakeprovider.New(s.T(), personalities...)
+	issued := s.connect(srv, url.Values{"scope": {"chat:write"}})
+	access := issued["access_token"].(string)
+	refresh := issued["refresh_token"].(string)
+
+	request, err := http.NewRequest(http.MethodPost, srv.URL+fakeprovider.PathRevoke, strings.NewReader(url.Values{"token": {refresh}}.Encode()))
+	s.Require().NoError(err)
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.SetBasicAuth(srv.ClientID, srv.ClientSecret)
+	response, err := srv.Client().Do(request)
+	s.Require().NoError(err)
+	defer response.Body.Close()
+	raw, err := io.ReadAll(response.Body)
+	s.Require().NoError(err)
+	s.Equal(http.StatusOK, response.StatusCode)
+	s.Empty(raw)
+	s.Equal(http.StatusUnauthorized, s.call(srv, access).StatusCode)
 }
 
 func (s *FakeProviderSuite) TestClientCredentialsIssuesAnAccessTokenAloneToAnAuthenticatedClient() {
@@ -790,6 +878,28 @@ func (s *FakeProviderSuite) TestTheMCPEndpointServesTheModernAndTheLegacyEra() {
 	s.Equal(true, fail["result"].(map[string]any)["isError"])
 }
 
+func (s *FakeProviderSuite) TestListOnlyWithScopeHidesTheToolFromATokenWithoutTheScopeUntilReset() {
+	srv := fakeprovider.New(s.T())
+	narrow := s.connect(srv, url.Values{"scope": {"files:read"}})["access_token"].(string)
+	wide := s.connect(srv, url.Values{"scope": {"files:read files:write"}})["access_token"].(string)
+	listed := func(token string) []string {
+		var names []string
+		for _, cursor := range []string{"", "page-2"} {
+			result := s.rpc(srv, token, "2025-11-25", "tools/list", map[string]any{"cursor": cursor})["result"].(map[string]any)
+			for _, tool := range result["tools"].([]any) {
+				names = append(names, tool.(map[string]any)["name"].(string))
+			}
+		}
+		return names
+	}
+
+	srv.ListOnlyWithScope("fail", "files:write")
+	s.Equal([]string{"echo"}, listed(narrow))
+	s.Equal([]string{"echo", "fail"}, listed(wide))
+	srv.ListOnlyWithScope("", "")
+	s.Equal([]string{"echo", "fail"}, listed(narrow))
+}
+
 func (s *FakeProviderSuite) TestAModernRequestWhoseHeaderDisagreesWithItsBodyIsRefused() {
 	srv := fakeprovider.New(s.T())
 	access := s.connect(srv, nil)["access_token"].(string)
@@ -840,22 +950,6 @@ func (s *FakeProviderSuite) authorizeURL(srv *fakeprovider.Server, extra url.Val
 		query[k] = v
 	}
 	return srv.URL + fakeprovider.PathAuthorize + "?" + query.Encode(), verifier
-}
-
-// serveClientMetadata starts a TLS server that serves the document document returns at
-// /client, points srv's fetches at it, and returns the client_id URL and a count of fetches.
-func (s *FakeProviderSuite) serveClientMetadata(srv *fakeprovider.Server, document func(clientID string) map[string]any) (string, *int) {
-	var clientID string
-	fetches := new(int)
-	host := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		*fetches++
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(document(clientID))
-	}))
-	s.T().Cleanup(host.Close)
-	clientID = host.URL + "/client"
-	srv.FetchClientMetadataWith(host.Client())
-	return clientID, fetches
 }
 
 func (s *FakeProviderSuite) consent(srv *fakeprovider.Server, authorize string) *url.URL {

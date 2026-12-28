@@ -442,3 +442,69 @@ func (s *AssemblyAISocketSuite) finalText(provider *STT) string {
 	}
 	return settled
 }
+
+func (s *AssemblyAISocketSuite) TestHandshakeAbortsImmediatelyOnContextCancel() {
+	upgrader := websocket.Upgrader{}
+	block := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		<-block
+	}))
+	defer func() {
+		close(block)
+		server.Close()
+	}()
+
+	provider, err := New(Options{
+		APIKey:           "test-key",
+		URL:              "ws://" + strings.TrimPrefix(server.URL, "http://"),
+		HandshakeTimeout: 30 * time.Second,
+	})
+	s.Require().NoError(err)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err = provider.Start(ctx)
+	s.Require().Error(err)
+	s.Less(time.Since(start), 2*time.Second, "cancelled handshake must not wait out HandshakeTimeout")
+	s.Nil(provider.Client())
+}
+
+func (s *AssemblyAISocketSuite) TestFatalServerErrorStopsReadLoopAndWakesClose() {
+	fake := newFakeSTT()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{FlushTimeout: 10 * time.Second})
+
+	s.Require().NoError(conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"Error","error":"quota exceeded"}`)))
+	_ = conn.Close()
+
+	var errs []stt.Error
+	deadline := time.After(2 * time.Second)
+	for len(errs) == 0 {
+		select {
+		case ev := <-provider.Events():
+			if e, ok := ev.(stt.Error); ok {
+				errs = append(errs, e)
+			}
+		case <-deadline:
+			s.FailNow("timed out waiting for fatal server error")
+		}
+	}
+	closing := time.Now()
+	s.Require().NoError(provider.Close())
+	s.Less(time.Since(closing), 2*time.Second, "Close must wake immediately after fatal server error")
+
+	for ev := range provider.Events() {
+		if e, ok := ev.(stt.Error); ok {
+			errs = append(errs, e)
+		}
+	}
+	s.Require().Len(errs, 1, "fatal server error must stop readLoop without emitting a trailing read error")
+	s.Equal(eventError, errs[0].Context)
+	s.True(errs[0].Fatal)
+}

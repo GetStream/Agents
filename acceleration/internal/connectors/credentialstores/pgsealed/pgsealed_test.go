@@ -36,7 +36,7 @@ category: Testing
 endpoints:
   mcp: https://mcp.acme.example/mcp
 schemes: [test_rotating]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `

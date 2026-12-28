@@ -53,12 +53,34 @@ func (e Error) Unwrap() error { return e.Err }
 
 func (Error) isSTSEvent() {}
 
+// Finality describes what the provider itself asserted about a transcript update.
+// It is kept separate from GroupClosed so consumers do not mistake a local pause or
+// assistant reply onset for provider recognition finality.
+type Finality string
+
+const (
+	FinalityUnspecified Finality = "unspecified"
+	FinalityProvisional Finality = "provisional"
+	FinalityFinal       Finality = "final"
+)
+
+// CaptureStatus describes whether transcript capture has any known gap or incomplete drain.
+type CaptureStatus string
+
+const (
+	CaptureCompleteSoFar CaptureStatus = "complete_so_far"
+	CaptureGapDetected   CaptureStatus = "gap_detected"
+	CaptureIncomplete    CaptureStatus = "incomplete"
+)
+
 // SpeechStarted means the model's own voice activity detector heard the participant
 // begin. It says nothing about the response in flight: whether that was cut off is what
 // ResponseComplete says, and only it.
 type SpeechStarted struct {
-	Participant Participant
-	At          time.Time
+	Participant  Participant
+	ItemID       string
+	AudioStartMs *int64
+	At           time.Time
 }
 
 func (SpeechStarted) isSTSEvent() {}
@@ -67,6 +89,8 @@ func (SpeechStarted) isSTSEvent() {}
 // caller starts waiting, and what a response's time to first byte is measured from.
 type SpeechStopped struct {
 	Participant Participant
+	ItemID      string
+	AudioEndMs  *int64
 	At          time.Time
 	// Answered says a reply already open takes the stop, so no reply follows for it.
 	Answered bool
@@ -77,19 +101,38 @@ func (SpeechStopped) isSTSEvent() {}
 // InputTranscript is what the model heard the participant say. Mode says whether the text
 // adds to, replaces or settles what came before, in the same words a transcriber uses.
 type InputTranscript struct {
-	Participant Participant
-	Mode        stt.Mode
-	Text        string
-	Language    string
+	Participant      Participant
+	Mode             stt.Mode
+	Text             string
+	Language         string
+	SegmentID        string
+	EventID          string
+	Revision         int
+	Snapshot         string
+	ProviderFinality Finality
+	GroupClosed      bool
+	CaptureStatus    CaptureStatus
+	StartMs          *int64
+	EndMs            *int64
 }
 
 func (InputTranscript) isSTSEvent() {}
 
 // OutputTranscript is what the model said, for the response it said it in.
 type OutputTranscript struct {
-	ResponseID string
-	Mode       stt.Mode
-	Text       string
+	ResponseID       string
+	Generation       int
+	Mode             stt.Mode
+	Text             string
+	SegmentID        string
+	EventID          string
+	Revision         int
+	Snapshot         string
+	ProviderFinality Finality
+	GroupClosed      bool
+	CaptureStatus    CaptureStatus
+	StartMs          *int64
+	EndMs            *int64
 }
 
 func (OutputTranscript) isSTSEvent() {}
@@ -168,7 +211,9 @@ type ResponseComplete struct {
 	TimeToFirstByteMs float64
 	// ResponseTimeMs is the whole reply, first event to last.
 	ResponseTimeMs float64
-	Usage          Usage
+	// Text is the assembled spoken transcript of this response, when available.
+	Text  string
+	Usage Usage
 }
 
 func (ResponseComplete) isSTSEvent() {}
@@ -177,9 +222,13 @@ func (ResponseComplete) isSTSEvent() {}
 // STS.Answer against the same CallID.
 type ToolCall struct {
 	ResponseID string
-	CallID     string
-	Name       string
-	Arguments  string
+	// Round is the same for the calls a model makes together and new for each batch after
+	// a tool result, since the agent limits how many batches a turn may chain. An empty
+	// Round makes the call a batch of its own.
+	Round     string
+	CallID    string
+	Name      string
+	Arguments string
 }
 
 func (ToolCall) isSTSEvent() {}
@@ -193,10 +242,13 @@ type ToolCancel struct {
 func (ToolCancel) isSTSEvent() {}
 
 // SessionUsage is how long the vendor says the session has been open, in whole seconds since it
-// started, for a vendor that bills the session's time rather than its replies (GPT-Live). Each
-// report is cumulative, and the last comes as the session closes.
+// started, for a vendor that bills the session's time rather than its replies (GPT-Live,
+// Gemini Live Duplex). Each report is cumulative, and the last comes as the session closes.
 type SessionUsage struct {
 	Seconds int64
+	// Video is true when the seconds being settled carried video frames, so a vendor with a
+	// separate audio+video session rate (Gemini Live Duplex 1) bills at the video rate.
+	Video bool
 	// Final is the report the vendor sends as the session closes. A session that ends without
 	// one is billed the seconds it was open beyond the last report, on the router's clock.
 	Final bool
@@ -204,11 +256,24 @@ type SessionUsage struct {
 
 func (SessionUsage) isSTSEvent() {}
 
+// TokenUsage is token usage a session-billed vendor charges on top of its session time
+// (Gemini Live Duplex 1's thinking tokens), billed on the session's own model. Sequence is
+// monotonic per session so a report repeated is billed once.
+type TokenUsage struct {
+	Sequence int64
+	Usage    Usage
+}
+
+func (TokenUsage) isSTSEvent() {}
+
 // BackendUsage is one response of the text model a voice hands its reasoning and tools to,
 // which the vendor bills on top of the voice at that model's rates. ResponseID is the vendor's,
 // so a response reported twice is billed once.
 type BackendUsage struct {
-	ResponseID  string
+	ResponseID string
+	// Provider is who prices Model, where that is not the voice's own provider: Meta's voice
+	// is the muse provider, and the text models it hands work to are priced as meta's.
+	Provider    string
 	Model       string
 	ServiceTier string
 	Usage       llm.Usage

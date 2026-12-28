@@ -5,10 +5,12 @@ import (
 	"fmt"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
@@ -80,10 +82,20 @@ func (s *SessionSuite) TestACreateRefusedForACallersMistakeIsCountedAsARefusedCr
 	before := s.allEnds()
 
 	// A guardrail screens what a caller says before the model answers, which a speech-to-speech model never waits for.
-	_, err := s.manager.Create(s.ctx, Spec{CallID: "call-1", CustomerID: "acme", STSTarget: "en-low-latency", Guardrail: "no refunds"})
+	_, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend, CallID: "call-1", CustomerID: "acme", STSTarget: "en-low-latency", Guardrail: "no refunds"})
 	s.Require().ErrorIs(err, ErrInvalid)
 
 	s.endedOnce(before, EndCreateConfigRefused)
+}
+
+// A spec with no origin is refused, so a new path cannot be taken for the backend and get every feature.
+func (s *SessionSuite) TestASessionWithNoOriginIsRefused() {
+	s.manages()
+
+	_, err := s.manager.Create(s.ctx, Spec{CustomerID: "acme", Text: true, CallerKind: auth.KindGuest})
+
+	s.Require().ErrorIs(err, errNoOrigin)
+	s.Empty(s.manager.List(Owner{CustomerID: "acme", Kind: auth.KindServer}), "no session was opened")
 }
 
 func (s *SessionSuite) TestASpeechToSpeechAgentWithItsGuardrailSwitchedOffStarts() {
@@ -92,7 +104,8 @@ func (s *SessionSuite) TestASpeechToSpeechAgentWithItsGuardrailSwitchedOffStarts
 	s.speech = func() (sts.STS, error) { return &openSpeech{emitter: sts.NewEmitter(sts.EmitterBuffer)}, nil }
 	s.manages()
 
-	created, err := s.manager.Create(s.ctx, Spec{
+	created, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend,
+
 		CallID: "call-1", CustomerID: "acme", STSTarget: "en-low-latency",
 		Guardrail: "---\nenabled: false\n---\nno refunds",
 	})
@@ -119,8 +132,46 @@ func (s *SessionSuite) TestACreateThatFailedForTheRoutersReasonsIsStillACreateFa
 	s.manages()
 	before := s.allEnds()
 
-	_, err := s.manager.Create(s.ctx, Spec{CallID: "call-1", CustomerID: "acme", STSTarget: "en-low-latency"})
+	_, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend, CallID: "call-1", CustomerID: "acme", STSTarget: "en-low-latency"})
 	s.Require().ErrorIs(err, policy.ErrSpendCheckUnavailable)
 
 	s.endedOnce(before, EndCreateFailed)
+}
+
+func (s *SessionSuite) TestACallerReadsTheWordsAroundAMistakeThatSayWhatItIsAbout() {
+	// Catches the detail of a mistake dropped with the context of the code around it: a wrapper of
+	// a listed error, a detail after one, and the sentence before several refusals stay.
+	for name, row := range map[string]struct {
+		err  error
+		text string
+	}{
+		"an utterance id": {
+			fmt.Errorf("agent: speak: %w", stack.Wrap(fmt.Errorf(`the utterance with ID "u1" is still in progress: %w`, tts.ErrIDSpoken))),
+			`the utterance with ID "u1" is still in progress: use a different ID for the next utterance`,
+		},
+		"a model not allowed": {
+			fmt.Errorf("agent: start llm: %w", fmt.Errorf(`%w "x/y"`, routing.ErrModelNotAllowed)),
+			`the policies of the organization or the app do not allow the model "x/y"`,
+		},
+		"several refusals": {
+			fmt.Errorf("agent: start llm: %w", fmt.Errorf(`no model in the priority list "a, b" can serve the request: %w`,
+				routing.Join(routing.Refused(errors.New("a refused")), routing.Refused(errors.New("b refused"))))),
+			`no model in the priority list "a, b" can serve the request: a refused; b refused`,
+		},
+	} {
+		s.Equal(row.text, CallerText(row.err), name)
+	}
+}
+
+func (s *SessionSuite) TestACallerReadsWhichModelOfTheSessionRefusedTheRequest() {
+	// Catches a refusal of a model read with the words of the code that opened the model
+	// ("agent: start sts: "), and without the field of the model that it is about. The router
+	// joins the refusals of its candidates, and a join kept the words before it.
+	s.speech = func() (sts.STS, error) { return nil, routing.Refused(errors.New(`the voice "nova-x" does not exist`)) }
+	s.manages()
+
+	_, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend, CallID: "call-1", CustomerID: "acme", STSTarget: "en-low-latency"})
+
+	s.Require().ErrorIs(err, routing.ErrRequest)
+	s.Equal(`the sts model of the session cannot start: for the model "stub/stub-model", the voice "nova-x" does not exist`, CallerText(err))
 }

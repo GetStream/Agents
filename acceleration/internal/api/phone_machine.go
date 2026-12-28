@@ -6,13 +6,14 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routes"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 )
 
 // machinePeerPath is where a router tells the router holding a placed call's session what
 // picked up the call. Served by hand and named in no spec, as unansweredPeerPath.
-const machinePeerPath = "/internal/phone/machine"
+const machinePeerPath = routes.MachinePeerPath
 
 // machinePeerRequest names the session a peer is told about, and what picked up its call.
 type machinePeerRequest struct {
@@ -79,12 +80,12 @@ func (s *Server) askMachine(ctx context.Context, address string, told machinePee
 // say. The peer read the report off a call token, so it is taken as told.
 func (s *Server) tellMachineForPeer(w http.ResponseWriter, r *http.Request) {
 	if !node.Forwarded(r.Context()) {
-		writeError(w, notFound("no such route"))
+		writeError(w, notFound("the route does not exist"))
 		return
 	}
 	var told machinePeerRequest
 	if err := json.NewDecoder(r.Body).Decode(&told); err != nil {
-		writeError(w, invalidRequest("the request could not be read"))
+		writeError(w, invalidRequest("the router cannot read the request"))
 		return
 	}
 	if s.sessions != nil {

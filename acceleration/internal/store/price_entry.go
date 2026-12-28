@@ -110,7 +110,12 @@ func (e PriceEntry) Entry() pricing.Entry {
 
 // priceEntryOf is the row a change writes for an entry. Local and Version have no column:
 // local is the routing config's to say, and the version is the change itself.
+//
+// The row gets its own copy of the entry's maps and tiers, because the insert scans the columns it
+// returns back into the row, and the caller's entries are often the vendor list that every price
+// list reads at the same time.
 func priceEntryOf(change string, entry pricing.Entry) PriceEntry {
+	entry = pricing.Clone(entry)
 	return PriceEntry{
 		Change:     change,
 		SKU:        entry.SKU,

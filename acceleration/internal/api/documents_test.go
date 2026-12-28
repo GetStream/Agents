@@ -218,7 +218,7 @@ func (s *DocumentsSuite) TestABackendCannotForkAPersonsConversationWithTheirFile
 
 	status, _ := s.serverClient.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/fork", ForkSessionRequest{})
 
-	s.Equal(http.StatusBadRequest, status, "a person's conversation is theirs to fork, file and all")
+	s.Equal(http.StatusNotFound, status, "a person's conversation is theirs to fork, file and all")
 }
 
 func (s *DocumentsSuite) TestAnotherPersonForkingAConversationWithAFileIsToldThereIsNoSuchSession() {
@@ -227,7 +227,7 @@ func (s *DocumentsSuite) TestAnotherPersonForkingAConversationWithAFileIsToldThe
 
 	status, body := s.data.createUser().call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/fork", ForkSessionRequest{})
 
-	s.assertUnknownSession(status, body)
+	s.assertUnknownSessionID(status, body, opened.Id)
 }
 
 func (s *DocumentsSuite) TestAReopenedConversationReadsItsFileAgain() {
@@ -327,7 +327,7 @@ func (s *DocumentsSuite) TestAFileWithAVoiceNoteIsRefused() {
 		Audio: &AudioSource{Url: "data:audio/wav;base64," + base64.StdEncoding.EncodeToString(wavOf("hello"))}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure.Message, "separate responses")
+	s.Contains(failure.Message, "you cannot set both files and audio")
 }
 
 func (s *DocumentsSuite) TestAFileDoesNotLiftTheLimitOnTheRestOfTheRequest() {

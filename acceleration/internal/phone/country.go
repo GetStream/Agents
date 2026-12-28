@@ -1,14 +1,16 @@
 package phone
 
 import (
+	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/nyaruka/phonenumbers"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/region"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/sipuri"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
@@ -22,9 +24,12 @@ func National(e164 string) string {
 	return phonenumbers.GetNationalSignificantNumber(parsed)
 }
 
-// Country is the ISO 3166-1 alpha-2 region a number is in, which is what the price of a text
-// or a minute to it depends on (region.Of).
+// Country is the ISO 3166-1 alpha-2 region of a number (region.Of), since the price of a text
+// or a minute depends on it. For a SIP address it is sipuri.Country.
 func Country(e164 string) string {
+	if sipuri.Is(e164) {
+		return sipuri.Country
+	}
 	return region.Of(e164)
 }
 
@@ -37,10 +42,34 @@ func sold(country string) error {
 	if slices.Contains(soldIn, strings.ToUpper(country)) {
 		return nil
 	}
-	refused := "not in " + strconv.Quote(country)
 	if country == "" {
-		refused = "and this is in neither"
+		return stack.Wrap(Invalid(errors.New("numbers outside the US and Canada are not for sale")))
 	}
-	return stack.Wrap(Invalid(fmt.Errorf("phone: numbers are sold only in the US and Canada (%s), %s",
-		strings.Join(soldIn, ", "), refused)))
+	return stack.Wrap(Invalid(fmt.Errorf("numbers in the country %q are not for sale: use %s",
+		quote.Value(country), quote.OneOf(soldIn))))
+}
+
+// calledIn lists the countries the vendor accounts may call. It is separate from soldIn,
+// because each list grows on its own.
+var calledIn = []string{"US", "CA"}
+
+// called refuses a call to a country outside calledIn before a vendor is asked.
+// It lets through calls on a SIP trunk and +1 numbers with no known country.
+func called(vendor, to string) error {
+	if vendor == SIPTrunkVendor {
+		return nil
+	}
+	country := Country(to)
+	if slices.Contains(calledIn, country) {
+		return nil
+	}
+	// The phone library gives no country to a North American area code newer than itself.
+	if country == "" && strings.HasPrefix(to, "+1") {
+		return nil
+	}
+	refused := "to must be a number in " + quote.OneOf(calledIn)
+	if country != "" {
+		refused += fmt.Sprintf(", not in %q", country)
+	}
+	return stack.Wrap(notDialable{marked{errors.New(refused), ErrDestinationRefused}})
 }

@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +17,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
@@ -31,6 +31,21 @@ type SessionOwnershipSuite struct {
 
 func TestSessionOwnershipSuite(t *testing.T) {
 	runSuite(t, new(SessionOwnershipSuite))
+}
+
+// ShadowSessionOwnershipSuite reruns, with ROUTER_PERMISSIONS_MODE=shadow, the tests of
+// SessionOwnershipSuite in which enforce refuses an anonymous device first.
+type ShadowSessionOwnershipSuite struct{ SessionOwnershipSuite }
+
+func TestShadowSessionOwnershipSuite(t *testing.T) {
+	shadow := new(ShadowSessionOwnershipSuite)
+	shadow.permissionsMode = config.PermissionsShadow
+	runSuite(t, shadow)
+}
+
+func (s *ShadowSessionOwnershipSuite) BeforeTest(suiteName, testName string) {
+	runsOnly(s.T(), testName, "TestAnotherAnonymousDeviceNeitherWatchesNorEndsTheSession")
+	s.SessionOwnershipSuite.BeforeTest(suiteName, testName)
 }
 
 func (s *SessionOwnershipSuite) SetupSuite() {
@@ -183,30 +198,31 @@ func (s *SessionOwnershipSuite) TestAConversationIdNobodyHoldsIsAnUnknownSession
 	}
 }
 
-// Only the app's backend names an agent id, so one that names the wrong agent for its own user's
-// conversation is told so, whether or not a session holds the conversation.
-func (s *SessionOwnershipSuite) TestABackendNamingTheWrongAgentForItsConversationIsToldSo() {
+// A backend that sets the wrong agent for a conversation of its user gets the answer for a
+// conversation that does not exist. This is true when a session has the conversation open and
+// when no session has it.
+func (s *SessionOwnershipSuite) TestABackendThatSetsTheWrongAgentForItsConversationGetsAnUnknownSession() {
 	alice := s.data.createUser()
 	running := alice.createSession(textSession(nil))
 	ended := alice.createSession(textSession(nil))
 	alice.stopSession(ended.Id)
 	backend := s.serverClient.actingFor(alice)
 
-	for name, opened := range map[string]Session{"running": running, "ended": ended} {
+	for _, opened := range []Session{running, ended} {
 		reopen := textSession(nil)
 		reopen.LegacyConversationId = opened.ConversationId
 		reopen.AgentId = pointerTo("another-agent")
 
-		status, message := backend.failure(http.MethodPost, "/v1/agents/sessions", reopen)
+		status, body := backend.call(http.MethodPost, "/v1/agents/sessions", reopen)
 
-		s.Equal(http.StatusBadRequest, status, "%s: %s", name, message)
-		s.Equal("conversation belongs to another customer or agent", message, name)
+		s.assertUnknownSession(status, body)
 	}
 }
 
-// The app's own backend acting for another user is told why it may not carry on a user's
-// conversation, since whether the conversation exists is no secret from it.
-func (s *SessionOwnershipSuite) TestABackendCarryingOnAnotherUsersConversationIsToldWhy() {
+// A backend of the app that acts for another user gets the answer for a conversation that does
+// not exist, for a running and for an ended conversation. A device gets the same answer. The
+// answer does not show which conversations are open.
+func (s *SessionOwnershipSuite) TestABackendThatReopensAnotherUsersConversationGetsAnUnknownSession() {
 	alice := s.data.createUser()
 	running := alice.createSession(textSession(nil))
 	watching := alice.opens("/v1/agents/sessions/" + running.Id + "/events")
@@ -220,13 +236,34 @@ func (s *SessionOwnershipSuite) TestABackendCarryingOnAnotherUsersConversationIs
 		return request
 	}
 
-	status, message := backend.failure(http.MethodPost, "/v1/agents/sessions", reopen(running))
-	s.Equal(http.StatusConflict, status, message)
+	status, body := backend.call(http.MethodPost, "/v1/agents/sessions", reopen(running))
+	s.assertUnknownSession(status, body)
 	s.True(s.manager.Running(s.customerID(), running.Id), "alice's session is still running")
 
-	status, message = backend.failure(http.MethodPost, "/v1/agents/sessions", reopen(ended))
-	s.Equal(http.StatusBadRequest, status, message)
-	s.Equal("conversation belongs to another user", message)
+	status, body = backend.call(http.MethodPost, "/v1/agents/sessions", reopen(ended))
+	s.assertUnknownSession(status, body)
+}
+
+func (s *SessionOwnershipSuite) TestABackendThatReadsAnotherUsersConversationGetsNotFound() {
+	alice := s.data.createUser()
+	opened := alice.createSession(textSession(nil))
+	s.Require().NotNil(opened.ConversationId)
+
+	status, failure := s.serverClient.actingFor(s.data.createUser()).failureDetail(http.MethodGet, messagesOf(opened), nil)
+
+	s.Equal(http.StatusNotFound, status)
+	s.Equal("not_found", failure.Code)
+}
+
+func (s *SessionOwnershipSuite) TestABackendOfAnotherAppThatReadsAConversationGetsNotFound() {
+	alice := s.data.createUser()
+	opened := alice.createSession(textSession(nil))
+	s.Require().NotNil(opened.ConversationId)
+
+	status, failure := s.data.backendOfAnotherApp().failureDetail(http.MethodGet, messagesOf(opened), nil)
+
+	s.Equal(http.StatusNotFound, status)
+	s.Equal("not_found", failure.Code)
 }
 
 // The owner is still told that another session holds the conversation open, since they are
@@ -296,11 +333,11 @@ func (s *SessionOwnershipSuite) TestEveryRouteThatCarriesOnASessionAnswersAStran
 	for _, route := range routes {
 		for name, id := range map[string]string{"running": running.Id, "ended": ended.Id} {
 			status, answer := bob.call(route.method, "/v1/agents/sessions/"+id+route.suffix, body)
-			s.Run(route.method+" "+route.suffix+" "+name, func() { s.assertUnknownSession(status, answer) })
+			s.Run(route.method+" "+route.suffix+" "+name, func() { s.assertUnknownSessionID(status, answer, id) })
 		}
 	}
 	status, answer := bob.call(http.MethodGet, "/v1/agents/sessions/"+running.Id+"/responses/resp/siblings", nil)
-	s.assertUnknownSession(status, answer)
+	s.assertUnknownSessionID(status, answer, running.Id)
 }
 
 func (s *SessionOwnershipSuite) TestClaimingAUsersNameWithoutATokenReachesNothing() {
@@ -1291,6 +1328,26 @@ func (s *SessionOwnershipSuite) TestAnAnonymousCallerReachesTheSessionItOpenedAn
 	s.assertDoesNotReach(s.data.createAnonymous(), opened.Id)
 }
 
+func (s *SessionOwnershipSuite) TestAnotherAnonymousDeviceNeitherWatchesNorEndsTheSession() {
+	someone := s.data.createAnonymous()
+	opened := someone.createSession(textSession(nil))
+	stranger := s.data.createAnonymous()
+
+	_, status := stranger.watch("/v1/agents/sessions/" + opened.Id + "/events")
+	s.Equal(http.StatusNotFound, status, "the stranger's socket")
+	// In enforce an anonymous device has no session.delete, so its delete is refused before the session
+	// is looked up. It has session.stop, and its stop is answered as for a session it does not have.
+	status, failure := stranger.failure(http.MethodDelete, "/v1/agents/sessions/"+opened.Id, nil)
+	if s.enforced() {
+		s.Equal(http.StatusForbidden, status, "the stranger's delete")
+		s.Contains(failure, `"session.delete"`, "the stranger's delete")
+	} else {
+		s.Equal(http.StatusNotFound, status, "the stranger's delete")
+	}
+	s.Equal(http.StatusNotFound, stranger.do(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/stop", nil, nil), "the stranger's stop")
+	s.assertReaches(someone, opened.Id)
+}
+
 func (s *SessionOwnershipSuite) TestAnAnonymousCallerThatNamesNobodyIsListedNothing() {
 	// It has the session id, so it can go on with the conversation it opened. What it
 	// cannot have is a listing, because every caller naming nobody is the same owner and
@@ -1380,38 +1437,23 @@ func (s *SessionOwnershipSuite) TestAnAnonymousCallersPagesAreFullAmongANamesake
 	s.Equal(own, listed)
 }
 
-func (s *SessionOwnershipSuite) TestAServerTokenInASocketsQueryStringIsNotABackend() {
-	// A socket's credentials travel in the query string, where a URL is copied into places
-	// a header never goes. If that were enough to be server-side, a leaked server token
-	// would be every session the customer has; without the header it is a caller naming
-	// nobody, which reaches nothing it did not open.
-	opened := s.data.createUser().createSession(textSession(nil))
-	quiet := *s.serverClient
-	quiet.header = s.serverClient.header.Clone()
-	quiet.header.Del(auth.AuthTypeHeader)
-
-	_, status := quiet.watch("/v1/agents/sessions/" + opened.Id + "/events")
-
-	s.Equal(http.StatusNotFound, status)
-}
-
-func (s *SessionOwnershipSuite) TestABackendOpensASessionForAUserWithTheQueryAndNotTheBody() {
+func (s *SessionOwnershipSuite) TestABackendOpensASessionForAUserWithItsJWTAndNotTheBody() {
 	// The body's user_id is the name the agent joins the call as. The owner comes from the
-	// caller's auth, and a backend names the user it acts for in the query, so the user's own
-	// device reaches the session and a body-only user_id leaves it with nobody's device.
+	// caller's auth, and a backend names the user it acts for in its JWT's user_id claim, so the
+	// user's own device reaches the session and a body-only user_id leaves it with nobody's device.
 	named := s.data.createUser()
 	bodyOnly := s.data.createUser()
 	request := textSession(nil)
 
-	var forQuery, forBody Session
-	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost,
-		"/v1/agents/sessions?"+url.Values{auth.UserParam: {named.userID}}.Encode(), request, &forQuery))
+	var forToken, forBody Session
+	s.Require().Equal(http.StatusCreated, s.serverClient.actingFor(named).do(http.MethodPost,
+		"/v1/agents/sessions", request, &forToken))
 	request.UserId = &bodyOnly.userID
 	s.Require().Equal(http.StatusCreated,
 		s.serverClient.do(http.MethodPost, "/v1/agents/sessions", request, &forBody))
 
-	_, status := named.watch("/v1/agents/sessions/" + forQuery.Id + "/events")
-	s.Equal(http.StatusSwitchingProtocols, status, "the user the query named reaches its socket")
+	_, status := named.watch("/v1/agents/sessions/" + forToken.Id + "/events")
+	s.Equal(http.StatusSwitchingProtocols, status, "the user the JWT named reaches its socket")
 	_, status = bodyOnly.watch("/v1/agents/sessions/" + forBody.Id + "/events")
 	s.Equal(http.StatusNotFound, status, "a user only the body named is a stranger to it")
 	s.Equal(bodyOnly.userID, forBody.UserId, "the body's user_id is echoed as the agent's name")
@@ -1448,7 +1490,7 @@ func (s *SessionOwnershipSuite) TestASessionWithNoTokenAtAllIsRefusedBeforeItIsO
 	s.Equal(http.StatusUnauthorized, status)
 }
 
-// assertUnknownSession checks that a refusal is the answer for a session id nobody holds,
+// assertUnknownSession checks that a refusal is the answer for a conversation id nobody holds,
 // word for word, so that nothing in it separates a conversation that exists from one that does
 // not. The duration is the router's own timing and so is left out.
 func (s *RouterSuite) assertUnknownSession(status int, body []byte) {
@@ -1456,10 +1498,29 @@ func (s *RouterSuite) assertUnknownSession(status int, body []byte) {
 	var refused ErrorResponse
 	s.Require().NoError(json.Unmarshal(body, &refused))
 
-	unknownStatus, unknownBody := s.data.createUser().call(http.MethodGet, "/v1/agents/sessions/"+s.utils.uuid(), nil)
+	reopen := textSession(nil)
+	reopen.LegacyConversationId = pointerTo("agent:" + s.utils.uuid())
+	unknownStatus, unknownBody := s.data.createUser().call(http.MethodPost, "/v1/agents/sessions", reopen)
 	s.Require().Equal(http.StatusNotFound, unknownStatus, "%s", unknownBody)
 	var unknown ErrorResponse
 	s.Require().NoError(json.Unmarshal(unknownBody, &unknown))
+
+	s.Equal(unknown.Error, refused.Error)
+}
+
+// assertUnknownSessionID checks that a refusal for the session id is the answer for a session
+// id nobody holds, word for word but for the id it repeats.
+func (s *RouterSuite) assertUnknownSessionID(status int, body []byte, id string) {
+	s.Require().Equal(http.StatusNotFound, status, "%s", body)
+	var refused ErrorResponse
+	s.Require().NoError(json.Unmarshal(body, &refused))
+
+	unknownID := s.utils.uuid()
+	unknownStatus, unknownBody := s.data.createUser().call(http.MethodGet, "/v1/agents/sessions/"+unknownID, nil)
+	s.Require().Equal(http.StatusNotFound, unknownStatus, "%s", unknownBody)
+	var unknown ErrorResponse
+	s.Require().NoError(json.Unmarshal(unknownBody, &unknown))
+	unknown.Error.Message = strings.ReplaceAll(unknown.Error.Message, unknownID, id)
 
 	s.Equal(unknown.Error, refused.Error)
 }
@@ -1481,7 +1542,7 @@ func (s *SessionOwnershipSuite) onACall() CreateSessionRequest {
 // guestNamed is a client holding a guest token that goes by name, for the collisions
 // between a guest id and one of the customer's own user ids.
 func (s *SessionOwnershipSuite) guestNamed(name string) *testClient {
-	return s.signedIn(jwt.MapClaims{"user_id": name, "role": "guest"}, auth.AuthTypeJWT, guest, name)
+	return s.signedIn(auth.KindGuest, name, guest)
 }
 
 // ended is a written session caller opened, over now.
@@ -1506,16 +1567,14 @@ func (s *SessionOwnershipSuite) assertSharedAgentKeepsGuestsApart(guest *testCli
 		CreateResponseRequest{Text: "What did they ask?", RequestId: pointerTo(s.utils.uuid())}, nil), "a turn in it")
 	s.Equal(http.StatusForbidden, guest.do(http.MethodGet, messagesOf(another), nil, nil), "its messages")
 	status, body := s.backendFor(guest.userID).call(http.MethodGet, messagesOf(another), nil)
-	s.Equal(http.StatusBadRequest, status, "its messages, read by the backend for the guest: %s", body)
-	s.Contains(string(body), "another user")
+	s.Equal(http.StatusNotFound, status, "its messages, read by the backend for the guest: %s", body)
+	s.NotContains(string(body), "another user")
 	s.Equal(http.StatusOK, s.backendFor(guest.userID).do(http.MethodGet, messagesOf(own), nil, nil), "its own messages")
 }
 
 // backendFor is the app's backend, acting for the user.
 func (s *SessionOwnershipSuite) backendFor(userID string) *testClient {
-	backend := s.signedIn(jwt.MapClaims{"server": true}, auth.AuthTypeServer, server, "")
-	backend.header.Set(auth.UserHeader, userID)
-	return backend
+	return s.signedIn(auth.KindServer, userID, server)
 }
 
 // resuming is a written session on the conversation opened was held on.
@@ -1586,7 +1645,10 @@ func (s *SessionOwnershipSuite) refreshedByItsBackend(id string) *testClient {
 	claims := jwt.MapClaims{}
 	_, _, err := jwt.NewParser().ParseUnverified(refreshed.Token, claims)
 	s.Require().NoError(err)
-	return s.signedIn(claims, auth.AuthTypeJWT, guest, id)
+	if role, _ := claims["role"].(string); role == "guest" {
+		return s.signedIn(auth.KindGuest, id, guest)
+	}
+	return s.signedIn(auth.KindAuthenticated, id, user)
 }
 
 // mintedGuest is the id of a guest the router minted.

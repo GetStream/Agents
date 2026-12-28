@@ -13,6 +13,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/serverside"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -88,10 +89,10 @@ func TestAFloorControlTheSchemaRefusesIsRefusedWithoutIt(t *testing.T) {
 	s := serverAsking(client)
 	for sent, says := range map[*FloorControl]string{
 		{MaxWaitMs: new(800)}:                                "floor_control.model is required",
-		{Model: new("stream/another")}:                       `floor_control.model is "stream/another"`,
-		{Model: new("default")}:                              `floor_control.model is "default"`,
-		{Model: new("stream/chorus-asr"), MaxWaitMs: new(0)}: "floor_control.max_wait_ms is a number of milliseconds above 0",
-		{Model: new("flow-controller"), MaxWaitMs: new(800)}: "floor_control.max_wait_ms is stream/chorus-asr's",
+		{Model: new("stream/another")}:                       `floor_control.model "stream/another" does not exist`,
+		{Model: new("default")}:                              `floor_control.model "default" does not exist`,
+		{Model: new("stream/chorus-asr"), MaxWaitMs: new(0)}: "floor_control.max_wait_ms must be 1 or higher",
+		{Model: new("flow-controller"), MaxWaitMs: new(800)}: `floor_control.max_wait_ms must not be set when floor_control.model is "flow-controller"`,
 	} {
 		failure, refused := s.floorControlRefusal(sent, nil)
 		require.True(t, refused, says)
@@ -156,12 +157,12 @@ func TestAMaxWaitIsCheckedAgainstWhatTheServerPublishes(t *testing.T) {
 	}
 	warning, message, ok := s.floorControlComplaint(context.Background(), chorusASR(800), store.FloorControl{})
 	require.True(t, ok, message)
-	require.Equal(t, "floor_control.max_wait_ms chooses the 500 ms point, which fails the dictation guard: it ended 9 of 9 slow counts before their last number, "+
-		"and 16.0% of real pauses inside a dictated number, ID or spelled name; an agent whose callers read those out wants a point that passes", warning)
+	require.Equal(t, "the 500 ms point of floor_control.max_wait_ms fails the dictation guard because it ends the turn in 9 of 9 slow counts "+
+		"before the last number and in 16.0% of the real pauses in dictated numbers, IDs and spelled names", warning)
 
 	_, message, ok = s.floorControlComplaint(context.Background(), chorusASR(799), store.FloorControl{})
 	require.False(t, ok)
-	require.Equal(t, "floor_control.max_wait_ms is 799, under every wait the model was measured at: the quickest has a caller wait 800 ms at p90", message)
+	require.Equal(t, `floor_control.max_wait_ms "799" is too low: set 800 or higher`, message)
 }
 
 // A wait stored before is left editable, as it was checked when it was written: the server
@@ -175,7 +176,7 @@ func TestAMaxWaitIsAskedAboutOnlyWhenItChanges(t *testing.T) {
 	down, _ := chorusASRServer(t, "")
 	warning, message, ok := serverAsking(down).floorControlComplaint(context.Background(), chorusASR(100), store.FloorControl{})
 	require.True(t, ok, message)
-	require.Contains(t, warning, "floor_control.max_wait_ms is kept unchecked: the chorus-asr server did not say what it publishes")
+	require.Contains(t, warning, "the router did not check floor_control.max_wait_ms because it could not get the points from the chorus-asr server")
 	require.NotContains(t, warning, "127.0.0.1", "where the server is stays the router's")
 }
 
@@ -183,8 +184,8 @@ func TestAMaxWaitIsAskedAboutOnlyWhenItChanges(t *testing.T) {
 // router as a config's is.
 func TestASessionsFloorControlIsItsRequestsOverItsConfigs(t *testing.T) {
 	config := &store.AgentConfig{ID: "c", FloorControl: chorusASR(1400)}
-	require.Equal(t, chorusASR(1400), specOf(CreateSessionRequest{}, "acme", config).FloorControl)
-	require.True(t, specOf(CreateSessionRequest{FloorControl: &FloorControl{}}, "acme", config).FloorControl.IsZero())
+	require.Equal(t, chorusASR(1400), testSessionSpec(CreateSessionRequest{}, "acme", config).FloorControl)
+	require.True(t, testSessionSpec(CreateSessionRequest{FloorControl: &FloorControl{}}, "acme", config).FloorControl.IsZero())
 
 	failure, refused := serverAsking(nil).sessionFloorRefusal(context.Background(), CreateSessionRequest{FloorControl: &FloorControl{Model: new("stream/chorus-asr")}})
 	require.True(t, refused)
@@ -197,7 +198,7 @@ func TestASessionsFloorControlIsItsRequestsOverItsConfigs(t *testing.T) {
 	require.Zero(t, asked.Load())
 	failure, refused = s.sessionFloorRefusal(context.Background(), CreateSessionRequest{FloorControl: &FloorControl{Model: new("stream/chorus-asr"), MaxWaitMs: new(500)}})
 	require.True(t, refused, "its own wait is checked")
-	require.Contains(t, failure.Message, "floor_control.max_wait_ms is 500, under every wait")
+	require.Contains(t, failure.Message, `floor_control.max_wait_ms "500" is too low`)
 	failure, refused = s.sessionFloorRefusal(context.Background(), CreateSessionRequest{EndOfTurn: map[string]any{"preset": "fast"}})
 	require.True(t, refused)
 	require.Equal(t, apierr.ErrEndOfTurn, failure)
@@ -206,11 +207,11 @@ func TestASessionsFloorControlIsItsRequestsOverItsConfigs(t *testing.T) {
 // Only the app's backend chooses what controls a session's floor.
 func TestADeviceMayNotChooseASessionsFloorControl(t *testing.T) {
 	sent := CreateSessionRequest{FloorControl: &FloorControl{Model: new("stream/chorus-asr")}}
-	failure, refused := refuseServerSideFields(context.Background(), sent)
+	failure, refused := serverside.Refuse(context.Background(), sent)
 	require.True(t, refused)
 	require.Equal(t, deviceRefusal("floor_control"), failure)
 	backend := reqctx.WithServerSide(context.Background(), true)
-	_, refused = refuseServerSideFields(backend, sent)
+	_, refused = serverside.Refuse(backend, sent)
 	require.False(t, refused)
 }
 

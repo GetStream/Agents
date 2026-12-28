@@ -197,7 +197,7 @@ func (s *DisplaySuite) TestAVisibleToolsCitationsReachChatAndAHiddenOnesDoNot() 
 
 func (s *DisplaySuite) TestAnApprovalReachesTheCommandsReply() {
 	c := s.open("athena")
-	c.DescribeTools(map[string]ToolDisplay{"athena_device_location": {Title: "Checking your location", Client: true,
+	c.DescribeTools(map[string]ToolDisplay{"athena_device_location": {Client: true,
 		Approval: &ToolApproval{Title: "Share your location?", ReasonArgument: "purpose"}}})
 	_, err := c.BeginCommand("command-a", "What's the weather here?", "ios-1")
 	s.Require().NoError(err)
@@ -223,7 +223,7 @@ func (s *DisplaySuite) TestAnApprovalReachesTheCommandsReply() {
 func (s *DisplaySuite) TestAFailedDeviceToolsSummaryKeepsNoKeyItsErrorEchoed() {
 	key := "sk-test-" + rand.Text()
 	c := s.open("athena")
-	c.DescribeTools(map[string]ToolDisplay{"athena_device_location": {Title: "Checking your location", Client: true}})
+	c.DescribeTools(map[string]ToolDisplay{"athena_device_location": {Client: true}})
 	receipt, err := c.BeginCommand("command-a", "What's the weather here?", "ios-1")
 	s.Require().NoError(err)
 	c.BindTurn("command-a", "turn-a")

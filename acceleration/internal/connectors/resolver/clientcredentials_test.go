@@ -5,6 +5,7 @@ package resolver_test
 import (
 	"errors"
 	"io/fs"
+	"os"
 	"strings"
 	"testing/fstest"
 	"time"
@@ -18,8 +19,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-// The built-in Salesforce manifest, seeded as the router seeds it with its endpoints pointed
-// at the fake, and a connection the app owns: its client goes in once, no browser opens,
+// A Salesforce connection the app owns, made on revision 4, keeps client credentials after
+// revision 5 drops them: its client goes in once, no browser opens,
 // and every later token comes from the same client, with no reconnect. The fake answers as
 // Salesforce does, without expires_in, so the manifest's access_ttl (15 minutes) decides.
 func (s *ResolverSuite) TestAnAppOwnedSalesforceConnectionResolvesATokenWithoutABrowser() {
@@ -73,10 +74,10 @@ func (s *ResolverSuite) TestARenewalWhoseEndpointIsRefusedTellsItsCallerOneSente
 		_, err := s.f.router(s.f.srv.Client()).Resolve(s.f.ctx, ref, core.CredentialRequest{})
 
 		s.f.endpointRefused = nil
-		s.Require().ErrorContains(err, "is not an https URL of a public host that resolves")
+		s.Require().ErrorContains(err, "must be an https URL of a public host that has a DNS record")
 		s.ErrorIs(err, reason)
 		s.NotContains(err.Error(), "the test's reason")
-		s.Contains(s.f.logs.String(), "is not an https URL of a public host that resolves: the test's reason for "+ref.ConnectionID)
+		s.Contains(s.f.logs.String(), "must be an https URL of a public host that has a DNS record: the test's reason for "+ref.ConnectionID)
 	}
 }
 
@@ -99,22 +100,53 @@ func (s *ResolverSuite) TestARefreshAfterTheClientWasRemovedMovesTheConnectionTo
 	s.Equal(0, s.f.srv.Refreshes(), "nothing was sent")
 }
 
-// salesforceConnection seeds providers/salesforce.yaml as a built-in with every endpoint at
-// the fake, makes an app-owned oauth2_client_credentials connection from it, and connects it
-// as the credentials endpoint (T18) will: Begin, which is Done, then Complete with the
-// fake's client, stored under the lock.
+// A refresh after the operator set a new client_id cannot pass, since the grant belongs to the
+// old client: the connection needs a reconnect instead of staying connected.
+func (s *ResolverSuite) TestARefreshAfterTheClientIDChangedMovesTheConnectionToNeedsReauthorization() {
+	ref := s.f.connected()
+	s.f.clientChanged.Store(true)
+	s.f.due()
+
+	_, err := s.f.router(s.f.srv.Client()).Resolve(s.f.ctx, ref, core.CredentialRequest{})
+	s.ErrorIs(err, resolver.ErrNotConnected)
+	var changed *oauth2code.ClientChangedError
+	s.Require().ErrorAs(err, &changed)
+	s.Equal(core.ClientOperator, changed.Registration)
+	stored := s.f.stored(ref)
+	s.Equal(store.ConnectionNeedsReauthorization, stored.Status)
+	s.Equal(rejectedGrant, stored.LastError)
+	s.Equal(0, s.f.srv.Refreshes(), "nothing was sent")
+}
+
+// salesforceConnection returns an app-owned oauth2_client_credentials connection on Salesforce's
+// revision 4, while the built-in's latest revision is later. Both revisions are seeded with every
+// endpoint at the fake. The connection is connected as the credentials endpoint connects one:
+// Begin, which is Done at once, then Complete with the fake's client, stored under the lock.
 func (s *ResolverSuite) salesforceConnection() core.ConnectionRef {
-	raw, err := fs.ReadFile(providers.FS, "salesforce.yaml")
+	revision4, err := os.ReadFile("../providers/testdata/salesforce_revision4.yaml")
+	s.Require().NoError(err)
+	latest, err := fs.ReadFile(providers.FS, "salesforce.yaml")
 	s.Require().NoError(err)
 	at := strings.NewReplacer(
 		"https://{login_host}/services/oauth2/authorize", s.f.srv.URL+fakeprovider.PathAuthorize,
 		"https://{login_host}/services/oauth2/token", s.f.srv.URL+fakeprovider.PathToken,
 		"https://{login_host}/services/oauth2/revoke", s.f.srv.URL+fakeprovider.PathRevoke,
+		"https://{my_domain}/services/oauth2/token", s.f.srv.URL+fakeprovider.PathToken,
+		"https://{my_domain}/services/oauth2/revoke", s.f.srv.URL+fakeprovider.PathRevoke,
 		"https://api.salesforce.com/{mcp_path}", s.f.srv.URL+fakeprovider.PathMCP,
-	).Replace(string(raw))
-	s.Require().NotContains(at, "{login_host}", "every endpoint is at the fake")
-	s.Require().NoError(s.f.db.ConnectorDefinitions.Seed(s.f.ctx, fstest.MapFS{"salesforce.yaml": {Data: []byte(at)}}))
-	definition, err := s.f.db.ConnectorDefinitions.Latest(s.f.ctx, customer, "salesforce")
+		"https://api.salesforce.com/{mcp_base}/{server}", s.f.srv.URL+fakeprovider.PathMCP,
+	)
+	for _, raw := range [][]byte{revision4, latest} {
+		manifest := at.Replace(string(raw))
+		s.Require().NotContains(manifest, "{login_host}", "every endpoint is at the fake")
+		s.Require().NotContains(manifest, "{my_domain}", "every endpoint is at the fake")
+		s.Require().NotContains(manifest, "{mcp_", "every endpoint is at the fake")
+		s.Require().NoError(s.f.db.ConnectorDefinitions.Seed(s.f.ctx, fstest.MapFS{"salesforce.yaml": {Data: []byte(manifest)}}))
+	}
+	latestDefinition, err := s.f.db.ConnectorDefinitions.Latest(s.f.ctx, customer, "salesforce")
+	s.Require().NoError(err)
+	s.Require().NotContains(latestDefinition.Manifest.Schemes, oauth2cc.Name, "the latest revision has no client credentials")
+	definition, err := s.f.db.ConnectorDefinitions.Get(s.f.ctx, customer, "salesforce", 4)
 	s.Require().NoError(err)
 
 	scheme := s.f.clientCredentials(s.f.srv.Client())

@@ -3,6 +3,7 @@
 package phone
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"github.com/stretchr/testify/suite"
 	"github.com/uptrace/bun"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/outcome"
@@ -55,6 +57,10 @@ type OutcomeSuite struct {
 	// blip fails as many reads of phone_numbers as a test sets. It is on the store from the
 	// start, since bun adds a hook with no lock.
 	blip *failingNumberRead
+	// callbackURL is the region's own URL the next build gives the service, empty for none.
+	callbackURL string
+	// sealer seals the trunk password a vendor that fetches its call plan on answer is given.
+	sealer *auth.Sealer
 }
 
 func TestOutcomeSuite(t *testing.T) { suite.Run(t, new(OutcomeSuite)) }
@@ -77,11 +83,14 @@ func (s *OutcomeSuite) SetupSuite() {
 	s.redis, err = redisready.NewClient(rueidis.ClientOption{InitAddress: []string{address}, DisableCache: true})
 	s.Require().NoError(err)
 	s.T().Cleanup(s.redis.Close)
+	s.sealer, err = auth.NewSealer("outcome suite")
+	s.Require().NoError(err)
 }
 
 func (s *OutcomeSuite) SetupTest() {
 	s.vendor = &stub{vendor: "telnyx"}
 	s.clock = &meteringClock{at: time.Now().UTC().Truncate(time.Second)}
+	s.callbackURL = ""
 	s.build(s.vendor, "https://router.example")
 }
 
@@ -109,7 +118,8 @@ func (s *OutcomeSuite) buildGated(vendor Provider, publicURL string, gate *dlc.G
 	}
 	deployment := chattest.NewServer(s.T())
 	s.service, err = NewService(ServiceOptions{
-		Registry: registry, Store: s.store, Recorder: recorder, PublicURL: publicURL, Now: s.clock.now,
+		Registry: registry, Store: s.store, Recorder: recorder, PublicURL: publicURL, CallbackURL: s.callbackURL,
+		Now: s.clock.now, Sealer: s.sealer,
 		Apps:   &testApps{deployment: deployment, own: map[string]*chattest.Server{}, pins: map[string]int64{}, blocked: map[string]bool{}},
 		Gate:   gate,
 		Logger: slog.New(slog.DiscardHandler),
@@ -151,6 +161,110 @@ func (s *OutcomeSuite) TestACallTransferOrPressAskedWronglyIsTheCallersToChange(
 	s.ErrorIs(s.service.SendDigits(s.ctx, s.customer, "telnyx", "", "1"), ErrInvalid, "no call to press on")
 }
 
+// The SDK helpers name the call they placed by its vendor_call_id alone.
+func (s *OutcomeSuite) TestALineNamingOnlyTheVendorCallIDPressesOnTheLegItsCustomerPlaced() {
+	placed := s.place()
+	line := s.service.Line(s.ctx, LineOptions{
+		Owner: routing.Owner{CustomerID: s.customer}, From: s.e164, VendorCallID: placed.VendorCallID,
+	})
+
+	s.True(line.Placed())
+	s.Require().NoError(line.SendDigits(s.ctx, "12"))
+	s.Equal([]string{placed.VendorCallID + ":12"}, s.vendor.pressed)
+}
+
+func (s *OutcomeSuite) TestALineOnALegNobodyPlacedHasNothingToPressOn() {
+	line := s.service.Line(s.ctx, LineOptions{
+		Owner: routing.Owner{CustomerID: s.customer}, From: s.e164, Vendor: "telnyx", VendorCallID: "call-" + uuid.NewString(),
+	})
+
+	s.False(line.Placed())
+}
+
+// A failed read of the legs keeps the press tool, because the leg is looked up again when the agent presses.
+func (s *OutcomeSuite) TestALineWhoseLegCannotBeReadStillPressesOnTheLeg() {
+	placed := s.place()
+	late, cancel := context.WithDeadline(s.ctx, time.Now().Add(-time.Second))
+	defer cancel()
+	line := s.service.Line(late, LineOptions{
+		Owner: routing.Owner{CustomerID: s.customer}, From: s.e164, VendorCallID: placed.VendorCallID,
+	})
+
+	s.True(line.Placed())
+	s.Require().NoError(line.SendDigits(s.ctx, "12"))
+	s.Equal([]string{placed.VendorCallID + ":12"}, s.vendor.pressed)
+}
+
+func (s *OutcomeSuite) TestALineWhoseCreateWasCancelledLogsNothing() {
+	var logged bytes.Buffer
+	s.service.logger = slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	placed := s.place()
+	logged.Reset()
+	ended, cancel := context.WithCancel(s.ctx)
+	cancel()
+	line := s.service.Line(ended, LineOptions{
+		Owner: routing.Owner{CustomerID: s.customer}, From: s.e164, VendorCallID: placed.VendorCallID,
+	})
+
+	s.True(line.Placed())
+	s.NotContains(logged.String(), "could not look up the leg")
+}
+
+func (s *OutcomeSuite) TestALineWhoseLegCannotBeReadIsLoggedAtWarn() {
+	var logged bytes.Buffer
+	s.service.logger = slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	placed := s.place()
+	late, cancel := context.WithDeadline(s.ctx, time.Now().Add(-time.Second))
+	defer cancel()
+	line := s.service.Line(late, LineOptions{
+		Owner: routing.Owner{CustomerID: s.customer}, From: s.e164, VendorCallID: placed.VendorCallID,
+	})
+
+	s.True(line.Placed())
+	s.Contains(logged.String(), `level=WARN msg="could not look up the leg of a placed call`)
+}
+
+func (s *OutcomeSuite) TestALineMadeBeforeItsLegDoesNotPressWhenTheLegArrives() {
+	vendorCallID := "v-" + uuid.NewString()
+	line := s.service.Line(s.ctx, LineOptions{Owner: routing.Owner{CustomerID: s.customer}, From: s.e164, VendorCallID: vendorCallID})
+	_, err := s.store.CallLegs.Open(s.ctx, &store.CallLeg{
+		CustomerID: s.customer, CallType: "default", CallID: "call-" + uuid.NewString(),
+		Vendor: "telnyx", VendorCallID: vendorCallID, Direction: store.Outbound, LocalNumber: s.e164, RemoteNumber: s.e164,
+	})
+	s.Require().NoError(err)
+
+	s.False(line.Placed())
+	s.Error(line.SendDigits(s.ctx, "1"))
+	s.Empty(s.vendor.pressed)
+}
+
+func (s *OutcomeSuite) TestALineNamingAnotherVendorHasNothingToPressOn() {
+	placed := s.place()
+
+	line := s.service.Line(s.ctx, LineOptions{
+		Owner: routing.Owner{CustomerID: s.customer}, From: s.e164, Vendor: "twilio", VendorCallID: placed.VendorCallID,
+	})
+
+	s.False(line.Placed())
+	s.Empty(s.vendor.pressed)
+}
+
+// A leg of another vendor with the same id, opened after the line was made, is not pressed on.
+func (s *OutcomeSuite) TestALinePressesOnTheVendorItFound() {
+	placed := s.place()
+	line := s.service.Line(s.ctx, LineOptions{
+		Owner: routing.Owner{CustomerID: s.customer}, From: s.e164, VendorCallID: placed.VendorCallID,
+	})
+	_, err := s.store.CallLegs.Open(s.ctx, &store.CallLeg{
+		CustomerID: s.customer, CallType: "default", CallID: "call-" + uuid.NewString(),
+		Vendor: "twilio", VendorCallID: placed.VendorCallID, Direction: store.Outbound, LocalNumber: s.e164, RemoteNumber: s.e164,
+	})
+	s.Require().NoError(err)
+
+	s.Require().NoError(line.SendDigits(s.ctx, "1"))
+	s.Equal([]string{placed.VendorCallID + ":1"}, s.vendor.pressed)
+}
+
 // place places a call from the suite's number.
 func (s *OutcomeSuite) place() Placed {
 	placed, err := s.service.Call(s.ctx, CallRequest{
@@ -177,6 +291,35 @@ func (s *OutcomeSuite) TestAPlacedCallIsGivenItsStatusURL() {
 	byToken, err := s.service.Outcomes().ByToken(s.ctx, token)
 	s.Require().NoError(err)
 	s.Equal(call.Key, byToken.Key, "the url names this call")
+}
+
+// A vendor's callbacks about a placed call go to the region that placed it, when the region has
+// its own URL, so they never land in a region that cannot reach the call.
+func (s *OutcomeSuite) TestAPlacedCallsCallbacksGoToTheRegionsOwnURL() {
+	plan := &planStub{stub: stub{vendor: "telnyx"}}
+	s.vendor = &plan.stub
+	s.callbackURL = "https://region-1.router.example"
+	s.build(plan, "https://router.example")
+
+	s.placeDetecting()
+
+	s.True(strings.HasPrefix(s.vendor.dialed.StatusURL, "https://region-1.router.example/v1/phone/status/"),
+		s.vendor.dialed.StatusURL)
+	s.True(strings.HasPrefix(s.vendor.dialed.MachineURL, "https://region-1.router.example/v1/phone/machine/"),
+		s.vendor.dialed.MachineURL)
+	s.True(strings.HasPrefix(s.vendor.dialed.AnswerURL, "https://region-1.router.example/v1/phone/answer/"),
+		s.vendor.dialed.AnswerURL)
+}
+
+// With no URL of the region's own, the callbacks go to the public URL, and the slash an operator
+// typed at its end is not doubled in front of the path.
+func (s *OutcomeSuite) TestThePublicURLsTrailingSlashIsNotDoubledInTheStatusURL() {
+	s.build(s.vendor, "https://router.example/")
+
+	s.place()
+
+	s.True(strings.HasPrefix(s.vendor.dialed.StatusURL, "https://router.example/v1/phone/status/"),
+		s.vendor.dialed.StatusURL)
 }
 
 func (s *OutcomeSuite) TestWithoutAPublicURLNoStatusURLIsSent() {
@@ -1135,4 +1278,57 @@ func (s *OutcomeSuite) redisThatHangs(hang *atomic.Bool) string {
 		}
 	}()
 	return listener.Addr().String()
+}
+
+// serviceOf is a service over the suite's store whose registry declares only vendor.
+func (s *OutcomeSuite) serviceOf(vendor string) *Service {
+	service, err := NewService(ServiceOptions{
+		Registry: NewRegistry(Config{Vendors: []Vendor{{Vendor: vendor}}}), Store: s.store, Now: s.clock.now,
+		Gate: dlc.NewGate(s.store, s.redis, dlc.Sandbox{}, nil), Logger: slog.New(slog.DiscardHandler),
+	})
+	s.Require().NoError(err)
+	return service
+}
+
+// transferLeg is the leg of a transfer that rings +15125550124 from the suite's number into callID.
+func (s *OutcomeSuite) transferLeg(vendor, callID string) store.CallLeg {
+	return store.CallLeg{CallType: defaultCallType, CallID: callID, Vendor: vendor, Direction: store.Outbound,
+		LocalNumber: s.e164, RemoteNumber: "+15125550124", Country: "US"}
+}
+
+// TestAnArrivingCallSeedsItsVendorWhenItsLegOpens catches an inbound call that seeds its vendor
+// only when it ends, so the series start at 1. The leg opens before the caller joins, so nothing
+// else tells the keeper.
+func (s *OutcomeSuite) TestAnArrivingCallSeedsItsVendorWhenItsLegOpens() {
+	vendor := "seeded-" + uuid.NewString()
+
+	s.serviceOf(vendor).OpenLeg(s.ctx, routing.Owner{CustomerID: s.customer}, store.CallLeg{
+		CallType: defaultCallType, CallID: "call-" + uuid.NewString(), StreamSessionID: "session-1", Vendor: vendor,
+		Direction: store.Inbound, LocalNumber: s.e164, Country: "US",
+	}, false)
+
+	s.Equal(phoneSeries{exposed: 80}, phoneSeriesOf(s.T(), vendor))
+}
+
+func (s *OutcomeSuite) TestATransfersLegSeedsItsVendorWhenItOpens() {
+	vendor := "seeded-" + uuid.NewString()
+
+	s.serviceOf(vendor).OpenLeg(s.ctx, routing.Owner{CustomerID: s.customer}, s.transferLeg(vendor, "call-"+uuid.NewString()), false)
+
+	s.Equal(phoneSeries{exposed: 80}, phoneSeriesOf(s.T(), vendor))
+}
+
+// TestAJoinSeedsTheVendorOfALegAnotherNodeOpened catches a node that seeds nothing when the
+// phone's join reaches it first. The node that opened the leg does not name the vendor, so it
+// seeds only `other`.
+func (s *OutcomeSuite) TestAJoinSeedsTheVendorOfALegAnotherNodeOpened() {
+	vendor := "seeded-" + uuid.NewString()
+	callID := "call-" + uuid.NewString()
+	s.serviceOf("elsewhere-"+uuid.NewString()).OpenLeg(s.ctx, routing.Owner{CustomerID: s.customer}, s.transferLeg(vendor, callID), false)
+	s.Require().Zero(phoneSeriesOf(s.T(), vendor).exposed)
+
+	s.Require().NoError(s.serviceOf(vendor).Connect(s.ctx, everyApp, defaultCallType, callID, "session-1", "human-1",
+		"+15125550124", time.Time{}))
+
+	s.Equal(phoneSeries{exposed: 80}, phoneSeriesOf(s.T(), vendor))
 }

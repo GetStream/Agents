@@ -193,11 +193,12 @@ type Worker struct {
 	mu sync.Mutex
 	// working is the work handed to this worker that it has not reported finished, and
 	// carried the work it brought with it through a reconnect, which has no id here.
-	working  map[string]struct{}
-	carried  int
-	load     Load
-	results  map[string]chan ToolResult
-	progress map[string]listening
+	working   map[string]struct{}
+	carried   int
+	load      Load
+	results   map[string]chan ToolResult
+	delivered map[string]struct{}
+	progress  map[string]listening
 }
 
 // Calls is what the worker's connection reads from. It is closed when the worker is
@@ -330,6 +331,8 @@ type Pool struct {
 	// id, and toolCursors whose turn it is for each tool.
 	hosted      map[string]map[string][]*hosting
 	toolCursors map[string]int
+	// onHost hears each customer and agent id a worker hosts tools for (OnHost).
+	onHost func(customerID, agentID string)
 }
 
 // NewPool returns an empty pool.
@@ -364,6 +367,7 @@ func (p *Pool) Register(customerID string, registration Registration) (*Worker, 
 		working:    map[string]struct{}{},
 		carried:    max(registration.Active, 0),
 		results:    map[string]chan ToolResult{},
+		delivered:  map[string]struct{}{},
 		progress:   map[string]listening{},
 	}
 

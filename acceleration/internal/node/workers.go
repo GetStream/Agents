@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/relay"
 )
@@ -62,7 +63,9 @@ type Workers struct {
 	bus       *relay.Bus
 	requests  string
 	replies   string
-	logger    *slog.Logger
+	// hosting is where each node says its workers host tools for an agent now.
+	hosting string
+	logger  *slog.Logger
 
 	mu      sync.Mutex
 	waiting map[string]chan workReply
@@ -72,6 +75,15 @@ type Workers struct {
 	// running is the work carried here that is still being done, by request id, so a
 	// peer giving up on it can stop it.
 	running map[string]context.CancelFunc
+	// onHost hears what another node's workers host (OnHost).
+	onHost func(customerID, agentID string)
+}
+
+// hostingNews says a node's workers host tools for an agent now.
+type hostingNews struct {
+	From       string `json:"from"`
+	CustomerID string `json:"customer_id"`
+	AgentID    string `json:"agent_id"`
 }
 
 // toolOffer is what one node's workers host for an agent.
@@ -108,6 +120,12 @@ type workReply struct {
 	Output   string            `json:"output,omitempty"`
 	WorkerID string            `json:"worker_id,omitempty"`
 	Failure  string            `json:"failure,omitempty"`
+	// Correctable says Failure is a harness.Correctable error, the tool's own words for the
+	// model. A node from before it never sets it, so its failures read as the tool failing.
+	Correctable bool `json:"correctable,omitempty"`
+	// NoWorker says the target node no longer had a connected worker to take the call, so
+	// the caller can immediately reroute to another peer node hosting the tool.
+	NoWorker bool `json:"no_worker,omitempty"`
 	// Update is how the call is going. Hold asks for the call to be held, and is the id
 	// the answer, Held, is sent back by to HoldReplyTo.
 	Update      *callUpdate `json:"update,omitempty"`
@@ -138,6 +156,7 @@ func NewWorkers(ctx context.Context, pool *dispatch.Pool, directory *Directory, 
 		bus:       bus,
 		requests:  directory.requestsFor(directory.address),
 		replies:   directory.hosted + "replies:" + directory.address,
+		hosting:   directory.hosted + "hosting",
 		logger:    logger,
 		waiting:   map[string]chan workReply{},
 		progress:  map[string]carriedCall{},
@@ -149,7 +168,34 @@ func NewWorkers(ctx context.Context, pool *dispatch.Pool, directory *Directory, 
 	if _, err := bus.Subscribe(ctx, workers.replies, workers.resolve); err != nil {
 		return nil, err
 	}
+	if _, err := bus.Subscribe(ctx, workers.hosting, workers.hosted); err != nil {
+		return nil, err
+	}
 	return workers, nil
+}
+
+// OnHost has hosted hear each customer and agent id a worker anywhere in the deployment hosts
+// tools for, once the worker's node offers them. It hands anything slow on.
+func (w *Workers) OnHost(hosted func(customerID, agentID string)) {
+	w.pool.OnHost(hosted)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.onHost = hosted
+}
+
+// hosted passes on what another node's workers host; this node's pool told of its own.
+func (w *Workers) hosted(payload []byte) {
+	var news hostingNews
+	if err := json.Unmarshal(payload, &news); err != nil {
+		w.logger.Warn("ignoring news of hosted tools that could not be read", "error", err)
+		return
+	}
+	w.mu.Lock()
+	hosted := w.onHost
+	w.mu.Unlock()
+	if news.From != w.directory.address && hosted != nil {
+		hosted(news.CustomerID, news.AgentID)
+	}
 }
 
 // Offer says what the workers here host for an agent now, which a worker hosting tools or
@@ -166,6 +212,10 @@ func (w *Workers) Offer(ctx context.Context, customerID, agentID string) {
 		return
 	}
 	w.directory.Offer(ctx, customerID, agentID, offer)
+	news := hostingNews{From: w.directory.address, CustomerID: customerID, AgentID: agentID}
+	if err := w.bus.Publish(ctx, w.hosting, news); err != nil {
+		w.logger.Warn("could not tell the other nodes what this node's workers host", "app_id", customerID, "agent", agentID, "error", err)
+	}
 }
 
 // HostedTools is what the workers anywhere in the deployment run for sessions under an
@@ -193,11 +243,16 @@ func (w *Workers) HostedTools(customerID, agentID string) ([]dispatch.Tool, time
 }
 
 // RunHosted runs one call on a worker hosting the tool, here if one is, and otherwise on a
-// node whose worker does.
+// node whose worker does. If a local worker disconnects before taking the call, or a peer
+// node no longer has a connected worker, it immediately tries another peer hosting the tool.
 func (w *Workers) RunHosted(ctx context.Context, customerID, agentID string, call dispatch.ToolCall) ([]llm.ContentPart, error) {
 	local, _ := w.pool.HostedTools(customerID, agentID)
 	if slices.ContainsFunc(local, func(tool dispatch.Tool) bool { return tool.Name == call.Name }) && w.here(ctx, customerID) {
-		return w.pool.RunHosted(ctx, customerID, agentID, call)
+		parts, err := w.pool.RunHosted(ctx, customerID, agentID, call)
+		var noWorker dispatch.NoWorkerError
+		if err == nil || !errors.As(err, &noWorker) {
+			return parts, err
+		}
 	}
 
 	var hosts []string
@@ -218,16 +273,28 @@ func (w *Workers) RunHosted(ctx context.Context, customerID, agentID string, cal
 		return nil, dispatch.NoWorkerError{Tool: call.Name}
 	}
 
-	reply, err := w.ask(ctx, hosts[rand.IntN(len(hosts))], workRequest{
-		Kind: toolKind, CustomerID: customerID, AgentID: agentID, Call: &call,
-	}, timeout+replyMargin, call.Progress)
-	if err != nil {
-		return nil, fmt.Errorf("dispatch: %s: %w", call.Name, err)
+	rand.Shuffle(len(hosts), func(i, j int) { hosts[i], hosts[j] = hosts[j], hosts[i] })
+	for _, host := range hosts {
+		reply, err := w.ask(ctx, host, workRequest{
+			Kind: toolKind, CustomerID: customerID, AgentID: agentID, Call: &call,
+		}, timeout+replyMargin, call.Progress)
+		var noWorker dispatch.NoWorkerError
+		if errors.As(err, &noWorker) {
+			continue
+		}
+		if errors.Is(err, harness.ErrCorrectable) {
+			// As a worker here answers: in its own words, for the model to correct the call.
+			return nil, err
+		}
+		if err != nil {
+			return nil, fmt.Errorf("dispatch: %s: %w", call.Name, err)
+		}
+		if len(reply.Parts) == 0 {
+			return llm.TextParts(reply.Output), nil
+		}
+		return reply.Parts, nil
 	}
-	if len(reply.Parts) == 0 {
-		return llm.TextParts(reply.Output), nil
-	}
-	return reply.Parts, nil
+	return nil, dispatch.NoWorkerError{Tool: call.Name}
 }
 
 // AssignMessage gives a message to one of the customer's workers, here if one connected here
@@ -315,7 +382,14 @@ func (w *Workers) ask(ctx context.Context, address string, request workRequest, 
 	select {
 	case reply := <-answer:
 		if reply.Failure != "" {
-			return workReply{}, errors.New(reply.Failure)
+			if reply.NoWorker && request.Call != nil {
+				return workReply{}, dispatch.NoWorkerError{Tool: request.Call.Name}
+			}
+			failure := errors.New(reply.Failure)
+			if reply.Correctable {
+				failure = harness.Correctable(failure)
+			}
+			return workReply{}, failure
 		}
 		return reply, nil
 	case <-deadline.Done():
@@ -398,6 +472,9 @@ func (w *Workers) take(ctx context.Context, payload []byte) {
 	}
 	if err != nil {
 		reply.Failure = err.Error()
+		reply.Correctable = errors.Is(err, harness.ErrCorrectable)
+		var noWorker dispatch.NoWorkerError
+		reply.NoWorker = errors.As(err, &noWorker)
 	}
 	if err := w.bus.Publish(context.WithoutCancel(ctx), request.ReplyTo, reply); err != nil {
 		w.logger.Error("could not send back what work carried here came to", "kind", request.Kind, "error", err)

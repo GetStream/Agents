@@ -81,7 +81,7 @@ name: Forge
 endpoints:
   mcp: https://forge.example/mcp
 schemes: [bearer, none]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `))

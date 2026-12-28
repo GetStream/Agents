@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/parallel"
 )
 
 // platform stands in for Daytona so the wire contract can be tested without a key.
@@ -539,7 +540,14 @@ type DaytonaSuite struct {
 }
 
 func TestDaytonaSuite(t *testing.T) {
-	suite.Run(t, new(DaytonaSuite))
+	parallel.RunParallelSuite(t, 8, func(int) *DaytonaSuite { return new(DaytonaSuite) })
+}
+
+func (s *DaytonaSuite) SequentialTests() map[string]bool {
+	return map[string]bool{
+		"TestAKeyIsRequired":                        true,
+		"TestAHandBackLeavesNoFileOnTheRoutersDisk": true,
+	}
 }
 
 func (s *DaytonaSuite) SetupTest() {
@@ -635,6 +643,113 @@ func (s *DaytonaSuite) TestARefusedRunIsReportedWithWhatDaytonaSaid() {
 	_, err := s.box.Run(s.ctx, "print(1)", nil)
 
 	s.ErrorContains(err, "the sandbox is gone")
+}
+
+// TestACodeRunPastItsTimeoutIsATimeoutNamingIt: Daytona's toolbox answers a run it killed at
+// its timeout with a 408 and no output, which is told apart from a run that could not start.
+func (s *DaytonaSuite) TestACodeRunPastItsTimeoutIsATimeoutNamingIt() {
+	box := s.configured(Options{RunTimeout: 2 * time.Minute})
+	s.platform.mu.Lock()
+	s.platform.runStatus = http.StatusRequestTimeout
+	s.platform.runBody = `{"message":"command execution timeout","statusCode":408}`
+	s.platform.mu.Unlock()
+
+	_, err := box.Run(s.ctx, "import time; time.sleep(130)", nil)
+
+	timedOut, ok := errors.AsType[*sandbox.TimedOut](err)
+	s.Require().True(ok, "%v", err)
+	s.Equal(2*time.Minute, timedOut.After)
+}
+
+func (s *DaytonaSuite) TestACodeRunTheDaemonSaysTimedOutIsATimeout() {
+	s.platform.mu.Lock()
+	s.platform.runStatus = http.StatusRequestTimeout
+	s.platform.runBody = `{"message":"command execution timeout","statusCode":408,"source":"DAYTONA_DAEMON"}`
+	s.platform.mu.Unlock()
+
+	_, err := s.box.Run(s.ctx, "import time; time.sleep(40)", nil)
+
+	_, timedOut := errors.AsType[*sandbox.TimedOut](err)
+	s.True(timedOut, "%v", err)
+}
+
+// TestA408FromAnotherOfDaytonasServicesIsNoTimeout: only the daemon that runs the code knows it
+// ran past its timeout.
+func (s *DaytonaSuite) TestA408FromAnotherOfDaytonasServicesIsNoTimeout() {
+	s.platform.mu.Lock()
+	s.platform.runStatus = http.StatusRequestTimeout
+	s.platform.runBody = `{"message":"upstream timed out","statusCode":408,"source":"DAYTONA_PROXY"}`
+	s.platform.mu.Unlock()
+
+	_, err := s.box.Run(s.ctx, "print(1)", nil)
+
+	s.Require().Error(err)
+	_, timedOut := errors.AsType[*sandbox.TimedOut](err)
+	s.False(timedOut)
+}
+
+// TestACodeRunDaytonaNeverAnswersIsNoTimeout: a run whose answer never comes is cut a little after
+// its timeout, but the daemon or the network hung, so the model is not told the code ran too long.
+func (s *DaytonaSuite) TestACodeRunDaytonaNeverAnswersIsNoTimeout() {
+	box := s.configured(Options{RunTimeout: 100 * time.Millisecond})
+	s.platform.mu.Lock()
+	s.platform.slowRun = time.Minute
+	s.platform.mu.Unlock()
+
+	_, err := box.Run(s.ctx, "import time; time.sleep(60)", nil)
+
+	s.Require().ErrorContains(err, "context deadline exceeded")
+	_, timedOut := errors.AsType[*sandbox.TimedOut](err)
+	s.False(timedOut)
+}
+
+// TestEachUnreachableTextIsRecognised: every text a client prints for a host it could not resolve
+// or a network it could not reach, as the line it comes in.
+func (s *DaytonaSuite) TestEachUnreachableTextIsRecognised() {
+	for _, printed := range []string{
+		"urllib.error.URLError: <urlopen error [Errno -3] Temporary failure in name resolution>",
+		"socket.gaierror: [Errno -2] Name or service not known",
+		"socket.gaierror: [Errno -5] No address associated with hostname",
+		"OSError: [Errno 101] Network is unreachable",
+		"socket.gaierror: [Errno -2] Name does not resolve",
+		"curl: (6) Could not resolve host: www.wikipedia.org",
+		"wget: unable to resolve host address 'www.wikipedia.org'",
+		"dial tcp: lookup www.wikipedia.org on 127.0.0.11:53: no such host",
+		"Error: getaddrinfo EAI_AGAIN www.wikipedia.org",
+		"Error: getaddrinfo ENOTFOUND www.wikipedia.org",
+	} {
+		s.True(unreachable(printed), printed)
+	}
+	s.Len(unreachables, 10, "each text has its line above")
+}
+
+func (s *DaytonaSuite) TestARunDaytonaFailsIsNoTimeout() {
+	s.platform.mu.Lock()
+	s.platform.runStatus = http.StatusBadGateway
+	s.platform.runBody = `{"message":"the sandbox is gone"}`
+	s.platform.mu.Unlock()
+
+	_, err := s.box.Run(s.ctx, "print(1)", nil)
+
+	s.Require().Error(err)
+	_, timedOut := errors.AsType[*sandbox.TimedOut](err)
+	s.False(timedOut)
+}
+
+// TestARunItsCallerCutIsNoTimeout: a caller that gives up is not told the code ran too long.
+func (s *DaytonaSuite) TestARunItsCallerCutIsNoTimeout() {
+	box := s.configured(Options{RunTimeout: time.Minute})
+	s.platform.mu.Lock()
+	s.platform.slowRun = time.Minute
+	s.platform.mu.Unlock()
+	ctx, cancel := context.WithTimeout(s.ctx, 200*time.Millisecond)
+	defer cancel()
+
+	_, err := box.Run(ctx, "import time; time.sleep(60)", nil)
+
+	s.Require().Error(err)
+	_, timedOut := errors.AsType[*sandbox.TimedOut](err)
+	s.False(timedOut)
 }
 
 func (s *DaytonaSuite) TestClosingReleasesTheSandbox() {
@@ -766,6 +881,130 @@ func (s *DaytonaSuite) TestASandboxReachesOnlyWhatItsAllowListsName() {
 	s.Equal(false, created["networkBlockAll"])
 	s.Equal("api.example.com,pypi.org", created["domainAllowList"])
 	s.NotContains(created, "networkAllowList", "Daytona refuses a sandbox given two allow lists")
+}
+
+// ranPrinting has the next run of code print output and exit 1.
+func (s *DaytonaSuite) ranPrinting(output string) {
+	printed, err := json.Marshal(map[string]any{"result": output, "exitCode": 1})
+	s.Require().NoError(err)
+	s.platform.mu.Lock()
+	s.platform.runBody = string(printed)
+	s.platform.mu.Unlock()
+}
+
+func (s *DaytonaSuite) TestACodesConnectItsProxyRefusedSaysWhatTheSandboxMayReach() {
+	box := s.configured(Options{Config: sandbox.Config{AllowedDomains: []string{"example.com"}}})
+	// What Python's urllib prints for Daytona's bare 403 to the CONNECT (probed, 2026-12-08).
+	s.ranPrinting("URLError: <urlopen error Tunnel connection failed: 403 Forbidden>")
+
+	result, err := box.Run(s.ctx, "urllib.request.urlopen('https://www.wikipedia.org')", nil)
+
+	s.Require().NoError(err)
+	s.Require().NotNil(result.Refused)
+	s.Equal(sandbox.Refusal{Reachable: []string{"example.com"}}, *result.Refused, "Daytona's proxy refused it, not the router's")
+}
+
+// refusedBy has the next run print what a client prints for a proxy's 403 to its CONNECT, and
+// says whether the run was taken for a refusal.
+func (s *DaytonaSuite) refusedBy(printed string) bool {
+	box := s.configured(Options{Config: sandbox.Config{AllowedDomains: []string{"example.com"}}})
+	s.ranPrinting(printed)
+	result, err := box.Run(s.ctx, "fetch('https://www.wikipedia.org')", nil)
+	s.Require().NoError(err)
+	return result.Refused != nil
+}
+
+// The texts below were printed by each client against a local proxy answering a bare
+// "HTTP/1.1 403 Forbidden" (curl 8.7.1, httpx, requests), or read in its source (curl 7.68 to
+// 7.81 lib/http_proxy.c, undici lib/dispatcher/proxy-agent.js).
+
+func (s *DaytonaSuite) TestCurlsRefusedConnectIsARefusal() {
+	s.True(s.refusedBy("curl: (56) CONNECT tunnel failed, response 403"))
+}
+
+func (s *DaytonaSuite) TestAnOlderCurlsRefusedConnectIsARefusal() {
+	s.True(s.refusedBy("curl: (56) Received HTTP code 403 from proxy after CONNECT"))
+}
+
+func (s *DaytonaSuite) TestHttpxsRefusedConnectIsARefusal() {
+	s.True(s.refusedBy("httpx.ProxyError: 403 Forbidden"))
+}
+
+func (s *DaytonaSuite) TestRequestsRefusedConnectIsARefusal() {
+	s.True(s.refusedBy("requests.exceptions.ProxyError: HTTPSConnectionPool(host='www.wikipedia.org', port=443): Max retries exceeded " +
+		"with url: / (Caused by ProxyError('Unable to connect to proxy', OSError('Tunnel connection failed: 403 Forbidden')))"))
+}
+
+func (s *DaytonaSuite) TestUndicisRefusedConnectIsARefusal() {
+	s.True(s.refusedBy("RequestAbortedError: Proxy response (403) !== 200 when HTTP Tunneling"))
+}
+
+func (s *DaytonaSuite) TestAHostsOwn403ThroughTheProxyIsNoRefusal() {
+	box := s.configured(Options{Config: sandbox.Config{AllowedDomains: []string{"example.com"}}})
+	s.ranPrinting("urllib.error.HTTPError: HTTP Error 403: Forbidden")
+
+	result, err := box.Run(s.ctx, "urllib.request.urlopen('https://example.com/private')", nil)
+
+	s.Require().NoError(err)
+	s.Nil(result.Refused, "example.com was reached and answered 403 itself")
+}
+
+func (s *DaytonaSuite) TestASandboxOpenToTheInternetIsNotSaidToBeRefused() {
+	box := s.configured(Options{Config: sandbox.Config{Network: true}})
+	s.ranPrinting("URLError: <urlopen error Tunnel connection failed: 403 Forbidden>")
+
+	result, err := box.Run(s.ctx, "urllib.request.urlopen('https://www.wikipedia.org')", nil)
+
+	s.Require().NoError(err)
+	s.Nil(result.Refused, "a sandbox open to the internet has no proxy of Daytona's, so the 403 came from elsewhere")
+}
+
+// TestANoNetworkSandboxsUnresolvedHostIsARefusal: Daytona blocks a sandbox with no network from
+// every network, so code that reaches for a host fails to resolve it, with no proxy to answer.
+// The text is what Python's socket.gaierror prints for glibc's EAI_AGAIN.
+func (s *DaytonaSuite) TestANoNetworkSandboxsUnresolvedHostIsARefusal() {
+	box := s.configured(Options{Config: sandbox.Config{AllowedDomains: []string{}}})
+	s.ranPrinting("urllib.error.URLError: <urlopen error [Errno -3] Temporary failure in name resolution>")
+
+	result, err := box.Run(s.ctx, "urllib.request.urlopen('https://www.wikipedia.org')", nil)
+
+	s.Require().NoError(err)
+	s.Require().NotNil(result.Refused)
+	s.Empty(result.Refused.Reachable, "a sandbox with no network reaches no host")
+	s.False(result.Refused.Router)
+}
+
+func (s *DaytonaSuite) TestANoNetworkSandboxsRefusedConnectIsARefusal() {
+	box := s.configured(Options{})
+	s.ranPrinting("URLError: <urlopen error Tunnel connection failed: 403 Forbidden>")
+
+	result, err := box.Run(s.ctx, "urllib.request.urlopen('https://www.wikipedia.org')", nil)
+
+	s.Require().NoError(err)
+	s.NotNil(result.Refused)
+}
+
+// TestAnUnresolvedHostWhereDomainsAreAllowedIsNoRefusal: a sandbox with an allow list goes through
+// Daytona's proxy, which answers a host it refuses with a 403, so a host that does not resolve
+// there is the code's own mistake.
+func (s *DaytonaSuite) TestAnUnresolvedHostWhereDomainsAreAllowedIsNoRefusal() {
+	box := s.configured(Options{Config: sandbox.Config{AllowedDomains: []string{"example.com"}}})
+	s.ranPrinting("urllib.error.URLError: <urlopen error [Errno -2] Name or service not known>")
+
+	result, err := box.Run(s.ctx, "urllib.request.urlopen('https://exmaple.com')", nil)
+
+	s.Require().NoError(err)
+	s.Nil(result.Refused)
+}
+
+func (s *DaytonaSuite) TestASandboxOpenToTheInternetIsNotSaidToBeRefusedForAnUnresolvedHost() {
+	box := s.configured(Options{Config: sandbox.Config{Network: true}})
+	s.ranPrinting("urllib.error.URLError: <urlopen error [Errno -3] Temporary failure in name resolution>")
+
+	result, err := box.Run(s.ctx, "urllib.request.urlopen('https://www.wikipedia.org')", nil)
+
+	s.Require().NoError(err)
+	s.Nil(result.Refused)
 }
 
 func (s *DaytonaSuite) TestASandboxReachesOnlyTheRangesItsAllowListNames() {

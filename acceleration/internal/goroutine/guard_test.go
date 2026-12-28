@@ -12,10 +12,12 @@ import (
 
 // calls are the packages that start goroutines for a call. They are the agent, its
 // connection to the Stream call, the floor control and the harness. They are also the
-// speech and model providers, their routers, and the edge of the audio socket.
+// speech and model providers, their routers, the edge of the audio socket, and the campaign
+// runner that places calls.
 var calls = []string{
 	"internal/agent",
 	"internal/audiofloor",
+	"internal/campaign",
 	"internal/harness",
 	"internal/llm",
 	"internal/llmrouter",

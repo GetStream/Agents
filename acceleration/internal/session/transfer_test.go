@@ -5,6 +5,7 @@ package session
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
@@ -58,6 +59,10 @@ type TransferSuite struct {
 	manager  *Manager
 	// stream is the Stream the number's lines are made at and its calls ended at.
 	stream *chattest.Server
+	// warm has the agent wait for support to answer before it leaves.
+	warm bool
+	// dialled is the body of each call Telnyx was asked to place, and hungUp the path of each hang-up.
+	dialled, hungUp chan string
 	// reads gives the manager a knowledge base and the database its pages are listed in, and
 	// searchesWeb a search router.
 	reads, searchesWeb bool
@@ -77,7 +82,7 @@ func (s *TransferSuite) SetupSuite() {
 	s.ctx = context.Background()
 	db, err := store.Open(testenv.Database(dsn, "session_transfer"))
 	s.Require().NoError(err)
-	s.Require().NoError(db.Migrate(s.ctx))
+	s.Require().NoError(migrateSharedOnce(s.ctx, db))
 	s.store = db
 	s.T().Cleanup(func() { s.Require().NoError(db.Close()) })
 }
@@ -88,7 +93,7 @@ func (s *TransferSuite) SetupTest() {
 	s.Require().NoError(s.store.PhoneNumbers.Insert(s.ctx, &store.PhoneNumber{
 		E164: s.number, Vendor: "telnyx", Country: "US", CustomerID: s.customer, PurchasedAt: time.Now().UTC(),
 	}))
-	s.reads, s.searchesWeb, s.connecting = false, false, nil
+	s.reads, s.searchesWeb, s.connecting, s.warm = false, false, nil, false
 	s.manager = s.manages()
 }
 
@@ -96,7 +101,15 @@ func (s *TransferSuite) SetupTest() {
 // goodbye and transfers to support on its first turn.
 func (s *TransferSuite) manages() *Manager {
 	logger := slog.New(slog.DiscardHandler)
-	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	dialled, hungUp := make(chan string, 4), make(chan string, 4)
+	s.dialled, s.hungUp = dialled, hungUp
+	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/actions/hangup") {
+			hungUp <- r.URL.Path
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		dialled <- string(body)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"call_sid":"v3:human","status":"queued"}`))
 	}))
@@ -143,7 +156,8 @@ func (s *TransferSuite) manages() *Manager {
 	s.T().Cleanup(speaker.Close)
 
 	managing := ManagerOptions{
-		LLM: reasoner, STT: transcriber, TTS: speaker, Phone: telephony, Logger: logger,
+		Permissions: testPermissions,
+		LLM:         reasoner, STT: transcriber, TTS: speaker, Phone: telephony, Logger: logger,
 		Edge: func(context.Context, Spec, streamapp.Bound, *slog.Logger) (agent.Edge, error) {
 			s.edge = newQuietEdge(caller)
 			return attendedEdge{s.edge}, nil
@@ -175,10 +189,11 @@ func (s *TransferSuite) manages() *Manager {
 func (s *TransferSuite) answers() *Session {
 	spec := FromConfig(store.AgentConfig{ID: "cfg-1", Calls: store.AgentCalls{
 		Transfer: &store.TransferSettings{
-			Enabled: true, Destinations: []store.TransferDestination{{Name: "support", Number: "+15125550199"}},
+			Enabled: true, Destinations: []store.TransferDestination{{Name: "support", Number: "+15125550199", Warm: s.warm}},
 		},
 		EndCall: &store.EndCallSettings{Enabled: true},
 	}})
+	spec.Origin = OriginBackend
 	spec.CustomerID, spec.CallType, spec.CallID = s.customer, "default", "phone-"+uuid.NewString()
 	spec.LLMTarget, spec.STTTarget, spec.TTSTarget = "en-low-latency", "en-low-latency", "en-low-latency"
 	spec.Phone = &PhoneSpec{Number: s.number}
@@ -225,6 +240,41 @@ func (s *TransferSuite) TestACallTransferredColdEndsItsSessionAsTransferred() {
 	s.Empty(s.asked("/mark_ended"), "the call the caller was handed over on was ended")
 }
 
+func (s *TransferSuite) TestACallerWhoHangsUpWhileAWarmTransferRingsEndsTheSessionAsAHangup() {
+	hangup := hangupTimeout
+	hangupTimeout = 100 * time.Millisecond
+	s.T().Cleanup(func() { hangupTimeout = hangup })
+	s.warm = true
+	created := s.answers()
+	events, detach := created.Watch()
+	defer detach()
+	s.Require().Eventually(func() bool { return s.edge != nil }, settleFor, 10*time.Millisecond)
+	s.edge.inbound <- agent.InboundAudio{Participant: caller, Audio: audio.PcmData{Samples: make([]int16, 320), SampleRate: 16_000, Channels: 1}}
+	s.ears.emitter.Send(stt.Transcript{Participant: caller, Mode: stt.ModeFinal, Text: "can I talk to support please", Language: "en", Confidence: 1})
+	select {
+	case dialled := <-s.dialled:
+		s.Contains(dialled, `"Timeout":30`, "the vendor was not told when to stop ringing")
+	case <-time.After(settleFor):
+		s.FailNow("support was never dialled")
+	}
+
+	s.edge.leaves(caller)
+
+	s.Require().Eventually(func() bool { return created.State() == Ended }, settleFor, 20*time.Millisecond,
+		"the session outlived its caller")
+	s.Equal(TimeoutHangup, created.EndReason())
+	for len(events) > 0 {
+		_, transferred := (<-events).(agent.Transferred)
+		s.False(transferred, "nobody was on the call to transfer to")
+	}
+	select {
+	case path := <-s.hungUp:
+		s.Equal("/v2/calls/v3:human/actions/hangup", path)
+	case <-time.After(settleFor):
+		s.FailNow("support's phone was left to ring")
+	}
+}
+
 // An agent reads text its operator did not write when its config has a connector, its
 // sandbox lets code reach the internet, or its knowledge base is filled from a web page.
 func (s *TransferSuite) TestASessionReadsOutsideTextWithAConnectorOrAKnowledgeBaseOfPages() {
@@ -238,19 +288,19 @@ func (s *TransferSuite) TestASessionReadsOutsideTextWithAConnectorOrAKnowledgeBa
 		spec    Spec
 		outside bool
 	}{
-		{"nothing", reading, Spec{CustomerID: s.customer}, false},
-		{"a connector", &Manager{}, Spec{CustomerID: s.customer, ConnectorBindings: connector}, true},
-		{"a knowledge base of pages", reading, Spec{CustomerID: s.customer, KnowledgeNamespace: "faq"}, true},
-		{"a knowledge base of files", reading, Spec{CustomerID: s.customer, KnowledgeNamespace: "handbook"}, false},
+		{"nothing", reading, Spec{Origin: OriginBackend, CustomerID: s.customer}, false},
+		{"a connector", &Manager{}, Spec{Origin: OriginBackend, CustomerID: s.customer, ConnectorBindings: connector}, true},
+		{"a knowledge base of pages", reading, Spec{Origin: OriginBackend, CustomerID: s.customer, KnowledgeNamespace: "faq"}, true},
+		{"a knowledge base of files", reading, Spec{Origin: OriginBackend, CustomerID: s.customer, KnowledgeNamespace: "handbook"}, false},
 		{"pages with no knowledge store", &Manager{options: ManagerOptions{Store: s.store}},
-			Spec{CustomerID: s.customer, KnowledgeNamespace: "faq"}, false},
+			Spec{Origin: OriginBackend, CustomerID: s.customer, KnowledgeNamespace: "faq"}, false},
 		{"no database", &Manager{options: ManagerOptions{Knowledge: &metered.Knowledge{}}},
-			Spec{CustomerID: s.customer, KnowledgeNamespace: "faq"}, false},
-		{"a sandbox on the internet", &Manager{}, Spec{Sandbox: "daytona", SandboxOptions: sandbox.Config{Network: true}}, true},
+			Spec{Origin: OriginBackend, CustomerID: s.customer, KnowledgeNamespace: "faq"}, false},
+		{"a sandbox on the internet", &Manager{}, Spec{Origin: OriginBackend, Sandbox: "daytona", SandboxOptions: sandbox.Config{Network: true}}, true},
 		{"a sandbox reaching some domains", &Manager{},
-			Spec{Sandbox: "daytona", SandboxOptions: sandbox.Config{AllowedDomains: []string{"acme.example"}}}, true},
-		{"an isolated sandbox", &Manager{}, Spec{Sandbox: "daytona"}, false},
-		{"network options with no sandbox", &Manager{}, Spec{SandboxOptions: sandbox.Config{Network: true}}, false},
+			Spec{Origin: OriginBackend, Sandbox: "daytona", SandboxOptions: sandbox.Config{AllowedDomains: []string{"acme.example"}}}, true},
+		{"an isolated sandbox", &Manager{}, Spec{Origin: OriginBackend, Sandbox: "daytona"}, false},
+		{"network options with no sandbox", &Manager{}, Spec{Origin: OriginBackend, SandboxOptions: sandbox.Config{Network: true}}, false},
 	} {
 		outside, err := c.manager.readsOutsideText(s.ctx, c.spec)
 		s.Require().NoError(err, c.name)
@@ -260,7 +310,7 @@ func (s *TransferSuite) TestASessionReadsOutsideTextWithAConnectorOrAKnowledgeBa
 	// A database that cannot answer is not taken for a knowledge base without pages.
 	gone, cancel := context.WithCancel(s.ctx)
 	cancel()
-	_, err := reading.readsOutsideText(gone, Spec{CustomerID: s.customer, KnowledgeNamespace: "faq"})
+	_, err := reading.readsOutsideText(gone, Spec{Origin: OriginBackend, CustomerID: s.customer, KnowledgeNamespace: "faq"})
 	s.Error(err)
 }
 
@@ -289,6 +339,7 @@ func (s *TransferSuite) TestAKnowledgeBaseOfPagesLeavesOnlyTheInstructionsToTran
 			spec := FromConfig(store.AgentConfig{ID: "cfg-1", Instructions: c.instructions, KnowledgeNamespace: c.namespace,
 				ToolGroups: []store.ToolGroup{{Name: "duty", Tools: []string{"find_line"}}},
 				Calls:      store.AgentCalls{Transfer: &store.TransferSettings{Enabled: true}}})
+			spec.Origin = OriginBackend
 			spec.UIInstructions = c.ui
 			spec.CustomerID, spec.CallType, spec.CallID = s.customer, "default", "phone-"+uuid.NewString()
 			spec.LLMTarget, spec.STTTarget, spec.TTSTarget = "en-low-latency", "en-low-latency", "en-low-latency"
@@ -336,6 +387,7 @@ func (s *TransferSuite) TestAnAgentThatNamesNoSearchIsNotOfferedIt() {
 	spec := FromConfig(store.AgentConfig{ID: "cfg-1", Instructions: "Be brief.",
 		Models: store.AgentModels{Search: "none"},
 		Calls:  store.AgentCalls{Transfer: &store.TransferSettings{Enabled: true}}})
+	spec.Origin = OriginBackend
 	spec.CustomerID, spec.CallType, spec.CallID = s.customer, "default", "phone-"+uuid.NewString()
 	spec.LLMTarget, spec.STTTarget, spec.TTSTarget = "en-low-latency", "en-low-latency", "en-low-latency"
 	spec.Phone = &PhoneSpec{Number: s.number}
@@ -365,6 +417,7 @@ func (s *TransferSuite) TestOnlyASessionOnAPhoneLineAsksWhetherItsKnowledgeBaseH
 	s.Require().NoError(closed.Close())
 	s.manager.options.Store = closed
 	spec := FromConfig(store.AgentConfig{ID: "cfg-1", Instructions: "Be brief.", KnowledgeNamespace: "faq"})
+	spec.Origin = OriginBackend
 	spec.CustomerID, spec.Text, spec.LLMTarget = s.customer, true, "en-low-latency"
 
 	_, err = s.manager.Create(s.ctx, spec)
@@ -389,6 +442,7 @@ func (s *TransferSuite) TestANumberInAConnectorsServerInstructionsIsNotOneToTran
 	spec := FromConfig(store.AgentConfig{ID: "cfg-1", Instructions: "Be brief.",
 		Connectors: []store.ConnectorBinding{s.connecting.fixed("crm", s.connecting.connection("", "primary"), "whoami")},
 		Calls:      store.AgentCalls{Transfer: &store.TransferSettings{Enabled: true}}})
+	spec.Origin = OriginBackend
 	spec.CustomerID, spec.CallType, spec.CallID = s.customer, "default", "phone-"+uuid.NewString()
 	spec.LLMTarget, spec.STTTarget, spec.TTSTarget = "en-low-latency", "en-low-latency", "en-low-latency"
 	spec.Phone = &PhoneSpec{Number: s.number}

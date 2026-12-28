@@ -100,15 +100,15 @@ func (r *RouterConfigs) Update(ctx context.Context, config *RouterConfig) error 
 	return r.save(ctx, config, time.Time{})
 }
 
-// Save is Update for a change checked against a copy of the config, the one stored at read
+// UpdateIfUnchanged is Update for a change checked against a copy of the config, the one stored at read
 // (its updated_at): it is written only over that config. When another write has replaced it
 // since, nothing is written and ErrStaleRouterConfig says so. The comparison is for equality,
-// at the column's microseconds, as AgentConfigs.Save's is.
-func (r *RouterConfigs) Save(ctx context.Context, config *RouterConfig, read time.Time) error {
+// at the column's microseconds, as AgentConfigs.UpdateIfUnchanged's is.
+func (r *RouterConfigs) UpdateIfUnchanged(ctx context.Context, config *RouterConfig, read time.Time) error {
 	return r.save(ctx, config, read)
 }
 
-// save is Update when read is zero and Save otherwise.
+// save is Update when read is zero and UpdateIfUnchanged otherwise.
 func (r *RouterConfigs) save(ctx context.Context, config *RouterConfig, read time.Time) error {
 	if config.ID == "" {
 		return stack.Wrap(&ValidationError{Model: "router config", Field: "id", Reason: "is required"})

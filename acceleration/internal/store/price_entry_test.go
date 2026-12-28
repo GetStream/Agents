@@ -79,6 +79,17 @@ func (s *StoreSuite) TestAPriceChangeWritesItsEntriesAndOneAuditRow() {
 	s.Equal("Ada", audit[0].ActorName)
 }
 
+func (s *StoreSuite) TestAPriceChangeLeavesItsEntriesAsTheyWere() {
+	s.seeded(priced("a", 1))
+	halved := []pricing.Entry{pricing.AtCost(priced("a", 0.5))}
+
+	s.buildListsDuring(halved, func() {
+		_, rows, _, err := s.store.PriceChanges.Insert(s.ctx, apiChange("halve_a", "key-halve", halved...), accept)
+		s.Require().NoError(err)
+		s.Len(rows, 1)
+	})
+}
+
 func (s *StoreSuite) TestAPriceChangeResubmittedUnderItsKeyIsWrittenOnce() {
 	s.seeded(priced("a", 1))
 	write := apiChange("resubmitted", "key-once", priced("a", 0.5))
@@ -219,7 +230,7 @@ func (s *StoreSuite) TestAWriteThatWaitsOutThePriceListsLockIsBusy() {
 	held, err := s.store.GlobalDB().BeginTx(s.ctx, nil)
 	s.Require().NoError(err)
 	defer held.Rollback() //nolint:errcheck // the lock goes with the transaction
-	_, err = held.ExecContext(s.ctx, "SELECT pg_advisory_xact_lock(hashtextextended('router.prices', 0))")
+	_, err = held.ExecContext(s.ctx, pricesLock, pricesLockKey)
 	s.Require().NoError(err)
 
 	_, _, _, err = s.store.PriceChanges.Insert(s.ctx, apiChange("busy", "key-busy", priced("a", 0.5)), accept)
@@ -243,7 +254,7 @@ func (s *StoreSuite) TestACancelThatWaitedPastTheChangesTimeIsRefused() {
 	held, err := s.store.GlobalDB().BeginTx(s.ctx, nil)
 	s.Require().NoError(err)
 	defer held.Rollback() //nolint:errcheck // the lock goes with the transaction
-	_, err = held.ExecContext(s.ctx, "SELECT pg_advisory_xact_lock(hashtextextended('router.prices', 0))")
+	_, err = held.ExecContext(s.ctx, pricesLock, pricesLockKey)
 	s.Require().NoError(err)
 
 	cancelled := make(chan error, 1)
@@ -266,7 +277,7 @@ func (s *StoreSuite) whileWaitingForPrices(write func()) time.Time {
 	held, err := s.store.GlobalDB().BeginTx(s.ctx, nil)
 	s.Require().NoError(err)
 	defer held.Rollback() //nolint:errcheck // the lock goes with the transaction
-	_, err = held.ExecContext(s.ctx, "SELECT pg_advisory_xact_lock(hashtextextended('router.prices', 0))")
+	_, err = held.ExecContext(s.ctx, pricesLock, pricesLockKey)
 	s.Require().NoError(err)
 
 	done := make(chan struct{})
@@ -384,7 +395,7 @@ func (s *StoreSuite) TestASKUAnotherItemHasInForceIsRefused() {
 
 	_, _, _, err := s.store.PriceChanges.Insert(s.ctx, apiChange("take_a", "key-take", taken), accept)
 	s.ErrorIs(err, ErrSKUInUse)
-	s.ErrorContains(err, "llm-openai-a-us is the SKU of llm/openai/a (us)")
+	s.ErrorContains(err, `the SKU "llm-openai-a-us" is active on the entry "llm/openai/a (us)" when the change takes effect`)
 
 	tomorrow := time.Now().Add(24 * time.Hour)
 	scheduled := apiChange("rename_b", "key-rename-b", pricing.Entry{Modality: "llm", Provider: "openai", Model: "b-2026",
@@ -400,7 +411,7 @@ func (s *StoreSuite) TestASKUAnotherItemHasInForceIsRefused() {
 	write.Entries = append(write.Entries, withdrawal("b"))
 	_, _, _, err = s.store.PriceChanges.Insert(s.ctx, write, accept)
 	s.ErrorIs(err, ErrSKUInUse, "a change scheduled later gives llm-openai-b-us to b-2026")
-	s.ErrorContains(err, "a change scheduled later gives llm-openai-b-us to llm/openai/b-2026 (us)")
+	s.EqualError(err, `the SKU "llm-openai-b-us" is in use on the entry "llm/openai/b-2026 (us)" in a change scheduled later`)
 }
 
 func (s *StoreSuite) TestAnItemInForceKeepsItsSKU() {
@@ -411,7 +422,7 @@ func (s *StoreSuite) TestAnItemInForceKeepsItsSKU() {
 	_, _, _, err := s.store.PriceChanges.Insert(s.ctx, apiChange("resku", "key-resku", renamed), accept)
 
 	s.ErrorIs(err, ErrSKUChanged)
-	s.ErrorContains(err, "llm/openai/a (us) has the SKU llm-openai-a-us, not another")
+	s.EqualError(err, `the SKU of the entry "llm/openai/a (us)" is "llm-openai-a-us" and cannot change to "another"`)
 }
 
 // TestTwoItemsOfOneBaseSKUAreNumbered: gpt-4.1 and gpt-4-1 make the same SKU, so the item

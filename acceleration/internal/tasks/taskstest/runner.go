@@ -35,12 +35,6 @@ func Manual() Option {
 	return func(r *Runner) { r.manual = true }
 }
 
-// AllowUnregistered records enqueues whose task type has no registered handler without
-// failing the test.
-func AllowUnregistered() Option {
-	return func(r *Runner) { r.allowUnregistered = true }
-}
-
 // RecordOnly records enqueues for the listed task types without invoking their handlers
 // (even if registered), letting caller tests inspect task args in isolation.
 func RecordOnly(list ...tasks.Task) Option {
@@ -49,11 +43,6 @@ func RecordOnly(list ...tasks.Task) Option {
 			r.recordOnly[task.TaskType()] = tasks.ResolveOptions(task).Queue
 		}
 	}
-}
-
-// WithNow sets the starting fake clock time (primarily used with Manual mode).
-func WithNow(t time.Time) Option {
-	return func(r *Runner) { r.now = t }
 }
 
 // RawRecord stores one captured task enqueue / execution.
@@ -131,11 +120,10 @@ func (h *itemHeap) Pop() any {
 
 // Runner implements async.Dispatcher for unit and suite tests.
 type Runner struct {
-	t                 testing.TB
-	registry          *tasks.Registry
-	manual            bool
-	allowUnregistered bool
-	recordOnly        map[tasks.TaskType]tasks.Queue
+	t          testing.TB
+	registry   *tasks.Registry
+	manual     bool
+	recordOnly map[tasks.TaskType]tasks.Queue
 
 	mu         sync.Mutex
 	now        time.Time
@@ -315,9 +303,6 @@ func (r *Runner) executeItem(ctx context.Context, item *queuedItem) RawRecord {
 	}
 	handler, _, _, ok := r.registry.Lookup(item.taskType)
 	if !ok {
-		if r.allowUnregistered {
-			return rec
-		}
 		err := fmt.Errorf("taskstest: no handler registered for task %q", item.taskType)
 		rec.Err = err
 		r.t.Errorf("%v", err)

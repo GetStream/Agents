@@ -15,7 +15,6 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/credentialstores/pgsealed"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
@@ -81,7 +80,7 @@ func (s *EventForwardingSuite) TestABlockActionsReachesTheDestinationWithSlacksB
 	body := s.interaction(`{"type":"block_actions","team":{"id":"` + s.workspace + `"},"user":{"id":"U0000ALICE"},` +
 		`"trigger_id":"synthetic.trigger","actions":[{"action_id":"approve","block_id":"b1","type":"button","value":"yes"}]}`)
 
-	status, _, sent := s.slack.DeliverInteraction(s.eventsURL(), s.secret, body)
+	status, _, sent := s.slack.DeliverInteraction(s.slackBotEventsURL(), s.secret, body)
 
 	s.Require().Equal(http.StatusOK, status)
 	got := s.forwardedTo(target, 1)[0]
@@ -207,14 +206,14 @@ func (s *EventForwardingSuite) TestABatchsMessagesThatAreNotWrittenAreForwardedO
 	target := newDestination(s.T())
 	s.createDestination("slack_bot", target.URL, store.ForwardUnhandled)
 	first, second, third := s.inbound("1759740000.000100"), s.inbound("1759740000.000300"), s.inbound("1759740000.000500")
-	_, err := s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{first}, nil)
+	_, err := s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{first}, nil, nil)
 	s.Require().NoError(err)
 	s.Require().Eventually(func() bool { return len(s.bridged(s.threadChannel())) == 1 }, settleFor, 10*time.Millisecond)
 	s.setApps(s.customerID(), func(apps *suiteApps) { apps.readOnly[s.customerID()] = true })
 	delivery := eventforward.Event{CustomerID: s.customerID(), ConnectorID: "slack_bot", ID: "Ev" + s.utils.uuid(),
 		Headers: map[string]string{"Content-Type": "application/json", "X-Slack-Signature": "v0=synthetic"}}
 
-	answered, err := s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{first, second, third}, &delivery)
+	answered, err := s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{first, second, third}, nil, &delivery)
 
 	s.Require().NoError(err)
 	s.True(answered)
@@ -237,7 +236,7 @@ func (s *EventForwardingSuite) TestAMessageTheStoreFailsToQueueIsNotClaimed() {
 	s.answering(s.connectedBot())
 	delivery := eventforward.Event{CustomerID: s.customerID(), ConnectorID: "slack_bot", Headers: map[string]string{"X-Synthetic": "a\x00b"}}
 
-	_, err := s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, &delivery)
+	_, err := s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil, &delivery)
 
 	s.Require().Error(err)
 	var claims int
@@ -254,10 +253,10 @@ func (s *EventForwardingSuite) TestAReplyThatWaitedIsWrittenWhenItsMentionFailsT
 	s.deliver(s.reply("U0000BOB", "and the deploy?", "1759740000.000200", "1759740000.000100"), 0)
 	// A NUL fails the queue alone, as in the test above.
 	delivery := eventforward.Event{CustomerID: s.customerID(), ConnectorID: "slack_bot", Headers: map[string]string{"X-Synthetic": "a\x00b"}}
-	_, err := s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, &delivery)
+	_, err := s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil, &delivery)
 	s.Require().Error(err)
 
-	_, err = s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil)
+	_, err = s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil, nil)
 
 	s.Require().NoError(err)
 	channel := s.threadChannel()
@@ -273,11 +272,11 @@ func (s *EventForwardingSuite) TestAReplyThatWaitedAndFailsToQueueIsWrittenWhenI
 	s.deliver(s.reply("U0000BOB", "and the deploy?", "1759740000.000200", "1759740000.000100"), 0)
 	drop := s.trigger("failing_waited_queue", "channel_thread_inbound", "INSERT",
 		"NEW.customer_id = '"+s.customerID()+"' AND NEW.provider_message_id = '1759740000.000200'", "RAISE EXCEPTION 'synthetic queue failure';")
-	_, err := s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil)
+	_, err := s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil, nil)
 	s.Require().ErrorContains(err, "synthetic queue failure")
 	drop()
 
-	_, err = s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil)
+	_, err = s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil, nil)
 
 	s.Require().NoError(err)
 	channel := s.threadChannel()
@@ -295,7 +294,7 @@ func (s *EventForwardingSuite) TestAMessageWhoseRequestEndsWhileItIsQueuedIsWrit
 	err := s.deliverHangingUp(s.inbound("1759740000.000100"))
 
 	s.Require().NoError(err)
-	_, err = s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil)
+	_, err = s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil, nil)
 	s.Require().NoError(err)
 	channel := s.threadChannel()
 	s.Require().Eventually(func() bool { return len(s.bridged(channel)) == 1 }, settleFor, 10*time.Millisecond)
@@ -313,7 +312,7 @@ func (s *EventForwardingSuite) TestAMessageWhoseQueueFailsAfterItsRequestEndedIs
 	s.Require().ErrorContains(err, "synthetic queue failure")
 	s.Zero(s.inboundClaims())
 	drop()
-	_, err = s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil)
+	_, err = s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil, nil)
 	s.Require().NoError(err)
 	channel := s.threadChannel()
 	s.Require().Eventually(func() bool { return len(s.bridged(channel)) == 1 }, settleFor, 10*time.Millisecond)
@@ -344,13 +343,13 @@ func (s *EventForwardingSuite) TestAMessageWhoseQueueHangsIsAnsweredInTimeAndNot
 	bounded := s.boundedRouter(200 * time.Millisecond)
 
 	started := time.Now()
-	_, err := bounded.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil)
+	_, err := bounded.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil, nil)
 
 	s.Require().Error(err)
 	s.Less(time.Since(started), 2*time.Second, "the insert was not cut short")
 	s.Zero(s.inboundClaims())
 	drop()
-	_, err = s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil)
+	_, err = s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil, nil)
 	s.Require().NoError(err)
 	channel := s.threadChannel()
 	s.Require().Eventually(func() bool { return len(s.bridged(channel)) == 1 }, settleFor, 10*time.Millisecond)
@@ -364,12 +363,12 @@ func (s *EventForwardingSuite) TestAMessageWhoseWaitingRepliesCannotBeTakenIsTak
 	drop := s.trigger("failing_waiting_take", "channel_thread_waiting", "DELETE", "OLD.customer_id = '"+s.customerID()+"'",
 		"RAISE EXCEPTION 'synthetic take failure';")
 
-	_, err := s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil)
+	_, err := s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil, nil)
 
 	s.Require().ErrorContains(err, "synthetic take failure")
 	s.Zero(s.inboundClaims())
 	drop()
-	_, err = s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil)
+	_, err = s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil, nil)
 	s.Require().NoError(err)
 	channel := s.threadChannel()
 	s.Require().Eventually(func() bool { return len(s.bridged(channel)) == 2 }, settleFor, 10*time.Millisecond,
@@ -385,7 +384,7 @@ func (s *EventForwardingSuite) TestTwoDeliveriesOfAMentionAtOnceQueueItAndTheRep
 	errs := make(chan error, 2)
 	for range 2 {
 		go func() {
-			_, err := s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil)
+			_, err := s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil, nil)
 			errs <- err
 		}()
 	}
@@ -414,7 +413,7 @@ func (s *EventForwardingSuite) deliverHangingUp(message core.InboundMessage) err
 	defer hangUp()
 	done := make(chan error, 1)
 	go func() {
-		_, err := s.bridge.Deliver(ctx, s.app, []core.InboundMessage{message}, nil)
+		_, err := s.bridge.Deliver(ctx, s.app, []core.InboundMessage{message}, nil, nil)
 		done <- err
 	}()
 	s.Require().Eventually(func() bool {
@@ -456,12 +455,12 @@ func (s *EventForwardingSuite) TestAMessageOfADeliveryGivenUpAfterItsForwardWasS
 	s.createDestination("slack_bot", target.URL, store.ForwardUnhandled)
 	s.setApps(s.customerID(), func(apps *suiteApps) { apps.readOnly[s.customerID()] = true })
 	delivery := eventforward.Event{CustomerID: s.customerID(), ConnectorID: "slack_bot", ID: "Ev" + s.utils.uuid()}
-	_, err := s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, &delivery)
+	_, err := s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil, &delivery)
 	s.Require().NoError(err)
 	s.forwardedTo(target, 1)
 	s.Require().Eventually(func() bool { return s.pendingForwards() == 0 }, settleFor, 10*time.Millisecond)
 
-	_, err = s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000300")}, &delivery)
+	_, err = s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000300")}, nil, &delivery)
 
 	s.Require().NoError(err)
 	s.Require().Eventually(func() bool {
@@ -481,7 +480,7 @@ func (s *EventForwardingSuite) TestAMessageARouterQueuedBeforeItStoppedIsWritten
 	// It is due as it is queued, on the clock a claim judges it by.
 	s.trigger("due_on_another_clock", "channel_thread_inbound", "INSERT", "NEW.customer_id = '"+s.customerID()+"' AND NEW.next_attempt_at <> NEW.created_at", "RAISE EXCEPTION 'due on another clock';")
 
-	answered, err := stopped.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil)
+	answered, err := stopped.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil, nil)
 	stopped.Close()
 
 	s.Require().NoError(err)
@@ -507,7 +506,7 @@ func (s *EventForwardingSuite) TestAMessageARouterQueuedBeforeItStoppedIsForward
 		Headers:      map[string]string{"Content-Type": "application/json", "X-Slack-Signature": "v0=synthetic"},
 		HeadersUntil: time.Now().Add(-time.Minute)}
 
-	_, err := stopped.Deliver(context.Background(), s.app, []core.InboundMessage{message}, &delivery)
+	_, err := stopped.Deliver(context.Background(), s.app, []core.InboundMessage{message}, nil, &delivery)
 	stopped.Close()
 
 	s.Require().NoError(err)
@@ -590,6 +589,20 @@ func (s *EventForwardingSuite) TestAMessageAnAppPostedIsSkippedAndLoggedAtInfo()
 	s.Contains(line, "connector=slack_bot")
 	s.Contains(line, "$.event.bot_id")
 	s.NotContains(s.logged.String(), "synthetic-text-never-logged")
+}
+
+// A slack event from the app's own Slack app is the app's, so it reaches the app's slack
+// destinations as Slack sent it.
+func (s *EventForwardingSuite) TestAnEventOfTheAppsOwnSlackAppReachesItsSlackDestination() {
+	appID, secret := s.ownSlackApp()
+	target := newDestination(s.T())
+	s.createDestination("slack", target.URL, store.ForwardAll)
+	body := s.reaction()
+
+	status, _ := s.slack.Deliver(s.eventsURL("slack", appID), secret, body, 0)
+
+	s.Require().Equal(http.StatusOK, status)
+	s.Equal(body, s.forwardedTo(target, 1)[0].body, "the raw body, byte for byte")
 }
 
 // https://docs.slack.dev/reference/events/url_verification: the handshake proves the router's
@@ -684,7 +697,7 @@ func (s *EventForwardingSuite) TestAfterARotationAForwardVerifiesWithTheOldSecre
 }
 
 // forwardedTo waits until a destination took count requests, and returns them.
-func (s *EventForwardingSuite) forwardedTo(target *destination, count int) []forwarded {
+func (s *RouterSuite) forwardedTo(target *destination, count int) []forwarded {
 	s.Require().Eventually(func() bool { return len(target.requests()) >= count }, settleFor, 10*time.Millisecond,
 		"the destination took %d forwards, not %d", len(target.requests()), count)
 	return target.requests()
@@ -699,13 +712,14 @@ func (s *EventForwardingSuite) pendingForwards() int {
 	return count
 }
 
-func (s *EventForwardingSuite) eventsURL() string {
-	return s.server.URL + providerAppEventsPath + "slack_bot/" + s.app.ProviderAppID
+// slackBotEventsURL is the events URL of the suite's slack_bot app.
+func (s *EventForwardingSuite) slackBotEventsURL() string {
+	return s.eventsURL("slack_bot", s.app.ProviderAppID)
 }
 
 // deliver posts a Slack event to the test app's events URL, signed with its secret.
 func (s *EventForwardingSuite) deliver(body []byte, retry int) (int, string) {
-	return s.slack.Deliver(s.eventsURL(), s.secret, body, retry)
+	return s.slack.Deliver(s.slackBotEventsURL(), s.secret, body, retry)
 }
 
 // event is a Slack event_callback in the test's workspace (https://docs.slack.dev/apis/events-api/),
@@ -750,54 +764,18 @@ func (s *EventForwardingSuite) interaction(payload string) []byte {
 // providerApp is a Slack app of the test's customer with signingSecret sealed for it, as
 // SlackChannelSuite.providerApp writes one.
 func (s *EventForwardingSuite) providerApp(signingSecret string) store.ConnectorOAuthClient {
-	record := &store.ConnectorOAuthClient{
-		CustomerID: s.customerID(), ConnectorID: "slack_bot", Registration: core.ClientCustomer,
-		ClientID: "synthetic-client", AuthMethod: core.AuthClientSecretPost,
-		ProviderAppID: "A" + strings.ToUpper(strings.ReplaceAll(s.utils.uuid(), "-", "")),
-	}
-	var err error
-	record.SecretSealed, err = s.sealer.SealWithAAD("synthetic-client-secret", oauthClientAAD(record.CustomerID, "slack_bot"))
-	s.Require().NoError(err)
-	record.KEKVersion = s.sealer.CurrentVersion()
-	record.SigningSecretSealed, err = s.sealer.SealWithAAD(signingSecret, providerAppAAD(record.CustomerID, "slack_bot", record.ProviderAppID))
-	s.Require().NoError(err)
-	record.SigningKEKVersion = s.sealer.CurrentVersion()
-	_, err = s.store.ConnectorOAuthClients.Upsert(context.Background(), record)
-	s.Require().NoError(err)
-	return *record
+	return seedSlackProviderApp(&s.RouterSuite, "slack_bot", signingSecret)
 }
 
 // connectedBot is the app's slack_bot connection of the test's workspace, connected with a bot
 // token, as SlackChannelSuite.connectedBot makes one.
 func (s *EventForwardingSuite) connectedBot() string {
-	var created Connection
-	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned("slack_bot"), &created))
-	ref := core.ConnectionRef{CustomerID: s.customerID(), ConnectionID: created.ID}
-	payload, err := json.Marshal(map[string]string{"access_token": s.slack.InstallBot(), "token_type": "bot"})
-	s.Require().NoError(err)
-	credentials, err := pgsealed.New(s.store, s.sealer)
-	s.Require().NoError(err)
-	s.Require().NoError(credentials.Update(context.Background(), ref, func(state *core.CredentialState, _ func() error) (bool, error) {
-		state.Credentials = core.StoredCredentials{Scheme: oauth2code.Name, Version: 1, Payload: payload}
-		state.Status = store.ConnectionConnected
-		state.AccountID = s.workspace
-		state.Metadata = map[string]string{"team_id": s.workspace, "bot_user_id": "U0000BOT"}
-		state.ConnectedAt = time.Now().UTC()
-		return true, nil
-	}))
-	return created.ID
+	return seedSlackConnection(&s.RouterSuite, "slack_bot", s.workspace, s.slack.InstallBot()).ConnectionID
 }
 
 // answering is an agent config of the test's app that binds the bot connection as fixed.
 func (s *EventForwardingSuite) answering(connectionID string) {
-	config := store.AgentConfig{
-		CustomerID: s.customerID(), Name: "slack-" + s.utils.uuid(), Mode: store.AgentModeText, Models: store.AgentModels{LLM: "noted/noted-model"},
-		Connectors: []store.ConnectorBinding{{
-			Name: "slack", ConnectorID: "slack_bot",
-			Connection: store.ConnectionBinding{Type: "fixed", ConnectionID: connectionID},
-		}},
-	}
-	s.Require().NoError(s.store.AgentConfigs.Insert(context.Background(), &config))
+	seedSlackAgentConfig(&s.RouterSuite, "slack_bot", connectionID)
 }
 
 // threadChannel is the test customer's one thread channel, once the bridge linked it.

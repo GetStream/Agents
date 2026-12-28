@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/stretchr/testify/suite"
 
@@ -730,4 +731,124 @@ func (s *SocketEdgeSuite) TestDropSpeechWhilePausedClearsPauseAndAllowsNextReply
 
 	s.Require().NoError(s.edge.PublishAudio(speech(60 * time.Millisecond)))
 	s.Require().Eventually(func() bool { return s.sentMs() >= atDrop+60 }, 2*time.Second, 5*time.Millisecond)
+}
+
+func (s *SocketEdgeSuite) TestContinuousPlayoutReusesQueueBackingArrayWithoutUnboundedGrowth() {
+	// Keep the queue non-empty while playout advances past half of it so PublishAudio
+	// compacts in place and reuses the same backing array instead of reallocating.
+	s.Require().NoError(s.edge.PublishAudio(speech(200 * time.Millisecond)))
+	s.Require().Eventually(func() bool {
+		s.edge.mu.Lock()
+		defer s.edge.mu.Unlock()
+		return s.edge.queueAt > 0 && s.edge.queueAt >= len(s.edge.queue)/2 && s.edge.queueAt < len(s.edge.queue)
+	}, 2*time.Second, 5*time.Millisecond)
+
+	s.edge.mu.Lock()
+	baseBefore := unsafe.SliceData(s.edge.queue)
+	capBefore := cap(s.edge.queue)
+	s.edge.mu.Unlock()
+	s.Require().Positive(capBefore)
+
+	// Publishing a small chunk while queueAt >= len/2 compacts to index 0 in the same array.
+	s.Require().NoError(s.edge.PublishAudio(speech(40 * time.Millisecond)))
+	s.edge.mu.Lock()
+	baseAfter := unsafe.SliceData(s.edge.queue)
+	capAfter := cap(s.edge.queue)
+	queueAtAfter := s.edge.queueAt
+	s.edge.mu.Unlock()
+
+	s.Equal(baseBefore, baseAfter, "compacting must reuse the existing backing array")
+	s.Equal(capBefore, capAfter, "compacting must not grow queue capacity")
+	s.Less(queueAtAfter, 24_000*40/1000, "PublishAudio must compact queueAt back to zero")
+
+	s.Require().Eventually(func() bool { return !s.edge.SpeechPending() }, 2*time.Second, 5*time.Millisecond)
+	s.edge.mu.Lock()
+	defer s.edge.mu.Unlock()
+	s.Zero(s.edge.queueAt)
+}
+
+// gate answers the way the agent's predicate does: abandoned reports whether the caller cut in,
+// and dropped keeps the last answer, which the agent reads as the edge not taking the chunk.
+type gate struct {
+	cut     atomic.Bool
+	dropped bool
+}
+
+func (g *gate) abandoned() bool {
+	g.dropped = g.cut.Load()
+	return g.dropped
+}
+
+func (s *SocketEdgeSuite) TestAChunkAbandonedAtTheGateIsNotQueued() {
+	var g gate
+	g.cut.Store(true)
+
+	s.Require().NoError(s.edge.PublishAudioGated(speech(200*time.Millisecond), nil, g.abandoned))
+
+	s.True(g.dropped)
+	s.False(s.edge.SpeechPending(), "a chunk whose turn was abandoned went into the queue")
+}
+
+func (s *SocketEdgeSuite) TestAChunkThatPassesTheGateIsQueuedAndWaitedFor() {
+	var g gate
+	started := time.Now()
+
+	s.Require().NoError(s.edge.PublishAudioGated(speech(time.Second), nil, g.abandoned))
+
+	s.GreaterOrEqual(time.Since(started), 500*time.Millisecond, "the publish did not wait for room")
+	s.False(g.dropped)
+	s.True(s.edge.SpeechPending())
+}
+
+// The track was already playing the chunk when the caller cut in, so the gate's answer from
+// before the wait must stand: the agent counts what of the chunk was heard.
+func (s *SocketEdgeSuite) TestACutWhileThePublishWaitsLeavesTheChunkTaken() {
+	var g gate
+	published := make(chan error, 1)
+	go func() { published <- s.edge.PublishAudioGated(speech(time.Second), nil, g.abandoned) }()
+	s.Require().Eventually(func() bool { return s.sentMs() >= 100 }, 5*time.Second, 5*time.Millisecond)
+
+	g.cut.Store(true)
+	s.edge.DropSpeech()
+
+	select {
+	case err := <-published:
+		s.Require().NoError(err)
+	case <-time.After(5 * time.Second):
+		s.FailNow("the publish did not return after the speech was dropped")
+	}
+	s.False(g.dropped, "the gate was asked again after the cut")
+}
+
+// With no cut, the socket sends what it sent before it had a gate: 200 ms of speech as ten 20 ms
+// frames at 24 kHz, every sample as it was published.
+func (s *SocketEdgeSuite) TestAChunkThatPassesTheGateGoesOutAsBefore() {
+	var g gate
+
+	s.Require().NoError(s.edge.PublishAudioGated(speech(200*time.Millisecond), nil, g.abandoned))
+
+	s.Require().Eventually(func() bool { return s.sentMs() >= 200 }, 2*time.Second, 5*time.Millisecond)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Len(s.sent, 10)
+	for _, frame := range s.sent {
+		s.Equal(slices.Repeat([]int16{1000}, 480), audio.FromBytes(frame, 24_000, 1).Samples)
+	}
+}
+
+// A left socket answers ErrLeft before its gate, as before it had one.
+func (s *SocketEdgeSuite) TestALeftSocketAnswersErrLeftForAnAbandonedChunk() {
+	s.Require().NoError(s.edge.Leave())
+	var g gate
+	g.cut.Store(true)
+	s.ErrorIs(s.edge.PublishAudioGated(speech(20*time.Millisecond), nil, g.abandoned), ErrLeft)
+}
+
+// A socket not joined yet answers ErrNotJoined before its gate, as before it had one.
+func (s *SocketEdgeSuite) TestASocketNotJoinedAnswersErrNotJoinedForAnAbandonedChunk() {
+	edge, err := New(Options{SampleRate: 24_000, Send: func([]byte) error { return nil }})
+	s.Require().NoError(err)
+	var g gate
+	g.cut.Store(true)
+	s.ErrorIs(edge.PublishAudioGated(speech(20*time.Millisecond), nil, g.abandoned), ErrNotJoined)
 }

@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -83,25 +84,25 @@ func (r Request) Count() int {
 // sizes and shapes a model accepts is the model's business, and is refused by it.
 func (r Request) Validate() error {
 	if strings.TrimSpace(r.Prompt) == "" {
-		return stack.Wrap(errors.New("imagegen: there is nothing to draw"))
+		return stack.Wrap(errors.New("prompt must not be empty"))
 	}
 	if r.N < 0 || r.N > MaxImages {
-		return stack.Wrap(fmt.Errorf("imagegen: n must be between 1 and %d", MaxImages))
+		return stack.Wrap(fmt.Errorf("options.n must be 1 or higher and %d or lower", MaxImages))
 	}
 	if (r.Width == 0) != (r.Height == 0) || r.Width < 0 || r.Height < 0 {
-		return stack.Wrap(errors.New("imagegen: a size needs a width and a height"))
+		return stack.Wrap(errors.New("options.size must have a width and a height"))
 	}
 	if r.Width > MaxSide || r.Height > MaxSide {
-		return stack.Wrap(fmt.Errorf("imagegen: neither side may be larger than %d pixels", MaxSide))
+		return stack.Wrap(fmt.Errorf("each side of options.size must be %d pixels or fewer", MaxSide))
 	}
 	if r.AspectRatio != "" && !aspectRatioPattern.MatchString(r.AspectRatio) {
-		return stack.Wrap(fmt.Errorf("imagegen: aspect ratio %q is not two numbers such as 16:9", r.AspectRatio))
+		return stack.Wrap(errors.New("options.aspect_ratio must be two numbers, such as 16:9"))
 	}
 	if r.Format != "" && r.Format != FormatPNG && r.Format != FormatJPEG {
-		return stack.Wrap(fmt.Errorf("imagegen: format %q is not png or jpeg", r.Format))
+		return stack.Wrap(errors.New(`options.output_format must be "png" or "jpeg"`))
 	}
 	if r.Seed != nil && *r.Seed < 0 {
-		return stack.Wrap(errors.New("imagegen: a seed cannot be negative"))
+		return stack.Wrap(errors.New("options.seed must be 0 or higher"))
 	}
 	return nil
 }
@@ -171,15 +172,15 @@ type Code string
 const (
 	// ContentFiltered is a prompt or a picture the provider's safety filter refused. It is
 	// never retried elsewhere: asking the next vendor is shopping for a laxer filter.
-	ContentFiltered Code = "content_filtered"
+	ContentFiltered Code = errcode.ContentFiltered
 	// UnsupportedOption is a size, shape or setting nothing asked could honour.
-	UnsupportedOption Code = "unsupported_option"
+	UnsupportedOption Code = errcode.UnsupportedOption
 	// ProviderFailed is everything else a provider did wrong.
-	ProviderFailed Code = "provider_failed"
+	ProviderFailed Code = errcode.ProviderFailed
 	// Timeout is a generation that ran out of time.
-	Timeout Code = "timeout"
+	Timeout Code = errcode.Timeout
 	// Cancelled is a caller that stopped waiting.
-	Cancelled Code = "cancelled"
+	Cancelled Code = errcode.Cancelled
 )
 
 // Error is a failed generation and why.

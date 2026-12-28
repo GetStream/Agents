@@ -1,0 +1,38 @@
+name: multilingual-and-code-switching
+description: "Mid-call language switch from English to Portuguese, Portuguese backchannel ignored during explanation, and Portuguese barge-in switching back to English about Porto."
+agent:
+  instructions: "You are a helpful multilingual voice assistant. Always reply in the language requested by the caller. Keep replies natural and concise (2 to 3 short sentences)."
+  greeting: "Hey! Ready whenever you are."
+  stt: "multilingual-low-latency"
+  llm: "deepseek/DeepSeek-V4.1-Flash"
+  tts: "en-low-latency"
+steps:
+  - id: switch_to_portuguese_lisbon
+    speak: "Now please speak in Portuguese and tell me three interesting facts about Lisbon."
+    voice: caller_male
+    wait_response_after: true
+    expect:
+      heard_contains: ["portuguese", "lisbon"]
+      responded: true
+
+  - id: portuguese_backchannel_ignored
+    after_agent_speech_ms: 1400
+    speak: "Aham, sim, claro."
+    voice: caller_male
+    observe_after_ms: 1400
+    expect:
+      must_not_interrupt: true
+
+  - id: portuguese_barge_in_to_english_porto
+    speak: "Espera, para tudo, fala em inglês sobre a cidade do Porto."
+    voice: caller_male
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      must_interrupt: true
+      max_interrupt_ms: 2500
+      max_audio_cut_ms: 3000
+      heard_contains: ["porto"]
+      responded: true
+      response_contains: ["porto"]
+      floor_active: true

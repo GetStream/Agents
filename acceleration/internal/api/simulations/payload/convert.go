@@ -13,7 +13,7 @@ func (request SimulationRequest) Stored(customerID string) store.Simulation {
 		CustomerID:   customerID,
 		Name:         strings.TrimSpace(request.Name),
 		Mode:         store.SimulationText,
-		ConfigID:     request.ConfigId,
+		ConfigID:     strings.TrimSpace(request.ConfigId),
 		Scenario:     strings.TrimSpace(request.Scenario),
 		Assertion:    strings.TrimSpace(request.Assertion),
 		Variations:   value(request.Variations),
@@ -33,8 +33,8 @@ func (request SimulationRequest) Stored(customerID string) store.Simulation {
 	return simulation
 }
 
-// SimulationOf renders a simulation for the wire.
-func SimulationOf(simulation store.Simulation) Simulation {
+// SimulationFromStore renders a simulation for the wire.
+func SimulationFromStore(simulation store.Simulation) Simulation {
 	rendered := Simulation{
 		Id:           simulation.ID,
 		Name:         simulation.Name,
@@ -59,8 +59,8 @@ func SimulationOf(simulation store.Simulation) Simulation {
 	return rendered
 }
 
-// RunOf renders a run, with its conversations when they were asked for.
-func RunOf(run store.SimulationRun, cases []store.SimulationCase) SimulationRun {
+// SimulationRunFromStore renders a run, with its conversations when they were asked for.
+func SimulationRunFromStore(run store.SimulationRun, cases []store.SimulationCase) SimulationRun {
 	rendered := SimulationRun{
 		Id:           run.ID,
 		SimulationId: run.SimulationID,
@@ -73,6 +73,7 @@ func RunOf(run store.SimulationRun, cases []store.SimulationCase) SimulationRun 
 		Assertion:    optional(run.Assertion),
 		JudgeTarget:  optional(run.JudgeTarget),
 		Error:        optional(run.Error),
+		ErrorCode:    optional(run.ErrorCode),
 		StartedAt:    run.StartedAt,
 		FinishedAt:   run.FinishedAt,
 	}
@@ -81,14 +82,14 @@ func RunOf(run store.SimulationRun, cases []store.SimulationCase) SimulationRun 
 		rendered.Mode = &mode
 	}
 	if cases != nil {
-		conversations := casesOf(cases)
+		conversations := simulationCasesFromStore(cases)
 		rendered.Conversations = &conversations
 	}
 	return rendered
 }
 
-// casesOf renders a run's conversations.
-func casesOf(cases []store.SimulationCase) []SimulationCase {
+// simulationCasesFromStore renders a run's conversations.
+func simulationCasesFromStore(cases []store.SimulationCase) []SimulationCase {
 	rendered := make([]SimulationCase, 0, len(cases))
 	for _, kase := range cases {
 		one := SimulationCase{
@@ -102,6 +103,7 @@ func casesOf(cases []store.SimulationCase) []SimulationCase {
 			Verdict:    optional(kase.Verdict),
 			Score:      kase.Score,
 			Error:      optional(kase.Error),
+			ErrorCode:  optional(kase.ErrorCode),
 			StartedAt:  kase.StartedAt,
 			FinishedAt: kase.FinishedAt,
 		}
@@ -110,7 +112,7 @@ func casesOf(cases []store.SimulationCase) []SimulationCase {
 			one.Ended = &ended
 		}
 		if len(kase.Transcript) > 0 {
-			transcript := linesOf(kase.Transcript)
+			transcript := simulationLinesFromStore(kase.Transcript)
 			one.Transcript = &transcript
 		}
 		rendered = append(rendered, one)
@@ -118,7 +120,7 @@ func casesOf(cases []store.SimulationCase) []SimulationCase {
 	return rendered
 }
 
-func linesOf(lines []store.SimulationLine) []SimulationLine {
+func simulationLinesFromStore(lines []store.SimulationLine) []SimulationLine {
 	rendered := make([]SimulationLine, 0, len(lines))
 	for _, line := range lines {
 		rendered = append(rendered, SimulationLine{

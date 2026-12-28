@@ -12,6 +12,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/openai"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
+	llmoptions "github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 )
 
@@ -100,6 +101,74 @@ func (s *HarnessSuite) TestAnOpenAIAccountWithZeroDataRetentionAnswersEveryTurn(
 	}
 }
 
+// TestATemperatureSetForTheSessionDoesNotFailTheReplyToAToolResult: the reply to a tool result
+// is given a little thinking, and OpenAI refuses a temperature alongside any effort but none,
+// as it answered gpt-6-luna on 2026-12-03.
+func (s *HarnessSuite) TestATemperatureSetForTheSessionDoesNotFailTheReplyToAToolResult() {
+	var mu sync.Mutex
+	var sent []map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		sent = append(sent, body)
+		mu.Unlock()
+		reasoning, _ := body["reasoning"].(map[string]any)
+		if _, set := body["temperature"]; set && reasoning["effort"] != "none" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"error":{"message":"Unsupported parameter: 'temperature' is not supported with this model.","type":"invalid_request_error","param":"temperature","code":"unsupported_parameter"}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Your refund is on its way.\"}\n\n")
+		fmt.Fprint(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"provider-reply\",\"status\":\"completed\"}}\n\n")
+	}))
+	s.T().Cleanup(server.Close)
+	registry := llmrouter.NewRegistry()
+	registry.Register("openai", func(routing.Spec) (llmrouter.Provider, error) {
+		return llmrouter.Started(openai.New(openai.Options{APIKey: "test", Model: "gpt-6-luna", BaseURL: server.URL}))
+	})
+	config := stubConfig()
+	config.Providers[0].Provider, config.Providers[0].Model = "openai", "gpt-6-luna"
+	router, err := llmrouter.New(llmrouter.Options{Config: config, Registry: registry})
+	s.Require().NoError(err)
+	s.T().Cleanup(router.Close)
+	session, err := router.Start(s.ctx, llmrouter.Request{CustomerID: "acme", Target: "en-low-latency"})
+	s.Require().NoError(err)
+	zero := 0.0
+	h, err := New(Options{Model: session, Tools: testTools(), Overwrites: llmoptions.LLM{Temperature: &zero}})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = h.Close() })
+
+	history := []llm.Message{{Role: llm.User, Content: "I want a refund"}}
+	stream, err := h.Respond(s.ctx, Turn{ID: "ask", History: history})
+	s.Require().NoError(err)
+	response, err := llm.Collect(stream)
+	s.Require().NoError(err)
+	s.Require().Equal(llm.StatusCompleted, response.Status)
+	history = append(history,
+		llm.Message{Role: llm.Assistant, ToolCalls: []llm.ToolCall{{ID: "call-1", Name: "transfer", Arguments: `{}`}}},
+		llm.Message{Role: llm.ToolResult, ToolCallID: "call-1", Content: "refund issued"})
+	stream, err = h.Respond(s.ctx, Turn{ID: "after-tool", History: history, AfterTool: true})
+	s.Require().NoError(err, "a temperature the session was given must not fail the reply to a tool result")
+	response, err = llm.Collect(stream)
+	s.Require().NoError(err)
+
+	s.Equal(llm.StatusCompleted, response.Status)
+	s.Equal("Your refund is on its way.", response.OutputText)
+	mu.Lock()
+	defer mu.Unlock()
+	s.Require().Len(sent, 2)
+	s.Equal(map[string]any{"effort": "none"}, sent[0]["reasoning"])
+	s.EqualValues(0, sent[0]["temperature"], "a turn that does not think keeps the session's temperature")
+	s.Equal(map[string]any{"effort": "low"}, sent[1]["reasoning"], "the reply to a tool result still thinks")
+	s.NotContains(sent[1], "temperature")
+}
+
 func (s *HarnessSuite) TestATokenLimitedToolCallDoesNotPoisonTheNextTurn() {
 	var asked atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -181,4 +250,59 @@ func (s *HarnessSuite) assertUnfinishedReplyIsNotContinued(status llm.ResponseSt
 	sent := s.fast.requests()[1]
 	s.Empty(sent.PreviousResponseID)
 	s.Equal(history, sent.Input)
+}
+
+func (s *HarnessSuite) TestReadOnlyRespondDoesNotClaimPendingNotesOrOverwriteStoredState() {
+	// An over-agent second opinion runs with Turn.ReadOnly so it never claims pending subagent
+	// notes, never injects colleague notes or working status, never suppresses tools via asking,
+	// and never clobbers h.stored continuation state.
+	s.tools = Tools{Tools: []Tool{{
+		Name: "lookup", Description: "Look up", Parameters: map[string]any{"type": "object"},
+	}}}
+	s.build(true)
+	s.fast.capabilities.Store = true
+	history := []llm.Message{{Role: llm.User, Content: "check my flight"}}
+	s.answer(Turn{ID: "turn-1", Instructions: "be brief", History: history})
+	s.harness.Remember(llm.Response{
+		ID: "turn-1", Status: llm.StatusCompleted,
+		Provider: "stub", Model: "stub-model", ProviderResponseID: "resp-1",
+	})
+
+	// Start an in-flight subagent task so h.Working() is non-empty, and queue a pending
+	// colleague question note using the real envelope format.
+	s.reply("turn-1", `<ask skill="think">check gate</ask>`)
+	s.eventually(func() bool { return len(s.harness.Working()) > 0 }, "subagent task never started")
+	data := envelope(payload{Kind: "colleague_question", Skill: "flights", Question: "Which gate?"})
+	s.harness.mu.Lock()
+	s.harness.notes = append(s.harness.notes, noted{skill: "flights", text: "Flight 42 is on time.", data: data, asking: true})
+	s.harness.mu.Unlock()
+	s.Require().True(s.harness.Pending())
+
+	// ReadOnly request (simulating overAgent second opinion).
+	roHistory := append(append([]llm.Message(nil), history...),
+		llm.Message{Role: llm.Assistant, Content: "Checking now."},
+		llm.Message{Role: llm.User, Content: "wait what?"})
+	s.answer(Turn{
+		ID: "second-op", Instructions: "be brief", History: roHistory, ReadOnly: true,
+	})
+
+	s.True(s.harness.Pending(), "ReadOnly Respond must not claim pending notes")
+	s.harness.mu.Lock()
+	s.Require().Len(s.harness.notes, 1)
+	s.Empty(s.harness.notes[0].turn, "pending note must remain unclaimed")
+	s.Equal("resp-1", s.harness.stored.responseID, "ReadOnly Respond must preserve stored continuation")
+	s.NotContains(s.harness.carried, "second-op")
+	s.NotContains(s.harness.generations, "second-op")
+	s.harness.mu.Unlock()
+
+	reqs := s.fast.requests()
+	s.Require().Len(reqs, 2)
+	s.False(reqs[1].Store, "ReadOnly turn must set Store=false")
+	s.Empty(reqs[1].PreviousResponseID, "ReadOnly turn must not consume PreviousResponseID")
+	s.Empty(reqs[1].ToolChoice, "ReadOnly turn must not inherit asking=true from pending colleague questions")
+	for _, msg := range reqs[1].Input {
+		s.NotContains(msg.Content, "Flight 42 is on time.", "ReadOnly turn must not inject pending subagent notes")
+		s.NotContains(msg.Content, "Which gate?", "ReadOnly turn must not inject pending subagent data")
+		s.NotContains(msg.Content, "Your colleague is still working", "ReadOnly turn must not inject stillWorking")
+	}
 }

@@ -22,6 +22,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
@@ -63,7 +64,7 @@ var (
 // refresh.access_ttl. Such a token would be handed out until the provider ends it, and
 // nothing renews it then, though a new one costs one request. So the scheme refuses it: at
 // Complete nothing is connected, and the manifest needs an access_ttl.
-var ErrNoLifetime = errors.New("oauth2cc: the token response has no expires_in and the manifest sets no refresh.access_ttl, so the token could never be renewed in time")
+var ErrNoLifetime = errors.New("the token response of the provider has no expires_in, and the connector sets no refresh.access_ttl")
 
 // refusedClient are the token endpoint error codes that say the client itself is refused,
 // so only new client credentials, a reconnect, help: RFC 6749 section 5.2's invalid_client
@@ -73,7 +74,8 @@ var ErrNoLifetime = errors.New("oauth2cc: the token response has no expires_in a
 // https://login.salesforce.com/services/oauth2/token at 2026-10-06T19:21:59Z, HTTP 400) and
 // what Slack's oauth.v2.access lists (fakeprovider's tokenError cites it). For oauth2_code
 // the same codes are a refusal that spends nothing (oauth2code's errorCodes), because the
-// client is not the grant there; here it is.
+// client is not the grant there; here it is. oauth2code ends a grant only when it refreshes a
+// client it registered itself, since that client lives only in the connection.
 var refusedClient = map[string]bool{"invalid_client": true, "unauthorized_client": true, "invalid_client_id": true}
 
 // Config is what the scheme depends on.
@@ -151,7 +153,7 @@ func (*Scheme) Begin(_ context.Context, in core.BeginInput) (core.BeginOutput, e
 func (s *Scheme) Complete(ctx context.Context, in core.CompleteInput) (core.StoredCredentials, core.AccountInfo, error) {
 	for name := range in.Supplied {
 		if name != SuppliedClientID && name != SuppliedClientSecret {
-			return core.StoredCredentials{}, core.AccountInfo{}, stack.Wrap(fmt.Errorf("oauth2cc: %q is not a value %s takes; it takes %s and %s", name, Name, SuppliedClientID, SuppliedClientSecret))
+			return core.StoredCredentials{}, core.AccountInfo{}, stack.Wrap(fmt.Errorf("values must not contain the key %q: use %q and %q", quote.Value(name), SuppliedClientID, SuppliedClientSecret))
 		}
 	}
 	client := payload{ClientID: in.Supplied[SuppliedClientID], ClientSecret: in.Supplied[SuppliedClientSecret]}
@@ -165,7 +167,7 @@ func (s *Scheme) Complete(ctx context.Context, in core.CompleteInput) (core.Stor
 	// No callback: everything the manifest captures comes from the token response.
 	account, err := in.Manifest.Apply(nil, raw)
 	if err != nil {
-		return core.StoredCredentials{}, core.AccountInfo{}, stack.Wrap(fmt.Errorf("oauth2cc: %w", err))
+		return core.StoredCredentials{}, core.AccountInfo{}, stack.Wrap(err)
 	}
 	account.Scopes = scopes(in.Manifest, raw)
 	stored, err := seal(next)
@@ -245,9 +247,10 @@ func (s *Scheme) Classify(resp *http.Response, body []byte, err error) core.Outc
 // refresh token, and the client is not the router's to revoke: it lives on at the provider,
 // so whoever holds its secret can still get a token until the customer rotates it there.
 //
-// nil means the endpoint answered 200, which section 2.2 also answers for a token it did
-// not know. ErrNoRevocationEndpoint and ErrTokenTypeNotRevocable say nothing was revoked;
-// any other refusal is a *core.OutcomeError.
+// HTTP 200 returns nil when the JSON body has no refusal (no ok:false and no error other than
+// false, null, or blank text), even if the body is empty or non-JSON (section 2.2).
+// ErrNoRevocationEndpoint means no revoke endpoint is configured, unsupported_token_type at any
+// status returns ErrTokenTypeNotRevocable (section 2.2.1), and other refusals return *core.OutcomeError.
 func (s *Scheme) Revoke(ctx context.Context, stored core.StoredCredentials, m core.ResolvedManifest) error {
 	current, err := open(stored)
 	if err != nil {
@@ -265,19 +268,29 @@ func (s *Scheme) Revoke(ctx context.Context, stored core.StoredCredentials, m co
 	form.Set("token", current.AccessToken)
 	form.Set("token_type_hint", "access_token")
 	response, raw, err := s.oauth.TokenRequest(ctx, endpoint, form, oauth2code.Client{ID: current.ClientID, Secret: current.ClientSecret, AuthMethod: method})
-	if err == nil && response.StatusCode == http.StatusOK {
+	var code string
+	var refused bool
+	if err == nil {
+		code, refused = oauth2code.RevokeErrorCode(raw)
+	}
+	if err == nil && response.StatusCode == http.StatusOK && !refused {
 		return nil
 	}
-	if err == nil && errorCode(raw) == "unsupported_token_type" {
+	if err == nil && code == "unsupported_token_type" {
 		return stack.Wrap(fmt.Errorf("%w (HTTP %d)", ErrTokenTypeNotRevocable, response.StatusCode))
 	}
 	outcome := s.Classify(response, raw, err)
 	if outcome.Kind == core.OutcomeOK {
-		// A refusal Classify has no more to say about, such as a 404: nothing was revoked.
+		// Classify returns OutcomeOK for unmapped refusals like 404 or an HTTP 200 error body.
+		// We mark those refusals transient because revocation failed without invalidating the grant.
 		outcome.Kind = core.OutcomeTransient
 	}
 	if err == nil {
-		err = &oauth2code.TokenError{Status: response.StatusCode, Code: oauth2code.ErrorCode(raw, current.AccessToken, current.ClientSecret)}
+		errCode := core.LoggedDescription(code, current.AccessToken, current.ClientSecret)
+		if errCode == "" && refused {
+			errCode = "ok_false"
+		}
+		err = &oauth2code.TokenError{Status: response.StatusCode, Code: errCode}
 	}
 	return &core.OutcomeError{Outcome: outcome, Err: stack.Wrap(fmt.Errorf("oauth2cc: revoke: %w", err))}
 }
@@ -367,13 +380,13 @@ func (s *Scheme) refusal(response *http.Response, raw []byte, err error) core.Ou
 func (p payload) check() error {
 	switch {
 	case p.ClientID == "":
-		return stack.Wrap(errors.New("oauth2cc: client_id is required"))
+		return stack.Wrap(errors.New("values.client_id must not be empty"))
 	case !vschar(p.ClientID):
-		return stack.Wrap(errors.New("oauth2cc: client_id has a character outside RFC 6749's VSCHAR (%x20-7E)"))
+		return stack.Wrap(errors.New("values.client_id must have only visible ASCII characters and spaces"))
 	case p.ClientSecret == "":
-		return stack.Wrap(errors.New("oauth2cc: client_secret is required: the client credentials grant is for confidential clients only"))
+		return stack.Wrap(errors.New("values.client_secret must not be empty"))
 	case !vschar(p.ClientSecret):
-		return stack.Wrap(errors.New("oauth2cc: client_secret has a character outside RFC 6749's VSCHAR (%x20-7E)"))
+		return stack.Wrap(errors.New("values.client_secret must have only visible ASCII characters and spaces"))
 	}
 	return nil
 }

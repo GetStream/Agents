@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -277,7 +278,7 @@ func (s *StoreSuite) TestALegNotDialledYetRingsForNobody() {
 	_, connection, err := s.store.CallLegs.Connect(s.ctx, scope, "default", "call", "session", "phone", "+15125550199", s.base, nil)
 	s.Require().NoError(err)
 	s.Equal(NothingWaiting, connection)
-	ended, err := s.store.CallLegs.EndCall(s.ctx, scope, "default", "call", s.base.Add(time.Minute))
+	ended, err := s.store.CallLegs.EndCall(s.ctx, scope, "default", "call", s.base.Add(time.Minute), s.base.Add(time.Minute))
 	s.Require().NoError(err)
 	s.Empty(ended)
 	swept, err := s.store.CallLegs.Sweep(s.ctx, s.base.Add(48*time.Hour), time.Hour, 10)
@@ -336,6 +337,22 @@ func (s *StoreSuite) TestSelectPlacedReadsTheNewestPerCall() {
 	}
 	s.Equal(map[string]string{"call": callTokenHash("second"), "other": callTokenHash("other")}, tokens,
 		"an arriving call's leg is no placed call")
+}
+
+func (s *StoreSuite) TestPlacedWithNoVendorIsTheVendorOfTheNewestLeg() {
+	s.placedLeg("first", func(leg *CallLeg) { leg.VendorCallID, leg.Vendor = "v-1", "twilio" })
+	s.placedLeg("second", func(leg *CallLeg) { leg.VendorCallID = "v-1" })
+	s.placedLeg("theirs", func(leg *CallLeg) { leg.VendorCallID, leg.Vendor, leg.CustomerID = "v-1", "plivo", "someone else" })
+
+	newest, err := s.store.CallLegs.Placed(s.ctx, "app", "", "v-1")
+	s.Require().NoError(err)
+	s.Equal("telnyx", newest)
+	asked, err := s.store.CallLegs.Placed(s.ctx, "app", "twilio", "v-1")
+	s.Require().NoError(err)
+	s.Equal("twilio", asked)
+	none, err := s.store.CallLegs.Placed(s.ctx, "app", "plivo", "v-1")
+	s.Require().NoError(err)
+	s.Empty(none, "another customer's leg")
 }
 
 func (s *StoreSuite) TestAPlacedLegNeedsItsTokenAndPlacing() {
@@ -430,6 +447,104 @@ func (s *ShardedStoreSuite) TestUsageAnyShardCouldBillIsBilledByTheFirstToClaimI
 	s.True(again[month], "a claim whose row was never written is billed again by the shard that holds it")
 }
 
+// ringingLeg opens a leg of acme's call, dialled at s.base, whose phone has not joined.
+func (s *StoreSuite) ringingLeg(direction, callType, callID, remote string) CallLeg {
+	leg := CallLeg{CustomerID: "acme", CallType: callType, CallID: callID, StreamSessionID: "session", Vendor: "telnyx",
+		Direction: direction, LocalNumber: "+15125550100", RemoteNumber: remote, DialedAt: s.base}
+	_, err := s.store.CallLegs.Open(s.ctx, &leg)
+	s.Require().NoError(err)
+	return leg
+}
+
+// joinedAt gives the phone with number its leg of the call, joined at at.
+func (s *StoreSuite) joinedAt(callType, callID, number string, at time.Time) {
+	_, connection, err := s.store.CallLegs.Connect(s.ctx, AppScope{Unpinned: true}, callType, callID, "session",
+		"phone "+number, number, at, nil)
+	s.Require().NoError(err)
+	s.Require().Equal(LegConnected, connection)
+}
+
+func (s *StoreSuite) TestEndUnansweredEndsOnlyTheRingingLegItNames() {
+	ringing := s.ringingLeg(Outbound, "default", "call", "+15125550101")
+	s.ringingLeg(Outbound, "default", "call", "+15125550102")
+
+	s.Equal(1, s.countQueries(func() {
+		ended, err := s.store.CallLegs.EndUnanswered(s.ctx, ringing.ID, s.base.Add(time.Minute))
+		s.Require().NoError(err)
+		s.Require().Len(ended, 1)
+		s.Equal(ringing.ID, ended[0].ID)
+		s.Equal(LegUnanswered, ended[0].EndReason)
+		s.True(ended[0].EndedAt.Equal(s.base.Add(time.Minute)))
+	}))
+}
+
+func (s *StoreSuite) TestEndUnansweredLeavesAnEndedLegAlone() {
+	leg := s.ringingLeg(Outbound, "default", "call", "+15125550101")
+	_, err := s.store.CallLegs.EndUnanswered(s.ctx, leg.ID, s.base.Add(time.Minute))
+	s.Require().NoError(err)
+
+	ended, err := s.store.CallLegs.EndUnanswered(s.ctx, leg.ID, s.base.Add(time.Hour))
+
+	s.Require().NoError(err)
+	s.Empty(ended)
+}
+
+func (s *StoreSuite) TestEndUnansweredLeavesALegWhosePhoneJoined() {
+	leg := s.ringingLeg(Outbound, "default", "call", "+15125550101")
+	s.joinedAt("default", "call", "+15125550101", s.base)
+
+	ended, err := s.store.CallLegs.EndUnanswered(s.ctx, leg.ID, s.base.Add(time.Hour))
+
+	s.Require().NoError(err)
+	s.Empty(ended)
+}
+
+func (s *StoreSuite) TestOutboundJoinedSinceCountsAPhoneThatJoinedAndThenLeft() {
+	s.ringingLeg(Outbound, "default", "call", "+15125550101")
+	s.joinedAt("default", "call", "+15125550101", s.base.Add(time.Second))
+	_, err := s.store.CallLegs.EndParticipant(s.ctx, AppScope{Unpinned: true}, "default", "call", "phone +15125550101",
+		s.base.Add(time.Minute), s.base.Add(time.Minute))
+	s.Require().NoError(err)
+
+	s.Equal(1, s.countQueries(func() {
+		joined, err := s.store.CallLegs.OutboundJoinedSince(s.ctx, AppScope{Unpinned: true}, "default", "call", s.base.Add(time.Second))
+		s.Require().NoError(err)
+		s.True(joined)
+	}))
+}
+
+func (s *StoreSuite) TestOutboundJoinedSinceDoesNotCountAPhoneThatJoinedBefore() {
+	s.ringingLeg(Outbound, "default", "call", "+15125550101")
+	s.joinedAt("default", "call", "+15125550101", s.base)
+
+	joined, err := s.store.CallLegs.OutboundJoinedSince(s.ctx, AppScope{Unpinned: true}, "default", "call", s.base.Add(time.Second))
+
+	s.Require().NoError(err)
+	s.False(joined)
+}
+
+func (s *StoreSuite) TestOutboundJoinedSinceDoesNotCountTheCaller() {
+	s.ringingLeg(Inbound, "default", "call", "+15125550101")
+	s.joinedAt("default", "call", "+15125550101", s.base)
+
+	joined, err := s.store.CallLegs.OutboundJoinedSince(s.ctx, AppScope{Unpinned: true}, "default", "call", s.base)
+
+	s.Require().NoError(err)
+	s.False(joined)
+}
+
+func (s *StoreSuite) TestOutboundJoinedSinceDoesNotCountAnotherCall() {
+	for _, call := range [][2]string{{"default", "another"}, {"livestream", "call"}} {
+		s.ringingLeg(Outbound, call[0], call[1], "+15125550101")
+		s.joinedAt(call[0], call[1], "+15125550101", s.base)
+	}
+
+	joined, err := s.store.CallLegs.OutboundJoinedSince(s.ctx, AppScope{Unpinned: true}, "default", "call", s.base)
+
+	s.Require().NoError(err)
+	s.False(joined)
+}
+
 func (s *StoreSuite) TestCallLegQueryBudgets() {
 	scope := AppScope{App: 7}
 	open := func(callID, remote string, direction string) CallLeg {
@@ -469,12 +584,12 @@ func (s *StoreSuite) TestCallLegQueryBudgets() {
 		s.Equal(3, inCall)
 	}), "CountOpen")
 	s.Equal(1, s.countQueries(func() {
-		ended, err := s.store.CallLegs.EndParticipant(s.ctx, scope, "default", "call-1", "phone-1", s.base.Add(time.Minute))
+		ended, err := s.store.CallLegs.EndParticipant(s.ctx, scope, "default", "call-1", "phone-1", s.base.Add(time.Minute), s.base.Add(time.Minute))
 		s.Require().NoError(err)
 		s.Len(ended, 1)
 	}), "EndParticipant")
 	s.Equal(1, s.countQueries(func() {
-		ended, err := s.store.CallLegs.EndCall(s.ctx, scope, "default", "call-1", s.base.Add(time.Minute))
+		ended, err := s.store.CallLegs.EndCall(s.ctx, scope, "default", "call-1", s.base.Add(time.Minute), s.base.Add(time.Minute))
 		s.Require().NoError(err)
 		s.Len(ended, 2)
 	}), "EndCall ends every open leg of the call in one statement")
@@ -503,7 +618,7 @@ func (s *StoreSuite) TestCallLegQueryBudgets() {
 	s.Equal(1, s.countQueries(func() {
 		placed, err := s.store.CallLegs.Placed(s.ctx, leg.CustomerID, leg.Vendor, "v-1")
 		s.Require().NoError(err)
-		s.True(placed)
+		s.Equal(leg.Vendor, placed)
 	}), "Placed finds a leg of this shard there")
 	s.Equal(2+2, s.countQueries(func() {
 		_, err := s.store.CallLegs.ChangeOutcome(s.ctx, PlacedWhere{Token: "token"}, func(leg *CallLeg) bool {
@@ -657,13 +772,89 @@ func (s *StoreSuite) TestManyRoutersPlacingAtOnceKeepToTheLimit() {
 	s.EqualValues(3, placed.Load())
 }
 
+// A Redis Cluster refuses a script whose keys sit in different slots, and an organization's
+// counts and the organizations a shard holds counts of are keys of different slots.
+func (s *StoreSuite) TestARouterOnAClusterKeepsToItsOrganizationsCallsAtOnce() {
+	router := s.clusterRouter("us-east4")
+	organization := newID()
+	client := router.cache.Client()
+	slots := map[int64]bool{}
+	for _, key := range []string{router.redisKey(openLegsKey(organization)), router.redisKey(openLegsShardKey(router.ShardName()))} {
+		slot, err := client.Do(s.ctx, client.B().ClusterKeyslot().Key(key).Build()).AsInt64()
+		s.Require().NoError(err)
+		slots[slot] = true
+	}
+	s.Require().Len(slots, 2, "the keys sit in different slots")
+
+	s.Require().NoError(s.placeWithin(router, organization, 2))
+	s.Require().NoError(s.placeWithin(router, organization, 2))
+	count, err := client.Do(s.ctx, client.B().Hget().Key(router.redisKey(openLegsKey(organization))).Field(router.ShardName()).Build()).ToString()
+	s.Require().NoError(err)
+	s.True(strings.HasPrefix(count, "2 "), "other shards read the two placed legs, not %q", count)
+	s.Require().ErrorIs(s.placeWithin(router, organization, 2), ErrCallsAtOnce)
+
+	held, err := client.Do(s.ctx, client.B().Smembers().Key(router.redisKey(openLegsShardKey(router.ShardName()))).Build()).AsStrSlice()
+	s.Require().NoError(err)
+	s.Contains(held, organization, "Heal finds the organization")
+}
+
+// A placement whose count is written but whose shard set write fails is not placed. Its count
+// stands, so other shards count one call too many, until openLegsStale passes.
+func (s *ShardedStoreSuite) TestAPlacementWhoseShardSetFailsLeavesItsCountUntilItIsStale() {
+	s.requireRedis()
+	client := s.store.cache.Client()
+	held := s.store.redisKey(openLegsShardKey(s.store.ShardName()))
+	s.Require().NoError(client.Do(s.ctx, client.B().Del().Key(held).Build()).Error())
+	// A string where Redis expects a set makes the SADD fail.
+	s.Require().NoError(client.Do(s.ctx, client.B().Set().Key(held).Value("not a set").Build()).Error())
+	s.T().Cleanup(func() { client.Do(context.WithoutCancel(s.ctx), client.B().Del().Key(held).Build()) })
+	organization := newID()
+
+	err := s.placeWithin(s.store, organization, 1)
+
+	s.Require().Error(err)
+	s.NotErrorIs(err, ErrCallsAtOnce)
+	total, _, err := s.store.CallLegs.CountOpen(s.ctx, organization, s.base.Add(-time.Minute), "", "")
+	s.Require().NoError(err)
+	s.Zero(total, "the leg is not placed")
+	countKey := s.store.redisKey(openLegsKey(organization))
+	count, err := client.Do(s.ctx, client.B().Hget().Key(countKey).Field(s.store.ShardName()).Build()).ToString()
+	s.Require().NoError(err)
+	s.True(strings.HasPrefix(count, "1 "), "the count stands, not %q", count)
+	s.Require().ErrorIs(s.placeWithin(s.other, organization, 1), ErrCallsAtOnce, "the other shard counts it")
+
+	stale := strconv.FormatInt(time.Now().Add(-openLegsStale-time.Second).Unix(), 10)
+	s.Require().NoError(client.Do(s.ctx, client.B().Hset().Key(countKey).FieldValue().
+		FieldValue(s.store.ShardName(), "1 "+stale).Build()).Error())
+	s.NoError(s.placeWithin(s.other, organization, 1), "a stale count no longer holds the call")
+}
+
+// Heal reports a count it could not write, not only a failed write of the shard set after it.
+func (s *ShardedStoreSuite) TestHealReportsACountItCouldNotWrite() {
+	s.requireRedis()
+	organization := newID()
+	s.Require().NoError(s.placeWithin(s.store, organization, 2))
+	client := s.store.cache.Client()
+	countKey := s.store.redisKey(openLegsKey(organization))
+	shardKey := s.store.redisKey(openLegsShardKey(s.store.ShardName()))
+	// A string where Redis expects a hash makes the HSET fail. The SADD after it succeeds.
+	s.Require().NoError(client.Do(s.ctx, client.B().Set().Key(countKey).Value("not a hash").Build()).Error())
+	s.T().Cleanup(func() {
+		ctx := context.WithoutCancel(s.ctx)
+		client.Do(ctx, client.B().Del().Key(countKey).Build())
+		client.Do(ctx, client.B().Srem().Key(shardKey).Member(organization).Build())
+	})
+
+	s.Error(s.store.OpenLegs.Heal(s.ctx, s.base.Add(-time.Minute)))
+}
+
 // holdPlacing holds, from a connection of its own, the lock each organization's calls are placed
 // under, until the release it returns is called.
 func (s *StoreSuite) holdPlacing(organizations ...string) (release func()) {
 	held, err := s.store.ShardDB().BeginTx(s.ctx, nil)
 	s.Require().NoError(err)
 	for _, organization := range organizations {
-		s.Require().NoError(lockUntilCommit(s.ctx, held, organization, callsAtOnceLockSeed))
+		s.Require().NoError(lockUntilCommit(s.ctx, held, callsAtOnceLockSeed, organization))
 	}
 	released := false
 	release = func() {
@@ -855,7 +1046,7 @@ func (s *StoreSuite) TestACallSomebodyWasOnStaysTheirsAndOneNobodyAnsweredDoesNo
 	s.Require().NoError(err)
 	s.Require().Equal(LegConnected, connection)
 	for _, call := range []string{"held", "rang"} {
-		_, err := s.store.CallLegs.EndCall(s.ctx, scope, "agent", call, s.base.Add(time.Minute))
+		_, err := s.store.CallLegs.EndCall(s.ctx, scope, "agent", call, s.base.Add(time.Minute), s.base.Add(time.Minute))
 		s.Require().NoError(err)
 	}
 
@@ -1024,7 +1215,7 @@ func (s *ShardedStoreSuite) TestACallThatLivesInAnotherShardIsItsCustomersThere(
 // A call's home in this shard says nothing its legs here do not: one nobody answered is anybody's.
 func (s *ShardedStoreSuite) TestACallNobodyAnsweredInThisShardIsAnybodys() {
 	s.onCall("theirs", "call", 0, s.base)
-	_, err := s.store.CallLegs.EndCall(s.ctx, AppScope{Unpinned: true}, "agent", "call", s.base.Add(time.Minute))
+	_, err := s.store.CallLegs.EndCall(s.ctx, AppScope{Unpinned: true}, "agent", "call", s.base.Add(time.Minute), s.base.Add(time.Minute))
 	s.Require().NoError(err)
 
 	s.NoError(s.claimsHere("mine", "call", AppOf(0, 1)))
@@ -1346,4 +1537,175 @@ CREATE TRIGGER refuse_home BEFORE INSERT ON call_homes FOR EACH ROW EXECUTE FUNC
 	s.Require().ErrorContains(err, "no home")
 	_, err = s.store.CallLegs.GetByToken(s.ctx, token)
 	s.Error(err, "the leg was kept")
+}
+
+func (s *StoreSuite) TestTheLegLeftBehindIsTheOnlyOpenOneAfterATransfer() {
+	app, callType, scope := int64(7), "default", AppScope{App: 7}
+	open := func(callID, direction, phone string, dialed time.Time, ended *time.Time) {
+		leg := CallLeg{CustomerID: "app", StreamAppPK: app, CallType: callType, CallID: callID, StreamSessionID: "sfu-" + phone,
+			ParticipantSession: phone, Vendor: "telnyx", Direction: direction, DialedAt: dialed, EndedAt: ended}
+		if phone != "" {
+			leg.StartedAt = &dialed
+		}
+		opened, err := s.store.CallLegs.Open(s.ctx, &leg)
+		s.Require().NoError(err)
+		s.Require().True(opened)
+	}
+	left := func(scope AppScope, callID string) string {
+		leg, found, err := s.store.CallLegs.LeftBehind(s.ctx, scope, "default", callID)
+		s.Require().NoError(err)
+		if !found {
+			return ""
+		}
+		return leg.ParticipantSession
+	}
+	later, before := s.base.Add(time.Minute), s.base.Add(-time.Minute)
+
+	s.Equal(1, s.countQueries(func() { s.Empty(left(scope, "video")) }), "a call with no phone costs one read")
+
+	open("caller-left", Inbound, "caller-1", s.base, &later)
+	open("caller-left", Outbound, "human-1", s.base, nil)
+	s.Equal(2, s.countQueries(func() { s.Equal("human-1", left(scope, "caller-left")) }))
+	app = 8
+	open("caller-left", Outbound, "person-1", s.base, nil)
+	app = 7
+	s.Equal("human-1", left(scope, "caller-left"), "another app's call of the same id adds no leg")
+	s.Empty(left(AppScope{App: 8}, "caller-left"), "nobody left that app's call")
+	callType = "livestream"
+	open("caller-left", Outbound, "person-2", s.base, nil)
+	open("no-transfer", Outbound, "person-4", s.base, &later)
+	callType = "default"
+	s.Equal("human-1", left(scope, "caller-left"), "a call of another type with the same id adds no leg")
+	legs, err := s.store.CallLegs.OfParticipants(s.ctx, scope, "default", "caller-left", []string{"person-2"})
+	s.Require().NoError(err)
+	s.Empty(legs, "the phone of a call of another type")
+	s.Zero(s.countQueries(func() { _, _ = s.store.CallLegs.OfParticipants(s.ctx, scope, "default", "caller-left", nil) }))
+
+	open("human-left", Outbound, "human-2", s.base, &later)
+	open("human-left", Inbound, "caller-2", s.base, nil)
+	s.Equal("caller-2", left(scope, "human-left"))
+
+	open("no-transfer", Outbound, "person-3", s.base, nil)
+	s.Empty(left(scope, "no-transfer"))
+
+	open("unanswered", Outbound, "", s.base, &later)
+	open("unanswered", Outbound, "person-9", s.base, nil)
+	s.Empty(left(scope, "unanswered"), "nobody answered the other leg")
+
+	open("rings", Outbound, "human-4", s.base, &later)
+	open("rings", Inbound, "caller-4", s.base, nil)
+	open("rings", Outbound, "", s.base, nil)
+	s.Equal("caller-4", left(scope, "rings"), "a phone that rings is not in the call")
+
+	open("two-phones", Outbound, "caller-9", s.base, &later)
+	open("two-phones", Outbound, "human-9", s.base, nil)
+	open("two-phones", Outbound, "human-10", s.base, nil)
+	s.Empty(left(scope, "two-phones"), "two phones are still in the call")
+
+	open("nobody", Outbound, "caller-11", s.base, &later)
+	open("nobody", Outbound, "", s.base, nil)
+	s.Empty(left(scope, "nobody"), "no phone is left to check")
+
+	open("earlier", Outbound, "person-5", before.Add(-time.Minute), &before)
+	open("earlier", Outbound, "person-6", s.base, nil)
+	s.Empty(left(scope, "earlier"), "the other phone was in an earlier call")
+}
+
+func (s *StoreSuite) TestAPhoneThatLeftBeforeTheDialCountsOnlyInTheSameStreamSession() {
+	before := s.base.Add(-time.Second)
+	open := func(callID string, change func(*CallLeg)) {
+		leg := CallLeg{CustomerID: "app", StreamAppPK: 7, CallType: "default", CallID: callID, Vendor: "telnyx",
+			Direction: Outbound, DialedAt: s.base, StartedAt: &s.base}
+		change(&leg)
+		opened, err := s.store.CallLegs.Open(s.ctx, &leg)
+		s.Require().NoError(err)
+		s.Require().True(opened)
+	}
+	staying := func(callID, session string) {
+		open(callID, func(leg *CallLeg) { leg.StreamSessionID, leg.ParticipantSession = session, "staying" })
+	}
+	gone := func(callID, session string, ended time.Time, change ...func(*CallLeg)) {
+		open(callID, func(leg *CallLeg) {
+			leg.StreamSessionID, leg.ParticipantSession, leg.EndedAt = session, "gone", &ended
+			leg.DialedAt, leg.StartedAt = ended.Add(-time.Minute), nil
+			for _, apply := range change {
+				apply(leg)
+			}
+		})
+	}
+	found := func(callID string) bool {
+		_, found, err := s.store.CallLegs.LeftBehind(s.ctx, AppScope{App: 7}, "default", callID)
+		s.Require().NoError(err)
+		return found
+	}
+
+	staying("same-session", "sfu-1")
+	gone("same-session", "sfu-1", before)
+	s.True(found("same-session"), "the phone hung up before the dial of the one that stays")
+
+	staying("other-session", "sfu-2")
+	gone("other-session", "sfu-1", before)
+	s.False(found("other-session"), "the phone that left was in an earlier call with this id")
+
+	staying("no-session", "")
+	gone("no-session", "", before)
+	s.False(found("no-session"), "two legs with no session are not known to share one")
+
+	staying("at-the-dial", "")
+	gone("at-the-dial", "", s.base)
+	s.True(found("at-the-dial"), "a phone that left as the dial was taken is part of this call")
+
+	answered := s.base.Add(10 * time.Second)
+	open("during-the-ring", func(leg *CallLeg) { leg.ParticipantSession, leg.StartedAt = "staying", &answered })
+	gone("during-the-ring", "", s.base.Add(time.Second))
+	s.True(found("during-the-ring"), "a phone that left while the other one rang is part of this call")
+
+	open("caller-stays", func(leg *CallLeg) {
+		leg.Direction, leg.StreamSessionID, leg.ParticipantSession = Inbound, "sfu-1", "caller"
+		leg.DialedAt = s.base.Add(-time.Minute)
+	})
+	gone("caller-stays", "sfu-1", s.base)
+	s.True(found("caller-stays"), "the transferred phone left the caller behind")
+
+	staying("other-app", "sfu-1")
+	gone("other-app", "sfu-1", before, func(leg *CallLeg) { leg.StreamAppPK = 8 })
+	s.False(found("other-app"), "another app's call of the same id")
+
+	staying("other-type", "sfu-1")
+	gone("other-type", "sfu-1", before, func(leg *CallLeg) { leg.CallType = "livestream" })
+	s.False(found("other-type"), "a call of another type with the same id")
+}
+
+func (s *StoreSuite) TestAPhoneCanRingUntilItAnswersOrItsWindowEnds() {
+	since := s.base.Add(-2 * time.Minute)
+	open := func(callID string, change func(*CallLeg)) {
+		leg := CallLeg{CustomerID: "app", StreamAppPK: 7, CallType: "default", CallID: callID, Vendor: "telnyx",
+			Direction: Outbound, DialedAt: s.base}
+		change(&leg)
+		opened, err := s.store.CallLegs.Open(s.ctx, &leg)
+		s.Require().NoError(err)
+		s.Require().True(opened)
+	}
+	canRing := func(scope AppScope, callType, callID string) bool {
+		ringing, err := s.store.CallLegs.CanRing(s.ctx, scope, callType, callID, since)
+		s.Require().NoError(err)
+		return ringing
+	}
+	own := AppScope{App: 7}
+
+	s.Equal(1, s.countQueries(func() { s.False(canRing(own, "default", "nobody")) }))
+
+	open("rings", func(leg *CallLeg) { leg.DialedAt = since.Add(time.Microsecond) })
+	s.True(canRing(own, "default", "rings"))
+	s.False(canRing(AppScope{App: 8, Unpinned: true}, "default", "rings"), "another app's call of the same id")
+	s.False(canRing(own, "livestream", "rings"), "a call of another type with the same id")
+
+	open("rang-out", func(leg *CallLeg) { leg.DialedAt = since })
+	s.False(canRing(own, "default", "rang-out"))
+
+	open("answered", func(leg *CallLeg) { leg.StartedAt = &leg.DialedAt })
+	s.False(canRing(own, "default", "answered"))
+
+	open("ended", func(leg *CallLeg) { leg.EndedAt = &leg.DialedAt })
+	s.False(canRing(own, "default", "ended"))
 }

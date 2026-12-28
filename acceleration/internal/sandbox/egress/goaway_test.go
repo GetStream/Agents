@@ -4,6 +4,7 @@ package egress_test
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
@@ -31,9 +32,11 @@ const keptBody = 1 << 20
 // the graceful close after which RFC 9113 section 6.8 lets a client send the request again. Every later connection
 // is Go's HTTP/2 server, which answers 200 and keeps the SHA-256 of each body it read whole.
 type goAwayOrigin struct {
-	conns  atomic.Int32
-	mu     sync.Mutex
-	bodies []string
+	conns atomic.Int32
+	// carried counts the connections that carried a request.
+	carried atomic.Int32
+	mu      sync.Mutex
+	bodies  []string
 }
 
 func (s *ProxySuite) goAwayOrigin() *goAwayOrigin {
@@ -71,7 +74,12 @@ func (s *ProxySuite) goAwayOrigin() *goAwayOrigin {
 					origin.goAway(conn)
 					return
 				}
-				server.ServeConn(conn, &http2.ServeConnOpts{Handler: handler})
+				var carried sync.Once
+				counted := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					carried.Do(func() { origin.carried.Add(1) })
+					handler(w, r)
+				})
+				server.ServeConn(conn, &http2.ServeConnOpts{Handler: counted})
 			}()
 		}
 	}()
@@ -90,13 +98,18 @@ func (o *goAwayOrigin) goAway(conn net.Conn) {
 	if framer.WriteSettings() != nil {
 		return
 	}
-	sent := false
+	sent, carried := false, false
 	for {
 		frame, err := framer.ReadFrame()
 		if err != nil {
 			return
 		}
 		switch frame := frame.(type) {
+		case *http2.HeadersFrame:
+			if !carried {
+				carried = true
+				o.carried.Add(1)
+			}
 		case *http2.SettingsFrame:
 			if !frame.IsAck() && framer.WriteSettingsAck() != nil {
 				return
@@ -148,7 +161,14 @@ func (s *ProxySuite) TestARequestAnHTTP2HostLeftUnprocessedIsSentAgain() {
 		for _, chunked := range []bool{false, true} {
 			for _, authorization := range []string{"Bearer " + s.placeholder, ""} {
 				what := fmt.Sprint(size, " ", boolName("chunked", chunked), " ", authorization)
-				s.overHTTP2()
+				var dialed atomic.Int32
+				s.overHTTP2(func(options *egress.Options) {
+					dial := options.Dial
+					options.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+						dialed.Add(1)
+						return dial(ctx, network, address)
+					}
+				})
 				origin := s.goAwayOrigin()
 				body := strings.Repeat("0032want ", size/9) + strings.Repeat("x", size%9)
 				var reader io.Reader = strings.NewReader(body)
@@ -167,7 +187,10 @@ func (s *ProxySuite) TestARequestAnHTTP2HostLeftUnprocessedIsSentAgain() {
 				s.Equal(http.StatusOK, response.StatusCode, what)
 				s.Equal("processed", answer, what)
 				s.Equal([]string{digest([]byte(body))}, origin.processed(), what)
-				s.Equal(int32(2), origin.conns.Load(), what)
+				// Go's transport can open a connection that it closes unused, so this counts the connections a
+				// request came on.
+				s.Equal(int32(2), origin.carried.Load(), what)
+				s.Zero(dialed.Load(), "%s: the proxy dialed the host outside its transport", what)
 			}
 		}
 	}
@@ -300,7 +323,12 @@ func (s *ProxySuite) keptBodies() int64 {
 // stalled opens a tunnel and sends a POST to path whose body stops short: declared keptBody and one byte missing, or
 // chunked with its first chunk of keptBody bytes sent and no end.
 func (s *ProxySuite) stalled(path string, chunked bool) *tls.Conn {
-	conn := s.tunnel(&tls.Config{})
+	return s.stalledFor(s.credential, path, chunked)
+}
+
+// stalledFor is stalled in a tunnel of credential's.
+func (s *ProxySuite) stalledFor(credential, path string, chunked bool) *tls.Conn {
+	conn := s.tunnelFor(credential, "api.github.test", &tls.Config{})
 	head := fmt.Sprintf("POST %s HTTP/1.1\r\nHost: api.github.test\r\nAuthorization: Bearer %s\r\n", path, s.placeholder)
 	var err error
 	if chunked {
@@ -381,10 +409,11 @@ func (s *ProxySuite) TestTheBudgetOfKeptBodiesIsGivenBack() {
 	}
 }
 
-// TestABodyACheckKeptIsSentAgainWithNoBudget: the GraphQL and LFS checks hold their body in memory already, so the
-// request has a GetBody from them, and a budget of one byte, which keeps no other body, does not stop the host's
-// GOAWAY from being answered with the request sent again. Without the checks' GetBody the sandbox gets the 502.
-func (s *ProxySuite) TestABodyACheckKeptIsSentAgainWithNoBudget() {
+// TestABodyACheckKeptIsSentAgainOnItsOwnShare: the GraphQL and LFS checks hold their body in memory already, so the
+// request has a GetBody from them, and a budget that has room for that body alone, which no second share of it would
+// fit, does not stop the host's GOAWAY from being answered with the request sent again. Without the checks' GetBody
+// the sandbox gets the 502.
+func (s *ProxySuite) TestABodyACheckKeptIsSentAgainOnItsOwnShare() {
 	cases := map[string]struct {
 		target, contentType, body string
 		grant                     func()
@@ -394,10 +423,10 @@ func (s *ProxySuite) TestABodyACheckKeptIsSentAgainWithNoBudget() {
 	}
 	for name, c := range cases {
 		c.grant()
-		s.overHTTP2(func(options *egress.Options) { options.KeptBodies = 1 })
-		origin := s.goAwayOrigin()
 		// Trailing spaces, JSON's own, carry the body past one DATA frame: the origin's GOAWAY comes with the first.
 		body := c.body + strings.Repeat(" ", 32<<10)
+		s.overHTTP2(func(options *egress.Options) { options.KeptBodies = int64(len(body)) })
+		origin := s.goAwayOrigin()
 		request, err := http.NewRequestWithContext(s.ctx, http.MethodPost, c.target, strings.NewReader(body))
 		s.Require().NoError(err, name)
 		request.Header.Set("Content-Type", c.contentType)
@@ -409,5 +438,6 @@ func (s *ProxySuite) TestABodyACheckKeptIsSentAgainWithNoBudget() {
 		s.Equal(http.StatusOK, response.StatusCode, name)
 		s.Equal("processed", answer, name)
 		s.Equal([]string{digest([]byte(body))}, origin.processed(), name)
+		s.Zero(s.keptBodies(), "%s: the body's share is given back", name)
 	}
 }

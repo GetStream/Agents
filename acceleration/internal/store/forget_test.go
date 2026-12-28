@@ -367,8 +367,7 @@ SELECT customer_id, 'requests', 'insert', jsonb_build_object('usage_id', usage_i
 		s.Require().NoError(s.store.global.NewRaw("EXPLAIN "+sent).Scan(s.ctx, &plan))
 		return strings.Join(plan, "\n")
 	}
-	_, err := s.store.shard.ExecContext(s.ctx, fmt.Sprintf(requests, "known")+"ANALYZE requests, data_changes")
-	s.Require().NoError(err)
+	s.execBulkSetup(s.shardDSN, fmt.Sprintf(requests, "known")+"ANALYZE requests, data_changes")
 
 	const byID = `((payload ->> 'id'::text) = ANY ('{`
 	read := plan("known")
@@ -381,8 +380,7 @@ SELECT customer_id, 'requests', 'insert', jsonb_build_object('usage_id', usage_i
 	}
 	s.Contains(read, byID, "with statistics")
 
-	_, err = s.store.shard.ExecContext(s.ctx, fmt.Sprintf(requests, "new"))
-	s.Require().NoError(err)
+	s.execBulkSetup(s.shardDSN, fmt.Sprintf(requests, "new"))
 
 	read = plan("new")
 	s.Regexp("Index Scan using data_changes_(user|customer)_idx", read, "with statistics from before the app's changes")

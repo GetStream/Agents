@@ -22,6 +22,12 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
 
+// ownCustomer is the customer of the log under test, and saidByOwnCustomer what it says.
+const (
+	ownCustomer       = "customer-1"
+	saidByOwnCustomer = "said by customer 1"
+)
+
 type ChatLogSuite struct {
 	suite.Suite
 	log *Log
@@ -53,13 +59,31 @@ func (s *ChatLogSuite) useChat() *chattest.Server {
 	return chat
 }
 
+// sourcedAs checks that custom carries source under both field names, the new one and the old one.
+func (s *ChatLogSuite) sourcedAs(source string, custom map[string]any) {
+	s.Equal(source, custom[conversation.SourceField])
+	s.Equal(source, custom[conversation.LegacySourceField], "clients that read only the old name must still see it")
+}
+
+// updates are the fields each update of a message set, oldest first: the ephemeral ones, or the
+// partial updates that are stored.
+func (s *ChatLogSuite) updates(chat *chattest.Server, ephemeral bool) []map[string]any {
+	var sets []map[string]any
+	for _, asked := range chat.Requests(chat.Key) {
+		if asked.Set != nil && strings.HasSuffix(asked.Path, "/ephemeral") == ephemeral {
+			sets = append(sets, asked.Set)
+		}
+	}
+	return sets
+}
+
 // queued returns what is waiting to be written. Nothing is started, so nothing drains it.
 func (s *ChatLogSuite) queued() []message {
 	var waiting []message
 	for {
 		select {
 		case queued := <-s.log.queue:
-			waiting = append(waiting, queued)
+			waiting = append(waiting, *queued)
 		case <-time.After(10 * time.Millisecond):
 			return waiting
 		}
@@ -102,7 +126,7 @@ func (s *ChatLogSuite) TestABoundConversationStoresTheTranscriptOnThatChannel() 
 }
 
 func (s *ChatLogSuite) TestAParticipantIsTheAuthorOfWhatTheySaid() {
-	s.log.Record(agent.Heard{
+	s.log.Publish(agent.Heard{
 		Participant: stt.Participant{ID: "session-9", UserID: "alice", Name: "Alice"},
 		Text:        "hello",
 	})
@@ -115,7 +139,7 @@ func (s *ChatLogSuite) TestAParticipantIsTheAuthorOfWhatTheySaid() {
 }
 
 func (s *ChatLogSuite) TestAParticipantWithoutAUserIdFallsBackToTheirSession() {
-	s.log.Record(agent.Heard{Participant: stt.Participant{ID: "session-9"}, Text: "hello"})
+	s.log.Publish(agent.Heard{Participant: stt.Participant{ID: "session-9"}, Text: "hello"})
 
 	waiting := s.queued()
 	s.Require().Len(waiting, 1)
@@ -123,7 +147,7 @@ func (s *ChatLogSuite) TestAParticipantWithoutAUserIdFallsBackToTheirSession() {
 }
 
 func (s *ChatLogSuite) TestTheAgentIsTheAuthorOfItsOwnReplies() {
-	s.log.Record(agent.Responded{TurnID: "turn-1", Text: "hi there"})
+	s.log.Publish(agent.Responded{TurnID: "turn-1", Text: "hi there"})
 
 	waiting := s.queued()
 	s.Require().Len(waiting, 1)
@@ -133,7 +157,7 @@ func (s *ChatLogSuite) TestTheAgentIsTheAuthorOfItsOwnReplies() {
 }
 
 func (s *ChatLogSuite) TestSpeechFinishingStoresTheSpokenReply() {
-	s.log.Record(agent.Spoke{TurnID: "turn-1"})
+	s.log.Publish(agent.Spoke{TurnID: "turn-1"})
 
 	waiting := s.queued()
 	s.Require().Len(waiting, 1)
@@ -142,14 +166,14 @@ func (s *ChatLogSuite) TestSpeechFinishingStoresTheSpokenReply() {
 }
 
 func (s *ChatLogSuite) TestOnlySpeechIsStored() {
-	s.log.Record(agent.Joined{At: time.Now()})
-	s.log.Record(agent.Turn{TurnID: "turn-1", RoundtripMs: 120})
+	s.log.Publish(agent.Joined{At: time.Now()})
+	s.log.Publish(agent.Turn{TurnID: "turn-1", RoundtripMs: 120})
 
 	s.Empty(s.queued(), "a transcript is what was said, not how the agent worked")
 }
 
 func (s *ChatLogSuite) TestAReplyIsWrittenAsItStreams() {
-	s.log.Record(agent.ResponseDelta{TurnID: "turn-1", Text: "hi"})
+	s.log.Publish(agent.ResponseDelta{TurnID: "turn-1", Text: "hi"})
 
 	waiting := s.queued()
 	s.Require().Len(waiting, 1, "a caller should not have to wait for the reply to finish")
@@ -179,7 +203,7 @@ func (s *ChatLogSuite) TestARepliesPiecesAreKeptApartFromAnothers() {
 }
 
 func (s *ChatLogSuite) TestAnInterruptedReplyIsClosedOut() {
-	s.log.Record(agent.Interrupted{TurnID: "turn-1"})
+	s.log.Publish(agent.Interrupted{TurnID: "turn-1"})
 
 	waiting := s.queued()
 	s.Require().Len(waiting, 1, "a reply nobody finished would say it was still coming forever")
@@ -226,7 +250,7 @@ func (s *ChatLogSuite) TestALimitedAppIsNotAskedAgainOnEveryTick() {
 func (s *ChatLogSuite) TestASavedArtifactIsStoredEvenWithoutASpokenReply() {
 	s.useChat()
 	s.log.visible = []string{"save_*"}
-	s.log.Record(agent.ToolRan{ID: "tool-one", TurnID: "turn-one", Tool: "save_canvas", Result: `{"schema_version":1,"status":"stored","publication":"pending","attachment":{"type":"canvas","artifact_id":"canvas-one","revision":2,"title":"Lilacs","sha256":"saved"}}`})
+	s.log.Publish(agent.ToolRan{ID: "tool-one", TurnID: "turn-one", Tool: "save_canvas", Result: `{"schema_version":1,"status":"stored","publication":"pending","attachment":{"type":"canvas","artifact_id":"canvas-one","revision":2,"title":"Lilacs","sha256":"saved"}}`})
 	queued := s.queued()
 	s.Require().NotEmpty(queued)
 	s.Require().Equal(artifact, queued[0].kind, "the card goes before the tool is done")
@@ -240,7 +264,7 @@ func (s *ChatLogSuite) TestASavedArtifactIsStoredEvenWithoutASpokenReply() {
 	response, err := s.log.client.Chat().GetMessage(context.Background(), id, &getstream.GetMessageRequest{})
 	s.Require().NoError(err)
 	stored := response.Data.Message
-	s.Equal(SourceAgent, stored.Custom[SourceField])
+	s.sourcedAs(SourceAgent, stored.Custom)
 	s.Equal(false, stored.Custom[generatingField])
 	s.Require().Len(stored.Attachments, 1)
 	s.Equal("canvas", *stored.Attachments[0].Type)
@@ -259,7 +283,7 @@ func (s *ChatLogSuite) TestOnlyAShownToolsSuccessfulStoredReceiptMakesACard() {
 		{ID: "three", TurnID: "turn", Tool: "save_canvas", Result: `{"status":"not_stored"}`},
 		{ID: "four", Tool: "save_canvas", Result: valid},
 	} {
-		s.log.Record(event)
+		s.log.Publish(event)
 	}
 
 	for _, queued := range s.queued() {
@@ -310,8 +334,8 @@ func (s *ChatLogSuite) TestAnInterruptedReplyIsReadBackAsTalkedOver() {
 func (s *ChatLogSuite) TestAScriptedLineIsStoredOnceItIsSaid() {
 	// A greeting is said without asking the model, and was in no transcript at all.
 	s.useChat()
-	s.log.Record(agent.Said{TurnID: "say-1", Text: "Hi, thanks for getting in touch."})
-	s.log.Record(agent.Spoke{TurnID: "say-1"})
+	s.log.Publish(agent.Said{TurnID: "say-1", Text: "Hi, thanks for getting in touch."})
+	s.log.Publish(agent.Spoke{TurnID: "say-1"})
 	writer := newWriter(s.T().Context(), s.log)
 	for _, queued := range s.queued() {
 		writer.handle(queued)
@@ -320,7 +344,7 @@ func (s *ChatLogSuite) TestAScriptedLineIsStoredOnceItIsSaid() {
 	stored := s.channel()
 	s.Require().Len(stored, 1)
 	s.Equal("Hi, thanks for getting in touch.", stored[0].Text)
-	s.Equal(SourceAgent, stored[0].Custom[SourceField])
+	s.sourcedAs(SourceAgent, stored[0].Custom)
 }
 
 func (s *ChatLogSuite) TestANativePartialAfterInterruptIsKeptAsInterrupted() {
@@ -352,7 +376,7 @@ func (s *ChatLogSuite) TestSilenceIsNotStored() {
 func (s *ChatLogSuite) TestSpeechIsStoredAsSpeech() {
 	// The channel is a way in as well as a record, so what the agent answered as it was
 	// said has to be tellable from a question somebody has just written.
-	s.log.Record(agent.Heard{
+	s.log.Publish(agent.Heard{
 		Participant: stt.Participant{ID: "session-9", UserID: "alice"},
 		Text:        "hello",
 	})
@@ -363,9 +387,9 @@ func (s *ChatLogSuite) TestSpeechIsStoredAsSpeech() {
 }
 
 func (s *ChatLogSuite) TestEverythingTheAgentSaysIsStoredAsTheAgents() {
-	s.log.Record(agent.ResponseDelta{TurnID: "turn-1", Text: "hi"})
-	s.log.Record(agent.Responded{TurnID: "turn-1", Text: "hi there"})
-	s.log.Record(agent.Interrupted{TurnID: "turn-2"})
+	s.log.Publish(agent.ResponseDelta{TurnID: "turn-1", Text: "hi"})
+	s.log.Publish(agent.Responded{TurnID: "turn-1", Text: "hi there"})
+	s.log.Publish(agent.Interrupted{TurnID: "turn-2"})
 
 	waiting := s.queued()
 	s.Require().Len(waiting, 3)
@@ -457,7 +481,7 @@ func (s *ChatLogSuite) TestWhatAParticipantIsSayingIsOneMessageThatSettles() {
 	s.Require().Len(stored, 1, "revisions update the message rather than adding one each")
 	s.Equal("Where is my order 1042?", stored[0].Text)
 	s.Equal(false, stored[0].Custom[generatingField])
-	s.Equal(SourceSpeech, stored[0].Custom[SourceField])
+	s.sourcedAs(SourceSpeech, stored[0].Custom)
 	s.Empty(writer.listening)
 }
 
@@ -491,6 +515,21 @@ func (s *ChatLogSuite) TestALineHeardAgainGrownIsWrittenOverRatherThanStoredTwic
 	s.Require().Len(stored, 1, "the line carried on is the same line")
 	s.Equal("Woah. This is weird.", stored[0].Text)
 	s.Equal(false, stored[0].Custom[generatingField])
+}
+
+func (s *ChatLogSuite) TestWhatAParticipantIsSayingIsShownUnderBothNames() {
+	chat := s.useChat()
+	writer := newWriter(s.T().Context(), s.log)
+	alice := User{ID: "alice"}
+	writer.handle(message{author: alice, text: "where is", kind: hearing, source: SourceSpeech})
+	writer.show()
+	writer.handle(message{author: alice, text: "where is my order", kind: hearing, source: SourceSpeech})
+	writer.show()
+
+	shown := s.updates(chat, true)
+
+	s.Require().Len(shown, 1, "the second revision reaches watchers without a write")
+	s.sourcedAs(SourceSpeech, shown[0])
 }
 
 func (s *ChatLogSuite) TestTwoLinesUnderOneUserAreKeptApart() {
@@ -573,7 +612,7 @@ func (s *ChatLogSuite) written(events ...agent.Event) []getstream.MessageRespons
 	s.useChat()
 	writer := newWriter(s.T().Context(), s.log)
 	for _, event := range events {
-		s.log.Record(event)
+		s.log.Publish(event)
 		for _, queued := range s.queued() {
 			writer.handle(queued)
 		}
@@ -713,10 +752,10 @@ func (s *ChatLogSuite) TestAWrittenReplyNamesNoTurn() {
 
 func (s *ChatLogSuite) TestALineSaidUnaskedIsReadBackWithWhatItWasFor() {
 	s.useChat()
-	s.log.Record(agent.Said{TurnID: "say-1", Text: "Hi there.", Purpose: agent.PurposeGreeting})
-	s.log.Record(agent.Spoke{TurnID: "say-1"})
-	s.log.Record(agent.Responded{TurnID: "back-1", Text: "Are you still there?", Purpose: agent.PurposeCheckIn})
-	s.log.Record(agent.Spoke{TurnID: "back-1"})
+	s.log.Publish(agent.Said{TurnID: "say-1", Text: "Hi there.", Purpose: agent.PurposeGreeting})
+	s.log.Publish(agent.Spoke{TurnID: "say-1"})
+	s.log.Publish(agent.Responded{TurnID: "back-1", Text: "Are you still there?", Purpose: agent.PurposeCheckIn})
+	s.log.Publish(agent.Spoke{TurnID: "back-1"})
 	writer := newWriter(s.T().Context(), s.log)
 	for _, queued := range s.queued() {
 		writer.handle(queued)
@@ -813,7 +852,7 @@ func (s *ChatLogSuite) TestATranscriptChannelIsStampedWithItsCustomer() {
 	// channel says so: a call row names an agent id, and an agent id is anybody's to pick.
 	chat := chattest.NewServer(s.T())
 	log, err := New(Options{
-		AgentID: "agent-1", CustomerID: "customer-1",
+		AgentID: "agent-1", CustomerID: ownCustomer,
 		Agent: User{ID: "vision-agent"}, APIKey: "key", APISecret: "secret",
 		Logger: slog.New(slog.DiscardHandler),
 	})
@@ -825,7 +864,7 @@ func (s *ChatLogSuite) TestATranscriptChannelIsStampedWithItsCustomer() {
 
 	created, ok := chat.Channel("agent-1")
 	s.Require().True(ok)
-	s.Equal("customer-1", created["custom"].(map[string]any)[conversation.CustomerField])
+	s.Equal(ownCustomer, created["custom"].(map[string]any)[conversation.CustomerField])
 }
 
 // Every request about the channel names the type the log was given, else the agent type: a
@@ -845,9 +884,9 @@ func (s *ChatLogSuite) TestEveryWriteNamesTheChannelsType() {
 		s.Require().NoError(err)
 
 		s.Require().NoError(log.Start(context.Background()))
-		log.Record(agent.Heard{Participant: stt.Participant{ID: "session-9", UserID: "anya"}, Text: "I'm sick"})
-		log.Record(agent.Responding{TurnID: "turn-1"})
-		log.Record(agent.ToolRan{ID: "tool-1", TurnID: "turn-1", Tool: "save_canvas", Result: `{"schema_version":1,"status":"stored",` +
+		log.Publish(agent.Heard{Participant: stt.Participant{ID: "session-9", UserID: "anya"}, Text: "I'm sick"})
+		log.Publish(agent.Responding{TurnID: "turn-1"})
+		log.Publish(agent.ToolRan{ID: "tool-1", TurnID: "turn-1", Tool: "save_canvas", Result: `{"schema_version":1,"status":"stored",` +
 			`"publication":"pending","attachment":{"type":"canvas","artifact_id":"canvas-1","revision":1,"title":"Rota","sha256":"saved"}}`})
 		log.Close()
 
@@ -885,7 +924,7 @@ func (s *ChatLogSuite) TestATranscriptChannelOfNoTeamIsMadeWithNone() {
 func (s *ChatLogSuite) madeIn(team string) map[string]any {
 	chat := chattest.NewServer(s.T())
 	log, err := New(Options{
-		AgentID: "agent-1", CustomerID: "customer-1", Team: team,
+		AgentID: "agent-1", CustomerID: ownCustomer, Team: team,
 		Agent: User{ID: "vision-agent"}, Client: chat.Client, Logger: slog.New(slog.DiscardHandler),
 	})
 	s.Require().NoError(err)
@@ -896,32 +935,138 @@ func (s *ChatLogSuite) madeIn(team string) map[string]any {
 	return created
 }
 
-func (s *ChatLogSuite) TestACallDoesNotRestampAChannelAnotherCustomerOpenedFirst() {
-	// Agent ids are the customers' own words, so in a shared app another customer can open
-	// the channel first. The stamp it put there stays: a call naming the same agent id
-	// does not take the channel, nor its transcript, over.
+// stampedChannel makes the channel id in a fresh Chat the way its creator does, stamped for
+// customer, or with no stamp for "".
+func (s *ChatLogSuite) stampedChannel(id, customer string) *chattest.Server {
 	chat := chattest.NewServer(s.T())
 	creator := "reader-customer-2"
-	_, err := chat.Client.Chat().GetOrCreateChannel(context.Background(), ChannelType, "agent-1",
+	data := &getstream.ChannelInput{CreatedByID: &creator}
+	if customer != "" {
+		data.Custom = map[string]any{conversation.CustomerField: customer}
+	}
+	_, err := chat.Client.Chat().GetOrCreateChannel(context.Background(), ChannelType, id,
+		&getstream.GetOrCreateChannelRequest{Data: data})
+	s.Require().NoError(err)
+	return chat
+}
+
+// logFor is a log for customer on channel id of chat, over the options given.
+func (s *ChatLogSuite) logFor(chat *chattest.Server, customer string, options Options) *Log {
+	options.AgentID, options.CustomerID = "agent-1", customer
+	options.Agent, options.Client, options.Logger = User{ID: "vision-agent"}, chat.Client, slog.New(slog.DiscardHandler)
+	log, err := New(options)
+	s.Require().NoError(err)
+	return log
+}
+
+func (s *ChatLogSuite) TestACallWritesNothingIntoAChannelAnotherCustomerOpenedFirst() {
+	// Customers choose their own agent ids, so another customer of the same app can open the
+	// channel first. Its customer id stays on the channel. This log does not take the channel
+	// over and writes nothing into it.
+	chat := s.stampedChannel("agent-1", "customer-2")
+	log := s.logFor(chat, ownCustomer, Options{})
+
+	err := log.Start(context.Background())
+	log.Reply(saidByOwnCustomer)
+	log.Close()
+
+	s.Require().ErrorIs(err, conversation.ErrChannelOfAnother)
+	s.Empty(chat.Messages("agent-1"))
+	kept, ok := chat.Channel("agent-1")
+	s.Require().True(ok)
+	s.Equal("customer-2", kept["custom"].(map[string]any)[conversation.CustomerField])
+	s.Equal("reader-customer-2", kept["created_by_id"])
+}
+
+func (s *ChatLogSuite) TestACallWritesIntoAChannelStampedForItsCustomer() {
+	chat := s.stampedChannel("agent-1", ownCustomer)
+	log := s.logFor(chat, ownCustomer, Options{})
+
+	s.Require().NoError(log.Start(context.Background()))
+	log.Reply(saidByOwnCustomer)
+	log.Close()
+
+	s.Equal([]string{saidByOwnCustomer}, chat.Messages("agent-1"))
+}
+
+func (s *ChatLogSuite) TestACallWritesIntoAChannelMadeBeforeChannelsWereStamped() {
+	chat := s.stampedChannel("agent-1", "")
+	log := s.logFor(chat, ownCustomer, Options{})
+
+	s.Require().NoError(log.Start(context.Background()))
+	log.Reply(saidByOwnCustomer)
+	log.Close()
+
+	s.Equal([]string{saidByOwnCustomer}, chat.Messages("agent-1"))
+}
+
+func (s *ChatLogSuite) TestABoundConversationOfAnotherCustomerIsWrittenNowhere() {
+	// The rule is on the channel, not on the id of a thread: any channel the log is told to
+	// write into is checked, whatever its type.
+	chat := chattest.NewServer(s.T())
+	creator := "reader-customer-2"
+	_, err := chat.Client.Chat().GetOrCreateChannel(context.Background(), "callouts", "standup",
 		&getstream.GetOrCreateChannelRequest{Data: &getstream.ChannelInput{
 			CreatedByID: &creator, Custom: map[string]any{conversation.CustomerField: "customer-2"},
 		}})
 	s.Require().NoError(err)
-	log, err := New(Options{
-		AgentID: "agent-1", CustomerID: "customer-1",
-		Agent: User{ID: "vision-agent"}, APIKey: "key", APISecret: "secret",
-		Logger: slog.New(slog.DiscardHandler),
-	})
-	s.Require().NoError(err)
-	log.client = chat.Client
+	log := s.logFor(chat, ownCustomer, Options{Channel: "standup", ChannelType: "callouts"})
+
+	err = log.Start(context.Background())
+	log.Reply(saidByOwnCustomer)
+	log.Close()
+
+	s.Require().ErrorIs(err, conversation.ErrChannelOfAnother)
+	s.Empty(chat.Messages("callouts:standup"))
+}
+
+func (s *ChatLogSuite) TestAConversationTheCallerOpenedIsNotAskedForAgain() {
+	// An opened channel was read and checked by the caller, so Start reads nothing.
+	chat := s.stampedChannel("agent-1", "customer-2")
+	log := s.logFor(chat, ownCustomer, Options{Channel: "agent-1", Opened: true})
+	made := len(chat.Requests(chat.Key))
 
 	s.Require().NoError(log.Start(context.Background()))
 	log.Close()
 
-	kept, ok := chat.Channel("agent-1")
-	s.Require().True(ok)
-	s.Equal("customer-2", kept["custom"].(map[string]any)[conversation.CustomerField])
-	s.Equal(creator, kept["created_by_id"])
+	for _, asked := range chat.Requests(chat.Key)[made:] {
+		s.NotContains(asked.Path, "/query")
+	}
+}
+
+func (s *ChatLogSuite) TestAnAgentWithNoCustomerIsRefusedAChannelThatIsStamped() {
+	chat := s.stampedChannel("agent-1", "customer-2")
+	log := s.logFor(chat, "", Options{})
+
+	err := log.Start(context.Background())
+	log.Close()
+
+	s.ErrorIs(err, conversation.ErrChannelOfAnother)
+}
+
+func (s *ChatLogSuite) TestAnAgentWithNoCustomerWritesIntoAChannelThatIsNotStamped() {
+	chat := s.stampedChannel("agent-1", "")
+	log := s.logFor(chat, "", Options{})
+
+	s.Require().NoError(log.Start(context.Background()))
+	log.Reply("said by the agent")
+	log.Close()
+
+	s.Equal([]string{"said by the agent"}, chat.Messages("agent-1"))
+}
+
+func (s *ChatLogSuite) TestAChannelThatCannotBeReadIsNotTakenForAnothers() {
+	// A failed read is not a refusal. Start returns the read error, and the episode card still
+	// names the channel.
+	chat := s.stampedChannel("agent-1", ownCustomer)
+	chat.Fail(http.MethodPost, "/query")
+	log := s.logFor(chat, ownCustomer, Options{})
+
+	err := log.Start(context.Background())
+	log.Close()
+
+	s.Require().Error(err)
+	s.NotErrorIs(err, conversation.ErrChannelOfAnother)
 }
 
 func (s *ChatLogSuite) TestReadingATranscriptCreatesNoChannel() {
@@ -930,7 +1075,7 @@ func (s *ChatLogSuite) TestReadingATranscriptCreatesNoChannel() {
 	chat := chattest.NewServer(s.T())
 	reader := NewReaderFromClient(chat.Client)
 
-	said, err := reader.Transcript(context.Background(), Read{Channel: "agent-never", Customer: "customer-1"})
+	said, err := reader.Transcript(context.Background(), Read{Channel: "agent-never", Customer: ownCustomer})
 
 	s.Require().NoError(err)
 	s.Empty(said)
@@ -954,7 +1099,7 @@ func (s *ChatLogSuite) TestATranscriptIsReadOnlyFromAChannelTheCustomerHolds() {
 
 	theirs, err := reader.Transcript(context.Background(), Read{Channel: s.log.channel, Customer: "customer-2"})
 	s.Require().NoError(err)
-	mine, err := reader.Transcript(context.Background(), Read{Channel: s.log.channel, Customer: "customer-1"})
+	mine, err := reader.Transcript(context.Background(), Read{Channel: s.log.channel, Customer: ownCustomer})
 	s.Require().NoError(err)
 
 	s.Len(theirs, 1)
@@ -1006,7 +1151,7 @@ func (s *ChatLogSuite) TestAMembersLineMarkedAsTheAgentsIsTheMembersOnceTheWrite
 	} {
 		_, err := chat.Client.Chat().SendMessage(context.Background(), ChannelType, s.log.channel,
 			&getstream.SendMessageRequest{Message: getstream.MessageRequest{Text: &marked.text, UserID: &marked.user,
-				Custom: map[string]any{SourceField: SourceAgent}}})
+				Custom: map[string]any{conversation.SourceField: SourceAgent}}})
 		s.Require().NoError(err)
 	}
 	s.typed(chat, "agent-1", "the conversation's own reply")
@@ -1072,9 +1217,9 @@ func (s *ChatLogSuite) useTimings() {
 	s.log.timings = true
 }
 
-// timing turns a turn into what the writer is handed for it, the way Record queues it.
+// timing turns a turn into what the writer is handed for it, the way Publish queues it.
 func (s *ChatLogSuite) timing(turn agent.Turn) message {
-	s.log.Record(turn)
+	s.log.Publish(turn)
 	waiting := s.queued()
 	s.Require().Len(waiting, 1)
 	return waiting[0]
@@ -1082,7 +1227,7 @@ func (s *ChatLogSuite) timing(turn agent.Turn) message {
 
 func (s *ChatLogSuite) TestTimingsAreOffUnlessAsked() {
 	s.useChat()
-	s.log.Record(agent.Turn{TurnID: "turn-1", RoundtripMs: 500, STTLatencyMs: 6})
+	s.log.Publish(agent.Turn{TurnID: "turn-1", RoundtripMs: 500, STTLatencyMs: 6})
 	s.Empty(s.queued(), "a developer's option is not something every transcript carries")
 
 	writer := newWriter(s.T().Context(), s.log)
@@ -1328,7 +1473,7 @@ func (s *ChatLogSuite) TestWhatIsHeldForTimingsIsBounded() {
 // play hands the log events as a session does, and the writer what they queued.
 func (s *ChatLogSuite) play(writer *writer, events ...agent.Event) {
 	for _, event := range events {
-		s.log.Record(event)
+		s.log.Publish(event)
 	}
 	for _, queued := range s.queued() {
 		writer.handle(queued)
@@ -1577,7 +1722,7 @@ func (s *ChatLogSuite) TestClosingClearsAnIndicatorLeftUp() {
 	chat := s.useChat()
 	s.Require().NoError(s.log.Start(context.Background()))
 
-	s.log.Record(agent.Responding{TurnID: "turn-1"})
+	s.log.Publish(agent.Responding{TurnID: "turn-1"})
 	s.log.Close()
 
 	s.Equal([]string{"AI_STATE_THINKING turn-1", "clear turn-1"}, s.trail(chat, "turn-1"))
@@ -2034,7 +2179,7 @@ func (s *ChatLogSuite) TestConcurrentEnqueueAndCloseDoesNotRaceOrPanic() {
 			defer wg.Done()
 			<-start
 			for j := range 200 {
-				s.log.Record(agent.ResponseDelta{TurnID: fmt.Sprintf("turn-%d", id), Text: "x"})
+				s.log.Publish(agent.ResponseDelta{TurnID: fmt.Sprintf("turn-%d", id), Text: "x"})
 				s.log.Say(User{ID: "alice"}, fmt.Sprintf("hi %d", j))
 				s.log.Reply("note")
 			}
@@ -2052,7 +2197,132 @@ func (s *ChatLogSuite) TestConcurrentEnqueueAndCloseDoesNotRaceOrPanic() {
 	wg.Wait()
 
 	// Enqueuing after Close is a safe no-op.
-	s.log.Record(agent.ResponseDelta{TurnID: "after", Text: "x"})
+	s.log.Publish(agent.ResponseDelta{TurnID: "after", Text: "x"})
 	s.log.Say(User{ID: "alice"}, "after")
 	s.log.Reply("after")
+}
+
+func (s *ChatLogSuite) TestInterruptedNativeReplyFollowedByRespondedDoesNotDuplicateMessage() {
+	chat := s.useChat()
+	writer := newWriter(s.T().Context(), s.log)
+
+	s.play(writer, agent.Responding{TurnID: "t1"})
+	s.play(writer, agent.ResponseDelta{TurnID: "t1", Text: "Partial reply"})
+	writer.show()
+	s.Require().Len(chat.Messages(s.log.channel), 1)
+
+	s.play(writer, agent.Interrupted{TurnID: "t1"})
+	s.play(writer, agent.Responded{TurnID: "t1", Text: "Partial reply"})
+
+	s.Equal([]string{"Partial reply"}, chat.Messages(s.log.channel), "a trailing Responded after Interrupted must patch the existing message, not create a duplicate")
+}
+
+func (s *ChatLogSuite) TestResponseDeltaReplaceOverwritesInsteadOfAppending() {
+	chat := s.useChat()
+	writer := newWriter(s.T().Context(), s.log)
+
+	s.play(writer, agent.Responding{TurnID: "t1"})
+	s.play(writer, agent.ResponseDelta{TurnID: "t1", Text: "I can"})
+	s.play(writer, agent.ResponseDelta{TurnID: "t1", Text: "I can't", Replace: true})
+	writer.show()
+
+	s.Equal([]string{"I can't"}, chat.Messages(s.log.channel))
+}
+
+func (s *ChatLogSuite) TestAReplyShownAsItIsWrittenIsMarkedUnderBothNames() {
+	chat := s.useChat()
+	writer := newWriter(s.T().Context(), s.log)
+
+	writer.handle(message{author: s.log.agent, text: "Your order", turnID: "turn-1", kind: piece, source: SourceAgent})
+	writer.show()
+	writer.handle(message{author: s.log.agent, text: " ships today", turnID: "turn-1", kind: piece, source: SourceAgent})
+	writer.show()
+
+	stored := s.channel()
+	s.Require().Len(stored, 1)
+	s.sourcedAs(SourceAgent, stored[0].Custom)
+	shown := s.updates(chat, true)
+	s.Require().Len(shown, 1, "the second revision reaches watchers without a write")
+	s.sourcedAs(SourceAgent, shown[0])
+}
+
+func (s *ChatLogSuite) TestASpokenReplyIsMarkedUnderBothNamesWhenItSettles() {
+	chat := s.useChat()
+	writer := newWriter(s.T().Context(), s.log)
+
+	writer.handle(message{author: s.log.agent, text: "Your order", turnID: "turn-1", kind: piece, source: SourceAgent})
+	writer.show()
+	writer.handle(message{author: s.log.agent, text: "Your order ships today.", turnID: "turn-1", kind: prepared, source: SourceAgent})
+	writer.handle(message{author: s.log.agent, turnID: "turn-1", kind: spoken, source: SourceAgent})
+
+	settled := s.updates(chat, false)
+	s.Require().NotEmpty(settled)
+	s.Equal("Your order ships today.", settled[len(settled)-1]["text"])
+	s.sourcedAs(SourceAgent, settled[len(settled)-1])
+}
+
+func (s *ChatLogSuite) TestAnInterruptedReplyIsMarkedUnderBothNamesWhenItIsClosed() {
+	chat := s.useChat()
+	writer := newWriter(s.T().Context(), s.log)
+
+	writer.handle(message{author: s.log.agent, text: "Your order", turnID: "turn-1", kind: piece, source: SourceAgent})
+	writer.show()
+	writer.handle(message{author: s.log.agent, text: "Your order ships today.", turnID: "turn-1", kind: prepared, source: SourceAgent})
+	writer.handle(message{author: s.log.agent, turnID: "turn-1", kind: interrupt, source: SourceAgent})
+
+	closed := s.updates(chat, false)
+	s.Require().NotEmpty(closed)
+	s.Equal(true, closed[len(closed)-1][interruptedField])
+	s.sourcedAs(SourceAgent, closed[len(closed)-1])
+}
+
+func (s *ChatLogSuite) TestWhatAParticipantSaidIsMarkedUnderBothNamesWhenItSettles() {
+	chat := s.useChat()
+	writer := newWriter(s.T().Context(), s.log)
+	alice := User{ID: "alice"}
+
+	writer.handle(message{author: alice, text: "where is", kind: hearing, source: SourceSpeech})
+	writer.show()
+	writer.handle(message{author: alice, text: "Where is my order?", kind: heard, source: SourceSpeech})
+
+	settled := s.updates(chat, false)
+	s.Require().NotEmpty(settled)
+	s.Equal("Where is my order?", settled[len(settled)-1]["text"])
+	s.sourcedAs(SourceSpeech, settled[len(settled)-1])
+}
+
+func (s *ChatLogSuite) TestALineStoredBeforeTheMarkHadItsOwnNameIsStillTheAgents() {
+	chat := s.useChat()
+	text := "Your order ships today."
+	_, err := chat.Client.Chat().SendMessage(context.Background(), ChannelType, s.log.channel,
+		&getstream.SendMessageRequest{Message: getstream.MessageRequest{Text: &text, UserID: &s.log.agent.ID,
+			Custom: map[string]any{conversation.LegacySourceField: SourceAgent, generatingField: false}}})
+	s.Require().NoError(err)
+
+	said, err := NewReaderFromClient(chat.Client).Transcript(context.Background(), Read{Channel: s.log.channel})
+
+	s.Require().NoError(err)
+	s.Require().Len(said, 1)
+	s.True(said[0].Agent)
+}
+
+// A customer's own "source" is no mark of the router's, so a line that carries one reads by its
+// author, as a line with no source does.
+func (s *ChatLogSuite) TestALineWithTheCustomersOwnSourceReadsByItsAuthor() {
+	chat := s.useChat()
+	for _, line := range []struct{ user, text string }{{"agent-1", "Your order ships today."}, {"alice", "Where is my order?"}} {
+		_, err := chat.Client.Chat().SendMessage(context.Background(), ChannelType, s.log.channel,
+			&getstream.SendMessageRequest{Message: getstream.MessageRequest{Text: &line.text, UserID: &line.user,
+				Custom: map[string]any{conversation.LegacySourceField: chattest.CustomersSource, generatingField: false}}})
+		s.Require().NoError(err)
+	}
+
+	said, err := NewReaderFromClient(chat.Client).Transcript(context.Background(), Read{Channel: s.log.channel, Agent: "agent-1"})
+
+	s.Require().NoError(err)
+	agent := map[string]bool{}
+	for _, line := range said {
+		agent[line.Speaker] = line.Agent
+	}
+	s.Equal(map[string]bool{"agent-1": true, "alice": false}, agent)
 }
