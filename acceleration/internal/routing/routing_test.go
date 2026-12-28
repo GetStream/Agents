@@ -660,6 +660,17 @@ func (s *RoutingSuite) TestConfigRejectsAPreferredModelTheAliasWouldNotPick() {
 	s.ErrorContains(config.Validate(), "does not meet its own requirements")
 }
 
+func (s *RoutingSuite) TestConfigRejectsANextPreferredModelThatIsNotDeclared() {
+	config := s.config()
+	config.Aliases["en-low-latency"] = Alias{
+		Languages: []string{"en"}, RequireRealtime: true, Tier: LowLatency,
+		PreferNext: "quick/does-not-exist",
+	}
+
+	s.ErrorContains(config.Validate(),
+		"alias en-low-latency prefers quick/does-not-exist, which is not declared")
+}
+
 func (s *RoutingSuite) TestNamingCandidatesLeavesOutTheOnesNotNamed() {
 	config := s.config()
 	config.Aliases["en-low-latency"] = Alias{
@@ -841,6 +852,16 @@ func (s *RoutingSuite) TestTierNarrowsTheCandidates() {
 	s.Require().NoError(err)
 
 	s.Equal([]string{"lush/multi"}, names(candidates), "only one model is high-quality")
+}
+
+func (s *RoutingSuite) TestMembersAreWhatAShortcutResolvesOver() {
+	var members []string
+	for _, provider := range s.config().Members("multilingual-low-latency") {
+		members = append(members, provider.Name())
+	}
+
+	s.Equal([]string{"quick/multi"}, members)
+	s.Nil(s.config().Members("quick/en"), "a model is not a shortcut")
 }
 
 func (s *RoutingSuite) TestMultilingualAliasExcludesSingleLanguageModels() {
@@ -1767,12 +1788,12 @@ func (s *RoutingSuite) TestSeeingDropsModelsThatCannotTakeAnImage() {
 	s.ErrorIs(err, ErrRequest, "the caller's to change, not a provider's failure")
 }
 
-func (s *RoutingSuite) TestDefaultConfigDeclaresVisionOnOpenAIGeminiAnthropicMetaXAIMoondreamNemotronVLDeepSeekV41FlashAndMiniMaxM4() {
+func (s *RoutingSuite) TestDefaultConfigDeclaresVisionOnOpenAIGeminiAnthropicMetaXAIMoondreamNemotronVLHyDeepSeekV41FlashAndMiniMaxM4() {
 	config, err := DefaultConfig()
 	s.Require().NoError(err)
 
 	for _, provider := range config[LLM].Providers {
-		if provider.Provider == "openai" || provider.Provider == "gemini" || provider.Provider == "anthropic" || provider.Provider == "meta" || provider.Provider == "xai" || provider.Provider == "mistral" || provider.Provider == "moondream" || provider.Model == "nvidia/NVIDIA-Nemotron-3.5-Super-VL" || provider.Model == "MiniMax-M4" ||
+		if provider.Provider == "openai" || provider.Provider == "gemini" || provider.Provider == "anthropic" || provider.Provider == "meta" || provider.Provider == "xai" || provider.Provider == "mistral" || provider.Provider == "moondream" || provider.Model == "nvidia/NVIDIA-Nemotron-3.5-Super-VL" || provider.Model == "tencent/Hy4.1-flash" || provider.Model == "MiniMax-M4" ||
 			provider.Provider == "deepseek" && strings.Contains(provider.Model, "V4.1-Flash") {
 			s.Containsf(provider.InputModalities, "image", "%s should accept images", provider.Name())
 			continue
