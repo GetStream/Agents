@@ -277,7 +277,7 @@ func (s *AgentSuite) TestSilenceDeclinesOnceTheWaitHasPassedSinceTheQuestionWasS
 		s.voice.mu.Lock()
 		s.voice.silent = true
 		s.voice.mu.Unlock()
-		s.askFor()
+		s.askForWithoutFiller()
 
 		s.eventually(func() bool { return s.spokenText("Book order 12?") }, "the question was never said")
 		time.Sleep(600 * time.Millisecond)
@@ -478,6 +478,7 @@ func (s *AgentSuite) TestCuttingOffASecondQuestionLeavesTheFirstStanding() {
 		s.askedToApprove()
 		time.Sleep(time.Second)
 		s.model.mu.Lock()
+		s.model.reply = nil
 		s.model.calls = []llm.ToolCall{{ID: "call-3", Name: "lookup_order", Arguments: `{"order":"13"}`}}
 		s.model.callsOn = len(s.model.asked) + 1
 		s.model.mu.Unlock()
@@ -532,7 +533,7 @@ func (s *AgentSuite) TestAYesToAQuestionTheCallerTalkedOverRunsNothing() {
 		s.voice.mu.Lock()
 		s.voice.silent = true
 		s.voice.mu.Unlock()
-		s.askFor()
+		s.askForWithoutFiller()
 		s.eventually(func() bool { return s.spokenText("Book order 12?") }, "the question was never said")
 		s.confirms(`{"tool_call_id":"call-1","allowed":true}`)
 
@@ -648,6 +649,15 @@ func (s *AgentSuite) agentAsksAndWaits(wait time.Duration) {
 // askFor has the caller ask for order 12, which the model calls lookup_order for.
 func (s *AgentSuite) askFor() {
 	s.model.reply = []string{"Sure."}
+	s.asksFor("lookup_order", `{"order":"12"}`)
+	participant := stt.Participant{ID: "alice"}
+	s.speak(participant)
+	s.says(participant, "book order 12")
+}
+
+// askForWithoutFiller is askFor with no spoken filler, for tests that hold the voice silent.
+func (s *AgentSuite) askForWithoutFiller() {
+	s.model.reply = nil
 	s.asksFor("lookup_order", `{"order":"12"}`)
 	participant := stt.Participant{ID: "alice"}
 	s.speak(participant)
@@ -784,7 +794,7 @@ func (s *AgentSuite) TestTypedYesBeforeTheQuestionsAudioRunsNothing() {
 		s.voice.mu.Lock()
 		s.voice.silent = true
 		s.voice.mu.Unlock()
-		s.askFor()
+		s.askForWithoutFiller()
 		s.eventually(func() bool { return s.spokenText("Book order 12?") }, "the question was never said")
 		s.confirms(`{"tool_call_id":"call-1","allowed":true}`)
 
@@ -874,7 +884,7 @@ func (s *AgentSuite) TestSpokenTurnBeforeTheQuestionsAudioRunsNothing() {
 		s.voice.mu.Lock()
 		s.voice.silent = true
 		s.voice.mu.Unlock()
-		s.askFor()
+		s.askForWithoutFiller()
 		s.eventually(func() bool { return s.spokenText("Book order 12?") }, "the question was never said")
 		s.confirms(`{"tool_call_id":"call-1","allowed":true}`)
 
@@ -1513,4 +1523,24 @@ func (s *AgentSuite) TestANativeSessionOffersACallersDeferredConfirmToolCallOnce
 	setup := s.nativeFrame(peer, "session.update")
 	s.Equal(1, strings.Count(string(setup["session"]), `"name":"`+confirmTool+`"`), string(setup["session"]))
 	s.Contains(string(setup["session"]), `"description":"mine"`)
+}
+
+func (s *AgentSuite) TestApprovalQuestionWaitsForActiveFillerBeforeSpeaking() {
+	s.logs = &logLines{}
+	s.onFakeClock(func() {
+		s.agentAsksAndWaits(time.Minute)
+		s.voice.mu.Lock()
+		s.voice.silent = true
+		s.voice.mu.Unlock()
+		s.askFor()
+
+		s.eventually(func() bool {
+			return s.spokenText("Sure.") && countOf[ToolAwaitingApproval](s.reported()) == 1
+		}, "filler or approval request never started")
+		s.never(func() bool { return s.spokenText("Book order 12?") }, "approval question spliced over active filler speech")
+
+		s.voiceFinishes()
+		s.eventually(func() bool { return s.spokenText("Book order 12?") }, "approval question was never spoken after filler settled")
+		s.Empty(s.logs.records(overlapWarning), "filler and approval question must not splice")
+	})
 }

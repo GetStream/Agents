@@ -62,8 +62,17 @@ const (
 	// rules again takes the floor back: past the other transcriber's final of what they said,
 	// which comes in a few hundred milliseconds, so the utterance it begins is a new one.
 	retakeQuiet = 500 * time.Millisecond
-	eventBuffer = 64
+	// dtxSilenceAfter is how long inbound audio must be idle before synthetic silence frames
+	// advance an open floor timer, and dtxSilenceCap bounds one idle stretch so a silent line
+	// does not tick indefinitely.
+	dtxSilenceAfter = 100 * time.Millisecond
+	dtxSilenceCap   = 5 * time.Second
+	eventBuffer     = 64
 )
+
+// silenceFrame is a read-only zeroed 20 ms frame fed during DTX gaps so synthetic silence
+// allocates nothing on the heap.
+var silenceFrame [frameSamples]int16
 
 // Isolator preprocesses a 20 ms 16 kHz mono PCM frame for the speech gate alone, leaving the
 // raw audio written to the utterance stream untouched. Separating aggressive
@@ -104,6 +113,12 @@ type Transcriber struct {
 	filled   int
 	windows  int
 	heard    *Stream
+	// lastAudio, lastParticipant, and synthElapsed track DTX silence synthesis on the
+	// ProcessAudio goroutine so idle gaps advance pause and retake timers without resetting
+	// the real-audio idle clock.
+	lastAudio       time.Time
+	lastParticipant stt.Participant
+	synthElapsed    time.Duration
 	// The utterance being heard: its audio is heard's from frame start on, and no earlier
 	// than the frame ended, where the last one ended. voiced says it has had speech, from
 	// frame voicedFrom, talked counts its voiced frames, and quiet how long the pause going
@@ -250,6 +265,13 @@ func (t *Transcriber) ProcessAudio(pcm stt.PcmData, participant stt.Participant)
 	if err := pcm.Validate(stt.SampleRate); err != nil {
 		return err
 	}
+	t.lastAudio = t.now()
+	t.lastParticipant = participant
+	t.synthElapsed = 0
+	return t.processAudio(pcm, participant)
+}
+
+func (t *Transcriber) processAudio(pcm stt.PcmData, participant stt.Participant) error {
 	if t.isSteppedAside() {
 		// A floor that stepped aside asks about nothing, but keeps hearing, so that it can take
 		// the floor back at a quiet moment with the audio before it at hand.
@@ -383,6 +405,60 @@ func (t *Transcriber) hearing(participant stt.Participant, heard int64) {
 	}
 	t.toldAt = heard
 	asker.Hearing(participant)
+}
+
+// awaitingSilence reports whether the floor is waiting on more frames (for a voiced
+// utterance, settled stray words, or a stepped-aside retake) to advance its pause or retake
+// timer. It must be called on the same goroutine that calls ProcessAudio.
+func (t *Transcriber) awaitingSilence() bool {
+	if t == nil || t.closed.Load() {
+		return false
+	}
+	if t.voiced || t.words.hasStray() {
+		return true
+	}
+	t.mu.Lock()
+	mode := t.floorMode
+	t.mu.Unlock()
+	return mode == floorSteppedAsideReady || mode == floorWaitingWriterClose
+}
+
+// TickSilence feeds a synthetic 20 ms zero frame when inbound audio has stalled past
+// dtxSilenceAfter while the floor awaits silence, and returns how long to wait before the
+// next call (or 0 when no timer is needed). It must be called on the same goroutine that
+// calls ProcessAudio.
+func (t *Transcriber) TickSilence() time.Duration {
+	if t == nil || t.ctx == nil || t.closed.Load() || t.lastAudio.IsZero() {
+		return 0
+	}
+	gap := t.now().Sub(t.lastAudio)
+	if gap < dtxSilenceAfter {
+		if gap < 0 {
+			return dtxSilenceAfter
+		}
+		return dtxSilenceAfter - gap
+	}
+	if !t.awaitingSilence() {
+		if t.synthElapsed == 0 && gap < dtxSilenceCap {
+			return dtxSilenceAfter
+		}
+		return 0
+	}
+	if t.synthElapsed >= dtxSilenceCap {
+		return 0
+	}
+	if err := t.processAudio(stt.PcmData{
+		Samples:    silenceFrame[:],
+		SampleRate: SampleRate,
+		Channels:   1,
+	}, t.lastParticipant); err != nil {
+		return 0
+	}
+	t.synthElapsed += frame
+	if !t.awaitingSilence() || t.synthElapsed >= dtxSilenceCap {
+		return 0
+	}
+	return frame
 }
 
 // Events carries the transcripts back.

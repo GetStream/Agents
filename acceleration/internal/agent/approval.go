@@ -321,6 +321,17 @@ func (a *Agent) askedApproval(callID string) {
 	}
 }
 
+// hasApprovalQuestionsLocked reports whether a cascade still owes an approval question
+// that askLocked would speak immediately without waiting for an LLM turn. The caller holds the lock.
+func (a *Agent) hasApprovalQuestionsLocked() bool {
+	for _, q := range a.approvalQuestions {
+		if q.entry.state == approvalStateQueued {
+			return true
+		}
+	}
+	return false
+}
+
 // takeApprovalQuestionsLocked returns the questions a cascade still owes the caller along with
 // their approval entries, skipping any whose approval is no longer queued. The caller holds the lock.
 func (a *Agent) takeApprovalQuestionsLocked() (string, []*approval) {

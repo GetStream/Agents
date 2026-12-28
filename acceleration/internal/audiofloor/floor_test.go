@@ -2365,3 +2365,56 @@ disconnected:
 	s.Equal(int64(2), second.Utterance)
 	s.Equal("second utterance", second.Text)
 }
+
+func (s *FloorSuite) TestTickSilenceFillsDTXGapAndStopsWhenIdle() {
+	var clockMu sync.Mutex
+	now := time.Now()
+	s.transcriber.now = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	// Warm up the speech detector and open an utterance with a settled final, then stop sending audio.
+	s.say(300, false)
+	s.say(300, true)
+	s.writes(1, stt.ModeFinal, "hello")
+	framesAfterSpeech := s.transcriber.heard.Frames()
+
+	// Before dtxSilenceAfter elapses, TickSilence returns the remaining wait without injecting silence.
+	advance(40 * time.Millisecond)
+	s.Equal(dtxSilenceAfter-40*time.Millisecond, s.transcriber.TickSilence())
+	s.Equal(framesAfterSpeech, s.transcriber.heard.Frames())
+
+	// Past dtxSilenceAfter, TickSilence feeds 20 ms zero frames until the utterance settles.
+	advance(60 * time.Millisecond)
+	var settled bool
+	var ticks int
+	for i := 0; i < int(dtxSilenceCap/frame); i++ {
+		wait := s.transcriber.TickSilence()
+		ticks++
+		if wait == 0 {
+			settled = true
+			break
+		}
+		s.Equal(frame, wait)
+		advance(frame)
+	}
+	s.True(settled, "TickSilence never stopped after settling the utterance")
+	s.Greater(s.transcriber.heard.Frames(), framesAfterSpeech, "TickSilence injected no synthetic silence frames")
+	s.Equal("hello", s.final().Text)
+	s.Equal(time.Duration(0), s.transcriber.TickSilence(), "settled floor must stop ticking")
+	s.Greater(ticks, 0)
+
+	// Once idle past dtxSilenceCap after new non-voiced audio, TickSilence stops without injecting frames.
+	s.say(20, false)
+	idleFrames := s.transcriber.heard.Frames()
+	advance(dtxSilenceCap)
+	s.Equal(time.Duration(0), s.transcriber.TickSilence())
+	s.Equal(idleFrames, s.transcriber.heard.Frames())
+}

@@ -1870,59 +1870,98 @@ func (a *Agent) consumeEdge() {
 
 	// Kept here as well as on the agent so a frame does not wait on the agent's lock.
 	tallies := map[string]*hearing{}
+	var silenceTimer *time.Timer
+	var silenceC <-chan time.Time
+	armSilence := func(d time.Duration) {
+		if d <= 0 {
+			if silenceTimer != nil {
+				silenceTimer.Stop()
+			}
+			silenceC = nil
+			return
+		}
+		if silenceTimer == nil {
+			silenceTimer = time.NewTimer(d)
+		} else {
+			silenceTimer.Reset(d)
+		}
+		silenceC = silenceTimer.C
+	}
+	defer func() {
+		if silenceTimer != nil {
+			silenceTimer.Stop()
+		}
+	}()
+
 	unpaid := false
-	for inbound := range a.options.Edge.Audio() {
-		if unpaid {
-			continue
-		}
-		tally, ok := tallies[inbound.Participant.ID]
-		if !ok {
-			tally = a.heardFrom(inbound.Participant.ID)
-			tallies[inbound.Participant.ID] = tally
-		}
-		tally.heardAudio(inbound.Audio)
-		if a.switching.Load() {
-			continue
-		}
-		// A native model hears one stream rather than one per participant.
-		if a.native() {
-			a.carried.native.Store(true)
-			a.hear(inbound)
-			continue
-		}
-		// The leave count is read before listen, so a leave that comes while this frame is on its
-		// way keeps the frame off the audio floor.
-		leaves := a.audioFloor.leaves(inbound.Participant.ID)
-		listener, target, err := a.listen(inbound.Participant)
-		if errors.Is(err, errDeparted) || errors.Is(err, errUnheard) {
-			continue
-		}
-		a.audioFloor.heard(inbound, leaves)
-		if errors.Is(err, errRetrying) {
-			continue
-		}
-		opened := err == nil
-		if opened {
-			err = listener.ProcessAudio(inbound.Audio, inbound.Participant)
-		}
-		if err == nil {
-			continue
-		}
-		report, over := true, true
-		if !opened {
-			report, over = a.refusedToHear(inbound.Participant.ID, target, err)
-		}
-		if report {
-			a.fail(err, "stt")
-		}
-		// With no money to hear anyone, the call ends, as it does when a speech-to-speech model is
-		// refused it. Closing waits for this loop.
-		if unpaid = over && refusedMoney(err) && !a.hearsAnyone(); unpaid {
-			goroutine.Go(a.ctx, func() {
-				if err := a.Close(); err != nil {
-					a.logger.Error("could not leave after the transcriber was refused", "error", err)
-				}
-			})
+	audioCh := a.options.Edge.Audio()
+	for {
+		select {
+		case inbound, ok := <-audioCh:
+			if !ok {
+				return
+			}
+			if unpaid {
+				continue
+			}
+			tally, ok := tallies[inbound.Participant.ID]
+			if !ok {
+				tally = a.heardFrom(inbound.Participant.ID)
+				tallies[inbound.Participant.ID] = tally
+			}
+			tally.heardAudio(inbound.Audio)
+			if a.switching.Load() {
+				continue
+			}
+			// A native model hears one stream rather than one per participant.
+			if a.native() {
+				a.carried.native.Store(true)
+				a.hear(inbound)
+				continue
+			}
+			// The leave count is read before listen, so a leave that comes while this frame is on its
+			// way keeps the frame off the audio floor.
+			leaves := a.audioFloor.leaves(inbound.Participant.ID)
+			listener, target, err := a.listen(inbound.Participant)
+			if errors.Is(err, errDeparted) || errors.Is(err, errUnheard) {
+				continue
+			}
+			if wait := a.audioFloor.heard(inbound, leaves); wait > 0 && silenceC == nil {
+				armSilence(wait)
+			}
+			if errors.Is(err, errRetrying) {
+				continue
+			}
+			opened := err == nil
+			if opened {
+				err = listener.ProcessAudio(inbound.Audio, inbound.Participant)
+			}
+			if err == nil {
+				continue
+			}
+			report, over := true, true
+			if !opened {
+				report, over = a.refusedToHear(inbound.Participant.ID, target, err)
+			}
+			if report {
+				a.fail(err, "stt")
+			}
+			// With no money to hear anyone, the call ends, as it does when a speech-to-speech model is
+			// refused it. Closing waits for this loop.
+			if unpaid = over && refusedMoney(err) && !a.hearsAnyone(); unpaid {
+				armSilence(0)
+				goroutine.Go(a.ctx, func() {
+					if err := a.Close(); err != nil {
+						a.logger.Error("could not leave after the transcriber was refused", "error", err)
+					}
+				})
+			}
+		case <-silenceC:
+			silenceC = nil
+			if unpaid || a.switching.Load() {
+				continue
+			}
+			armSilence(a.audioFloor.tickSilence())
 		}
 	}
 }
@@ -3026,14 +3065,24 @@ func (a *Agent) noteToolDone(hold *toolHold) {
 	a.mu.Unlock()
 }
 
+// toolReplyWaitsForSpeechLocked reports whether active speech must finish before a tool
+// reply starts. An approval question speaks immediately without an LLM round trip, so it
+// must wait for any active utterance to settle rather than splicing over it.
+func (a *Agent) toolReplyWaitsForSpeechLocked() bool {
+	if a.utterances == 0 {
+		return false
+	}
+	return a.hasApprovalQuestionsLocked() ||
+		(a.speakingTurn != "" && a.speakingTurn != a.owedTurn && !strings.HasPrefix(a.speakingTurn, toolPrefix))
+}
+
 // queueToolReply starts a turn that says what the tools came back with, or leaves it
 // pending if a generate is already in flight or more tools are still running.
 // Two tools in one reply used to each start a generate, and the second stole speakingTurn
 // so the first result was never said.
 func (a *Agent) queueToolReply() {
 	a.mu.Lock()
-	wait := a.pendingTools > 0 || a.generating || a.held != nil || a.playoutPaused ||
-		(a.utterances > 0 && a.speakingTurn != "" && a.speakingTurn != a.owedTurn && !strings.HasPrefix(a.speakingTurn, toolPrefix))
+	wait := a.pendingTools > 0 || a.generating || a.held != nil || a.playoutPaused || a.toolReplyWaitsForSpeechLocked()
 	a.mu.Unlock()
 	// A caller who is talking holds the floor, and so do words of theirs still being ruled
 	// on, so the tool result waits for follow to pick it up rather than being said over them.
@@ -3059,8 +3108,7 @@ func (a *Agent) respondAfterTool(turnID string) error {
 	}
 	// follow can take the result between queueToolReply letting go of the lock and this
 	// taking it, and a second turn on it is the caller answered twice.
-	if !a.toolReply || a.generating || a.interrupting || a.recoveringVoice != nil || a.held != nil || a.playoutPaused ||
-		(a.utterances > 0 && a.speakingTurn != "" && a.speakingTurn != a.owedTurn && !strings.HasPrefix(a.speakingTurn, toolPrefix)) {
+	if !a.toolReply || a.generating || a.interrupting || a.recoveringVoice != nil || a.held != nil || a.playoutPaused || a.toolReplyWaitsForSpeechLocked() {
 		a.mu.Unlock()
 		return nil
 	}
@@ -4566,7 +4614,7 @@ func (a *Agent) finish(response llm.Response) {
 		a.fail(err, "compaction")
 	}
 
-	pendingWork := len(calls) > 0 || a.Busy()
+	pendingWork := len(calls) > 0 || a.pendingWork()
 	if pendingWork {
 		a.mu.Lock()
 		a.owedTurn = response.ID
@@ -5064,9 +5112,7 @@ func (a *Agent) follow() error {
 	a.following.Lock()
 	defer a.following.Unlock()
 
-	if a.waitingForPlayout() {
-		return nil
-	}
+	speechPending := a.speechPending()
 
 	a.mu.Lock()
 	if a.harness == nil || a.generating || a.utterances > 0 || a.interrupting || a.recoveringVoice != nil || a.held != nil || a.playoutPaused {
@@ -5078,6 +5124,12 @@ func (a *Agent) follow() error {
 		return nil
 	}
 	if a.pendingTools > 0 {
+		a.mu.Unlock()
+		return nil
+	}
+	// A queued approval question can synthesize once active synthesis has settled, since its
+	// chunks append behind the filler in the edge FIFO without splicing.
+	if speechPending && time.Since(a.lastSpokeAt) < playoutWaitCeiling && !(a.toolReply && a.hasApprovalQuestionsLocked()) {
 		a.mu.Unlock()
 		return nil
 	}
@@ -5164,6 +5216,13 @@ func (a *Agent) startTool(requested harness.ToolRequested, refusal error) {
 	})
 }
 
+// pendingWork reports whether follow-on work (tools, composing, owed tool replies, or
+// delegated tasks) still awaits another turn after this reply. It excludes active speech
+// (turnSpeaking), so a finished reply does not keep the turn open until session teardown.
+func (a *Agent) pendingWork() bool {
+	return a.busyState(false)
+}
+
 // Busy reports whether the agent still has something to finish: a reply it is writing,
 // speech it has not finished saying, a tool still running, work handed to the subagent,
 // or an answer that has come back and still owes the caller a turn.
@@ -5172,11 +5231,14 @@ func (a *Agent) startTool(requested harness.ToolRequested, refusal error) {
 // that called a tool, the turn that read the tool's answer, the turn a subagent's finding
 // earned -- so a caller who waited only for the first would talk over the rest.
 func (a *Agent) Busy() bool {
+	return a.busyState(true)
+}
+
+func (a *Agent) busyState(includeTalking bool) bool {
 	a.mu.Lock()
-	phase := a.turnPhaseLocked()
 	// A transfer or end_call finishes the call from inside itself, so counting it would have
 	// it wait on its own end.
-	working := phase.talking() || a.composingLocked() || a.ordinaryToolRunsLocked()
+	working := a.composingLocked() || a.ordinaryToolRunsLocked() || (includeTalking && a.turnPhaseLocked().talking())
 	owed := a.owesReplyLocked()
 	current := a.harness
 	a.mu.Unlock()

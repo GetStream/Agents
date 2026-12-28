@@ -1246,6 +1246,17 @@ func (w *spoken) flush() (utterance int64, words spokenWords, resolvedCut, ok bo
 	return utterance, words, resolvedCut, true
 }
 
+// hasStray reports whether the transcriber holds settled words with nothing open while no
+// utterance the floor ended waits for words.
+func (w *spoken) hasStray() bool {
+	if w == nil {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.cut == nil && strings.TrimSpace(w.open) == "" && len(w.settled) > 0
+}
+
 // stray says the transcriber has settled words of the utterance being heard, has nothing
 // open and wrote its last final at least after ago, while no utterance the floor ended waits
 // for words: words written with no voice heard (step), of a run that came in after the floor
