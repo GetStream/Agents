@@ -71,10 +71,14 @@ func (w *warned) WithGroup(string) slog.Handler      { return w }
 // Catches a bind error that never clears, such as a malformed address, retried for good with
 // ChatBridge off: only a held address is tried again.
 func TestChatBridgeFailsOnABindErrorOtherThanAHeldAddress(t *testing.T) {
-	err := serveChatBridge(t.Context(), chatbridge.New(chatbridge.Options{}), "not-an-address", nil, time.Hour,
+	// A deadline, so a regression that retries fails here instead of timing out the package.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	err := serveChatBridge(ctx, chatbridge.New(chatbridge.Options{}), "not-an-address", nil, time.Hour,
 		slog.New(slog.DiscardHandler))
 
 	require.Error(t, err)
+	require.NoError(t, ctx.Err(), "the bind error was retried until the test's deadline")
 }
 
 // Catches a router that shuts down while it waits for the address and keeps trying for good.
