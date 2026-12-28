@@ -538,6 +538,33 @@ func (s *DeliverSuite) TestALateFreezeAfterAnEarlierWindowMarksOnlyItsOwn() {
 	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, frozenAnswer)
 }
 
+// Two windows whose unfreezes both arrive before their freezes: a message written while open
+// between them is ACCEPTED, before the second freeze arrives and after, and one in the second
+// window IGNORED once it has. Catches the first freeze starting a window that ends at the second
+// unfreeze.
+func (s *DeliverSuite) TestTwoWindowsWhoseUnfreezesArriveFirstKeepTheOpenStretch() {
+	cid := s.linked(servedApp)
+	first := channelEvent(cid, &bridgev1.ChannelFrozen{Frozen: true})
+	open := s.at(cid, &bridgev1.ChannelFrozen{Frozen: false}, first, 1000)
+	second := s.at(cid, &bridgev1.ChannelFrozen{Frozen: true}, first, 2000)
+	last := s.at(cid, &bridgev1.ChannelFrozen{Frozen: false}, first, 3000)
+	s.deliverInTurn(open, last, first)
+
+	s.Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, s.writtenAt(cid, first, 1500), "before the second freeze arrives")
+	s.deliverInTurn(second)
+	s.Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, s.writtenAt(cid, first, 1500), "after it")
+	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, s.writtenAt(cid, first, 2500))
+}
+
+// writtenAt delivers a message of cid written offset ms after from and returns its answer.
+func (s *DeliverSuite) writtenAt(cid string, from *bridgev1.DeliverRequest, offset int64) bridgev1.DeliverResponse_Status {
+	message := messageNew(cid, uuid.NewString())
+	message.OccurredAtMs = from.OccurredAtMs + offset
+	answer, err := s.deliver(message)
+	s.Require().NoError(err)
+	return answer
+}
+
 // Freeze, freeze, an unfreeze between them that arrives late, unfreeze: a message written while
 // the channel was open between the two freezes is ACCEPTED. Catches a window kept from the first
 // freeze over an open stretch.

@@ -449,6 +449,7 @@ TABLE channel_threads
     notice_seq bigint NOT NULL DEFAULT 0
     notices smallint NOT NULL DEFAULT 0
     person_salt text NOT NULL DEFAULT ''::text
+    prior_unfrozen_at timestamp with time zone
     provider_unit_id text NOT NULL
     retired_person_salts text[] NOT NULL DEFAULT '{}'::text[]
     starter text NOT NULL DEFAULT ''::text

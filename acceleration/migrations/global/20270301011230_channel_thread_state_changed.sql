@@ -11,8 +11,12 @@ ALTER TABLE channel_threads ADD COLUMN IF NOT EXISTS deleted boolean NOT NULL DE
 -- arrives.
 ALTER TABLE channel_threads ADD COLUMN IF NOT EXISTS frozen_at timestamptz;
 ALTER TABLE channel_threads ADD COLUMN IF NOT EXISTS unfrozen_at timestamptz;
+-- prior_unfrozen_at is the unfreeze before unfrozen_at when unfrozen_at's freeze has not arrived:
+-- that freeze came after it, so a late freeze at or before it starts no window.
+ALTER TABLE channel_threads ADD COLUMN IF NOT EXISTS prior_unfrozen_at timestamptz;
 
 -- +goose Down
+ALTER TABLE channel_threads DROP COLUMN IF EXISTS prior_unfrozen_at;
 ALTER TABLE channel_threads DROP COLUMN IF EXISTS unfrozen_at;
 ALTER TABLE channel_threads DROP COLUMN IF EXISTS frozen_at;
 ALTER TABLE channel_threads DROP COLUMN IF EXISTS deleted;

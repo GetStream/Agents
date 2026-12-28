@@ -50,6 +50,9 @@ type ChannelThread struct {
 	// after it, zero before (SetState). They stay once the channel is open again (Ignores).
 	FrozenAt   time.Time `bun:"frozen_at,nullzero"`
 	UnfrozenAt time.Time `bun:"unfrozen_at,nullzero"`
+	// PriorUnfrozenAt is the unfreeze before UnfrozenAt while UnfrozenAt's freeze has not arrived:
+	// a late freeze must come after it to start the window (lateState).
+	PriorUnfrozenAt time.Time `bun:"prior_unfrozen_at,nullzero"`
 	// BridgeSentAt is when, in Chat, the newest staff message sent to the external thread was
 	// written, zero before the first (SetBridgeSent).
 	BridgeSentAt time.Time `bun:"bridge_sent_at,nullzero"`
@@ -396,6 +399,7 @@ func (r *ChannelThreads) SetState(ctx context.Context, channelID string, state C
 		// An unfreeze of an open channel has its freeze still to come (late): the window starts
 		// unknown until that freeze arrives (lateState).
 		query = query.Set("frozen_at = CASE WHEN ct.closed_at IS NULL THEN NULL ELSE ct.frozen_at END").
+			Set("prior_unfrozen_at = CASE WHEN ct.closed_at IS NULL THEN ct.unfrozen_at ELSE NULL END").
 			Set("closed_at = NULL").Set("unfrozen_at = ?", at)
 	}
 	if state == ChannelOpen {
@@ -420,7 +424,8 @@ func (r *ChannelThreads) SetState(ctx context.Context, channelID string, state C
 // lateState fixes the freeze window for a freeze or unfreeze older than the change recorded last
 // (Chat sends each event on its own, and a retried one arrives late), never closing or opening
 // the channel. The window only ever shrinks over a stretch the channel may have been open:
-//   - a late freeze starts the window its unfreeze, recorded first, ends;
+//   - a late freeze starts the window its unfreeze, recorded first, ends, when it comes after the
+//     unfreeze before that one (prior_unfrozen_at), and leaves a start it knows already;
 //   - a late unfreeze inside the window means the channel was open in it: the window starts again
 //     at the freeze recorded last, or, once unfrozen, holds nothing.
 //
@@ -433,7 +438,9 @@ func (r *ChannelThreads) lateState(ctx context.Context, channelID string, state 
 		Where("ct.state_changed_at > ?", at)
 	switch state {
 	case ChannelFrozen:
-		query = query.Set("frozen_at = ?", at).Where("ct.frozen_at IS NULL AND ct.unfrozen_at > ?", at)
+		query = query.Set("frozen_at = ?", at).Where("ct.unfrozen_at > ?", at).
+			Where("ct.frozen_at IS NULL").
+			Where("ct.prior_unfrozen_at IS NULL OR ct.prior_unfrozen_at < ?", at)
 	case ChannelOpen:
 		query = query.
 			Set("frozen_at = CASE WHEN ct.closed_at IS NULL THEN ct.unfrozen_at ELSE ct.state_changed_at END").
