@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -962,13 +963,17 @@ func toSessionFrame(event session.Event) (frame, bool) {
 		return out, true
 
 	case agent.Responded:
-		return withPurpose(frame{
+		out := frame{
 			"pending_work":           typed.PendingWork,
 			"type":                   "responded",
 			"turn_id":                typed.TurnID,
 			"text":                   typed.Text,
 			"time_to_first_token_ms": typed.TimeToFirstTokenMs,
-		}, typed.Purpose), true
+		}
+		if typed.IncompleteReason != "" {
+			out["incomplete_reason"] = typed.IncompleteReason
+		}
+		return withPurpose(out, typed.Purpose), true
 
 	case agent.Blocked:
 		return frame{
@@ -1107,9 +1112,12 @@ func toSessionFrame(event session.Event) (frame, bool) {
 		if typed.PreSpeech != "" {
 			started["pre_speech"] = typed.PreSpeech
 		}
+		if typed.ParentID != "" {
+			started["parent_tool_call_id"] = typed.ParentID
+		}
 		return started, true
 	case agent.ToolRan:
-		return frame{
+		ran := frame{
 			"type":         "tool_ran",
 			"tool_call_id": typed.ID,
 			"turn_id":      typed.TurnID,
@@ -1118,7 +1126,11 @@ func toSessionFrame(event session.Event) (frame, bool) {
 			"result":       typed.Result,
 			"files":        typed.Files,
 			"error":        errorText(typed.Err),
-		}, true
+		}
+		if typed.ParentID != "" {
+			ran["parent_tool_call_id"] = typed.ParentID
+		}
+		return ran, true
 
 	case agent.Transferred:
 		return frame{
@@ -1259,7 +1271,7 @@ func toolStateFrame(changed session.ToolCallChanged) frame {
 		"started_at":   state.StartedAt,
 		"duration_ms":  state.Duration.Milliseconds(),
 	}
-	for key, value := range map[string]string{"display_title": state.DisplayTitle, "progress": state.Progress, "error": state.Error} {
+	for key, value := range map[string]string{"parent_tool_call_id": state.ParentID, "display_title": state.DisplayTitle, "progress": state.Progress, "error": state.Error} {
 		if value != "" {
 			rendered[key] = value
 		}
@@ -1281,6 +1293,7 @@ type ToolCallState struct {
 	ToolCallID   string            `json:"tool_call_id" doc:"The ID of the call, as in tool_call, tool_started and tool_ran."`
 	Tool         string            `json:"tool"`
 	TurnID       string            `json:"turn_id"`
+	ParentID     string            `json:"parent_tool_call_id,omitempty" doc:"The ID of the call to a subagent that made this call. It is present only for a call that an inline subagent made."`
 	Status       ToolCallStatus    `json:"status"`
 	DisplayTitle string            `json:"display_title,omitempty" doc:"A short text that tells what the call does, for example \"Checking the weather\". It is the display_title of the tool, or \"Searching the web\" for the search of the router."`
 	Progress     string            `json:"progress,omitempty" doc:"The last progress text of the running call, for example \"Searching for flights\". It comes from a tool_update, from the pre_speech of the connector binding, or from the question that a person must answer before the call continues."`
@@ -1349,7 +1362,8 @@ func errorText(err error) string {
 // failure is errRequestIDTaken, as on HTTP. A refusal that the caller can correct
 // (refusedRequest, or a non-internal APIError in err) has its own code. A
 // turn that the prompt injection screen refused gets the fixed words of the screen, without the
-// harms that it found, as the turn stores them. A failed model or vendor is model_failed. A
+// harms that it found, as the turn stores them. A failed model or vendor is model_failed, with
+// the kind of failure in fixed words when the provider named one (llm.FailureReason). A
 // failed database or network is unavailable. Any other failure is only that something went
 // wrong. session.FailureCode gives the same code for a stored failure. The redactor of the
 // requests table redacts the message at its whole length, because a refusal can contain a credential that the
@@ -1375,8 +1389,14 @@ func socketFailure(err error) APIError {
 		failure = APIError{Type: ErrorTypeInvalidRequest, Code: codePromptInjection, Message: policy.ErrScreenImages.Error()}
 	case errors.Is(err, policy.ErrPromptInjection):
 		failure = APIError{Type: ErrorTypeInvalidRequest, Code: codePromptInjection, Message: policy.ErrPromptInjection.Error()}
-	case session.VendorFailed(err):
+	case session.VendorFailed(err), session.ProviderFailed(err):
+		// The kind of failure in fixed words (llm.FailureReasonText), such as the app's own
+		// account out of quota, so the caller can tell it from a fault of its own; never the
+		// provider's words, and never the state of the deployment's own account.
 		failure = APIError{Type: ErrorTypeUnavailable, Code: codeModelFailed, Message: somethingWentWrong}
+		if session.ProviderFailed(err) {
+			failure.Message = cmp.Or(llm.FailureReasonText(llm.FailureReason(err)), somethingWentWrong)
+		}
 	case session.DependencyFailed(err):
 		failure = unavailable(somethingWentWrong)
 	}
@@ -1385,7 +1405,8 @@ func socketFailure(err error) APIError {
 }
 
 // errorFrame returns the error frame of failure. The frame has the message, the code, the type
-// and the doc_url of failure. An HTTP answer to the same failure has the same fields.
+// and the doc_url of failure. An HTTP answer to the same failure has the same code, type and
+// doc_url; the message of a failed model can say more on the socket (socketFailure).
 // fields adds the fields of the socket.
 func errorFrame(failure APIError, fields frame) frame {
 	failed := frame{"type": "error", "error": failure.Message, "code": failure.Code, "error_type": failure.Type, "doc_url": failure.DocURL()}

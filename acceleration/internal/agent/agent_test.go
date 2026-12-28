@@ -383,6 +383,12 @@ type stubLLM struct {
 	// composedAt is when each line was asked for.
 	composedAt []time.Time
 
+	// weighs, if set, answers whether a person refuses a transfer, from what they have said. Without it the model
+	// gives no clear answer.
+	weighs func(ctx context.Context, said string) (string, error)
+	// weighed holds those requests outside asked, so a test that counts replies does not count them.
+	weighed []llm.ResponseParams
+
 	// capabilities are what the model says it takes: text alone unless a test says more.
 	capabilities llm.Capabilities
 	// readingCapabilities, if set, is called each time they are read, so a test can act at that
@@ -401,6 +407,9 @@ func (s *stubLLM) Start(context.Context) error { return nil }
 func (s *stubLLM) Create(ctx context.Context, params llm.ResponseParams) (*llm.Stream, error) {
 	if strings.HasPrefix(params.ID, composePrefix) {
 		return s.compose(ctx, params)
+	}
+	if params.Purpose == llm.PurposeTransfer {
+		return s.weigh(ctx, params)
 	}
 	s.mu.Lock()
 	s.asked = append(s.asked, params)
@@ -550,6 +559,25 @@ func (s *stubLLM) compose(ctx context.Context, params llm.ResponseParams) (*llm.
 	}
 	script.Done()
 	return screened(script.Stream(), screen, harness.WithoutNotes(params.Input)), nil
+}
+
+func (s *stubLLM) weigh(ctx context.Context, params llm.ResponseParams) (*llm.Stream, error) {
+	s.mu.Lock()
+	s.weighed = append(s.weighed, params)
+	weighs, screen := s.weighs, s.screen
+	s.mu.Unlock()
+
+	var answer string
+	if weighs != nil {
+		var err error
+		if answer, err = weighs(ctx, params.Input[0].Content); err != nil {
+			return nil, err
+		}
+	}
+	script := llmtest.New(llm.StreamOptions{ResponseID: params.ID, Provider: s.Provider(), Model: s.Model()})
+	script.OutputText(answer)
+	script.Done()
+	return screened(script.Stream(), screen, params.Input), nil
 }
 
 // composeRequests are the requests the agent made for a line of its own.
@@ -1435,6 +1463,9 @@ func (s *AgentSuite) joinText() {
 	s.model.reply = []string{"Hello there. ", "How are you?"}
 
 	logger := slog.New(slog.DiscardHandler)
+	if s.logs != nil {
+		logger = slog.New(slog.NewJSONHandler(s.logs, &slog.HandlerOptions{Level: slog.LevelDebug, ReplaceAttr: store.RedactJSONLogAttr}))
+	}
 
 	var subagentTarget string
 	if s.subagent != nil {
@@ -4108,6 +4139,31 @@ func (s *AgentSuite) TestAMessageAfterATurnWithPhotosLeavesTheTurnsWordsAsTheyWe
 
 	s.Equal("are these from order 1042?", replay[0].Content)
 	s.Equal(late.Content, replay[2].Content, "the late result is sent as it came")
+}
+
+func (s *AgentSuite) TestAReplyCutOffAtTheTokenCapIsReportedWithWhy() {
+	s.joinText()
+	s.model.reply = nil
+
+	id, err := s.agent.RespondTo(s.ctx, "list every step", nil, options.LLM{})
+	s.Require().NoError(err)
+	script := s.model.opened(id)
+	script.OutputText("First, unplug the")
+	script.Incomplete(llm.ReasonMaxOutputTokens)
+	script.Done()
+
+	var responded Responded
+	s.eventually(func() bool {
+		for _, event := range s.reported() {
+			if done, ok := event.(Responded); ok && done.TurnID == id {
+				responded = done
+				return true
+			}
+		}
+		return false
+	}, "the reply was never reported")
+	s.Equal("First, unplug the", responded.Text)
+	s.Equal(llm.ReasonMaxOutputTokens, responded.IncompleteReason)
 }
 
 func (s *AgentSuite) TestAnAgentWithAVisionSkillSeesImages() {

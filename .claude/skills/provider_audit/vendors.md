@@ -37,10 +37,11 @@ Amounts are not kept here: run `audit.py` for them.
 | Speechify | TTS | `SPEECHIFY_API_KEY` (`internal/tts/speechify/speechify.go:110`) | characters, USD balance | dashboard only: Console Usage page ([api limits](https://docs.speechify.ai/docs/api-limits)) |
 | AssemblyAI | STT, TTS | `ASSEMBLYAI_API_KEY` (`internal/stt/assemblyai/assemblyai.go:57`, `internal/tts/assemblyai/assemblyai.go:83`) | prepaid balance | dashboard only ([billing doc](https://www.assemblyai.com/docs/billing-and-pricing)) |
 | Together | `together` LLMs, Parakeet and Nemotron STT | `TOGETHER_API_KEY` (`internal/llm/together/together.go:19`) | prepaid credit; at 0 the API stops ([doc](https://docs.together.ai/docs/billing-credits)) | dashboard only; `GET /v1/billing/balance` answers 404 |
+| DeepInfra | `deepinfra` LLM (Tencent Hy4.1 Flash) | `DEEPINFRA_API_KEY` (`internal/llm/deepinfra/deepinfra.go:19`) | prepaid credit; inference stops at 0 | dashboard only: [billing](https://deepinfra.com/dash/billing) |
 | Meta | Muse STT, Muse Spark LLM (`api.meta.ai`) | `META_API_KEY` (`internal/llm/meta/meta.go:19`) | unverified | dashboard only ([dev.meta.ai](https://dev.meta.ai/)); no billing API found |
 | Microsoft (Azure MAI) | STT | `AZURE_MAI_API_KEY` (`internal/stt/microsoft/microsoft.go:49`) | Azure subscription, postpaid | postpaid — check budget/billing alerts at https://portal.azure.com/ |
 | Alibaba DashScope | Qwen STS | `DASHSCOPE_API_KEY` (`internal/sts/openairealtime/openairealtime.go:107`) | unverified | dashboard only |
-| MiniMax | LLM | `MINIMAX_API_KEY`, `MINIMAX` (`internal/llm/minimax/minimax.go:23`) | prepaid balance, with email alerts | dashboard only: Account > Billing > Balance ([faq](https://platform.minimax.io/docs/faq/about-account)) |
+| MiniMax | LLM | `MINIMAX_API_KEY`, `MINIMAX` (`internal/llm/minimax/minimax.go:23`) | prepaid balance, with email alerts | *script* with `MINIMAX_ADMIN_API_KEY`: `GET /v1/admin/balance` ([doc](https://platform.minimax.io/docs/api-reference/admin/account/balance)); the Admin API is an invite-only beta and refuses the router's key with a 403 (2026-12-28), so until we have an admin key: Account > Billing > Balance ([faq](https://platform.minimax.io/docs/faq/about-account)) |
 | OpenRouter | decision models | `OPENROUTER_API_KEY` (`internal/decisionmodel/openrouter/openrouter.go:20`) | prepaid credit | *script*: `GET /api/v1/credits`, total − usage ([doc](https://openrouter.ai/docs/api/api-reference/credits/get-remaining-credits) asks for a management key: set `OPENROUTER_MANAGEMENT_KEY` in `.env` to read this account) |
 | Perplexity | search, decision models | `PERPLEXITY_API_KEY` (`internal/search/perplexity/perplexity.go:31`) | prepaid credit; keys blocked at 0 | dashboard only: API console billing ([tiers](https://docs.perplexity.ai/docs/admin/rate-limits-usage-tiers)) |
 | Typesafe | decision model (Jev) | `TYPESAFE_API_KEY` (`internal/decisionmodel/typesafe/typesafe.go:21`) | unverified | none found (https://typesafe.ai/) |
@@ -60,7 +61,6 @@ Each is an OpenAI-compatible LLM host with a key the code reads. Not audited.
 | Vendor | Key (read at) |
 | --- | --- |
 | Fireworks | `FIREWORKS_API_KEY` (`internal/llm/fireworks/fireworks.go:19`) |
-| DeepInfra | `DEEPINFRA_API_KEY` (`internal/llm/deepinfra/deepinfra.go:19`) |
 | Novita | `NOVITA_API_KEY` (`internal/llm/novita/novita.go:19`) |
 | SiliconFlow | `SILICONFLOW_API_KEY` (`internal/llm/siliconflow/siliconflow.go:22`) |
 | CoreWeave | `COREWEAVE_API_KEY` (`internal/llm/coreweave/coreweave.go:20`) |

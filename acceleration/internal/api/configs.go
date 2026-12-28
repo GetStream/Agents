@@ -208,6 +208,12 @@ func (s *Server) createAgentConfig(ctx context.Context, request *createAgentConf
 	if failure, refused := approvalTitleRefusal(config.ToolGroups, testCopy.ToolGroups); refused {
 		return nil, failure
 	}
+	if failure, refused := builtInToolRefusal(config.ToolGroups, testCopy.ToolGroups); refused {
+		return nil, failure
+	}
+	if failure, refused := sandboxEntryRefusal(config.Sandbox.Options, testCopy.Sandbox.Options); refused {
+		return nil, failure
+	}
 	if message, ok := toolsComplaint(config); !ok {
 		return nil, invalidRequest(message)
 	}
@@ -226,6 +232,11 @@ func (s *Server) createAgentConfig(ctx context.Context, request *createAgentConf
 	} else if !ok {
 		return nil, invalidRequest(message)
 	}
+	if failure, refused, _, err := s.routerConfigTargets(ctx, customerID, config, testCopy); err != nil {
+		return nil, err
+	} else if refused {
+		return nil, failure
+	}
 	if failure := s.voiceModelComplaint(config, store.AgentConfig{}); failure != nil {
 		return nil, failure
 	}
@@ -237,7 +248,12 @@ func (s *Server) createAgentConfig(ctx context.Context, request *createAgentConf
 	} else if !ok {
 		return nil, invalidRequest(message)
 	}
-	if failure, refused := s.sandboxLimitsComplaint(ctx, customerID, config, nil); refused {
+	// A test copy carries the sandbox of the config it copies, which its limits already let through.
+	var copiedSandbox *savedSandbox
+	if testCopy.ID != "" {
+		copiedSandbox = sandboxOfConfig(testCopy)
+	}
+	if failure, refused := s.sandboxLimitsComplaint(ctx, customerID, config, copiedSandbox); refused {
 		return nil, failure
 	}
 	if failure, refused, err := s.routingPolicyRefusal(ctx, config); err != nil {
@@ -409,6 +425,12 @@ func (s *Server) tryUpdateAgentConfig(ctx context.Context, request *updateAgentC
 	if failure, refused := approvalTitleRefusal(config.ToolGroups, existing.ToolGroups); refused {
 		return nil, failure
 	}
+	if failure, refused := builtInToolRefusal(config.ToolGroups, existing.ToolGroups); refused {
+		return nil, failure
+	}
+	if failure, refused := sandboxEntryRefusal(config.Sandbox.Options, existing.Sandbox.Options); refused {
+		return nil, failure
+	}
 	if message, ok := toolsComplaint(config); !ok {
 		return nil, invalidRequest(message)
 	}
@@ -431,6 +453,11 @@ func (s *Server) tryUpdateAgentConfig(ctx context.Context, request *updateAgentC
 		return nil, err
 	} else if !ok {
 		return nil, invalidRequest(message)
+	}
+	if failure, refused, _, err := s.routerConfigTargets(ctx, customerID, config, existing); err != nil {
+		return nil, err
+	} else if refused {
+		return nil, failure
 	}
 	if failure := s.voiceModelComplaint(config, existing); failure != nil {
 		return nil, failure
@@ -1559,7 +1586,7 @@ func textSubagentComplaint(config *store.AgentConfig, asked *string) (string, bo
 		return "", true
 	}
 	if value(asked) != "" {
-		return fmt.Sprintf("subagent must be empty when mode is %q", store.AgentModeText), false
+		return fmt.Sprintf("subagent must be empty when mode is %q: give a text agent its subagents in agents", store.AgentModeText), false
 	}
 	config.Models.Subagent = ""
 	return "", true
@@ -2278,7 +2305,7 @@ type deleteAgentConfigRequest struct {
 
 // AgentConfigRequest is the AgentConfigRequest schema.
 type AgentConfigRequest struct {
-	Agents             *[]ChildAgent            `json:"agents,omitempty" maxItems:"16" doc:"The text agents of the app that this text agent can give work to, as tools of its model. Each agent must be a text agent that has no agents. The list must not contain this agent. If you do not set it in an update, the stored list does not change."`
+	Agents             *[]ChildAgent            `json:"agents,omitempty" maxItems:"16" doc:"The subagents of a text agent, as tools of its model. An item names another text agent of the app (config), or has the instructions of a subagent that works with the tools of this agent. A subagent cannot have agents. The list must not contain this agent. If you do not set it in an update, the stored list does not change."`
 	ChatChannels       *[]AgentChatChannel      `json:"chat_channels,omitempty" maxItems:"16" doc:"The Stream Chat channel types in your Stream app where the agent answers, in addition to agent channels. The types must be unique and must not be agent. If you do not set it in an update, the stored list does not change."`
 	Dispatch           *AgentDispatch           `json:"dispatch,omitempty"`
 	EpisodeCards       *EpisodeCardsMode        `json:"episode_cards,omitempty" doc:"What the agent does with episode cards (a card with the summary of each conversation with a person) for its phone calls, app chat conversations and channel threads. Defaults to off. If you do not set it in an update, the stored value does not change."`
@@ -2353,7 +2380,7 @@ func (*AgentIdentity) TransformSchema(_ huma.Registry, schema *huma.Schema) *hum
 
 // AgentConfig is the AgentConfig schema.
 type AgentConfig struct {
-	Agents             *[]ChildAgent            `json:"agents,omitempty" doc:"The text agents of the app that this agent can give work to."`
+	Agents             *[]ChildAgent            `json:"agents,omitempty" doc:"The subagents that this text agent can give work to."`
 	ChatChannels       *[]AgentChatChannel      `json:"chat_channels,omitempty" doc:"The Stream Chat channel types where the agent answers, in addition to agent channels."`
 	CreatedAt          time.Time                `json:"created_at"`
 	Dispatch           *AgentDispatch           `json:"dispatch,omitempty"`
@@ -2426,7 +2453,7 @@ func (ToolLoading) Schema(registry huma.Registry) *huma.Schema {
 type ToolGroup struct {
 	Name            string            `json:"name" pattern:"^[a-z][a-z0-9_-]{0,62}$" patternDescription:"a lowercase letter, then up to 62 lowercase letters, digits, - or _" doc:"The name of the group. It must be unique in the config."`
 	Loading         *ToolLoading      `json:"loading,omitempty"`
-	Tools           []string          `json:"tools" minItems:"1" maxItems:"128" nullable:"false" doc:"The names of the functions that the SDK registers. A function can be in only one group."`
+	Tools           []string          `json:"tools" minItems:"1" maxItems:"128" nullable:"false" doc:"The names of the functions that the SDK registers. A function can be in only one group. The names transfer, press, end_call, lookup and search are the built-in tools of the router: a group that lists one sets the loading and output_retention of the built-in tool. The router refuses a function of your own by one of these names: a definition with the name, or, in a config with no definitions, the name in a group with no loading and no output_retention."`
 	OutputRetention *string           `json:"output_retention,omitempty" pattern:"^(|none|[1-9][0-9]*[hd])$" patternDescription:"none, a number of hours such as 12h, or a number of days such as 30d" example:"30d" doc:"How long the sessions of the agent store the arguments, results and error texts of the tools of this group. Set none to store nothing, or a duration from 1h to 3650d after the call. A shorter tool_output_retention in the app or organization policy applies. By default, the router stores them for the life of the session."`
 	Definitions     *[]ToolDefinition `json:"definitions,omitempty" maxItems:"128" doc:"The definitions of the functions in tools. Each function can have only one definition. By default, the group has no definitions."`
 }

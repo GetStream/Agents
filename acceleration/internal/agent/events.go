@@ -251,6 +251,9 @@ type Responded struct {
 	// Purpose is why the agent said it unasked, empty for an answer: PurposeCheckIn or
 	// PurposeUpdate. A watcher tells the caller why the agent spoke up.
 	Purpose string
+	// IncompleteReason says why the model stopped before its reply was finished, such as
+	// llm.ReasonMaxOutputTokens. Empty for a whole reply.
+	IncompleteReason string
 	// TimeToFirstTokenMs is how long the participant waited for the model to start.
 	TimeToFirstTokenMs float64
 }
@@ -454,6 +457,8 @@ type ToolStarted struct {
 	// PreSpeech is what the tool's connector binding asks to be said while it runs
 	// (ToolPolicy.PreSpeech), so a client can show it. Empty for none.
 	PreSpeech string
+	// ParentID is the call to a subagent this call was made inside. Empty for the agent's own.
+	ParentID string
 }
 
 func (ToolStarted) isAgentEvent() {}
@@ -512,6 +517,8 @@ type ToolRan struct {
 	// Asked says the call was answered with its approval question and not run: it runs, if
 	// at all, once the caller says yes (ToolApprovalDecided).
 	Asked bool
+	// ParentID is the call to a subagent this call was made inside. Empty for the agent's own.
+	ParentID string
 }
 
 func (ToolRan) isAgentEvent() {}

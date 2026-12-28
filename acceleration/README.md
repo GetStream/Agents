@@ -150,8 +150,8 @@ the other commands that read them there.
 | `ROUTER_RATE_LIMIT_TOKENS_PER_DAY` | Tokens one end user's devices may spend in a UTC day, defaults to `5000000`. `0` turns it off. It is the default: an organization's, an app's or a user's policy sets its own (`quota`) |
 | `ROUTER_SPECULATIVE_REPLIES` | `true` starts each reply while the flow controller is still deciding whether the words were meant for the agent, and holds it until the ruling says to answer. Saves the ruling's round trip on answered turns and pays for the replies a ruling drops. Off by default |
 | `ROUTER_CHAT_TIMINGS` | For development: each voice reply in the session's chat channel gets a line after its text with how long its turn took, and the same figures as a `timings` field on the message. See [Transcripts](#transcripts-memory-and-phone). Anything that reads the conversation back leaves the line out. Off by default; `cmd/agent` takes it as `-chat-timings` |
-| `ROUTER_REPLY_HEDGE` | How long a reply may say nothing, neither text nor a tool call, before the same request is also asked of another candidate of its target, and whichever says something first is kept. The other candidate is on a different model when the target has one, and on a different provider when it has one, and is never one the router has found unavailable. The one that loses is cancelled the moment it does and still read out, so both calls are reported as model calls and recorded, the cancelled one as any cancelled call is. A first request that had said nothing when it lost is a `timeout` instead, which counts against its provider's health, and `router_requests_total` counts it under `outcome="hedge_lost"`, so its `timeout` is only a deadline run past. A reply is hedged once, and a hedge that fails leaves the first request going. Only replies and the flow controller's decisions (`ROUTER_FLOW_HEDGE`) are hedged, not the guardrails or background work, nor a reply that continues from a response the provider holds. A target with no other candidate is asked once. Defaults to `1200ms`; `0` turns it off. `cmd/agent` takes it as `-reply-hedge` |
-| `ROUTER_FLOW_HEDGE` | `ROUTER_REPLY_HEDGE` for the flow controller's decisions, which the caller waits on in silence before the reply is asked for. A decision is a few tokens, so one that has said nothing by then has stalled rather than thought, and the same request is asked of another candidate of `llm-flow` as well; whichever says something first rules on the turn. Without it a stalled decision waits out the controller's 3 s deadline and the turn is answered unruled. Defaults to `400ms`; `0` turns it off. `cmd/agent` takes it as `-flow-hedge` |
+| `ROUTER_REPLY_HEDGE` | How long a reply may say nothing, neither text nor a tool call, before the same request is also asked of another candidate of its target, and whichever says something first is kept. The other candidate is on a different model when the target has one, and on a different provider when it has one, and is never one the router has found unavailable. The one that loses is cancelled the moment it does and still read out, so both calls are reported as model calls and recorded, the cancelled one as any cancelled call is. A first request that had said nothing when it lost is a `timeout` instead, which counts against its provider's health, and `router_requests_total` counts it under `outcome="hedge_lost"`, so its `timeout` is only a deadline run past. A reply is hedged once, and a hedge that fails leaves the first request going. Only replies, the flow controller's decisions (`ROUTER_FLOW_HEDGE`) and the question whether a person refuses a warm transfer are hedged, not the guardrails or background work, nor a reply that continues from a response the provider holds. A target with no other candidate is asked once. Defaults to `1200ms`; `0` turns it off. `cmd/agent` takes it as `-reply-hedge` |
+| `ROUTER_FLOW_HEDGE` | `ROUTER_REPLY_HEDGE` for the flow controller's decisions, which the caller waits on in silence before the reply is asked for. A decision is a few tokens, so one that has said nothing by then has stalled rather than thought, and the same request is asked of another candidate of `llm-flow` as well; whichever says something first rules on the turn. Without it a stalled decision waits out the controller's 3 s deadline and the turn is answered unruled. The question whether a person refuses a warm transfer is hedged after the same time when the flow controller's model answers it. When a judge rules the floor (`ROUTER_FLOW_JUDGE`), the conversation's model answers it, and it is hedged after `ROUTER_REPLY_HEDGE`. Defaults to `400ms`; `0` turns it off. `cmd/agent` takes it as `-flow-hedge` |
 | `ROUTER_CHORUS_ASR_URL` | A chorus-asr server, such as `http://floor:8080` ([deploy/chorus-asr](deploy/chorus-asr/README.md)). Makes chorus-asr floor control available for an agent that opts in with `floor_control: {model: stream/chorus-asr}`, which is refused on a router without it. It rules the floor of no other agent unless `ROUTER_FLOOR_CONTROL_DEFAULT` says so. `ROUTER_CHORUS_ASR_MODE`, which once did, is no longer read, and a router started with it warns once naming `floor_control` |
 | `ROUTER_FLOOR_CONTROL_DEFAULT` | What controls the floor of an agent that chose no `floor_control` of its own: empty (default) or `flow-controller`, the flow controller; or `stream/chorus-asr`, chorus-asr at its server's default point, for every such agent on the router. An agent's own choice always wins, on its config or its session: `{model: stream/chorus-asr}` with its own `max_wait_ms`, or `{model: flow-controller}` to keep the flow controller whatever this says. `{}` is no choice. Without `ROUTER_CHORUS_ASR_URL` it warns once at start and the flow controller rules; no session is refused for it. Floor control only: which transcriber writes the words does not change |
 | `ROUTER_CHORUS_ASR_API_KEY` | Optional. Sent as a bearer token on every request to a chorus-asr server behind a gateway that asks for a key |
@@ -1042,8 +1042,8 @@ pick rather than a list of their own to keep:
 | Group                | What it is                                                                      |
 | -------------------- | ------------------------------------------------------------------------------- |
 | `llm-conversational` | Super lightweight: Gemma 4 26B-A4B, Muse Ember and GPT-5.6 Luna, pinned to Gemma 4 26B |
-| `llm-fast`           | The low-latency tier, pinned to Gemini 3.8 Flash                                |
-| `llm-smart`          | The high-quality tier, pinned to GPT-6.2 Astra                                  |
+| `llm-fast`           | The low-latency tier, pinned to Gemini 3.5 Flash-Lite                           |
+| `llm-smart`          | The high-quality tier, pinned to Claude Opus 5.6, and to GPT-6.3 Astra in the EU |
 | `stt-fast`           | Flux, AssemblyAI 3.7 Realtime-Agent, Ink 2, Inworld and Nemotron, pinned to `deepgram/flux-general-en` |
 | `stt-accurate`       | Scribe v3 Live, MAI-Transcribe-2, Muse, Ink 2 and Nemotron, pinned to Scribe v3 Live |
 | `tts-fast`           | The low-latency tier, pinned to Cartesia Sonic 3.6                              |
@@ -1071,8 +1071,10 @@ Speech-to-text also keeps its sprint-1 names (`en-realtime-best` and friends) as
 LLM adds two of its own. `llm-fast` is a fast answer, in whatever language, and `llm-thinking`
 is what the skills run on: the part of a turn the talking model could not answer itself, which
 the conversation carries on without. Both name the model this deployment wants rather than
-leaving the choice to the ranking — `gemini/gemini-3.8-flash` and `openai/gpt-6.2-sol` — and
+leaving the choice to the ranking — `gemini/gemini-3.5-flash-lite` and `anthropic/claude-opus-5-6` — and
 only reach the rest of their tier when that model is unavailable or fails to start.
+`prefer_next` names the one that stands behind it, and leads where the first is not declared:
+in the EU, `llm-thinking` runs on `openai/gpt-6.2-sol`.
 
 Which models those shortcuts reach for LLM, and what each costs per million tokens (the
 vendor rates in `prices/vendor.json`; customers are charged each entry's price, see
@@ -1083,6 +1085,7 @@ vendor rates in `prices/vendor.json`; customers are charged each entry's price, 
 | `deepseek/DeepSeek-V4-Flash-0731` | low-latency  | $0.13  | $0.028  | $0.26   |
 | `openai/gpt-5.6-luna`             | low-latency  | $0.20  | $0.02   | $1.20   |
 | `openai/gpt-6-luna`               | low-latency  | $0.10  | $0.01   | $0.50   |
+| `gemini/gemini-3.5-flash-lite`    | low-latency  | $0.30  | $0.03   | $2.50   |
 | `gemini/gemini-3.8-flash`         | low-latency  | $0.75  | $0.075  | $3.75   |
 | `gemma/gemma-4-26B-A4B-it`        | low-latency  | $0.24  | -       | $1.20   |
 | `deepseek/DeepSeek-V4-Pro-0813`   | high-quality | $1.32  | $0.132  | $3.96   |
@@ -1675,8 +1678,8 @@ when one is used, so an edit reaches the next use rather than the next session.
 The harness is agent config, never session config: `harness` (only `default` today),
 `subagent`, `sandbox` and `skills` are set on the config or in `agent.yaml`, and
 `createSession` does not take them. Only a voice agent names a `subagent`: a text agent
-runs everything, skills included, on its `llm`, and a config that gives one a subagent
-is refused. A client that wants a sandbox of its own declares it as a
+runs everything, skills included, on its `llm`, and a config that gives one a `subagent`
+is refused: its subagents are `agents`. A client that wants a sandbox of its own declares it as a
 tool instead.
 
 - **The model asks for help mid-sentence.** It writes `<ask skill="think">…</ask>` into its
@@ -1750,6 +1753,14 @@ deadline, so a skill that renders for minutes says so in its own.
 Code in the sandbox reaches nothing outside it by default. `network: true` opens the
 internet, and `allowed_domains` or `network_allow_list` (CIDR ranges), one or the other,
 names the only places it may go, with or without `network`. These need no image of their own.
+A domain is a host name on the internet, or `*.` and such a domain; an IP address, a public
+suffix such as `com` or `*.co.uk`, a name outside the public suffix list such as
+`metadata.google.internal` or `localhost`, and a scheme, a port or a path are refused. Daytona's
+network allow list takes at most 10 IPv4 ranges: a range is public and /8 or narrower, and an IPv6
+range, or one that includes private, loopback, link-local, shared (CGNAT), multicast, reserved or
+unspecified addresses, is refused. An entry a config already stores is kept, and a sync warns about
+it. An allow list entry that covers the whole network counts as `network: true` under the sandbox
+limits, and a session the limits refuse runs without its sandbox and says why in its agent log.
 Daytona organizations on tiers 1 and 2 cannot set either list per sandbox and refuse to create
 one that does; blocking everything, the default, works on every tier.
 
@@ -2121,8 +2132,9 @@ resolved once when the session is created: the customer's own rows, or the built
 because a model offered a skill nobody implements is worse than one offered none. The
 runtime lookup is unchanged.
 
-**A text agent can hand work to the app's other text agents.** A config's `agents` names
-them, each with the tool its model calls it by:
+**A text agent can have subagents.** A config's `agents` lists them, each with the tool its
+model calls it by. An entry names another text agent of the app (`config`), or writes the
+subagent there (`instructions`):
 
 ```yaml
 mode: text
@@ -2134,6 +2146,12 @@ agents:
   - config: ranker
     tool: rank
     timeout_ms: 90000             # two minutes when left out
+    max_cost_micros: 500000       # what the model calls of one call may cost; no limit when left out
+  - tool: docs
+    description: Finds what our docs say about one question.
+    instructions: Answer from the docs only, and name the page.
+    llm: llm-fast                 # this agent's own llm when left out
+    tools: [search_docs]          # tools of this agent, by name; none when left out
 ```
 
 Each is offered as a tool taking one string, `input`. A call runs that agent as an incognito
@@ -2152,6 +2170,48 @@ side, including a child gaining agents or stopping being a text agent. A parent 
 by name, so a child cannot be renamed or deleted while a parent names it. The child is checked
 again when it runs, and a child tool whose name another tool of the session has is not offered. A child takes none of the app's run slots (`ROUTER_RUNS_CONCURRENT_PER_APP`): the parent's
 slot covers it.
+
+An entry with `instructions` needs no config of its own and works inside its parent's session.
+It can never do more than the parent: it is offered only the tools `tools` names among those the
+parent has in that session, and each call runs as the parent's own, with the parent's user,
+connections, approvals and session id, whether the router, a worker or the caller's device runs
+it. A name the parent does not have is logged and left out, and a subagent cannot call another.
+It is handed only `input`: none of the conversation, and none of the parent's instructions or
+skills. For the parent's knowledge, `tools` names `lookup`, and for the web `search`. The tools
+the router runs only for the parent's own conversation cannot be shared, and a save that names
+one is refused: `run_code`, `generate_image`, `forget_memories`, `load_skill`, `search_tool`,
+`load_tool`, `confirm_tool_call`, `delegate_skill`, `cancel_skill`, `transfer`, `press` and
+`end_call`. Time a call waits for a person's approval counts toward `timeout_ms`.
+
+- **Limits.** A session's `max_tool_rounds` holds for the parent and these subagents together,
+  their `search` and `lookup` calls included. A user's daily limit and the run's `timeout_ms` hold for every subagent. A run that reaches
+  `max_cost_micros` is ended before its next reply, so it can pass the limit by the reply that
+  reached it.
+- **Cost.** Its requests carry the parent's session id and tags, and the tag `subagent` with the
+  name of its tool, unless the app uses that tag itself. A run's `children` has it by tool.
+- **Progress.** Its tool calls are sent on the parent's socket as `tool_started`, `tool_ran` and
+  `tool_call.*`, with the `parent_tool_call_id` of the call to the subagent, and recorded in the
+  parent's response items with the same id as `parent_call_id`. The parent's model never reads
+  them. Its `search` and `lookup` calls are in neither.
+
+To try it, give one agent two subagents that answer at the same time:
+
+```bash
+curl -s "$ROUTER_URL/v1/agents/configs?api_key=$API_KEY" -H "Authorization: Bearer $SERVER_TOKEN" \
+  -H 'Content-Type: application/json' -d '{
+    "name": "trip-planner", "mode": "text", "llm": "llm-fast",
+    "instructions": "Ask both subagents at once, then recommend one city in two sentences.",
+    "agents": [
+      {"tool": "ask_food", "description": "Rates the food of two cities.",
+       "instructions": "You only know food. Lisbon: great fish. Oslo: expensive."},
+      {"tool": "ask_weather", "description": "Compares the weather of two cities.",
+       "instructions": "You only know weather. Lisbon: 24 degrees. Oslo: rain."}
+    ]}'
+curl -s "$ROUTER_URL/v1/agents/runs?api_key=$API_KEY" -H "Authorization: Bearer $SERVER_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"config_id": "<id from above>", "input": "Lisbon or Oslo in May?"}'
+```
+
+The run's `children` has the usage of `ask_food` and `ask_weather`.
 
 **Knowledge is what the business wrote down.** With `TURBOPUFFER_API_KEY` set, a config's
 `knowledge_namespace` gives the model a `lookup` tool over full-text search, so a caller's

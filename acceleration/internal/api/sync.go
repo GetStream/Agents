@@ -64,7 +64,7 @@ type SyncAgentRequest struct {
 	// SandboxOptions is how the sandbox is built. Left out keeps what is stored.
 	SandboxOptions *SandboxOptions    `json:"sandbox_options,omitempty"`
 	Tags           *map[string]string `json:"tags,omitempty" doc:"Cost labels that the router adds to each request of a session of this agent. The team tag also sets the team of these sessions if the session and its token do not set one. The value of the team tag must be 1 to 59 letters, digits, _, . and -. Each key must have 1 to 64 characters from A-Z, a-z, 0-9, _, . and -. Each value must have 256 bytes or fewer. A config can have 16 tags or fewer. A config with the tag draft_of is a test copy of the config with that ID."`
-	Agents         *[]ChildAgent      `json:"agents,omitempty" maxItems:"16" doc:"The text agents of the app that this text agent can give work to, as tools of its model. Each agent must be a text agent that has no agents. The list must not contain this agent. Sync these agents first. It replaces the stored list. With an empty list, the router removes it."`
+	Agents         *[]ChildAgent      `json:"agents,omitempty" maxItems:"16" doc:"The subagents of a text agent, as tools of its model. An item names another text agent of the app (config), or has the instructions of a subagent that works with the tools of this agent. A subagent cannot have agents. The list must not contain this agent. Sync the agents that config names first. It replaces the stored list. With an empty list, the router removes it."`
 	Tools          *[]ToolGroup       `json:"tools,omitempty" maxItems:"64" doc:"The SDK functions that the agent can use, in named groups. The agent can use a function only if a group lists it. They replace the stored groups. With an empty list, the router removes all groups."`
 	Calls          *AgentCalls        `json:"calls,omitempty" doc:"The tools of the agent on a phone call: end the call, press keys, hear keys and transfer. If you do not set a tool, the stored settings of that tool do not change. A tool that you set replaces all stored settings of that tool, except that a transfer sent without sip_destinations keeps the stored SIP destinations."`
 	Limits         *AgentLimits       `json:"limits,omitempty" doc:"Safety limits on concurrent sessions, voice session duration, and voice idle timeout. It replaces all stored limits. With an empty object, the router resets every limit to its default. If you do not set it, the stored limits do not change."`
@@ -387,6 +387,15 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 			}
 			unchanged.Warnings = append(unchanged.Warnings, bindings...)
 			unchanged.Warnings = append(unchanged.Warnings, tagsWarning(existing.Tags)...)
+			unchanged.Warnings = append(unchanged.Warnings, builtInToolWarnings(existing.ToolGroups)...)
+			unchanged.Warnings = append(unchanged.Warnings, durationWarnings(existing)...)
+			unchanged.Warnings = append(unchanged.Warnings, sandboxEntryWarnings(existing.Sandbox.Options)...)
+			// Against itself, so every target it names counts as stored and only warns.
+			_, _, stale, err := s.routerConfigTargets(ctx, customerID, existing, existing)
+			if err != nil {
+				return nil, err
+			}
+			unchanged.Warnings = append(unchanged.Warnings, stale...)
 			return &syncAgentResponse{Body: unchanged}, nil
 		}
 	}
@@ -421,6 +430,11 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 		// new configs need the incoming guardrail here so defaultVoiceSTS sees it.
 		config.Guardrail = value(body.Guardrail)
 		s.defaultVoiceSTS(ctx, &config, body.Sts != nil)
+	}
+	// Before the store's own checks, so a sync refuses an entry with the message that a create,
+	// an update and a patch give.
+	if failure, refused := sandboxEntryRefusal(config.Sandbox.Options, existing.Sandbox.Options); refused {
+		return nil, failure
 	}
 	// Before anything is written, for the same reason as the simulations in syncComplaint.
 	if err := config.Validate(); err != nil {
@@ -471,6 +485,12 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 		return nil, failure
 	}
 	warnings = append(warnings, approvalTitleWarnings(config.ToolGroups)...)
+	if failure, refused := builtInToolRefusal(config.ToolGroups, existing.ToolGroups); refused {
+		return nil, failure
+	}
+	warnings = append(warnings, builtInToolWarnings(config.ToolGroups)...)
+	warnings = append(warnings, durationWarnings(config)...)
+	warnings = append(warnings, sandboxEntryWarnings(config.Sandbox.Options)...)
 	if message, ok := toolsComplaint(config); !ok {
 		return nil, invalidRequest(message)
 	}
@@ -483,6 +503,13 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 		return nil, err
 	} else if !ok {
 		return nil, invalidRequest(message)
+	}
+	if failure, refused, stale, err := s.routerConfigTargets(ctx, customerID, config, existing); err != nil {
+		return nil, err
+	} else if refused {
+		return nil, failure
+	} else {
+		warnings = append(warnings, stale...)
 	}
 	if failure := s.voiceModelComplaint(config, existing); failure != nil {
 		return nil, failure

@@ -14,6 +14,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/fish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/gemini"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/inworld"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/mistral"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/mock"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/s2pro"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/speechify"
@@ -160,6 +161,20 @@ func DefaultRegistry() *Registry {
 		}
 		return provider, err
 	}, routing.OverrideBaseURL)
+	registry.Register(mistral.ProviderName, func(spec routing.Spec) (tts.TTS, error) {
+		settings := mistralSettings{}
+		if err := spec.Settings(&settings); err != nil {
+			return nil, err
+		}
+		return mistral.New(mistral.Options{
+			APIKey:   spec.APIKey,
+			BaseURL:  spec.BaseURL,
+			Model:    spec.Model,
+			Voice:    voiceOr(settings.VoiceID, spec.Voice),
+			Language: firstLanguage(spec.LanguageHints),
+			Logger:   spec.Logger,
+		})
+	}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 
 	return registry
 }
@@ -204,6 +219,12 @@ func elevenlabsRefusal(err error) error {
 		return routing.Refused(err)
 	}
 	return err
+}
+
+// mistralSettings is what a Mistral overwrite may set: a voice, so that an unknown field is
+// refused rather than dropped.
+type mistralSettings struct {
+	VoiceID string `json:"voice_id"`
 }
 
 // inworldSettings is what a caller can reach at Inworld through overwrites. DeliveryMode

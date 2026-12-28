@@ -613,7 +613,7 @@ components:
     AgentConfig:
       properties:
         agents:
-          description: The text agents of the app that this agent can give work to.
+          description: The subagents that this text agent can give work to.
           items:
             $ref: '#/components/schemas/ChildAgent'
           type: array
@@ -760,7 +760,7 @@ components:
       description: The changes to an agent config. If you do not set a field, its stored value does not change.
       properties:
         agents:
-          description: The text agents of the app that this agent can give work to. Only a text agent can have agents. It replaces the stored list. With an empty list, the router removes it.
+          description: 'The subagents that this agent can give work to: other text agents of the app, or subagents with instructions of their own. Only a text agent can have agents. It replaces the stored list. With an empty list, the router removes it.'
           items:
             $ref: '#/components/schemas/ChildAgent'
           maxItems: 16
@@ -920,7 +920,7 @@ components:
     AgentConfigRequest:
       properties:
         agents:
-          description: The text agents of the app that this text agent can give work to, as tools of its model. Each agent must be a text agent that has no agents. The list must not contain this agent. If you do not set it in an update, the stored list does not change.
+          description: The subagents of a text agent, as tools of its model. An item names another text agent of the app (config), or has the instructions of a subagent that works with the tools of this agent. A subagent cannot have agents. The list must not contain this agent. If you do not set it in an update, the stored list does not change.
           items:
             $ref: '#/components/schemas/ChildAgent'
           maxItems: 16
@@ -1375,7 +1375,7 @@ components:
           type: integer
         payload:
           additionalProperties: {}
-          description: The data of the item that the text field cannot contain, for example the arguments of a tool, the reason of a guardrail, or the ID that connects a tool call to its result.
+          description: The data of the item that the text field cannot contain, for example the arguments of a tool, the reason of a guardrail, the ID that connects a tool call to its result, or the incomplete_reason of an answer that the model did not finish. For a call that an inline subagent made, parent_call_id is the ID of the call to the subagent.
           type: object
         response_id:
           type: string
@@ -2896,15 +2896,31 @@ components:
         - agent_id
       type: object
     ChildAgent:
-      description: A text agent of the same app that a text agent can give work to. Its model gets it as a tool.
+      description: 'A subagent of a text agent: another text agent of the same app (config), or one that is written here (instructions). The model gets it as a tool, and can call many at the same time.'
       properties:
         config:
-          description: The agent config that gets the work, by name or ID. It must be a text agent of the same app. The router stores its name.
-          minLength: 1
+          description: The agent config that gets the work, by name or ID. It must be a text agent of the same app, and it uses its own model, connectors and tools. The router stores its name. Each item must have config or instructions, and not both. It is an empty string for an item with instructions.
           type: string
         description:
           description: The description of the agent for the model. The model uses it to decide when to call the agent.
           type: string
+        instructions:
+          description: 'The system prompt of a subagent that has no agent config of its own. It works inside the session of this agent: it uses only the tools of this agent that tools names, for the same user, and its cost counts to the session. Each item must have config or instructions, and not both.'
+          minLength: 1
+          pattern: '[^\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]'
+          patternDescription: not blank
+          type: string
+        llm:
+          description: The model of a subagent with instructions, as a provider/model or a shortcut. Defaults to the model of this agent, with its fallbacks. It must be empty if the item has config.
+          minLength: 1
+          pattern: '[^\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]'
+          patternDescription: not blank
+          type: string
+        max_cost_micros:
+          description: 'The maximum cost of the model calls of one call, in micro-USD. If a reply reaches it and is the answer, the model of this agent gets the answer. If not, the router stops the agent: the model of this agent gets a failed tool call and the run continues. The cost can be more than the limit by the reply in progress. By default, there is no limit.'
+          format: int64
+          minimum: 1
+          type: integer
         max_tool_rounds:
           description: The maximum number of tool rounds after the agent gets its input. After them, the agent gets no tools and must answer. All tool calls of one reply are one round. Defaults to 8. The value 0 means 8. With a negative value, the agent always gets tools.
           format: int64
@@ -2920,8 +2936,12 @@ components:
           pattern: ^[a-zA-Z0-9_-]{1,64}$
           patternDescription: 1 to 64 letters, digits, underscores or hyphens
           type: string
+        tools:
+          description: 'The names of the tools of this agent that a subagent with instructions can call. A tool of a connector has the name that the model of this agent gets. Defaults to no tools. The names must be unique. They must not include a tool of agents, or a tool that the router gives only to this agent: run_code, generate_image, forget_memories, load_skill, search_tool, load_tool, confirm_tool_call, delegate_skill, cancel_skill, or the tools of a phone call (transfer, press and end_call). The router ignores a name that the session has no tool for. The field must be empty if the item has config.'
+          items:
+            type: string
+          type: array
       required:
-        - config
         - tool
       type: object
     ClaimGuestRequest:
@@ -9599,6 +9619,9 @@ components:
         final_text:
           description: The last text of the agent.
           type: string
+        incomplete_reason:
+          description: The reason that the model stopped before it finished final_text, for example max_output_tokens. It is absent if the text is complete.
+          type: string
         model_route:
           description: The provider and model that answered, as provider/model.
           type: string
@@ -9655,7 +9678,7 @@ components:
       description: The image, resources, network access and run time of the sandbox. They apply only if sandbox is set.
       properties:
         allowed_domains:
-          description: The domains that code in the sandbox can connect to, for example api.example.com. If you set it, the sandbox blocks all other domains, even if network is true. It also allows the hosts of a connector binding with sandbox true. You cannot set both allowed_domains and network_allow_list. A domain must not be an IP address or contain a comma, a space or a slash.
+          description: The domains that code in the sandbox can connect to, for example api.example.com. If you set it, the sandbox blocks all other domains, even if network is true. It also allows the hosts of a connector binding with sandbox true. You cannot set both allowed_domains and network_allow_list. Each item must be a host name, or *. and a domain, such as *.example.com. An item must not be an IP address or a public suffix such as com or co.uk. An item must be a domain on the internet, not a name such as metadata.google.internal or localhost. An item must not have a scheme, a port or a path.
           items:
             maxLength: 253
             type: string
@@ -9687,7 +9710,7 @@ components:
           description: If true, code in the sandbox can connect to any host, unless you set allowed_domains or network_allow_list. By default, code can connect only to allowed_domains, network_allow_list and the hosts of connector bindings with sandbox true. If you set network_allow_list, the hosts of connector bindings are not added.
           type: boolean
         network_allow_list:
-          description: The CIDR ranges that code in the sandbox can connect to, for example 10.0.0.0/8. If you set it, the sandbox blocks all other addresses, even if network is true. You cannot set both allowed_domains and network_allow_list. Each item must be a CIDR range.
+          description: The IPv4 CIDR ranges that code in the sandbox can connect to, for example 203.0.113.0/24. If you set it, the sandbox blocks all other addresses, even if network is true. You cannot set both allowed_domains and network_allow_list. Each item must be an IPv4 CIDR range of public addresses, /8 or narrower. An item must not include a private, loopback, link-local, shared (CGNAT), multicast, reserved or unspecified address. IPv6 ranges are refused. The list must have 10 items or fewer.
           items:
             maxLength: 43
             type: string
@@ -10112,7 +10135,7 @@ components:
           format: date-time
           type: string
         llm:
-          description: The provider and model of the LLM, after routing selects one.
+          description: The provider and model that receive each LLM request first, as provider/model. A different model can respond to a request, for example after an error.
           type: string
         max_duration_seconds:
           description: The maximum duration of a voice call on this session in seconds, or 0 for unlimited. It is absent on a text-only session when neither the session nor its agent config set one.
@@ -10124,6 +10147,10 @@ components:
           $ref: '#/components/schemas/SessionMode'
         model_overwrites:
           $ref: '#/components/schemas/ModelOverwrites'
+        owner_user_id:
+          description: The ID of the user that owns the session. It is absent if no user owns the session.
+          readOnly: true
+          type: string
         pinned_at:
           description: The time when the session was pinned. It is absent if the session is not pinned.
           format: date-time
@@ -10170,7 +10197,7 @@ components:
           $ref: '#/components/schemas/CallUsage'
           description: The usage of all models of the conversation, for text and speech, after the conversation ends. Only a server-side caller gets it.
         user_id:
-          description: The user ID that the agent used to join the call. This user does not own the session.
+          description: 'The user ID that the agent used to join the call. This user does not own the session: owner_user_id is the owner. It is empty if the router did not record this user for the session.'
           type: string
         video:
           $ref: '#/components/schemas/SessionVideo'
@@ -11614,7 +11641,7 @@ components:
       description: 'An agent directory: agent.yaml, instructions.md, guardrail.md, skills/, knowledge/ and simulations/. If you do not set instructions, guardrail, ui_instructions, skills or knowledge, the sync removes the stored value. If you do not set any other field, its stored value does not change.'
       properties:
         agents:
-          description: The text agents of the app that this text agent can give work to, as tools of its model. Each agent must be a text agent that has no agents. The list must not contain this agent. Sync these agents first. It replaces the stored list. With an empty list, the router removes it.
+          description: The subagents of a text agent, as tools of its model. An item names another text agent of the app (config), or has the instructions of a subagent that works with the tools of this agent. A subagent cannot have agents. The list must not contain this agent. Sync the agents that config names first. It replaces the stored list. With an empty list, the router removes it.
           items:
             $ref: '#/components/schemas/ChildAgent'
           maxItems: 16
@@ -12230,6 +12257,9 @@ components:
         error:
           description: The reason that the call failed, or the text that a declined call shows, for example "Not allowed in time".
           type: string
+        parent_tool_call_id:
+          description: The ID of the call to a subagent that made this call. It is present only for a call that an inline subagent made.
+          type: string
         progress:
           description: The last progress text of the running call, for example "Searching for flights". It comes from a tool_update, from the pre_speech of the connector binding, or from the question that a person must answer before the call continues.
           type: string
@@ -12319,7 +12349,7 @@ components:
           patternDescription: none, a number of hours such as 12h, or a number of days such as 30d
           type: string
         tools:
-          description: The names of the functions that the SDK registers. A function can be in only one group.
+          description: 'The names of the functions that the SDK registers. A function can be in only one group. The names transfer, press, end_call, lookup and search are the built-in tools of the router: a group that lists one sets the loading and output_retention of the built-in tool. The router refuses a function of your own by one of these names: a definition with the name, or, in a config with no definitions, the name in a group with no loading and no output_retention.'
           items:
             type: string
           maxItems: 128
@@ -14252,7 +14282,7 @@ paths:
         A message with the role `assistant` can also have `reasoning: [{text, signature, redacted, after_tool_calls, after_text}]`. Send the list from the `complete` frame of that response without changes. Only the provider anthropic uses it, deepseek and baseten (Kimi and GLM) their `plain` blocks, and openai its `openai:` blocks. The other providers ignore it. `after_tool_calls` is the number of tool calls before the block. For a block before the first tool call, `after_text` is the number of bytes (UTF-8) of the text before the block. The router refuses a position that the message does not have, and blocks that are not in order. Also send the earlier part of the conversation without changes: the same instructions, tools and earlier messages, with new turns only at the end. If it changes, Claude can refuse the request or reply with old reasoning. A provider that signs its reasoning also sends a `reasoning` frame `{id, block}` when each block ends. Use these frames only to show the reasoning. For a replay, use only the blocks in `complete`. `complete` has only the blocks that the router can put back in the correct position, and no blocks for a failed response.
         For sts, the client sends binary frames of PCM16 mono audio at `sample_rate`. The default `sample_rate` is 16000. `started` also has `sample_rate`, the sample rate of the audio of the model. The router sends the voice of the model as binary frames. Each binary frame starts with a 16-byte little-endian header: the sample rate as a uint32, the channel count as a uint16, the header version as a uint16, the generation of the reply as a uint32 and the chunk index as a uint32. PCM16 samples follow the header. Use the generation to drop the audio of a reply that `response_complete` reported as interrupted. The router also sends `speech_started` and `speech_stopped` when the model hears the caller start or stop speaking, with `segment_id` and the audio offsets if the model gives them. It sends `input_transcript` and `output_transcript` for what the model heard and said. Each has `mode`, `text` and `group_closed`, and `segment_id`, `event_id`, `revision`, `snapshot`, `provider_finality`, `capture_status`, `start_ms` and `end_ms` if the model gives them. For each reply, it sends `response_started` (`id`, `generation`) and `response_complete` (`id`, `generation`, `text`, `interrupted` and the token counts). It sends `tool_call` (`id`, `response`, `name`, `arguments`) when the model calls a function, `tool_cancel` (`ids`) when the model cancels calls, and `session_expiring` (`time_left_ms`) before the vendor ends the session.
         On sts, the client can send these JSON frames. To send a typed turn, send `text` with `text`. To change the session, if the model allows it, send `instructions` with `instructions`, or `tools` with `tools`. For a model that accepts images, send `frame` with `image_url`, an image as a data URI. To answer a call, send `tool_result` with `tool_call_id` and `output` or `error`. The output must be text. To give the progress of a running call, send `tool_update` with `tool_call_id`, `text` and optional `verbatim`. To hold a call that the model still waits for, send `tool_hold` with `tool_call_id`: the router answers `tool_held` (`id`), or `tool_cancel` if the model does not wait for the call. To stop the reply, send `interrupt` with optional `played_ms`. `played_ms` is the part of the reply that the listener heard, in milliseconds. If the model cannot do the action of a frame, the router sends an `error` frame. The router sends a WebSocket ping every 45 seconds. If the client does not answer for 90 seconds, the router ends the session.
-        Every `error` frame has the fields `error` (the message), `code`, `error_type` and `doc_url`. Each field has the value of the matching field in the HTTP response to the same failure. An error of a model also has `context` and `fatal`. For tts, llm and sts, it also has `id`. A failed model has the code `model_failed` (`unavailable`). A failed database or network has the code `unavailable` (`unavailable`). Any other failure of the router has the code `internal_error` (`internal`). A response that the prompt injection screen refused has the code `prompt_injection`, and its `complete` frame has the status `failed`. A refusal about money has a code such as `account_suspended` (`permission`), or `insufficient_credits`, `system_limit_reached` or `spend_limit_reached` (`payment_required`). `account_suspended` applies to every model. The other codes apply only to a model that costs money.
+        Every `error` frame has the fields `error` (the message), `code`, `error_type` and `doc_url`. Each field except `error` has the value of the matching field in the HTTP response to the same failure. The `error` of a failed model can say what kind of failure it was. An error of a model also has `context` and `fatal`. For tts, llm and sts, it also has `id`. A failed model has the code `model_failed` (`unavailable`). A failed database or network has the code `unavailable` (`unavailable`). Any other failure of the router has the code `internal_error` (`internal`). A response that the prompt injection screen refused has the code `prompt_injection`, and its `complete` frame has the status `failed`. A refusal about money has a code such as `account_suspended` (`permission`), or `insufficient_credits`, `system_limit_reached` or `spend_limit_reached` (`payment_required`). `account_suspended` applies to every model. The other codes apply only to a model that costs money.
         After the router reads the config and the tags of the start frame, the last frame is `closed`. Then the router closes the socket with 1000. After a failure, the close code is 1008 if the router refused the routing request, for example an unknown target, or if the refusal is about money. For other failures, the close code is 1011, also for a refused start frame and an unknown `config_id`. The close reason is the `code` of the failure.
         A settled `transcript`, a `synthesis_complete`, a `complete` and a `response_complete` have `cost_micros`: the cost of that turn, utterance or response, in millionths of a US dollar. A cost that the router records when the socket closes is on no frame, for example the last audio of a transcriber. When the balance of the organization goes down to `low` or `exhausted`, the router sends a `balance` frame with `balance_micros` and `warning`. These are the values of the X-Stream-Balance-Micros and X-Stream-Balance-Warning headers of an HTTP response. The router sends the frame one time for each change of state, and immediately after `started` if the balance is already in that state.
         The socket serves only stt, tts, llm and sts. For another modality, the response is a 400. Use `/v1/search` for search. A client device cannot call it.
@@ -20625,11 +20655,11 @@ paths:
       description: |-
         Opens a WebSocket for the events of a session. The client also answers the tool calls of the session on it. OpenAPI cannot describe the frames after the upgrade. Each frame is a JSON object with a `type` and the fields of that event.
         The router sends these frames: `joined`, `participant_joined`, `participant_left`, `speech_started`, `speech_stopped`, `hearing`, `heard`, `responding`, `response_delta`, `reasoning_delta`, `ui_delta`, `ui_completed`, `responded`, `blocked`, `said`, `speaking`, `spoke`, `turn`, `model_call`, `decision`, `delegated`, `task_settled`, `task_cancelled`, `tool_call`, `tool_cancel`, `tool_held`, `tool_updated`, `tool_started`, `tool_ran`, `tool_call.started`, `tool_call.progress`, `tool_call.finished`, `tool_approval_ignored`, `tool_result_ignored`, `transferred`, `pressed`, `looked_up`, `backchannel`, `interrupted`, `overlap_decided`, `conversation_compacted`, `models_changed`, `connector_unavailable`, `connector_scope_required`, `consent_confirmed`, `conversation_updated`, `command_accepted`, `command_stopped`, `error` and `left`. A resumable socket also gets `resumed`. A socket with `healthcheck=true` also gets `healthcheck`.
-        `joined` has `on_call`: true if the agent is on the call of the session, false if the conversation is in text. The router sends it again each time voice starts or stops. `speech_started` and `speech_stopped` have `participant`, `line_id` and `at`. Use `at` to put an utterance of a person before a reply that overlaps it. `heard` has `line_id`, and optional `revision`, `provider_finality` and `capture_status`. `responding` has an optional `in_reply_to`: the `line_id` of the person. `response_delta` has an optional `replace`, true if its text replaces the earlier text, and an optional `revision`. `reasoning_delta` has `turn_id` and `text`: the next part of the thinking of the model on a written reply. The agent does not speak it. `responded` has `pending_work`, true while tools or delegated work are not finished. `said` is a line that the agent says as written, without the model, for example its greeting. It can have `purpose`.
+        `joined` has `on_call`: true if the agent is on the call of the session, false if the conversation is in text. The router sends it again each time voice starts or stops. `speech_started` and `speech_stopped` have `participant`, `line_id` and `at`. Use `at` to put an utterance of a person before a reply that overlaps it. `heard` has `line_id`, and optional `revision`, `provider_finality` and `capture_status`. `responding` has an optional `in_reply_to`: the `line_id` of the person. `response_delta` has an optional `replace`, true if its text replaces the earlier text, and an optional `revision`. `reasoning_delta` has `turn_id` and `text`: the next part of the thinking of the model on a written reply. The agent does not speak it. `responded` has `pending_work`, true while tools or delegated work are not finished. If the model stopped before it finished the reply, `responded` also has `incomplete_reason`, for example `max_output_tokens` or `content_filter`. `said` is a line that the agent says as written, without the model, for example its greeting. It can have `purpose`.
         The router sends `speaking` when a person starts to hear an utterance. It has `turn_id`, `synthesis_id`, `text` (the text that the router sent to the voice for the utterance until then), `at` and `delay_ms`. `at` is the time of the first audible frame on the track of the call. If the router reports the utterance before the track plays it, `delay_ms` is the expected time from `at` until the person hears it. The router sends `spoke` when the synthesis of an utterance ends. It has `turn_id`, `synthesis_id`, `characters`, `audio_duration_ms` and `time_to_first_byte_ms`. It comes after the `speaking` of the utterance. `interrupted` has `turn_id`. If the person heard part of the utterance, it also has `synthesis_id` and `heard_ms`, the milliseconds of the utterance that the person heard. All character counts on this socket are in Unicode code points.
         `speaking`, `spoke` and `interrupted` can have `message_start` and `message_end`: the start and end of the text of the utterance in the Chat message of the reply, in Unicode code points. The Chat message is the message whose `turn_id` is the turn. Its text is not the same as the text of the voice: for example, directions for the voice and held sentences can be in one text and not in the other. The text of a streaming voice grows while the router sends it more text. The frames do not have the offsets if the router does not know them.
-        `task_settled` has `files`: the files that the code of the work returned, each with `name`, `mime_type`, `url` and `size`. In a persistent conversation, the router uploads them to the channel and attaches them to the reply. `tool_started` has `tool_call_id`, `tool`, `turn_id` and `started_at`, and `pre_speech` if the connector binding of the tool sets it in its policy. `tool_ran` has `tool_call_id`, and `files` for `run_code`, as on `task_settled`. A `decision` frame is one decision of the conversation, with the fields of a CallEvent. The decisions show why the call went as it did. The router also stores them: for a call that ended, get them from `/v1/agents/calls/{id}/events`.
-        Each `error` frame has the fields `error` (the message), `code`, `error_type` and `doc_url`. Each field has the value of the matching field in the HTTP response to the same failure. Most `error` frames also have `context`, for example `tool` or `command`. A failed model has the code `model_failed`. A failed database or network has the code `unavailable`. Any other failure of the router has the code `internal_error`. If the prompt injection screen refuses a turn, the `error` frame has the code `prompt_injection`, and the `responded` of the turn has empty text: the text that the router streamed before the decision is not the answer.
+        `task_settled` has `files`: the files that the code of the work returned, each with `name`, `mime_type`, `url` and `size`. In a persistent conversation, the router uploads them to the channel and attaches them to the reply. `tool_started` has `tool_call_id`, `tool`, `turn_id` and `started_at`, and `pre_speech` if the connector binding of the tool sets it in its policy. `tool_ran` has `tool_call_id`, and `files` for `run_code`, as on `task_settled`. For a call that an inline subagent made, both have `parent_tool_call_id`: the `tool_call_id` of the call to the subagent. A `decision` frame is one decision of the conversation, with the fields of a CallEvent. The decisions show why the call went as it did. The router also stores them: for a call that ended, get them from `/v1/agents/calls/{id}/events`.
+        Each `error` frame has the fields `error` (the message), `code`, `error_type` and `doc_url`. Each field except `error` has the value of the matching field in the HTTP response to the same failure. The `error` of a failed model can say more than the HTTP response, as below. Most `error` frames also have `context`, for example `tool` or `command`. A failed model has the code `model_failed`. If the model provider answered with a status that says why, the message says what kind of failure it was: that the provider rate limits the requests, is unavailable or did not answer in time, or, for a request on the app's own key or model, that its account is out of quota or credit or that its key was refused. A failed database or network has the code `unavailable`. Any other failure of the router has the code `internal_error`. If the prompt injection screen refuses a turn, the `error` frame has the code `prompt_injection`, and the `responded` of the turn has empty text: the text that the router streamed before the decision is not the answer.
         The router sends `connector_unavailable` when the session opens without an optional connector binding. It has `name` (the alias of the binding), `connector_id` and `reason`. Available reasons: "no_selection", "shared_session", "caller_unverified", "connection_unavailable", "provider_mismatch", "needs_reauthorization", "credential_rejected", "not_connected", "open_failed", "tool_unavailable", "selection_dropped". With credential_rejected, the provider rejected the token or key of a bearer or api_key connection, or the connection uses a connector revision that is marked broken. Only new credentials for the connection fix it, so the router offers no login. With selection_dropped, a fork or a reopened chat has a selection for an alias that its config does not declare now. Each watcher gets these frames when it attaches.
         The router sends `connector_scope_required` when it refuses a connector tool call and starts a step-up consent. The connection of the caller does not have the access that the provider asked for (insufficient_scope or a claims challenge). The frame has `name` (the alias of the binding), `connector_id`, `connection_id`, `scopes` (the access that the provider asked for, empty for a claims challenge), `authorization_id`, `launch_url`, `handoff_token` and `expires_at`. A page with the origin of the `return_url` of the session opens `launch_url` in a popup and posts `handoff_token` to it, as for `createAuthorization` with that `return_url`. For a session with no `return_url`, the dashboard does this. The launch page accepts the handoff from that origin, or, for a native app or a loopback http `return_url`, from the fragment of `launch_url`. After the consent, the browser goes to the `return_url` of the session, or to the dashboard. The old grant works until the step-up succeeds. After it, the same call works in the same session. While the step-up is open, the router sends no second frame for calls that it refuses for the same access.
         A persistent text session also sends `conversation_updated`, with `conversation_id` and the full `message`, for example `id`, `request_id`, `question_id`, `role`, `text`, `state`, `response_started_at`, `state_started_at`, `finished_at`, `duration_ms`, `saved`, `persistence_error`, `refused` (true on a reply that the prompt injection screen refused), `blocked` (on a reply that is the refusal of a guardrail: the `kind` of the guardrail) and `attachments`. Available states: "thinking", "queued", "tools", "writing", "completed", "failed", "cancelled", "interrupted". Each tool_calling attachment has `tool_call_id`, `name`, `title`, `status`, `phase`, `summary`, `started_at` (it does not change), `execution_started_at`, `finished_at` and `duration_ms`.
@@ -21580,7 +21610,7 @@ paths:
       summary: Change the models of a session
   /v1/agents/sessions/{id}/stop:
     post:
-      description: Stops the session. If the agent is on a call, it leaves the call. The records of the session do not change. You can still get, rename and fork the session. The router does not delete the memories of the session. The next conversation can use them. To remove them, delete the session. A client device can call it.
+      description: Stops the session. If the agent is on a call, it leaves the call. The records of the session do not change, except that the session is marked as ended. A session that is listed as live but that no server runs any more is marked as ended too. You can still get, rename and fork the session. The router does not delete the memories of the session. The next conversation can use them. To remove them, delete the session. A client device can call it.
       operationId: stopSession
       parameters:
         - description: The ID of the session.
@@ -29664,7 +29694,7 @@ x-error-codes:
     description: The memory store is not available. Send the request again later.
     status: 503
   - code: model_failed
-    description: The model failed or returned no answer. Start the run again.
+    description: 'The model failed, refused the request or returned no answer. Send the request again. If it fails again, the error frame of a session can say why: if the app''s own provider account is out of quota or credit, or its own key was refused, correct the account at the provider or replace the key. Otherwise, check the agent config, its model and the request.'
     status: 503
   - code: phone_vendor_failed
     description: The phone vendor did not complete the request. Send the request again later.

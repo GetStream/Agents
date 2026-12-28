@@ -1555,6 +1555,10 @@ func (s *RouterSuite) routers(limiter *quota.Limiter, gate routing.Gate, logger 
 	reasoning.Register("unfit", func(routing.Spec) (llmrouter.Provider, error) {
 		return nil, routing.Refused(errors.New("unfit: this model does not take the request"))
 	})
+	// A model whose every reply its token cap cuts off.
+	reasoning.Register("capped", func(routing.Spec) (llmrouter.Provider, error) {
+		return &scriptedLLM{reply: "First, unplug the", cuts: llm.ReasonMaxOutputTokens}, nil
+	})
 	// A model whose every request fails with the prompt injection screen's refusal, for a
 	// run whose input the screen refused: the suite routes no screen of its own.
 	reasoning.Register("screened", func(routing.Spec) (llmrouter.Provider, error) {
@@ -1596,6 +1600,10 @@ func (s *RouterSuite) routers(limiter *quota.Limiter, gate routing.Gate, logger 
 			ID: store.NewID(), Name: lookupOrder, Arguments: `{"order":"12"}`,
 		}}}, nil
 	})
+	// Hands its first turn to the subagent ask, then recites what came back.
+	reasoning.Register("delegating", func(routing.Spec) (llmrouter.Provider, error) {
+		return &scriptedLLM{recites: true, calls: []llm.ToolCall{{ID: "ask-0", Name: "ask", Arguments: `{"input":"ask the crm"}`}}}, nil
+	})
 	// tooling with a call id longer than a frame repeats back, as a provider's may be.
 	reasoning.Register("long-tooling", func(routing.Spec) (llmrouter.Provider, error) {
 		return &scriptedLLM{reply: "Let me check.", calls: []llm.ToolCall{{
@@ -1621,10 +1629,15 @@ func (s *RouterSuite) routers(limiter *quota.Limiter, gate routing.Gate, logger 
 	reasoning.Register("logging-in", func(routing.Spec) (llmrouter.Provider, error) { return &loggingInLLM{}, nil })
 	// A customer's own model, answering with where it was told to go, so a test reads back
 	// that the stored endpoint and key reached the provider. One serving acme/down refuses
-	// every request, as a deployment that is down or scaling up does.
+	// every request, as a deployment that is down or scaling up does, and one serving
+	// acme/unfunded as an account out of quota does, quoting the key it was sent.
 	reasoning.Register(routing.CustomProvider, func(spec routing.Spec) (llmrouter.Provider, error) {
-		if spec.Endpoint.Model == "acme/down" {
+		switch spec.Endpoint.Model {
+		case "acme/down":
 			return &scriptedLLM{refuses: errors.New("custom: the deployment is down")}, nil
+		case "acme/unfunded":
+			return &scriptedLLM{refuses: &llm.ProviderFailure{Status: http.StatusTooManyRequests, Code: "insufficient_quota",
+				Err: fmt.Errorf("custom: %s (Authorization: Bearer %s)", unfundedQuota, spec.Endpoint.APIKey)}}, nil
 		}
 		return &scriptedLLM{reply: spec.Endpoint.BaseURL + " " + spec.Endpoint.Model + " " + spec.Endpoint.APIKey}, nil
 	})

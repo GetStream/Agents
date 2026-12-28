@@ -67,7 +67,9 @@ func documentHandWritten(api huma.API) {
 			"`responding` has an optional `in_reply_to`: the `line_id` of the person. `response_delta` has an optional " +
 			"`replace`, true if its text replaces the earlier text, and an optional `revision`. `reasoning_delta` has " +
 			"`turn_id` and `text`: the next part of the thinking of the model on a written reply. The agent does not " +
-			"speak it. `responded` has `pending_work`, true while tools or delegated work are not finished. `said` is " +
+			"speak it. `responded` has `pending_work`, true while tools or delegated work are not finished. If the " +
+			"model stopped before it finished the reply, `responded` also has `incomplete_reason`, for example " +
+			"`max_output_tokens` or `content_filter`. `said` is " +
 			"a line that the agent says as written, without the model, for example its greeting. It can have " +
 			"`purpose`.\n" +
 			"The router sends `speaking` when a person starts to hear an utterance. It has `turn_id`, `synthesis_id`, `text` " +
@@ -89,12 +91,17 @@ func documentHandWritten(api huma.API) {
 			"`mime_type`, `url` and `size`. In a persistent conversation, the router uploads them to the channel " +
 			"and attaches them to the reply. `tool_started` has `tool_call_id`, `tool`, `turn_id` and `started_at`, " +
 			"and `pre_speech` if the connector binding of the tool sets it in its policy. `tool_ran` has " +
-			"`tool_call_id`, and `files` for `run_code`, as on `task_settled`. A `decision` frame is one decision " +
+			"`tool_call_id`, and `files` for `run_code`, as on `task_settled`. For a call that an inline subagent " +
+			"made, both have `parent_tool_call_id`: the `tool_call_id` of the call to the subagent. A `decision` frame is one decision " +
 			"of the conversation, with the fields of a CallEvent. The decisions show why the call went as it did. " +
 			"The router also stores them: for a call that ended, get them from `/v1/agents/calls/{id}/events`.\n" +
 			"Each `error` frame has the fields `error` (the message), `code`, `error_type` and `doc_url`. Each field " +
-			"has the value of the matching field in the HTTP response to the same failure. Most `error` frames also have `context`, for example `tool` or " +
-			"`command`. A failed model has the code `model_failed`. A failed database or network has the code " +
+			"except `error` has the value of the matching field in the HTTP response to the same failure. The `error` of a failed model can say more than the HTTP response, as below. Most `error` frames also have `context`, for example `tool` or " +
+			"`command`. A failed model has the code `model_failed`. If the model provider answered with a status " +
+			"that says why, the message says what kind of failure it was: that the provider rate limits the " +
+			"requests, is unavailable or did not answer in time, or, for a request on the app's own key or model, " +
+			"that its account is out of quota or credit or that its key was refused. " +
+			"A failed database or network has the code " +
 			"`unavailable`. Any other failure of the router has the code `internal_error`. If the prompt injection " +
 			"screen refuses a turn, the `error` frame has the code `prompt_injection`, and the `responded` of the " +
 			"turn has empty text: the text that the router streamed before the decision is not the answer.\n" +
@@ -428,7 +435,7 @@ func documentHandWritten(api huma.API) {
 			"sends an `error` frame. The router sends a WebSocket ping every 45 seconds. If the client does not answer " +
 			"for 90 seconds, the router ends the session.\n" +
 			"Every `error` frame has the fields `error` (the message), `code`, `error_type` and `doc_url`. Each field " +
-			"has the value of the matching field in the HTTP response to the same failure. An error of a model also has `context` and `fatal`. For tts, llm and " +
+			"except `error` has the value of the matching field in the HTTP response to the same failure. The `error` of a failed model can say what kind of failure it was. An error of a model also has `context` and `fatal`. For tts, llm and " +
 			"sts, it also has `id`. A failed model has the code `model_failed` (`unavailable`). A failed database or " +
 			"network has the code `unavailable` (`unavailable`). Any other failure of the router has the code " +
 			"`internal_error` (`internal`). A response that the prompt injection screen refused has the code " +

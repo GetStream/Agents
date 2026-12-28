@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,6 +25,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/memory"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -541,6 +543,21 @@ type FinishedReply struct {
 	// Files are what the agent's own code made for the reply (Message.Files), stored in
 	// Stream Chat, which the bridge sends on as links (T62a, AI-921).
 	Files []sandbox.Attachment
+}
+
+// FailedTurnNotice is what a person who wrote over a channel, such as a Slack thread or a text
+// message, is sent when the turn answering them failed (NoticeOwed): without it they see no
+// reply at all.
+const FailedTurnNotice = "Sorry, something went wrong and I could not answer. Please try again."
+
+// NoticeOwed reports whether a turn whose reply ended in state, on failure, owes its person
+// FailedTurnNotice: it failed, and not on a refusal that asking again does not get past. A turn
+// the prompt injection screen refused is refused again, and a refusal for money (policy.Code)
+// holds until the customer's account is settled, unless it is only that the spend could not be
+// checked (policy.Transient, ErrSpendCheckUnavailable), which passes on its own.
+func NoticeOwed(state string, failure error) bool {
+	return state == "failed" && !errors.Is(failure, policy.ErrPromptInjection) &&
+		(policy.Code(failure) == "" || policy.Transient(failure) || errors.Is(failure, policy.ErrSpendCheckUnavailable))
 }
 
 // OnFinishedReply has fn told of every reply that finished in a thread channel, after its
@@ -1657,6 +1674,10 @@ func entryOf(p Page, m Message) entry {
 		// a session is open, so history says they were sent rather than sending them again.
 		said = agent.PhotoNote(said, photos)
 	}
+	if note := filesNote(m); m.Role == "user" && strings.TrimSpace(said) == "" && note != "" {
+		// With no words and no note the message is dropped, and its reply answers nothing.
+		said = note
+	}
 	content := said
 	var artifacts []ArtifactAttachment
 	for _, artifact := range m.Artifacts {
@@ -1696,17 +1717,32 @@ func entryOf(p Page, m Message) entry {
 	return entry{message: message, turn: turn}
 }
 
-// photosOn counts the photos on m. A voice note sent with it is not one: its text already
-// holds what was said. A thread channel's photos are read without a type, so a file is a
-// photo unless it is audio.
+// photosOn counts the photos on m. A voice note or a document sent with it is not one: what
+// they say reaches the model as text. A thread channel's photos are read without a type, so a
+// file with none is a photo.
 func photosOn(m Message) int {
 	var photos int
 	for _, file := range m.Files {
-		if !strings.HasPrefix(file.MIME, "audio/") {
+		if file.MIME == "" || strings.HasPrefix(file.MIME, "image/") {
 			photos++
 		}
 	}
 	return photos
+}
+
+// filesNote names the files on m, or is empty when it has none. A voice note is not one: what
+// was heard in it is the message's text.
+func filesNote(m Message) string {
+	var names []string
+	for _, file := range m.Files {
+		if !strings.HasPrefix(file.MIME, "audio/") {
+			names = append(names, strconv.Quote(quote.Value(file.Name)))
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return "[sent without a message: " + strings.Join(names, ", ") + "]"
 }
 
 // HistoryLine is one message of a conversation the caller kept itself, such as a thread in

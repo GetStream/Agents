@@ -247,6 +247,9 @@ type Options struct {
 	// MaxToolRounds is the reply to a tool result, since the caller last spoke, made to
 	// answer rather than reach for another tool. Zero is maxToolRounds; negative is no limit.
 	MaxToolRounds int
+	// SpendToolRound asks whoever shares out the tool rounds for the one with turn's calls in
+	// it, before each call, and false refuses the call. Nil when the agent's rounds are its own.
+	SpendToolRound func(turn string) bool
 	// Overwrites is what whoever opened the session asked to change about how the model
 	// answers, written over every turn. Only the safe knobs are here -- effort, length,
 	// randomness, verbosity -- because instructions and tools belong to the agent and a
@@ -1375,6 +1378,9 @@ func (a *Agent) captureVideo(ctx context.Context, request harness.CaptureRequest
 // Images sent with no text are asked about as imagesAlone. History keeps the words with a
 // note that photos were sent (PhotoNote), as a thread's history does, and not imagesAlone,
 // which asks about images it no longer holds.
+//
+// The request keeps the provider's own time limit, not the longer one of a text session's reply
+// (harness.Respond): whoever asks waits no longer than that.
 func (a *Agent) Ask(ctx context.Context, text string, images ...llm.ImagePart) (string, error) {
 	if strings.TrimSpace(text) == "" && len(images) == 0 {
 		return "", errors.New("agent: there is nothing to answer")
@@ -2495,6 +2501,7 @@ func (a *Agent) consumeCadence(p *pipeline) {
 				continue
 			}
 			a.logHeard("turn", ready.Participant.ID, "turn", ready.ID)
+			a.weigh(ready)
 			a.act([]Action{a.converse.Settled(ready, a.floor())})
 		case <-p.ctx.Done():
 			return
@@ -2850,7 +2857,7 @@ func (a *Agent) ask(ready candidate) {
 			return
 		}
 		if a.options.Text || strings.TrimSpace(ready.Text) == "" {
-			a.act([]Action{a.converse.spent(ready)})
+			a.act([]Action{a.converse.spent(ready, stopSpent)})
 			return
 		}
 		if a.options.Guardrail != nil {
@@ -4569,6 +4576,7 @@ func (a *Agent) finish(response llm.Response) {
 		PendingWork:        pendingWork,
 		TurnID:             response.ID,
 		Text:               said,
+		IncompleteReason:   response.IncompleteReason,
 		TimeToFirstTokenMs: response.TimeToFirstTokenMs,
 	})
 	a.mu.Lock()

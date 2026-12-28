@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"net/url"
 	"os"
 	"regexp"
@@ -288,7 +289,7 @@ func (l *LLM) Create(ctx context.Context, params llm.ResponseParams) (*llm.Strea
 		l.mu.Unlock()
 		return nil, stack.Wrap(errors.New("anthropic: provider is closed"))
 	}
-	requestCtx, cancel := context.WithTimeout(keypool.Sending(ctx), defaultTimeout)
+	requestCtx, cancel := context.WithTimeout(keypool.Sending(ctx), cmp.Or(params.Timeout, defaultTimeout))
 	id := l.nextID.Add(1)
 	l.inFlight[id] = cancel
 	l.mu.Unlock()
@@ -582,7 +583,13 @@ func named(ctx context.Context, err error) error {
 	case anthropic.ErrorTypeOverloadedError, anthropic.ErrorTypeTimeoutError, anthropic.ErrorTypeAPIError:
 		transient = true
 	}
-	return &llm.ProviderFailure{Err: err, Transient: transient}
+	// An error event arrives on a stream that opened with a 200, which says nothing of why it
+	// failed: only a refusal's own status does.
+	failure := &llm.ProviderFailure{Err: err, Transient: transient, Code: string(refused.Type())}
+	if refused.StatusCode >= http.StatusBadRequest {
+		failure.Status = refused.StatusCode
+	}
+	return failure
 }
 
 // incomplete translates a stop reason into why a response stopped early, returning empty
