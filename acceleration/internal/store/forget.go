@@ -256,10 +256,6 @@ var forgottenTables = []string{"users", "agent_logs", "agent_branch_messages", "
 func (s *Store) ForgetUserSettings(ctx context.Context, appID, userID, replacement string, entry *AuditEntry) (UserSettings, error) {
 	var counts UserSettings
 	err := s.detachedWrite(ctx, func(ctx context.Context, tx bun.Tx) error {
-		// Before the links and the contact map rows go, as they say which numbers are the user's.
-		if err := forgetUserBridge(ctx, tx, appID, nil, userID, &counts); err != nil {
-			return err
-		}
 		// The links first, as Link and Unlink take the link's lock before they touch contact_map.
 		var links []UserPhone
 		if err := tx.NewSelect().Model(&links).Where("customer_id = ? AND user_id = ?", appID, userID).Order("stream_app_pk").Scan(ctx); err != nil {
@@ -269,6 +265,13 @@ func (s *Store) ForgetUserSettings(ctx context.Context, appID, userID, replaceme
 			if err := lockUntilCommit(ctx, tx, userLinkLockSeed, link.lockParts()...); err != nil {
 				return err
 			}
+		}
+		// Under the links' locks, so a Link that moved a number meanwhile is read as it committed,
+		// and before the links and the contact map rows go, as they say which numbers are the user's.
+		if err := forgetUserBridge(ctx, tx, appID, nil, userID, &counts); err != nil {
+			return err
+		}
+		for _, link := range links {
 			var had []string
 			if _, err := tx.NewDelete().Model((*UserPhone)(nil)).
 				Where("customer_id = ? AND stream_app_pk = ? AND user_id = ?", link.CustomerID, link.StreamAppPK, link.UserID).

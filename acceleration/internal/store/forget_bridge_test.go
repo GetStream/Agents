@@ -6,6 +6,39 @@ import (
 	"time"
 )
 
+// A Link that changes the user's number while the forget runs: the forget waits for the link's
+// lock and then reads the numbers, so the new number's bridge rows go with the link that names
+// it. Catches the numbers read before the lock, which deletes the new link but keeps its chats.
+func (s *StoreSuite) TestForgettingAUserWhileTheirLinkMovesDeletesTheNewNumbersChats() {
+	s.agentConfigs()
+	s.Require().NoError(s.link("anya", "+15550100"))
+	channel := s.whatsAppThread("acme-app", "15550200")
+	s.bridged("acme-app", channel, "+15550200")
+	moving, err := s.store.global.BeginTx(s.ctx, nil)
+	s.Require().NoError(err)
+	defer moving.Rollback() //nolint:errcheck // committed below; a rollback after is a no-op
+	link := &UserPhone{CustomerID: "acme-app", StreamAppPK: 4242, UserID: "anya"}
+	s.Require().NoError(lockUntilCommit(s.ctx, moving, userLinkLockSeed, link.lockParts()...))
+	_, err = moving.ExecContext(s.ctx, "UPDATE user_phones SET phone = '+15550200' WHERE customer_id = 'acme-app' AND user_id = 'anya'")
+	s.Require().NoError(err)
+	forgot := make(chan error, 1)
+	go func() {
+		_, err := s.store.ForgetUserSettings(s.ctx, "acme-app", "anya", "forgotten", &AuditEntry{
+			CustomerID: "acme-app", ResourceType: AuditEndUser, ResourceID: "forgotten", Action: AuditUpdated, Source: AuditSourceCLI, ActorID: "ops",
+		})
+		forgot <- err
+	}()
+	s.Require().Eventually(func() bool {
+		return s.countOf("pg_stat_activity WHERE datname = current_database() AND wait_event = 'advisory'") > 0
+	}, 10*time.Second, 10*time.Millisecond, "the forget waits for the link's lock")
+
+	s.Require().NoError(moving.Commit())
+	s.Require().NoError(<-forgot)
+
+	s.Zero(s.countOf("user_phones WHERE customer_id = 'acme-app' AND user_id = 'anya'"))
+	s.Zero(s.bridgeRowsOf(channel, "+15550200"), "the new number's chat goes with its link")
+}
+
 // whatsAppThread links a WhatsApp chat of a customer with the number whose digits are from, as
 // the channel bridge links one, and returns its thread channel id.
 func (s *StoreSuite) whatsAppThread(customerID, from string) string {
