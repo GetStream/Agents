@@ -427,7 +427,8 @@ func (r *ChannelThreads) SetState(ctx context.Context, channelID string, state C
 //   - a late freeze starts the window its unfreeze, recorded first, ends, when it comes after the
 //     unfreeze before that one (prior_unfrozen_at), and leaves a start it knows already;
 //   - a late unfreeze inside the window means the channel was open in it: the window starts again
-//     at the freeze recorded last, or, once unfrozen, holds nothing.
+//     at the freeze recorded last, or, once unfrozen, holds nothing; one before an unfreeze whose
+//     freeze has not arrived raises the bound that freeze must come after.
 //
 // shortcut: a message written while frozen in a window a late unfreeze cut is accepted, not
 // ignored; upgrade to a list of windows if Chat ever refreezes within the 30-minute retry window.
@@ -442,10 +443,14 @@ func (r *ChannelThreads) lateState(ctx context.Context, channelID string, state 
 			Where("ct.frozen_at IS NULL").
 			Where("ct.prior_unfrozen_at IS NULL OR ct.prior_unfrozen_at < ?", at)
 	case ChannelOpen:
+		// An open channel whose latest freeze has not arrived has no window yet: the late unfreeze
+		// only raises the bound that freeze must come after (prior_unfrozen_at).
 		query = query.
-			Set("frozen_at = CASE WHEN ct.closed_at IS NULL THEN ct.unfrozen_at ELSE ct.state_changed_at END").
+			Set("frozen_at = CASE WHEN ct.frozen_at IS NULL THEN NULL WHEN ct.closed_at IS NULL THEN ct.unfrozen_at ELSE ct.state_changed_at END").
 			Set("closed_at = CASE WHEN ct.closed_at IS NULL THEN NULL ELSE ct.state_changed_at END").
-			Where("ct.frozen_at < ? AND (ct.closed_at IS NOT NULL OR ct.unfrozen_at > ?)", at, at)
+			Set("prior_unfrozen_at = CASE WHEN ct.frozen_at IS NULL THEN GREATEST(ct.prior_unfrozen_at, ?) ELSE ct.prior_unfrozen_at END", at).
+			Where("ct.frozen_at < ? AND (ct.closed_at IS NOT NULL OR ct.unfrozen_at > ?)"+
+				" OR ct.frozen_at IS NULL AND ct.closed_at IS NULL AND ct.unfrozen_at > ?", at, at, at)
 	default:
 		return nil
 	}

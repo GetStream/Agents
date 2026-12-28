@@ -556,6 +556,21 @@ func (s *DeliverSuite) TestTwoWindowsWhoseUnfreezesArriveFirstKeepTheOpenStretch
 	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, s.writtenAt(cid, first, 2500))
 }
 
+// The same with the later unfreeze first: a late unfreeze of a channel whose freeze has not
+// arrived is still a lower bound for that freeze. Catches it recorded nowhere, which lets the
+// first freeze start a window over the open stretch.
+func (s *DeliverSuite) TestTwoWindowsWhoseLaterUnfreezeArrivesFirstKeepTheOpenStretch() {
+	cid := s.linked(servedApp)
+	first := channelEvent(cid, &bridgev1.ChannelFrozen{Frozen: true})
+	open := s.at(cid, &bridgev1.ChannelFrozen{Frozen: false}, first, 1000)
+	second := s.at(cid, &bridgev1.ChannelFrozen{Frozen: true}, first, 2000)
+	last := s.at(cid, &bridgev1.ChannelFrozen{Frozen: false}, first, 3000)
+	s.deliverInTurn(last, open, first, second)
+
+	s.Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, s.writtenAt(cid, first, 1500))
+	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, s.writtenAt(cid, first, 2500))
+}
+
 // writtenAt delivers a message of cid written offset ms after from and returns its answer.
 func (s *DeliverSuite) writtenAt(cid string, from *bridgev1.DeliverRequest, offset int64) bridgev1.DeliverResponse_Status {
 	message := messageNew(cid, uuid.NewString())
