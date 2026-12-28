@@ -197,6 +197,21 @@ func (s *ServerSuite) TestALoadBalancerRangeWrittenIPv4MappedMatches() {
 	s.Equal(int32(1), apps.asked.Load())
 }
 
+// Catches a broad IPv6 range, such as ::/0, that holds the IPv4-mapped block never matching an
+// IPv4 peer, which would refuse every call over IPv4.
+func (s *ServerSuite) TestABroadIPv6RangeMatchesAnIPv4Peer() {
+	apps := &askedApps{}
+	_, conn := served(s.T(), chatbridge.Options{Apps: apps, Peers: []netip.Prefix{netip.MustParsePrefix("::/0")}})
+
+	_, err := bridgev1.NewChatBridgeClient(conn).Deliver(asChat(s.T().Context()), &bridgev1.DeliverRequest{
+		IdempotencyKey: "m1", AppId: "1", ChannelCid: "agent:c1",
+		Event: &bridgev1.DeliverRequest_MessageNew{MessageNew: &bridgev1.MessageNew{MessageId: "m1"}},
+	})
+
+	s.Require().NoError(err)
+	s.Equal(int32(1), apps.asked.Load())
+}
+
 // Catches a server that serves with no peers configured: it must refuse every call.
 func (s *ServerSuite) TestAServerWithNoPeersRefusesEveryCall() {
 	apps := &askedApps{}
