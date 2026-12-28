@@ -1023,7 +1023,7 @@ func (a *Agent) replyComplete(complete sts.ResponseComplete) {
 		}
 	}
 
-	a.emitter.Send(Responded{TurnID: complete.ResponseID, Text: said, PendingWork: pending > 0 || a.Busy()})
+	a.emitter.Send(Responded{TurnID: complete.ResponseID, Text: said, PendingWork: pending > 0 || a.pendingWork()})
 	if !complete.Interrupted {
 		a.heardBefore(heard, func() float64 { return a.queuedAheadOf(complete.AudioDurationMs) })
 		a.emitter.Send(Spoke{

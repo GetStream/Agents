@@ -625,3 +625,23 @@ func (s *AgentSuite) TestStaleStoppedOnRulingDoesNotHijackLaterUtterance() {
 		s.True(told, "utterance 2 was answered directly as Respond instead of ruled Ignore by chorus-asr")
 	})
 }
+
+func (s *AgentSuite) TestAudioFloorSettlesTurnDuringDTXSilenceGap() {
+	decided := s.floorRules(endsAtOnce)
+	s.join(true)
+	alice := stt.Participant{ID: "alice"}
+	s.speak(alice)
+	s.eventually(s.agent.actsOnChorusASR, "chorus-asr never heard the caller")
+	before := s.agent.CallAudio().Frames
+
+	line := &callerLine{s: s, participant: alice}
+	line.say(300, false)
+	line.say(600, true)
+	const realFrames = (300 + 600) / 20
+	s.transcriberWrites(alice, 1, stt.ModeFinal, "what is the weather")
+
+	// Send zero further packets to simulate Opus DTX suppressing silence frames.
+	s.heardOnly("what is the weather")
+	s.GreaterOrEqual(decided.Load(), int64(1), "chorus-asr never received a pause check during DTX gap")
+	s.Equal(before+realFrames, s.agent.CallAudio().Frames, "synthetic DTX silence must not inflate CallAudio.Frames")
+}

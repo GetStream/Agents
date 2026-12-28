@@ -385,6 +385,22 @@ func (t *Transcriber) hearing(participant stt.Participant, heard int64) {
 	asker.Hearing(participant)
 }
 
+// AwaitingSilence reports whether the floor is waiting on more frames (for a voiced
+// utterance, settled stray words, or a stepped-aside retake) to advance its pause or retake
+// timer. Must be called on the same goroutine that calls ProcessAudio.
+func (t *Transcriber) AwaitingSilence() bool {
+	if t == nil || t.closed.Load() {
+		return false
+	}
+	if t.voiced || t.words.hasStray() {
+		return true
+	}
+	t.mu.Lock()
+	mode := t.floorMode
+	t.mu.Unlock()
+	return mode == floorSteppedAsideReady || mode == floorWaitingWriterClose
+}
+
 // Events carries the transcripts back.
 func (t *Transcriber) Events() <-chan stt.Event { return t.emitter.Events() }
 

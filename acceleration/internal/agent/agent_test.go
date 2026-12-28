@@ -10153,3 +10153,42 @@ func (s *AgentSuite) TestWordsPutAfterAFailoverCarryTheirFloorChecks() {
 
 	s.eventually(func() bool { return s.heldChecksOf(participant.ID) == 0 }, "the words' checks joined no turn")
 }
+
+func (s *AgentSuite) TestCascadedTurnEmitsPendingWorkFalseWhileSpeaking() {
+	s.onFakeClock(func() {
+		s.ownsTools("ok")
+		release := make(chan struct{})
+		s.runner.run = func(context.Context, llm.ToolCall) ([]llm.ContentPart, error) {
+			<-release
+			return llm.TextParts("ok"), nil
+		}
+		s.join(true)
+		s.voice.silent = true
+
+		// Positive case: a turn that invokes a tool must emit PendingWork: true.
+		s.model.reply = []string{"Let me check."}
+		s.model.calls = []llm.ToolCall{{ID: "call-1", Name: "lookup_order", Arguments: `{"order":"1"}`}}
+		s.model.then = []string{"All set."}
+		participant := stt.Participant{ID: "alice"}
+		s.speak(participant)
+		s.says(participant, "check order")
+
+		s.eventually(func() bool { return countOf[Responded](s.reported()) == 1 }, "no tool-calling Responded event emitted")
+		first, _ := firstOf[Responded](s.reported())
+		s.True(first.PendingWork, "a reply with tool calls must set PendingWork")
+
+		// Negative case: a final reply still speaking must emit PendingWork: false.
+		close(release)
+		s.eventually(func() bool { return countOf[Responded](s.reported()) == 2 }, "no final Responded event emitted")
+		var responses []Responded
+		for _, ev := range s.reported() {
+			if r, ok := ev.(Responded); ok {
+				responses = append(responses, r)
+			}
+		}
+		s.Require().Len(responses, 2)
+		s.True(s.agent.Busy(), "agent is still speaking")
+		s.False(responses[1].PendingWork, "active speech for the current reply must not set PendingWork")
+		s.agent.settle()
+	})
+}

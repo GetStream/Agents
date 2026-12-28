@@ -365,6 +365,16 @@ func (v *audioFloor) findRuledLocked(said, participant string, utterance int64, 
 	return nil
 }
 
+// floor returns the active chorus-asr floor for participant, or nil if none is open.
+func (v *audioFloor) floor(participant string) *audiofloor.Transcriber {
+	if v == nil {
+		return nil
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.floors[participant]
+}
+
 // leaves is how many times a participant has left, for heard.
 func (v *audioFloor) leaves(participant string) int {
 	if v == nil {
