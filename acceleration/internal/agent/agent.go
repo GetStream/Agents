@@ -1864,55 +1864,34 @@ func (a *Agent) close() error {
 	return errors.Join(failures...)
 }
 
-const (
-	dtxSilenceAfter  = 100 * time.Millisecond
-	dtxSilenceCap    = 5 * time.Second
-	dtxFrameDuration = 20 * time.Millisecond
-	dtxFrameSamples  = stt.SampleRate / 50
-)
-
-type dtxTrack struct {
-	participant  stt.Participant
-	leaves       int
-	lastFrame    time.Time
-	synthElapsed time.Duration
-}
-
 // consumeEdge feeds each participant's audio to their own transcription session.
 func (a *Agent) consumeEdge() {
 	defer a.running.Done()
 
 	// Kept here as well as on the agent so a frame does not wait on the agent's lock.
 	tallies := map[string]*hearing{}
-	dtx := map[string]*dtxTrack{}
-	var timer *time.Timer
-	var timerC <-chan time.Time
-	stopTimer := func() {
-		if timer == nil {
-			return
-		}
-		if !timer.Stop() {
-			select {
-			case <-timer.C:
-			default:
+	var silenceTimer *time.Timer
+	var silenceC <-chan time.Time
+	armSilence := func(d time.Duration) {
+		if d <= 0 {
+			if silenceTimer != nil {
+				silenceTimer.Stop()
 			}
-		}
-		timerC = nil
-	}
-	armTimer := func() {
-		if len(dtx) == 0 {
-			stopTimer()
+			silenceC = nil
 			return
 		}
-		if timer == nil {
-			timer = time.NewTimer(dtxFrameDuration)
+		if silenceTimer == nil {
+			silenceTimer = time.NewTimer(d)
 		} else {
-			stopTimer()
-			timer.Reset(dtxFrameDuration)
+			silenceTimer.Reset(d)
 		}
-		timerC = timer.C
+		silenceC = silenceTimer.C
 	}
-	defer stopTimer()
+	defer func() {
+		if silenceTimer != nil {
+			silenceTimer.Stop()
+		}
+	}()
 
 	unpaid := false
 	audioCh := a.options.Edge.Audio()
@@ -1945,23 +1924,10 @@ func (a *Agent) consumeEdge() {
 			leaves := a.audioFloor.leaves(inbound.Participant.ID)
 			listener, target, err := a.listen(inbound.Participant)
 			if errors.Is(err, errDeparted) || errors.Is(err, errUnheard) {
-				delete(dtx, inbound.Participant.ID)
 				continue
 			}
-			a.audioFloor.heard(inbound, leaves)
-			if a.audioFloor != nil {
-				st := dtx[inbound.Participant.ID]
-				if st == nil {
-					st = &dtxTrack{}
-					dtx[inbound.Participant.ID] = st
-				}
-				st.participant = inbound.Participant
-				st.leaves = leaves
-				st.lastFrame = time.Now()
-				st.synthElapsed = 0
-				if timerC == nil {
-					armTimer()
-				}
+			if wait := a.audioFloor.heard(inbound, leaves); wait > 0 && silenceC == nil {
+				armSilence(wait)
 			}
 			if errors.Is(err, errRetrying) {
 				continue
@@ -1983,52 +1949,19 @@ func (a *Agent) consumeEdge() {
 			// With no money to hear anyone, the call ends, as it does when a speech-to-speech model is
 			// refused it. Closing waits for this loop.
 			if unpaid = over && refusedMoney(err) && !a.hearsAnyone(); unpaid {
-				delete(dtx, inbound.Participant.ID)
-				stopTimer()
+				armSilence(0)
 				goroutine.Go(a.ctx, func() {
 					if err := a.Close(); err != nil {
 						a.logger.Error("could not leave after the transcriber was refused", "error", err)
 					}
 				})
 			}
-		case <-timerC:
-			timerC = nil
+		case <-silenceC:
+			silenceC = nil
 			if unpaid || a.switching.Load() {
-				armTimer()
 				continue
 			}
-			now := time.Now()
-			for id, st := range dtx {
-				if a.audioFloor.leaves(id) != st.leaves {
-					delete(dtx, id)
-					continue
-				}
-				fl := a.audioFloor.floor(id)
-				if fl == nil || !fl.AwaitingSilence() {
-					st.synthElapsed = 0
-					if !st.lastFrame.IsZero() && now.Sub(st.lastFrame) >= dtxSilenceCap {
-						delete(dtx, id)
-					}
-					continue
-				}
-				if now.Sub(st.lastFrame) < dtxSilenceAfter {
-					continue
-				}
-				if st.synthElapsed >= dtxSilenceCap {
-					delete(dtx, id)
-					continue
-				}
-				a.audioFloor.heard(InboundAudio{
-					Participant: st.participant,
-					Audio: audio.PcmData{
-						Samples:    make([]int16, dtxFrameSamples),
-						SampleRate: stt.SampleRate,
-						Channels:   1,
-					},
-				}, st.leaves)
-				st.synthElapsed += dtxFrameDuration
-			}
-			armTimer()
+			armSilence(a.audioFloor.tickSilence())
 		}
 	}
 }
@@ -3132,14 +3065,24 @@ func (a *Agent) noteToolDone(hold *toolHold) {
 	a.mu.Unlock()
 }
 
+// toolReplyWaitsForSpeechLocked reports whether active speech must finish before a tool
+// reply starts. An approval question speaks immediately without an LLM round trip, so it
+// must wait for any active utterance to settle rather than splicing over it.
+func (a *Agent) toolReplyWaitsForSpeechLocked() bool {
+	if a.utterances == 0 {
+		return false
+	}
+	return a.hasApprovalQuestionsLocked() ||
+		(a.speakingTurn != "" && a.speakingTurn != a.owedTurn && !strings.HasPrefix(a.speakingTurn, toolPrefix))
+}
+
 // queueToolReply starts a turn that says what the tools came back with, or leaves it
 // pending if a generate is already in flight or more tools are still running.
 // Two tools in one reply used to each start a generate, and the second stole speakingTurn
 // so the first result was never said.
 func (a *Agent) queueToolReply() {
 	a.mu.Lock()
-	wait := a.pendingTools > 0 || a.generating || a.held != nil || a.playoutPaused ||
-		(a.utterances > 0 && (a.hasApprovalQuestionsLocked() || (a.speakingTurn != "" && a.speakingTurn != a.owedTurn && !strings.HasPrefix(a.speakingTurn, toolPrefix))))
+	wait := a.pendingTools > 0 || a.generating || a.held != nil || a.playoutPaused || a.toolReplyWaitsForSpeechLocked()
 	a.mu.Unlock()
 	// A caller who is talking holds the floor, and so do words of theirs still being ruled
 	// on, so the tool result waits for follow to pick it up rather than being said over them.
@@ -3165,8 +3108,7 @@ func (a *Agent) respondAfterTool(turnID string) error {
 	}
 	// follow can take the result between queueToolReply letting go of the lock and this
 	// taking it, and a second turn on it is the caller answered twice.
-	if !a.toolReply || a.generating || a.interrupting || a.recoveringVoice != nil || a.held != nil || a.playoutPaused ||
-		(a.utterances > 0 && (a.hasApprovalQuestionsLocked() || (a.speakingTurn != "" && a.speakingTurn != a.owedTurn && !strings.HasPrefix(a.speakingTurn, toolPrefix)))) {
+	if !a.toolReply || a.generating || a.interrupting || a.recoveringVoice != nil || a.held != nil || a.playoutPaused || a.toolReplyWaitsForSpeechLocked() {
 		a.mu.Unlock()
 		return nil
 	}
@@ -5170,12 +5112,7 @@ func (a *Agent) follow() error {
 	a.following.Lock()
 	defer a.following.Unlock()
 
-	a.mu.Lock()
-	needsApproval := a.toolReply && a.hasApprovalQuestionsLocked()
-	a.mu.Unlock()
-	if !needsApproval && a.waitingForPlayout() {
-		return nil
-	}
+	speechPending := a.speechPending()
 
 	a.mu.Lock()
 	if a.harness == nil || a.generating || a.utterances > 0 || a.interrupting || a.recoveringVoice != nil || a.held != nil || a.playoutPaused {
@@ -5187,6 +5124,12 @@ func (a *Agent) follow() error {
 		return nil
 	}
 	if a.pendingTools > 0 {
+		a.mu.Unlock()
+		return nil
+	}
+	// A queued approval question can synthesize once active synthesis has settled, since its
+	// chunks append behind the filler in the edge FIFO without splicing.
+	if speechPending && time.Since(a.lastSpokeAt) < playoutWaitCeiling && !(a.toolReply && a.hasApprovalQuestionsLocked()) {
 		a.mu.Unlock()
 		return nil
 	}

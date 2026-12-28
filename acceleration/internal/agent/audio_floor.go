@@ -365,16 +365,6 @@ func (v *audioFloor) findRuledLocked(said, participant string, utterance int64, 
 	return nil
 }
 
-// floor returns the active chorus-asr floor for participant, or nil if none is open.
-func (v *audioFloor) floor(participant string) *audiofloor.Transcriber {
-	if v == nil {
-		return nil
-	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	return v.floors[participant]
-}
-
 // leaves is how many times a participant has left, for heard.
 func (v *audioFloor) leaves(participant string) int {
 	if v == nil {
@@ -385,18 +375,19 @@ func (v *audioFloor) leaves(participant string) int {
 	return v.left[participant]
 }
 
-// heard keeps one frame of a participant's audio and has their floor hear it. It runs once per
-// frame. leaves is the leave count read before listen let the frame through.
-func (v *audioFloor) heard(inbound InboundAudio, leaves int) {
+// heard keeps one frame of a participant's audio, has their floor hear it, and returns how
+// long to wait before ticking synthetic silence for DTX gaps (or 0 when no timer is needed).
+// It runs once per frame. leaves is the leave count read before listen let the frame through.
+func (v *audioFloor) heard(inbound InboundAudio, leaves int) time.Duration {
 	if v == nil || inbound.Audio.SampleRate != audiofloor.SampleRate || inbound.Audio.Channels != 1 {
-		return
+		return 0
 	}
 	v.mu.Lock()
 	// The participant left after listen let this frame through and forget has run, so a stream
 	// opened now would keep them until the call ends.
 	if v.left[inbound.Participant.ID] != leaves {
 		v.mu.Unlock()
-		return
+		return 0
 	}
 	floor := v.floors[inbound.Participant.ID]
 	var stream *audiofloor.Stream
@@ -407,17 +398,47 @@ func (v *audioFloor) heard(inbound InboundAudio, leaves int) {
 	if floor != nil {
 		if err := floor.ProcessAudio(inbound.Audio, inbound.Participant); err != nil {
 			v.logger.Debug("the chorus-asr floor missed a frame", "participant", inbound.Participant.ID, "error", err)
+			return 0
 		}
 		// The floor already encodes every frame into its rolling stream; avoid running a second
 		// Opus encoder on the same audio.
-		return
+		return floor.TickSilence()
 	}
 	if stream == nil {
-		return
+		return 0
 	}
 	if err := stream.Write(inbound.Audio.Samples); err != nil {
 		v.logger.Debug("the chorus-asr model missed a frame", "participant", inbound.Participant.ID, "error", err)
 	}
+	return 0
+}
+
+// tickSilence advances DTX silence timers on all active floors and returns the shortest
+// positive wait until the next tick, or 0 when no floor needs a timer.
+func (v *audioFloor) tickSilence() time.Duration {
+	if v == nil {
+		return 0
+	}
+	var buf [4]*audiofloor.Transcriber
+	floors := buf[:0]
+	v.mu.Lock()
+	if len(v.floors) == 0 {
+		v.mu.Unlock()
+		return 0
+	}
+	for _, fl := range v.floors {
+		if fl != nil {
+			floors = append(floors, fl)
+		}
+	}
+	v.mu.Unlock()
+	var next time.Duration
+	for _, fl := range floors {
+		if d := fl.TickSilence(); d > 0 && (next == 0 || d < next) {
+			next = d
+		}
+	}
+	return next
 }
 
 // rules opens a chorus-asr floor for a participant whose words session's transcriber writes,

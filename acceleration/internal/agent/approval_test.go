@@ -811,7 +811,7 @@ func (s *AgentSuite) TestTypedYesWhileTheQuestionIsOnTheEdgeRunsNothing() {
 	s.onFakeClock(func() {
 		s.agentAsksAndWaits(time.Minute)
 		s.edge.holdSpeech(true)
-		s.askForWithoutFiller()
+		s.askFor()
 		s.eventually(func() bool { return s.spokenText("Book order 12?") }, "the question was never said")
 		s.confirms(`{"tool_call_id":"call-1","allowed":true}`)
 
@@ -1526,21 +1526,21 @@ func (s *AgentSuite) TestANativeSessionOffersACallersDeferredConfirmToolCallOnce
 }
 
 func (s *AgentSuite) TestApprovalQuestionWaitsForActiveFillerBeforeSpeaking() {
+	s.logs = &logLines{}
 	s.onFakeClock(func() {
 		s.agentAsksAndWaits(time.Minute)
-		s.agent.mu.Lock()
-		s.agent.speakingTurn = "turn-filler"
-		s.agent.owedTurn = "turn-filler"
-		s.agent.utterances = 1
-		s.agent.toolReply = true
-		s.agent.mu.Unlock()
-		s.agent.askApproval(llm.ToolCall{ID: "call-1", TurnID: "turn-filler", Name: "lookup_order", Arguments: `{"order":"12"}`}, "Book order 12?")
+		s.voice.mu.Lock()
+		s.voice.silent = true
+		s.voice.mu.Unlock()
+		s.askFor()
 
-		s.agent.queueToolReply()
+		s.eventually(func() bool {
+			return s.spokenText("Sure.") && countOf[ToolAwaitingApproval](s.reported()) == 1
+		}, "filler or approval request never started")
 		s.never(func() bool { return s.spokenText("Book order 12?") }, "approval question spliced over active filler speech")
 
-		s.agent.settle()
-		s.agent.followUp()
+		s.voiceFinishes()
 		s.eventually(func() bool { return s.spokenText("Book order 12?") }, "approval question was never spoken after filler settled")
+		s.Empty(s.logs.records(overlapWarning), "filler and approval question must not splice")
 	})
 }
