@@ -348,6 +348,13 @@ func TestShadowSentryReceivesRedactedCopyBesidePrimary(t *testing.T) {
 	require.True(t, client.Flush(2*time.Second))
 	require.True(t, flushShadow(2*time.Second))
 
+	// Flush can return just before the client's own queue hands over the event.
+	require.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(primaryBodies) > 0
+	}, 5*time.Second, 5*time.Millisecond)
+
 	mu.Lock()
 	defer mu.Unlock()
 	require.Len(t, primaryBodies, 1)
@@ -388,6 +395,13 @@ func TestADeadShadowSentryDoesNotBlockOrDropPrimaryEvents(t *testing.T) {
 	require.True(t, client.Flush(2*time.Second))
 	require.Less(t, time.Since(start), time.Second)
 	flushShadow(500 * time.Millisecond)
+
+	// Flush can return just before the client's own queue hands over the event.
+	require.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(primaryBodies) > 0
+	}, 5*time.Second, 5*time.Millisecond)
 
 	mu.Lock()
 	defer mu.Unlock()
