@@ -378,8 +378,8 @@ func (s *Server) tryUpdateAgentConfig(ctx context.Context, request *updateAgentC
 	if request.Body.LlmDataPolicy == nil {
 		config.Models.LLMDataPolicy = existing.Models.LLMDataPolicy
 	}
-	if request.Body.HipaaBaa == nil {
-		config.HIPAABAA = existing.HIPAABAA
+	if request.Body.Hipaa == nil {
+		config.HIPAA = existing.HIPAA
 	}
 	// Kept for the same reason: a client that does not know the list must not take away the
 	// agents this one hands work to by saving.
@@ -1934,7 +1934,7 @@ func storedConfig(request AgentConfigRequest, customerID string) store.AgentConf
 		Mode:          mode,
 		Region:        value(request.Region),
 		RoutingPolicy: string(value(request.RoutingPolicy)),
-		HIPAABAA:      value(request.HipaaBaa),
+		HIPAA:         value(request.Hipaa),
 		Models: store.AgentModels{
 			STT:           value(request.Stt),
 			TTS:           value(request.Tts),
@@ -2049,7 +2049,7 @@ func toAgentConfig(config store.AgentConfig) AgentConfig {
 		rendered.LlmFallbacks = &config.Models.LLMFallbacks
 	}
 	rendered.LlmDataPolicy = llmDataPolicyFor(config.Models.LLMDataPolicy)
-	rendered.HipaaBaa = config.HIPAABAA
+	rendered.Hipaa = config.HIPAA
 	rendered.Agents = renderedChildAgents(config.Agents)
 	rendered.Subagent = optional(config.Models.Subagent)
 	frames := config.Video.MaxFrames
@@ -2335,7 +2335,7 @@ type AgentConfigRequest struct {
 	Guardrail          *string                  `json:"guardrail,omitempty" doc:"A guardrail.md file: frontmatter with the screening method (decision_model, webhook or llm), then the policy as text. A decision_model guardrail can set question to replace the default question to the decision model. By default, or with an empty string, the agent answers every turn."`
 	Harness            *Harness                 `json:"harness,omitempty"`
 	Identity           *AgentIdentity           `json:"identity,omitempty" doc:"The Stream Chat identity of the agent. A session uses each field that it does not set itself: agent_id, user_id and user_name. If you do not set it in an update, the stored identity does not change. With an empty object, the router removes it."`
-	HipaaBaa           *bool                    `json:"hipaa_baa,omitempty" doc:"If true, the router sends the data of the agent only to providers that have a signed business associate agreement (BAA) with this deployment. For health data that HIPAA protects, set it to true. It applies to each model of the agent and of its subagents: llm, subagent, stt, tts, sts, search, image and the guardrail. The router refuses the agent if one of them has no model of such a provider. With hipaa_baa, the agent cannot use a knowledge base, a sandbox or memory, because their providers have no BAA. It does not apply to connectors, webhooks and your own tools. If you do not set it in an update, the stored value does not change. Defaults to false."`
+	Hipaa              *bool                    `json:"hipaa,omitempty" doc:"If true, the router sends the data of the agent only to providers that have a signed business associate agreement (BAA) with this deployment. For health data that HIPAA protects, set it to true. It applies to each model of the agent and of its subagents: llm, subagent, stt, tts, sts, search, image and the guardrail. The router refuses the agent if one of them has no model of such a provider. With hipaa, the agent cannot use a knowledge base, a sandbox or memory, because their providers have no BAA. It does not apply to connectors, webhooks and your own tools. If you do not set it in an update, the stored value does not change. Defaults to false."`
 	Instructions       *string                  `json:"instructions,omitempty"`
 	Keyterms           *[]string                `json:"keyterms,omitempty" doc:"Words that the transcriber can get wrong, for example product or company names. The list must have 100 items or fewer. Providers that cannot use a vocabulary ignore them."`
 	KnowledgeNamespace *string                  `json:"knowledge_namespace,omitempty" doc:"The knowledge base that the agent can search. The agent has no knowledge base by default."`
@@ -2412,7 +2412,7 @@ type AgentConfig struct {
 	Greeting           *Greeting                `json:"greeting,omitempty"`
 	Guardrail          *string                  `json:"guardrail,omitempty"`
 	Harness            *Harness                 `json:"harness,omitempty"`
-	HipaaBaa           bool                     `json:"hipaa_baa" doc:"Whether the router sends the data of the agent only to providers that have a signed business associate agreement (BAA) with this deployment."`
+	Hipaa              bool                     `json:"hipaa" doc:"Whether the router sends the data of the agent only to providers that have a signed business associate agreement (BAA) with this deployment."`
 	Id                 string                   `json:"id"`
 	Identity           *AgentIdentity           `json:"identity,omitempty" doc:"The Stream Chat identity of the agent in a session that does not set one."`
 	Instructions       *string                  `json:"instructions,omitempty"`

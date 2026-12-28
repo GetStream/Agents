@@ -102,11 +102,11 @@ func (s *OptionsSuite) TestAPolicyCannotRequireWhatItCannotMeasure() {
 }
 
 func (s *OptionsSuite) TestABAAIsRequiredWhenEitherPolicyRequiresOne() {
-	s.True(DataPolicy{HIPAABAA: yes()}.Asks())
-	s.False(DataPolicy{HIPAABAA: no()}.Asks())
-	s.True(DataPolicy{HIPAABAA: no()}.Stricter(DataPolicy{HIPAABAA: yes()}).NeedsBAA())
-	s.True(DataPolicy{HIPAABAA: yes()}.Stricter(DataPolicy{HIPAABAA: no()}).NeedsBAA())
-	s.False(DataPolicy{}.Stricter(DataPolicy{HIPAABAA: no()}).NeedsBAA())
+	s.True(DataPolicy{HIPAA: yes()}.Asks())
+	s.False(DataPolicy{HIPAA: no()}.Asks())
+	s.True(DataPolicy{HIPAA: no()}.Stricter(DataPolicy{HIPAA: yes()}).NeedsBAA())
+	s.True(DataPolicy{HIPAA: yes()}.Stricter(DataPolicy{HIPAA: no()}).NeedsBAA())
+	s.False(DataPolicy{}.Stricter(DataPolicy{HIPAA: no()}).NeedsBAA())
 }
 
 func (s *OptionsSuite) TestAHandlingOnACustomersKeyHasItsOwnRetention() {

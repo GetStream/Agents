@@ -874,8 +874,8 @@ func (r *Router[P]) Walk(ctx context.Context, request Request, use func(P, Provi
 		return ProviderConfig{}, Refused(err)
 	}
 	request.DataPolicy = request.DataPolicy.Stricter(admission.DataPolicy)
-	if request.Attribution.HIPAABAA {
-		request.DataPolicy.HIPAABAA = &request.Attribution.HIPAABAA
+	if request.Attribution.HIPAA {
+		request.DataPolicy.HIPAA = &request.Attribution.HIPAA
 	}
 
 	candidates, err := r.Candidates(ctx, request)
@@ -1690,7 +1690,7 @@ func permitted(candidates []Candidate, policy options.DataPolicy) ([]Candidate, 
 		}
 	}
 	if policy.NeedsBAA() && !slices.ContainsFunc(candidates, func(candidate Candidate) bool { return candidate.Config.BAA }) {
-		unmet = append(unmet, "hipaa_baa true")
+		unmet = append(unmet, "hipaa true")
 	}
 	if len(unmet) == 0 {
 		return nil, Refused(stack.Wrap(errors.New("no model for the request meets the data policy")))

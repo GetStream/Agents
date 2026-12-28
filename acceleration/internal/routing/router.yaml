@@ -27,9 +27,9 @@
 # has said no. own_key_retention is the retention on a customer's own key, for a vendor whose
 # zero retention is granted to our account and not to theirs.
 #
-# hipaa_baa_providers are the vendors this deployment has signed a business associate agreement
+# hipaa_providers are the vendors this deployment has signed a business associate agreement
 # with, which HIPAA asks for before a vendor may handle health data. A data policy with
-# hipaa_baa is routed only to their models, on this deployment's account: never on a
+# hipaa is routed only to their models, on this deployment's account: never on a
 # customer's own key and never to a customer's own model. It is a claim about a signed
 # contract, so a vendor is added when theirs is signed and not before, and a deployment that
 # is not Stream's replaces the list with its own.
@@ -38,7 +38,7 @@
 # one, and require_tools keeps a shortcut free of them. A response offering tools is also
 # failed over and hedged only to models that call them, whatever its target.
 
-hipaa_baa_providers: [openai]
+hipaa_providers: [openai]
 
 stt:
   providers:

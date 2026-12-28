@@ -91,7 +91,7 @@ func (s *ConfigsSuite) TestASyncNamingAnyRetiredKeyIsRefusedEvenUnderAnUnchanged
 // null or empty, every write answers what the base answered (probe on c467ee4d6,
 // ai-2538/probe/base.txt): the same status and the same fields, none of them the three.
 func (s *ConfigsSuite) TestARetiredKeyThatNamesNothingSavesAsOnBase() {
-	rendered := []string{"calls", "dispatch", "episode_cards", "harness", "hipaa_baa", "instructions", "mode", "region", "tools", "video"}
+	rendered := []string{"calls", "dispatch", "episode_cards", "harness", "hipaa", "instructions", "mode", "region", "tools", "video"}
 	for label, sent := range map[string]any{"left out": nil, "null": "null", "empty": []any{}} {
 		s.Run(label, func() {
 			body := func(more map[string]any) map[string]any {

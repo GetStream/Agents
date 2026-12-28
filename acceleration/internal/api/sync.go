@@ -39,7 +39,7 @@ type SyncAgentRequest struct {
 	Role              *AgentRole                 `json:"role,omitempty"`
 	Mode              *AgentMode                 `json:"mode,omitempty"`
 	RoutingPolicy     *RoutingPolicy             `json:"routing_policy,omitempty" doc:"The regions where the router can place the work of the agent. If the routing_policy of the app is us_only, eu_only or canada_only, this value must be empty or the same. The router refuses canada_only. With us_only or eu_only, a region of the router in that geography must serve the app. The region of the agent must be in that geography too: eu_only needs region eu. A sync that changes nothing does not check these rules. With an empty value, the router uses the policy of the app."`
-	HipaaBaa          *bool                      `json:"hipaa_baa,omitempty" doc:"If true, the router sends the data of the agent only to providers that have a signed business associate agreement (BAA) with this deployment. For health data that HIPAA protects, set it to true. It applies to each model of the agent and of its subagents: llm, subagent, stt, tts, sts, search, image and the guardrail. The sync fails if one of them has no model of such a provider. With hipaa_baa, the agent cannot use a knowledge base, a sandbox or memory, because their providers have no BAA. It does not apply to connectors, webhooks and your own tools. If you do not set it, the stored value does not change. Defaults to false."`
+	Hipaa             *bool                      `json:"hipaa,omitempty" doc:"If true, the router sends the data of the agent only to providers that have a signed business associate agreement (BAA) with this deployment. For health data that HIPAA protects, set it to true. It applies to each model of the agent and of its subagents: llm, subagent, stt, tts, sts, search, image and the guardrail. The sync fails if one of them has no model of such a provider. With hipaa, the agent cannot use a knowledge base, a sandbox or memory, because their providers have no BAA. It does not apply to connectors, webhooks and your own tools. If you do not set it, the stored value does not change. Defaults to false."`
 	Region            *string                    `json:"region,omitempty" pattern:"^[a-z][a-z0-9-]{0,31}$" patternDescription:"a letter and up to 31 of a-z, 0-9 and hyphens, such as us or eu" example:"eu" doc:"The region where the router runs the agent. Available regions: \"us\", \"eu\". The models, the knowledge base and the sandbox of the agent must be available in this region. Defaults to us."`
 	Stt               *string                    `json:"stt,omitempty" doc:"The speech-to-text model, as a provider/model or a shortcut. A text agent does not use it. The router selects the model by default."`
 	Tts               *string                    `json:"tts,omitempty"`
@@ -360,7 +360,7 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	missingUI := value(body.UiInstructions) != "" && existing.UIInstructions == ""
 	policyDiffers := body.RoutingPolicy != nil && string(*body.RoutingPolicy) != existing.RoutingPolicy ||
 		body.LlmDataPolicy != nil && !reflect.DeepEqual(toStoreLlmDataPolicy(body.LlmDataPolicy), existing.Models.LLMDataPolicy) ||
-		body.HipaaBaa != nil && *body.HipaaBaa != existing.HIPAABAA
+		body.Hipaa != nil && *body.Hipaa != existing.HIPAA
 	// The same holds for the definitions of a tool group and limits.
 	missingDefinitions := missesDefinitions(body.Tools, existing.ToolGroups)
 	limitsDiffers := body.Limits != nil && !toStoreLimits(body.Limits).Equal(existing.Limits)
@@ -1014,8 +1014,8 @@ func applySettings(config *store.AgentConfig, body SyncAgentRequest) {
 	if body.LlmDataPolicy != nil {
 		config.Models.LLMDataPolicy = toStoreLlmDataPolicy(body.LlmDataPolicy)
 	}
-	if body.HipaaBaa != nil {
-		config.HIPAABAA = *body.HipaaBaa
+	if body.Hipaa != nil {
+		config.HIPAA = *body.Hipaa
 	}
 	if body.Subagent != nil {
 		config.Models.Subagent = *body.Subagent

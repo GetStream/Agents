@@ -794,7 +794,7 @@ func (s *LLMRouterSuite) TestDefaultShortcutsHaveAModelForHealthData() {
 	s.Require().NoError(err)
 	s.T().Cleanup(router.Close)
 	no, yes := false, true
-	policy := options.DataPolicy{AllowTraining: &no, Retention: options.RetentionNone, HIPAABAA: &yes}
+	policy := options.DataPolicy{AllowTraining: &no, Retention: options.RetentionNone, HIPAA: &yes}
 
 	for _, region := range []string{pricing.RegionUS, pricing.RegionEU} {
 		for _, target := range []string{"openai/gpt-5.6-luna", "llm-fast", "llm-flow", "llm-thinking", "multilingual-high-accuracy"} {

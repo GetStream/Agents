@@ -297,10 +297,10 @@ type Spec struct {
 	// Navigating tells an agent that placed this call how to get past whatever answers.
 	Navigating bool
 
-	// HIPAABAA keeps the session with vendors under a business associate agreement, from the
-	// config's hipaa_baa. Attributed carries it onto every request the session makes, and Create
+	// HIPAA keeps the session with vendors under a business associate agreement, from the
+	// config's hipaa. Attributed carries it onto every request the session makes, and Create
 	// refuses the features no such vendor provides (uncovered).
-	HIPAABAA bool
+	HIPAA bool
 
 	LLMTarget string
 	// LLMFallbacks are tried in order when LLMTarget fails a turn, from the config's
@@ -533,7 +533,7 @@ type PhoneSpec struct {
 // session that Create has not opened yet, such as hearing a voice note, takes it from here too.
 func (s Spec) Attributed() routing.Attribution {
 	attribution := s.Attribution
-	attribution.HIPAABAA = attribution.HIPAABAA || s.HIPAABAA
+	attribution.HIPAA = attribution.HIPAA || s.HIPAA
 	return attribution
 }
 
@@ -541,7 +541,7 @@ func (s Spec) Attributed() routing.Attribution {
 // feature whose one vendor has signed none. The models are left to routing, which picks a vendor
 // that has.
 func (s Spec) uncovered() error {
-	if !s.HIPAABAA {
+	if !s.HIPAA {
 		return nil
 	}
 	for _, used := range []struct {
@@ -553,7 +553,7 @@ func (s Spec) uncovered() error {
 		{"a sandbox", s.Sandbox != ""},
 	} {
 		if used.on {
-			return stack.Wrap(invalid(fmt.Errorf("the agent has hipaa_baa, so its sessions cannot use %s: "+
+			return stack.Wrap(invalid(fmt.Errorf("the agent has hipaa, so its sessions cannot use %s: "+
 				"the provider of this feature has no signed BAA", used.feature)))
 		}
 	}
@@ -570,8 +570,8 @@ func FromConfig(config store.AgentConfig) Spec {
 		Role:       config.Role,
 		AgentName:  config.Name,
 		// Never empty, so the session's knowledge is never reached in another region than its own.
-		Region:   cmp.Or(config.Region, pricing.DefaultRegion),
-		HIPAABAA: config.HIPAABAA,
+		Region: cmp.Or(config.Region, pricing.DefaultRegion),
+		HIPAA:  config.HIPAA,
 		// A text agent holds its conversation in writing, so a session created from one
 		// joins no call unless the request asks for a voice session explicitly.
 		Text:           config.Mode == store.AgentModeText,

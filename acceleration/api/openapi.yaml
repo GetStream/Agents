@@ -648,7 +648,7 @@ components:
           type: string
         harness:
           $ref: '#/components/schemas/Harness'
-        hipaa_baa:
+        hipaa:
           description: Whether the router sends the data of the agent only to providers that have a signed business associate agreement (BAA) with this deployment.
           type: boolean
         id:
@@ -755,7 +755,7 @@ components:
           type: string
       required:
         - created_at
-        - hipaa_baa
+        - hipaa
         - id
         - mode
         - name
@@ -803,8 +803,8 @@ components:
           type: string
         harness:
           $ref: '#/components/schemas/Harness'
-        hipaa_baa:
-          description: 'If true, the router sends the data of the agent only to providers that have a signed business associate agreement (BAA) with this deployment. For health data that HIPAA protects, set it to true. It applies to each model of the agent and of its subagents: llm, subagent, stt, tts, sts, search, image and the guardrail. The router refuses the change if one of them has no model of such a provider. With hipaa_baa, the agent cannot use a knowledge base, a sandbox or memory, because their providers have no BAA. It does not apply to connectors, webhooks and your own tools. '
+        hipaa:
+          description: 'If true, the router sends the data of the agent only to providers that have a signed business associate agreement (BAA) with this deployment. For health data that HIPAA protects, set it to true. It applies to each model of the agent and of its subagents: llm, subagent, stt, tts, sts, search, image and the guardrail. The router refuses the change if one of them has no model of such a provider. With hipaa, the agent cannot use a knowledge base, a sandbox or memory, because their providers have no BAA. It does not apply to connectors, webhooks and your own tools. '
           type: boolean
         identity:
           $ref: '#/components/schemas/AgentIdentity'
@@ -971,8 +971,8 @@ components:
           type: string
         harness:
           $ref: '#/components/schemas/Harness'
-        hipaa_baa:
-          description: 'If true, the router sends the data of the agent only to providers that have a signed business associate agreement (BAA) with this deployment. For health data that HIPAA protects, set it to true. It applies to each model of the agent and of its subagents: llm, subagent, stt, tts, sts, search, image and the guardrail. The router refuses the agent if one of them has no model of such a provider. With hipaa_baa, the agent cannot use a knowledge base, a sandbox or memory, because their providers have no BAA. It does not apply to connectors, webhooks and your own tools. If you do not set it in an update, the stored value does not change. Defaults to false.'
+        hipaa:
+          description: 'If true, the router sends the data of the agent only to providers that have a signed business associate agreement (BAA) with this deployment. For health data that HIPAA protects, set it to true. It applies to each model of the agent and of its subagents: llm, subagent, stt, tts, sts, search, image and the guardrail. The router refuses the agent if one of them has no model of such a provider. With hipaa, the agent cannot use a knowledge base, a sandbox or memory, because their providers have no BAA. It does not apply to connectors, webhooks and your own tools. If you do not set it in an update, the stored value does not change. Defaults to false.'
           type: boolean
         identity:
           $ref: '#/components/schemas/AgentIdentity'
@@ -5587,7 +5587,7 @@ components:
         allow_training:
           description: If false, the router uses only models whose declared data handling says that the provider does not train on the data. A model with no such declaration counts as a model that trains on the data. By default, there is no training rule.
           type: boolean
-        hipaa_baa:
+        hipaa:
           description: If true, the router uses only models of providers that have a signed business associate agreement (BAA) with this deployment. For health data that HIPAA protects, set it to true. A model on your own provider key and a custom model do not count. By default, there is no BAA rule.
           type: boolean
         region:
@@ -7313,7 +7313,7 @@ components:
       type: object
     LlmDataPolicy:
       additionalProperties: false
-      description: 'The data rules for each language model that works for the agent: llm, llm_fallbacks, subagent, sts, the models of its subagents, and the models that the router uses to title, review, summarize and screen its conversations. If a model is a shortcut, the router selects only from the models of the shortcut that meet these rules. The rules of the app and the organization also apply. The rules do not apply to stt, tts, search and image. For a business associate agreement (BAA), set hipaa_baa of the agent. The object must not have region or other unknown fields.'
+      description: 'The data rules for each language model that works for the agent: llm, llm_fallbacks, subagent, sts, the models of its subagents, and the models that the router uses to title, review, summarize and screen its conversations. If a model is a shortcut, the router selects only from the models of the shortcut that meet these rules. The rules of the app and the organization also apply. The rules do not apply to stt, tts, search and image. For a business associate agreement (BAA), set hipaa of the agent. The object must not have region or other unknown fields.'
       properties:
         allow_training:
           description: If false, the router uses only models whose declared data handling says that the provider does not train on the data. A model with no such declaration counts as a model that trains on the data. By default, there is no training rule.
@@ -8322,7 +8322,7 @@ components:
         allow_training:
           description: If false, the router uses only providers that state that they do not train on the data. A provider with no published statement counts as a provider that trains on the data. By default, there is no training rule.
           type: boolean
-        hipaa_baa:
+        hipaa:
           description: If true, the router uses only models of providers that have a signed business associate agreement (BAA) with this deployment. For health data that HIPAA protects, set it to true. A model on your own provider key and a custom model do not count. By default, there is no BAA rule.
           type: boolean
         retention:
@@ -11724,8 +11724,8 @@ components:
         hash:
           description: A hash of the directory. If it is the same as the hash of the last sync, the sync writes nothing. A change to the agent config after the last sync clears the stored hash, so the next sync writes. With check_changes or base_change, the sync also writes if the agent changed after the last sync.
           type: string
-        hipaa_baa:
-          description: 'If true, the router sends the data of the agent only to providers that have a signed business associate agreement (BAA) with this deployment. For health data that HIPAA protects, set it to true. It applies to each model of the agent and of its subagents: llm, subagent, stt, tts, sts, search, image and the guardrail. The sync fails if one of them has no model of such a provider. With hipaa_baa, the agent cannot use a knowledge base, a sandbox or memory, because their providers have no BAA. It does not apply to connectors, webhooks and your own tools. If you do not set it, the stored value does not change. Defaults to false.'
+        hipaa:
+          description: 'If true, the router sends the data of the agent only to providers that have a signed business associate agreement (BAA) with this deployment. For health data that HIPAA protects, set it to true. It applies to each model of the agent and of its subagents: llm, subagent, stt, tts, sts, search, image and the guardrail. The sync fails if one of them has no model of such a provider. With hipaa, the agent cannot use a knowledge base, a sandbox or memory, because their providers have no BAA. It does not apply to connectors, webhooks and your own tools. If you do not set it, the stored value does not change. Defaults to false.'
           type: boolean
         image:
           description: The model that the agent uses to make images, as a provider/model or a shortcut such as image-fast. If you set it, a text agent with a Chat channel gets the generate_image tool. The agent has no image tool by default. With an empty string, the router removes it.

@@ -8,7 +8,7 @@ import (
 )
 
 const baaConfig = `
-hipaa_baa_providers: [%s]
+hipaa_providers: [%s]
 llm:
   providers:
     - { provider: signed, model: m, languages: [en] }
@@ -22,7 +22,7 @@ func (s *RoutingSuite) TestOnlyAVendorTheConfigNamesIsUnderABAA() {
 	s.Len(config, 1, "the list is not a modality")
 
 	kept, err := permitted([]Candidate{{Config: config[LLM].Providers[1]}, {Config: config[LLM].Providers[0]}},
-		options.DataPolicy{HIPAABAA: &yes})
+		options.DataPolicy{HIPAA: &yes})
 
 	s.Require().NoError(err)
 	s.Equal([]string{"signed/m"}, names(kept))
@@ -31,15 +31,15 @@ func (s *RoutingSuite) TestOnlyAVendorTheConfigNamesIsUnderABAA() {
 func (s *RoutingSuite) TestABAAWithAVendorTheConfigDoesNotHaveIsRefused() {
 	_, err := parseConfig([]byte(strings.Replace(baaConfig, "%s", "sigend", 1)))
 
-	s.ErrorContains(err, `hipaa_baa_providers names "sigend"`)
+	s.ErrorContains(err, `hipaa_providers names "sigend"`)
 }
 
 func (s *RoutingSuite) TestARequestNoVendorUnderABAACanServeIsRefused() {
 	yes := true
 	_, err := permitted([]Candidate{{Config: ProviderConfig{Provider: "lush", Model: "multi", DataPolicy: discard}}},
-		options.DataPolicy{HIPAABAA: &yes, Retention: options.RetentionNone})
+		options.DataPolicy{HIPAA: &yes, Retention: options.RetentionNone})
 
-	s.ErrorContains(err, "no model for the request meets the data policy: hipaa_baa true")
+	s.ErrorContains(err, "no model for the request meets the data policy: hipaa true")
 }
 
 // The account behind a customer's key is theirs: neither our agreement nor our zero retention
@@ -59,7 +59,7 @@ func (s *RoutingSuite) TestACustomersOwnKeyIsNotUnderOurAgreements() {
 		"nothing":        {options.DataPolicy{}, true},
 		"thirty days":    {options.DataPolicy{Retention: "30d"}, true},
 		"zero retention": {options.DataPolicy{Retention: options.RetentionNone}, false},
-		"a baa":          {options.DataPolicy{HIPAABAA: &yes}, false},
+		"a baa":          {options.DataPolicy{HIPAA: &yes}, false},
 	} {
 		_, config, err := router.Select(s.ctx, Request{CustomerID: "acme", Target: first + "/m", DataPolicy: asked.policy})
 		s.Require().NoError(err, name)
@@ -79,7 +79,7 @@ func (s *RoutingSuite) TestWorkAttributedToASessionUnderABAAGoesOnlyToAVendorWit
 	s.Require().NoError(err)
 	s.Require().Equal(first, free.Provider)
 
-	_, held, err := router.Select(s.ctx, Request{CustomerID: "acme", Target: "both", Attribution: Attribution{HIPAABAA: true}})
+	_, held, err := router.Select(s.ctx, Request{CustomerID: "acme", Target: "both", Attribution: Attribution{HIPAA: true}})
 
 	s.Require().NoError(err)
 	s.Equal(second, held.Provider)

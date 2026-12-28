@@ -279,7 +279,7 @@ func (s *SpecSuite) TestASessionUnderABAAIsRefusedWhatHasNoVendorWithOne() {
 	} {
 		s.Require().NoError(FromConfig(config).uncovered())
 
-		config.HIPAABAA = true
+		config.HIPAA = true
 		err := FromConfig(config).uncovered()
 		s.Require().ErrorIs(err, ErrInvalid)
 		s.ErrorContains(err, "cannot use "+feature)
@@ -288,8 +288,8 @@ func (s *SpecSuite) TestASessionUnderABAAIsRefusedWhatHasNoVendorWithOne() {
 
 // A voice note is transcribed before its session opens, under the attribution the session will have.
 func (s *SpecSuite) TestTheWorkOfASessionUnderABAASaysSo() {
-	s.False(FromConfig(store.AgentConfig{}).Attributed().HIPAABAA)
-	s.True(FromConfig(store.AgentConfig{HIPAABAA: true}).Attributed().HIPAABAA)
+	s.False(FromConfig(store.AgentConfig{}).Attributed().HIPAA)
+	s.True(FromConfig(store.AgentConfig{HIPAA: true}).Attributed().HIPAA)
 }
 
 func (s *SpecSuite) TestAConfigsNameIsCarriedOnTheSession() {

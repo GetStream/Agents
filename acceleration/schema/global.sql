@@ -24,7 +24,7 @@ TABLE agent_configs
     greeting_mode text NOT NULL DEFAULT 'exact'::text
     guardrail text NOT NULL DEFAULT ''::text
     harness text NOT NULL DEFAULT 'default'::text
-    hipaa_baa boolean NOT NULL DEFAULT false
+    hipaa boolean NOT NULL DEFAULT false
     id text NOT NULL
     identity_agent_id text NOT NULL DEFAULT ''::text
     identity_user_id text NOT NULL DEFAULT ''::text

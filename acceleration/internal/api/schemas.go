@@ -291,7 +291,7 @@ func (e DataChangeOp) Valid() bool {
 type DataPolicy struct {
 	AllowTraining *bool   `json:"allow_training,omitempty" doc:"If false, the router uses only models whose declared data handling says that the provider does not train on the data. A model with no such declaration counts as a model that trains on the data. By default, there is no training rule."`
 	Retention     *string `json:"retention,omitempty" doc:"The maximum time that a provider can store the data: none, or a duration such as 30d or 24h. By default, there is no retention rule." example:"none"`
-	HipaaBaa      *bool   `json:"hipaa_baa,omitempty" doc:"If true, the router uses only models of providers that have a signed business associate agreement (BAA) with this deployment. For health data that HIPAA protects, set it to true. A model on your own provider key and a custom model do not count. By default, there is no BAA rule."`
+	Hipaa         *bool   `json:"hipaa,omitempty" doc:"If true, the router uses only models of providers that have a signed business associate agreement (BAA) with this deployment. For health data that HIPAA protects, set it to true. A model on your own provider key and a custom model do not count. By default, there is no BAA rule."`
 	Region        *string `json:"region,omitempty" pattern:"^[a-z][a-z0-9-]{0,31}$" patternDescription:"a letter and up to 31 of a-z, 0-9 and hyphens, such as us or eu" example:"eu" doc:"The region where the router does the work. Available regions: \"us\", \"eu\". Only a model in this region serves the request. If no model runs there, the router refuses the request. By default, the router uses the region of the agent, or \"us\" if there is no agent. For the work of an agent, it must be the region of the agent."`
 }
 

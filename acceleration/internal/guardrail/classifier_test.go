@@ -109,12 +109,12 @@ func (s *ClassifierSuite) asking(stub *stubClassifier, threshold float64, questi
 func (s *ClassifierSuite) TestASessionUnderABAAIsNotScreenedByAVendorWithoutOne() {
 	_, err := New(s.ctx, Policy{Kind: KindDecisionModel, Mode: ModeParallel, Threshold: 0.6, Text: "Only answer questions about Stream."},
 		Deps{
-			Owner:      routing.Owner{CustomerID: "acme", Attribution: routing.Attribution{HIPAABAA: true}},
+			Owner:      routing.Owner{CustomerID: "acme", Attribution: routing.Attribution{HIPAA: true}},
 			Classifier: s.router(&stubClassifier{}),
 			Logger:     slog.New(slog.DiscardHandler),
 		})
 
-	s.ErrorContains(err, "hipaa_baa true")
+	s.ErrorContains(err, "hipaa true")
 }
 
 func (s *ClassifierSuite) TestTheThresholdIsWhatDecides() {

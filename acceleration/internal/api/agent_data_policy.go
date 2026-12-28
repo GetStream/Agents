@@ -31,7 +31,7 @@ func (*LlmDataPolicy) TransformSchema(_ huma.Registry, schema *huma.Schema) *hum
 		"summarize and screen its conversations. If a model is a shortcut, the router selects only from the " +
 		"models of the shortcut that meet these rules. The rules of the app and the organization also apply. " +
 		"The rules do not apply to stt, tts, search and image. For a business associate agreement (BAA), set " +
-		"hipaa_baa of the agent. The object must not have region or other unknown fields."
+		"hipaa of the agent. The object must not have region or other unknown fields."
 	schema.AdditionalProperties = false
 	return schema
 }
@@ -51,9 +51,9 @@ func llmDataPolicyFor(stored store.PolicyDataPolicy) *LlmDataPolicy {
 	return &LlmDataPolicy{AllowTraining: stored.AllowTraining, Retention: optional(string(stored.Retention))}
 }
 
-// dataRulesRefusal refuses an agent whose own data rules, llm_data_policy and hipaa_baa, rule out
+// dataRulesRefusal refuses an agent whose own data rules, llm_data_policy and hipaa, rule out
 // something it is configured with: a model that does not meet them in the agent's region, a
-// shortcut with no such model, or, under hipaa_baa, a feature whose vendor has signed no
+// shortcut with no such model, or, under hipaa, a feature whose vendor has signed no
 // agreement. A session would be refused it once it is used, so the save is refused instead. A
 // model setting left empty is asked about as the shortcut a session defaults to.
 //
@@ -73,7 +73,7 @@ func (s *Server) dataRulesRefusal(ctx context.Context, config store.AgentConfig,
 	if was != nil {
 		prior = *was
 		changed = cmp.Or(was.Region, pricing.DefaultRegion) != cmp.Or(config.Region, pricing.DefaultRegion) ||
-			was.HIPAABAA != config.HIPAABAA || was.Mode != config.Mode ||
+			was.HIPAA != config.HIPAA || was.Mode != config.Mode ||
 			!reflect.DeepEqual(was.Models.LLMDataPolicy, config.Models.LLMDataPolicy)
 	}
 	broken, err := s.brokenDataRule(ctx, config, prior, changed)
@@ -96,7 +96,7 @@ func (s *Server) dataRulesRefusal(ctx context.Context, config store.AgentConfig,
 		}
 		both := held.Models.LLMDataPolicy.Floor().Stricter(policy)
 		held.Models.LLMDataPolicy = store.PolicyDataPolicy{AllowTraining: both.AllowTraining, Retention: both.Retention}
-		held.HIPAABAA = held.HIPAABAA || config.HIPAABAA
+		held.HIPAA = held.HIPAA || config.HIPAA
 		broken, err := s.brokenDataRule(ctx, held, store.AgentConfig{}, true)
 		if err != nil {
 			return APIError{}, false, err
@@ -138,10 +138,10 @@ func (s *Server) brokenDataRule(ctx context.Context, config, prior store.AgentCo
 			return &brokenRule{field: named.field, path: named.path, problem: problem}, nil
 		}
 	}
-	if !config.HIPAABAA {
+	if !config.HIPAA {
 		return nil, nil
 	}
-	const unsigned = "is not available with hipaa_baa, because its provider has no signed BAA"
+	const unsigned = "is not available with hipaa, because its provider has no signed BAA"
 	if config.KnowledgeNamespace != "" {
 		return &brokenRule{field: "knowledge", path: "knowledge_namespace", problem: "a knowledge base " + unsigned}, nil
 	}
@@ -189,11 +189,11 @@ func (s *Server) ruledTargets(config, prior store.AgentConfig) []modelTarget {
 }
 
 // unmetRule says why no model named routes to in region meets config's data rules, empty when one
-// does. llm_data_policy is asked only of the models that converse, and hipaa_baa of every one.
+// does. llm_data_policy is asked only of the models that converse, and hipaa of every one.
 func (s *Server) unmetRule(ctx context.Context, config store.AgentConfig, named modelTarget, region string) (string, error) {
 	policy := config.LanguagePolicy()
 	if named.modality != routing.LLM && named.modality != routing.STS {
-		policy = options.DataPolicy{HIPAABAA: policy.HIPAABAA}
+		policy = options.DataPolicy{HIPAA: policy.HIPAA}
 	}
 	router, ok := s.routers[named.modality]
 	if !ok || !policy.Asks() {
@@ -257,7 +257,7 @@ func asked(policy options.DataPolicy) string {
 		settings = append(settings, "llm_data_policy ("+strings.Join(rules, " and ")+")")
 	}
 	if policy.NeedsBAA() {
-		settings = append(settings, "hipaa_baa (a provider with a signed BAA)")
+		settings = append(settings, "hipaa (a provider with a signed BAA)")
 	}
 	return strings.Join(settings, " and ")
 }

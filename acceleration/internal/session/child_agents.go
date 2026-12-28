@@ -205,7 +205,7 @@ func (r *childRunner) inherit(spec *Spec, child store.ChildAgent) {
 	// The child is told what was said to its parent, so it is held to the parent's data rules as
 	// well as its own.
 	spec.LLMDataPolicy = spec.LLMDataPolicy.Stricter(r.spec.LLMDataPolicy)
-	spec.HIPAABAA = spec.HIPAABAA || r.spec.HIPAABAA
+	spec.HIPAA = spec.HIPAA || r.spec.HIPAA
 	// The parent's cost labels go on the child's requests too, so its spend is counted
 	// where the parent's is.
 	if len(r.spec.Tags) > 0 {

@@ -14,7 +14,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 )
 
-// DataRulesSuite checks an agent's llm_data_policy and hipaa_baa: a save is refused what does not
+// DataRulesSuite checks an agent's llm_data_policy and hipaa: a save is refused what does not
 // meet them, and a session runs only on the models of a shortcut that do.
 type DataRulesSuite struct {
 	RouterSuite
@@ -182,7 +182,7 @@ func (s *DataRulesSuite) TestAnAgentGivenWorkMeetsThePolicyOfTheAgentThatGaveIt(
 
 // healthData are settings of an agent that is told health data, laid over settings.
 func healthData(settings map[string]any) map[string]any {
-	all := map[string]any{"hipaa_baa": true, "llm": "clinic", "llm_data_policy": zeroRetention()}
+	all := map[string]any{"hipaa": true, "llm": "clinic", "llm_data_policy": zeroRetention()}
 	maps.Copy(all, settings)
 	return all
 }
@@ -190,17 +190,17 @@ func healthData(settings map[string]any) map[string]any {
 func (s *DataRulesSuite) TestASyncWhoseLlmHasNoBAAIsRefused() {
 	detail := s.refusedSync(healthData(map[string]any{"llm": "discarding/discarding-model"}))
 	s.Equal(`llm: the model "discarding/discarding-model" does not meet llm_data_policy (allow_training false and retention "none") `+
-		`and hipaa_baa (a provider with a signed BAA) in the region "us"`, detail.Message)
+		`and hipaa (a provider with a signed BAA) in the region "us"`, detail.Message)
 
-	detail = s.refusedSync(map[string]any{"llm": "mixed", "hipaa_baa": true})
-	s.Contains(detail.Message, `no model of the shortcut "mixed" meets hipaa_baa`)
+	detail = s.refusedSync(map[string]any{"llm": "mixed", "hipaa": true})
+	s.Contains(detail.Message, `no model of the shortcut "mixed" meets hipaa`)
 }
 
 // The shortcut prefers a model that keeps nothing, whose vendor has signed no BAA.
 func (s *DataRulesSuite) TestAShortcutAnswersOnTheModelWithABAA() {
 	held := s.synced(healthData(nil))
 
-	s.True(held.HipaaBaa)
+	s.True(held.Hipaa)
 	s.Contains(s.answer(held.Id), "answered by signed")
 }
 
@@ -218,20 +218,20 @@ func (s *DataRulesSuite) TestASyncIsRefusedEachSettingNoVendorWithABAAProvides()
 		detail := s.refusedSync(healthData(settings))
 
 		s.Contains(detail.ExceptionFields, field, detail.Message)
-		s.Contains(detail.Message, "hipaa_baa", field)
+		s.Contains(detail.Message, "hipaa", field)
 	}
 }
 
 func (s *DataRulesSuite) TestAGuardrailOnAModelWithABAAIsAccepted() {
 	held := s.synced(healthData(map[string]any{"guardrail": "---\ntarget: careful/judge\n---\nAnswer only about appointments."}))
 
-	s.True(held.HipaaBaa)
+	s.True(held.Hipaa)
 }
 
 // The rule is the whole agent's, so llm_data_policy, which is the models', does not take it.
 func (s *DataRulesSuite) TestTheDataPolicyOfTheLlmTakesNoBAARule() {
 	status, _ := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/sync",
-		s.agent(map[string]any{"llm": "clinic", "llm_data_policy": map[string]any{"hipaa_baa": true}}))
+		s.agent(map[string]any{"llm": "clinic", "llm_data_policy": map[string]any{"hipaa": true}}))
 
 	s.Equal(http.StatusBadRequest, status)
 }
@@ -244,7 +244,7 @@ func (s *DataRulesSuite) TestAnAgentThatGivesWorkToOneWithAKnowledgeBaseIsRefuse
 		"agents": []any{map[string]any{"tool": "ask_clerk", "description": "Files papers.", "config": "clerk"}}}))
 
 	s.Contains(detail.ExceptionFields, "agents.0.config")
-	s.Contains(detail.Message, "a knowledge base is not available with hipaa_baa")
+	s.Contains(detail.Message, "a knowledge base is not available with hipaa")
 }
 
 // The child's own config asks for no BAA, and the model it prefers is under none.
@@ -272,18 +272,18 @@ func (s *DataRulesSuite) TestASessionOfAnAgentUnderABAAKeepsNoMemory() {
 
 func (s *DataRulesSuite) TestTheBAARuleStaysUntilItIsTurnedOff() {
 	held := s.synced(healthData(nil))
-	s.True(s.synced(map[string]any{"llm": "clinic"}).HipaaBaa, "a sync that leaves it out")
+	s.True(s.synced(map[string]any{"llm": "clinic"}).Hipaa, "a sync that leaves it out")
 
 	var updated AgentConfig
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/configs/"+held.Id,
 		map[string]any{"name": "nurse", "mode": "text", "llm": "clinic"}, &updated))
-	s.True(updated.HipaaBaa, "an update that leaves it out")
+	s.True(updated.Hipaa, "an update that leaves it out")
 
 	status, detail := s.serverClient.failureDetail(http.MethodPatch, "/v1/agents/configs/"+held.Id, map[string]any{"search": "search-fast"})
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(detail.ExceptionFields, "search")
 
-	s.False(s.synced(map[string]any{"llm": "clinic", "hipaa_baa": false}).HipaaBaa)
+	s.False(s.synced(map[string]any{"llm": "clinic", "hipaa": false}).Hipaa)
 }
 
 // An app can ask it of everything it does, whatever its agents say.
@@ -293,19 +293,19 @@ func (s *DataRulesSuite) TestAnAppsPolicyRequiresABAAOfEveryAgent() {
 
 	var policy Policy
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/policies/app",
-		map[string]any{"data_policy": map[string]any{"hipaa_baa": true}}, &policy))
+		map[string]any{"data_policy": map[string]any{"hipaa": true}}, &policy))
 	s.Require().NotNil(policy.DataPolicy)
-	s.True(value(policy.DataPolicy.HipaaBaa))
+	s.True(value(policy.DataPolicy.Hipaa))
 	s.Contains(s.answer(held.Id), "answered by signed")
 }
 
 func (s *DataRulesSuite) TestARouterConfigKeepsItsBAARule() {
 	var created RouterConfig
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/router/configs",
-		map[string]any{"name": "clinic", "llm": map[string]any{"target": "clinic", "data_policy": map[string]any{"hipaa_baa": true}}}, &created))
+		map[string]any{"name": "clinic", "llm": map[string]any{"target": "clinic", "data_policy": map[string]any{"hipaa": true}}}, &created))
 
 	s.Require().NotNil(created.Llm.DataPolicy)
-	s.True(value(created.Llm.DataPolicy.HipaaBaa))
+	s.True(value(created.Llm.DataPolicy.Hipaa))
 }
 
 func (s *DataRulesSuite) TestARetentionThatIsNoDurationIsRefused() {

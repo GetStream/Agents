@@ -19,7 +19,7 @@ type AgentConfigPatch struct {
 	Role               *AgentRole               `json:"role,omitempty"`
 	RoutingPolicy      *RoutingPolicy           `json:"routing_policy,omitempty" doc:"The regions where the router can place the work of the agent. It overrides the routing_policy of the app. If the routing_policy of the app is us_only, eu_only or canada_only, this value must be empty or the same. With an empty value, the router uses the policy of the app."`
 	Review             *AgentReview             `json:"review,omitempty"`
-	HipaaBaa           *bool                    `json:"hipaa_baa,omitempty" doc:"If true, the router sends the data of the agent only to providers that have a signed business associate agreement (BAA) with this deployment. For health data that HIPAA protects, set it to true. It applies to each model of the agent and of its subagents: llm, subagent, stt, tts, sts, search, image and the guardrail. The router refuses the change if one of them has no model of such a provider. With hipaa_baa, the agent cannot use a knowledge base, a sandbox or memory, because their providers have no BAA. It does not apply to connectors, webhooks and your own tools. "`
+	Hipaa              *bool                    `json:"hipaa,omitempty" doc:"If true, the router sends the data of the agent only to providers that have a signed business associate agreement (BAA) with this deployment. For health data that HIPAA protects, set it to true. It applies to each model of the agent and of its subagents: llm, subagent, stt, tts, sts, search, image and the guardrail. The router refuses the change if one of them has no model of such a provider. With hipaa, the agent cannot use a knowledge base, a sandbox or memory, because their providers have no BAA. It does not apply to connectors, webhooks and your own tools. "`
 	Mode               *AgentMode               `json:"mode,omitempty"`
 	Stt                *string                  `json:"stt,omitempty"`
 	Tts                *string                  `json:"tts,omitempty"`
@@ -225,8 +225,8 @@ func (s *Server) tryPatchAgentConfig(ctx context.Context, request *patchAgentCon
 	if patch.LlmDataPolicy != nil {
 		config.Models.LLMDataPolicy = toStoreLlmDataPolicy(patch.LlmDataPolicy)
 	}
-	if patch.HipaaBaa != nil {
-		config.HIPAABAA = *patch.HipaaBaa
+	if patch.Hipaa != nil {
+		config.HIPAA = *patch.Hipaa
 	}
 	if patch.Agents != nil {
 		config.Agents = toStoreChildAgents(patch.Agents)

@@ -276,7 +276,7 @@ type ProviderConfig struct {
 	// admin switched zero retention on. A request naming a data policy is only routed to
 	// a model that meets it.
 	DataPolicy options.DataHandling `yaml:"data_policy"`
-	// BAA is a model of a vendor the config's hipaa_baa_providers names, reached on the deployment's
+	// BAA is a model of a vendor the config's hipaa_providers names, reached on the deployment's
 	// own account. A customer's own key or model is not covered by an agreement of ours.
 	BAA bool `yaml:"-"`
 	// Price is what a customer's own model costs, which its stored config carries. The router
@@ -886,7 +886,7 @@ func LoadConfig(path string) (Config, error) {
 
 func parseConfig(raw []byte) (Config, error) {
 	var file struct {
-		BAAProviders []string                  `yaml:"hipaa_baa_providers"`
+		BAAProviders []string                  `yaml:"hipaa_providers"`
 		Sections     map[string]ModalityConfig `yaml:",inline"`
 	}
 	if err := yaml.Unmarshal(raw, &file); err != nil {
@@ -908,7 +908,7 @@ func parseConfig(raw []byte) (Config, error) {
 	}
 	for _, vendor := range file.BAAProviders {
 		if !config.coverByBAA(vendor) {
-			return nil, fmt.Errorf("routing: hipaa_baa_providers names %q, which serves no model of this config", vendor)
+			return nil, fmt.Errorf("routing: hipaa_providers names %q, which serves no model of this config", vendor)
 		}
 	}
 	return config, nil

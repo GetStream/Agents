@@ -197,9 +197,9 @@ type DataPolicy struct {
 	AllowTraining *bool `json:"allow_training,omitempty"`
 	// Retention is the longest a provider may keep this audio. Empty asks nothing.
 	Retention Retention `json:"retention,omitempty"`
-	// HIPAABAA true requires a vendor this deployment has signed a business associate
+	// HIPAA true requires a vendor this deployment has signed a business associate
 	// agreement with, reached on the deployment's own account. Nil and false ask nothing.
-	HIPAABAA *bool `json:"hipaa_baa,omitempty"`
+	HIPAA *bool `json:"hipaa,omitempty"`
 	// Region is where a direct call's work must be done, such as pricing.RegionEU: only an
 	// instance running there serves it. Empty asks nothing, which is the region the work is
 	// otherwise done in, an agent's or pricing.DefaultRegion.
@@ -216,7 +216,7 @@ func (p DataPolicy) Asks() bool {
 }
 
 // NeedsBAA reports whether only a vendor under a business associate agreement will do.
-func (p DataPolicy) NeedsBAA() bool { return p.HIPAABAA != nil && *p.HIPAABAA }
+func (p DataPolicy) NeedsBAA() bool { return p.HIPAA != nil && *p.HIPAA }
 
 // Valid reports whether this policy is one a provider could be measured against.
 func (p DataPolicy) Valid() bool {
@@ -252,7 +252,7 @@ func (p DataPolicy) Stricter(other DataPolicy) DataPolicy {
 	}
 	merged.Retention = merged.Retention.Shorter(other.Retention)
 	if other.NeedsBAA() {
-		merged.HIPAABAA = other.HIPAABAA
+		merged.HIPAA = other.HIPAA
 	}
 	return merged
 }
@@ -402,7 +402,7 @@ func (o STT) Merge(over STT) STT {
 	overwrite(&merged.Mode, over.Mode)
 	overwritePointer(&merged.DataPolicy.AllowTraining, over.DataPolicy.AllowTraining)
 	overwrite((*string)(&merged.DataPolicy.Retention), string(over.DataPolicy.Retention))
-	overwritePointer(&merged.DataPolicy.HIPAABAA, over.DataPolicy.HIPAABAA)
+	overwritePointer(&merged.DataPolicy.HIPAA, over.DataPolicy.HIPAA)
 	overwrite(&merged.DataPolicy.Region, over.DataPolicy.Region)
 	// Per provider rather than wholesale, so a call can change one vendor's setting
 	// without restating what the config said about the others.
@@ -534,7 +534,7 @@ func (o TTS) Merge(over TTS) TTS {
 	}
 	overwritePointer(&merged.DataPolicy.AllowTraining, over.DataPolicy.AllowTraining)
 	overwrite((*string)(&merged.DataPolicy.Retention), string(over.DataPolicy.Retention))
-	overwritePointer(&merged.DataPolicy.HIPAABAA, over.DataPolicy.HIPAABAA)
+	overwritePointer(&merged.DataPolicy.HIPAA, over.DataPolicy.HIPAA)
 	overwrite(&merged.DataPolicy.Region, over.DataPolicy.Region)
 	// Per provider rather than wholesale, so a call can change one vendor's setting
 	// without restating what the config said about the others.
@@ -645,7 +645,7 @@ func (o LLM) Merge(over LLM) LLM {
 	}
 	overwritePointer(&merged.DataPolicy.AllowTraining, over.DataPolicy.AllowTraining)
 	overwrite((*string)(&merged.DataPolicy.Retention), string(over.DataPolicy.Retention))
-	overwritePointer(&merged.DataPolicy.HIPAABAA, over.DataPolicy.HIPAABAA)
+	overwritePointer(&merged.DataPolicy.HIPAA, over.DataPolicy.HIPAA)
 	overwrite(&merged.DataPolicy.Region, over.DataPolicy.Region)
 	return merged
 }
@@ -821,7 +821,7 @@ func (o STS) Merge(over STS) STS {
 	overwritePointer(&merged.Images, over.Images)
 	overwritePointer(&merged.DataPolicy.AllowTraining, over.DataPolicy.AllowTraining)
 	overwrite((*string)(&merged.DataPolicy.Retention), string(over.DataPolicy.Retention))
-	overwritePointer(&merged.DataPolicy.HIPAABAA, over.DataPolicy.HIPAABAA)
+	overwritePointer(&merged.DataPolicy.HIPAA, over.DataPolicy.HIPAA)
 	overwrite(&merged.DataPolicy.Region, over.DataPolicy.Region)
 	// Per provider rather than wholesale, so a call can change one vendor's setting
 	// without restating what the config said about the others.
