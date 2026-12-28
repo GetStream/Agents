@@ -1,5 +1,6 @@
-// Package elevenlabs implements the stt.STT contract on top of ElevenLabs' Scribe v2
-// Realtime.
+// Package elevenlabs implements the stt.STT contract on top of ElevenLabs' realtime Scribe:
+// Scribe v2 Realtime and Scribe v3 Live, which share one socket and one protocol and differ
+// only in the model_id the session is opened with.
 //
 // ElevenLabs serve Scribe twice over. This is the streaming half, which is the one a call
 // needs; the batch model is more accurate and has features this one does not, diarization
@@ -33,7 +34,9 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
@@ -43,6 +46,9 @@ const ProviderName = "elevenlabs"
 
 // DefaultModel is Scribe v2 Realtime, the streaming model.
 const DefaultModel = "scribe_v2_realtime"
+
+// LiveModel is Scribe v3 Live, the successor to DefaultModel on the same socket.
+const LiveModel = "scribe_v3_live"
 
 // DefaultURL is the realtime transcription socket.
 const DefaultURL = "wss://api.elevenlabs.io/v1/speech-to-text/realtime"
@@ -58,11 +64,23 @@ const apiKeyHeader = "xi-api-key"
 const audioFormat16k = "pcm_16000"
 
 // The strategies for deciding when a segment is settled. CommitOnVAD leaves the boundary
-// to the server's voice activity detection, which is what a call wants; CommitManually
-// settles only what the client asks it to, chunk by chunk.
+// to the server's voice activity detection, which is what a call wants by default;
+// CommitOnTurnPrediction uses Scribe v3 Live's semantic turn-prediction model (with
+// optional eager end-of-turn); CommitManually settles only what the client asks it to,
+// chunk by chunk.
 const (
-	CommitOnVAD    = "vad"
-	CommitManually = "manual"
+	CommitOnVAD            = "vad"
+	CommitOnTurnPrediction = "turn_prediction"
+	CommitManually         = "manual"
+)
+
+// Turn-prediction threshold bounds accepted by Scribe v3 Live.
+const (
+	minEndOfTurnThreshold      = 0.7
+	maxEndOfTurnThreshold      = 0.95
+	defaultEndOfTurnThreshold  = 0.9
+	minEagerEndOfTurnThreshold = 0.3
+	maxEagerEndOfTurnThreshold = 0.95
 )
 
 // Client frame types.
@@ -72,6 +90,8 @@ const clientTypeAudioChunk = "input_audio_chunk"
 const (
 	eventSessionStarted                 = "session_started"
 	eventPartialTranscript              = "partial_transcript"
+	eventEagerEndOfTurn                 = "eager_end_of_turn"
+	eventTurnResumed                    = "turn_resumed"
 	eventCommittedTranscript            = "committed_transcript"
 	eventCommittedTranscriptWithTimings = "committed_transcript_with_timestamps"
 	eventCommittedTranscriptEntities    = "committed_transcript_entities"
@@ -110,9 +130,19 @@ type Options struct {
 	// LanguageHints are the languages to expect, as ISO codes. The first is the language
 	// the session is for and the rest are the ones it may switch into.
 	LanguageHints []string
-	// CommitStrategy is CommitOnVAD or CommitManually. Empty means CommitOnVAD, since a
-	// call has no other way of finding where a turn ended.
+	// CommitStrategy is CommitOnVAD, CommitOnTurnPrediction (scribe_v3_live only), or
+	// CommitManually. Empty means CommitOnVAD, since a call has no other way of finding
+	// where a turn ended.
 	CommitStrategy string
+	// EndOfTurnThreshold is the probability threshold [0.7, 0.95] at which Scribe v3 Live
+	// commits a turn when CommitStrategy is CommitOnTurnPrediction. Zero leaves the
+	// server's default (0.9).
+	EndOfTurnThreshold float64
+	// EagerEndOfTurnThreshold is the probability threshold [0.3, 0.95] at which Scribe v3
+	// Live emits eager_end_of_turn before the turn is final. Zero leaves eager end-of-turn
+	// off. Requires CommitOnTurnPrediction and must not exceed EndOfTurnThreshold (or 0.9
+	// when EndOfTurnThreshold is zero).
+	EagerEndOfTurnThreshold float64
 	// VadSilenceThresholdSecs is how much silence ends a segment. Zero leaves the
 	// server's own default.
 	VadSilenceThresholdSecs float64
@@ -145,9 +175,12 @@ type clientMessage struct {
 type serverMessage struct {
 	MessageType string `json:"message_type"`
 	SessionID   string `json:"session_id"`
-	// Text is the transcript, on the partial and committed frames. It restates the
-	// segment rather than carrying only what is new.
+	// Text is the transcript, on the partial, eager_end_of_turn, and committed frames. It
+	// restates the segment rather than carrying only what is new.
 	Text string `json:"text"`
+	// TurnProbability is Scribe v3 Live's end-of-turn probability on partial_transcript
+	// and eager_end_of_turn frames when turn_prediction is enabled.
+	TurnProbability float64 `json:"turn_probability"`
 	// LanguageCode is the language the server detected, on the timestamped frame.
 	LanguageCode string `json:"language_code"`
 	// Error is why a failure frame was sent, and Warning why a warning was.
@@ -155,7 +188,7 @@ type serverMessage struct {
 	Warning string `json:"warning"`
 }
 
-// STT is one Scribe v2 Realtime session.
+// STT is one realtime Scribe session.
 type STT struct {
 	options Options
 	keys    *keypool.Pool
@@ -182,11 +215,30 @@ type STT struct {
 	// one has settled so the next partial starts a new one.
 	utterance int64
 	committed bool
-	// settledText is the text the current run of speech settled on, so the timestamped
-	// and entity frames that annotate it are not reported as the caller saying it again.
+	// settledText and settledMask track which committed frame types already reported the
+	// current run of speech, so timestamp/entity annotations are not reported twice while
+	// back-to-back identical short turns without an intervening partial still advance.
 	settledText string
+	settledMask uint8
+	readDone    chan struct{}
 	started     bool
 	closed      bool
+}
+
+const (
+	settledBitCommitted uint8 = 1 << iota
+	settledBitTimings
+)
+
+func settledBit(kind string) uint8 {
+	switch kind {
+	case eventCommittedTranscript:
+		return settledBitCommitted
+	case eventCommittedTranscriptWithTimings:
+		return settledBitTimings
+	default:
+		return 0
+	}
 }
 
 // New validates the options and returns an unstarted provider.
@@ -209,10 +261,42 @@ func New(options Options) (*STT, error) {
 		options.CommitStrategy = CommitOnVAD
 	}
 	switch options.CommitStrategy {
-	case CommitOnVAD, CommitManually:
+	case CommitOnVAD, CommitOnTurnPrediction, CommitManually:
 	default:
-		return nil, stack.Wrap(fmt.Errorf("elevenlabs: commit strategy must be %s or %s, got %s",
-			CommitOnVAD, CommitManually, options.CommitStrategy))
+		return nil, stack.Wrap(fmt.Errorf("elevenlabs: commit strategy must be %s, %s or %s, got %s",
+			CommitOnVAD, CommitOnTurnPrediction, CommitManually, options.CommitStrategy))
+	}
+	if options.CommitStrategy == CommitOnTurnPrediction && options.Model != LiveModel {
+		return nil, stack.Wrap(fmt.Errorf("elevenlabs: commit strategy %s requires model %s, got %s",
+			CommitOnTurnPrediction, LiveModel, options.Model))
+	}
+	if options.EndOfTurnThreshold != 0 {
+		if options.CommitStrategy != CommitOnTurnPrediction {
+			return nil, stack.Wrap(fmt.Errorf("elevenlabs: end_of_turn_threshold requires commit strategy %s",
+				CommitOnTurnPrediction))
+		}
+		if options.EndOfTurnThreshold < minEndOfTurnThreshold || options.EndOfTurnThreshold > maxEndOfTurnThreshold {
+			return nil, stack.Wrap(fmt.Errorf("elevenlabs: end_of_turn_threshold must be between %.2f and %.2f, got %v",
+				minEndOfTurnThreshold, maxEndOfTurnThreshold, options.EndOfTurnThreshold))
+		}
+	}
+	if options.EagerEndOfTurnThreshold != 0 {
+		if options.CommitStrategy != CommitOnTurnPrediction {
+			return nil, stack.Wrap(fmt.Errorf("elevenlabs: eager_end_of_turn_threshold requires commit strategy %s",
+				CommitOnTurnPrediction))
+		}
+		if options.EagerEndOfTurnThreshold < minEagerEndOfTurnThreshold || options.EagerEndOfTurnThreshold > maxEagerEndOfTurnThreshold {
+			return nil, stack.Wrap(fmt.Errorf("elevenlabs: eager_end_of_turn_threshold must be between %.2f and %.2f, got %v",
+				minEagerEndOfTurnThreshold, maxEagerEndOfTurnThreshold, options.EagerEndOfTurnThreshold))
+		}
+		effectiveEot := options.EndOfTurnThreshold
+		if effectiveEot == 0 {
+			effectiveEot = defaultEndOfTurnThreshold
+		}
+		if options.EagerEndOfTurnThreshold > effectiveEot {
+			return nil, stack.Wrap(fmt.Errorf("elevenlabs: eager_end_of_turn_threshold (%v) must not exceed end_of_turn_threshold (%v)",
+				options.EagerEndOfTurnThreshold, effectiveEot))
+		}
 	}
 	options.Keyterms = stt.CleanKeyterms(options.Keyterms)
 	if len(options.Keyterms) > maxKeyterms {
@@ -248,6 +332,10 @@ func New(options Options) (*STT, error) {
 // Start dials the socket and waits for the server to open the session.
 func (s *STT) Start(ctx context.Context) error {
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return stack.Wrap(errors.New("elevenlabs: session closed"))
+	}
 	if s.started {
 		s.mu.Unlock()
 		return stack.Wrap(errors.New("elevenlabs: already started"))
@@ -265,15 +353,25 @@ func (s *STT) Start(ctx context.Context) error {
 		}
 		return stack.Wrap(fmt.Errorf("elevenlabs: dial: %w", err))
 	}
-	s.conn = conn
 
-	if err := s.handshake(); err != nil {
-		conn.Close()
+	if err := s.handshake(ctx, conn); err != nil {
+		_ = conn.Close()
 		return err
 	}
 
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		_ = conn.Close()
+		return stack.Wrap(errors.New("elevenlabs: session closed"))
+	}
+	readDone := make(chan struct{})
+	s.conn = conn
+	s.readDone = readDone
+	s.mu.Unlock()
+
 	s.emitter.Send(stt.Connected{Provider: ProviderName, Model: s.options.Model, At: time.Now()})
-	go s.readLoop()
+	goroutine.Go(ctx, func() { s.readLoop(conn, readDone) })
 	return nil
 }
 
@@ -285,19 +383,21 @@ func (s *STT) ProcessAudio(pcm stt.PcmData, participant stt.Participant) error {
 	}
 
 	s.mu.Lock()
-	closed, started := s.closed, s.started
-	s.participant = participant
-	s.lastAudioAt = time.Now()
+	closed, started, conn := s.closed, s.started, s.conn
+	if !closed {
+		s.participant = participant
+		s.lastAudioAt = time.Now()
+	}
 	s.mu.Unlock()
 
 	if closed {
 		return errors.New("elevenlabs: session closed")
 	}
-	if !started || s.conn == nil {
+	if !started || conn == nil {
 		return errors.New("elevenlabs: not started")
 	}
 
-	if err := s.sendAudio(pcm.Bytes(), false); err != nil {
+	if err := s.sendAudio(conn, pcm.Bytes(), false); err != nil {
 		return fmt.Errorf("elevenlabs: write audio: %w", err)
 	}
 	return nil
@@ -316,14 +416,15 @@ func (s *STT) Close() error {
 	}
 	s.closed = true
 	conn := s.conn
+	readDone := s.readDone
 	heard := !s.lastAudioAt.IsZero()
 	s.mu.Unlock()
 
 	if conn != nil {
 		if heard {
-			s.flush()
+			s.flush(conn, readDone)
 		}
-		conn.Close()
+		_ = conn.Close()
 	}
 	s.emitter.Close()
 	return nil
@@ -340,7 +441,11 @@ func (s *STT) Model() string { return s.options.Model }
 func (s *STT) Metering() stt.Metering { return stt.MeteredByRouter }
 
 // Client exposes the underlying WebSocket so callers can use the session directly.
-func (s *STT) Client() *websocket.Conn { return s.conn }
+func (s *STT) Client() *websocket.Conn {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.conn
+}
 
 // endpoint is the socket with the session's configuration attached, which is the only
 // place this API takes it.
@@ -356,6 +461,12 @@ func (s *STT) endpoint() string {
 		for _, secondary := range language[1:] {
 			query.Add("secondary_languages", secondary)
 		}
+	}
+	if s.options.EndOfTurnThreshold > 0 {
+		query.Set("end_of_turn_threshold", seconds(s.options.EndOfTurnThreshold))
+	}
+	if s.options.EagerEndOfTurnThreshold > 0 {
+		query.Set("eager_end_of_turn_threshold", seconds(s.options.EagerEndOfTurnThreshold))
 	}
 	if s.options.VadSilenceThresholdSecs > 0 {
 		query.Set("vad_silence_threshold_secs", seconds(s.options.VadSilenceThresholdSecs))
@@ -383,15 +494,19 @@ func (s *STT) endpoint() string {
 
 // handshake waits for the server to open the session. Audio sent before that is audio the
 // server is not yet listening to, and a rejected key arrives here rather than as silence.
-func (s *STT) handshake() error {
-	if err := s.conn.SetReadDeadline(time.Now().Add(s.options.HandshakeTimeout)); err != nil {
+func (s *STT) handshake(ctx context.Context, conn *websocket.Conn) error {
+	// Close unblocks ReadMessage immediately if ctx is cancelled mid-handshake.
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+
+	if err := conn.SetReadDeadline(time.Now().Add(s.options.HandshakeTimeout)); err != nil {
 		return stack.Wrap(fmt.Errorf("elevenlabs: read handshake: %w", err))
 	}
-	_, raw, err := s.conn.ReadMessage()
+	_, raw, err := conn.ReadMessage()
 	if err != nil {
 		return stack.Wrap(fmt.Errorf("elevenlabs: read handshake: %w", err))
 	}
-	if err := s.conn.SetReadDeadline(time.Time{}); err != nil {
+	if err := conn.SetReadDeadline(time.Time{}); err != nil {
 		return stack.Wrap(fmt.Errorf("elevenlabs: read handshake: %w", err))
 	}
 
@@ -401,12 +516,19 @@ func (s *STT) handshake() error {
 	}
 	if message.MessageType != eventSessionStarted {
 		if message.MessageType == eventAuthError {
-			s.keys.InvalidKey()
+			s.keys.InvalidKey(ctx)
 		}
 		if message.Error != "" {
 			return stack.Wrap(fmt.Errorf("elevenlabs: session refused: %s", message.Error))
 		}
 		return stack.Wrap(fmt.Errorf("elevenlabs: expected %q, got %q", eventSessionStarted, message.MessageType))
+	}
+	if !stop() || ctx.Err() != nil {
+		err := ctx.Err()
+		if err == nil {
+			err = context.Canceled
+		}
+		return stack.Wrap(fmt.Errorf("elevenlabs: read handshake: %w", err))
 	}
 	return nil
 }
@@ -414,7 +536,7 @@ func (s *STT) handshake() error {
 // flush commits the audio the server is still holding and waits for the transcript of it,
 // so the tail of a call that was cut off is not lost. A dead connection must not stop
 // teardown.
-func (s *STT) flush() {
+func (s *STT) flush(conn *websocket.Conn, readDone <-chan struct{}) {
 	// Forget the segments that are already settled, so the wait below is for one that
 	// comes after the audio stopped.
 	select {
@@ -422,20 +544,23 @@ func (s *STT) flush() {
 	default:
 	}
 
-	if err := s.sendAudio(silence(flushSilenceMs), true); err != nil {
+	if err := s.sendAudio(conn, silence(flushSilenceMs), true); err != nil {
 		s.logger.Debug("commit not delivered", "error", err)
 		return
 	}
 
+	timer := time.NewTimer(s.options.FlushTimeout)
+	defer timer.Stop()
 	select {
 	case <-s.settled:
-	case <-time.After(s.options.FlushTimeout):
+	case <-readDone:
+	case <-timer.C:
 		s.logger.Debug("timed out waiting for the last words")
 	}
 }
 
 // sendAudio writes one chunk, saying whether it also settles what has been heard so far.
-func (s *STT) sendAudio(samples []byte, commit bool) error {
+func (s *STT) sendAudio(conn *websocket.Conn, samples []byte, commit bool) error {
 	payload, err := json.Marshal(clientMessage{
 		MessageType: clientTypeAudioChunk,
 		AudioBase64: base64.StdEncoding.EncodeToString(samples),
@@ -448,13 +573,14 @@ func (s *STT) sendAudio(samples []byte, commit bool) error {
 
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	return stack.Wrap(s.conn.WriteMessage(websocket.TextMessage, payload))
+	return stack.Wrap(conn.WriteMessage(websocket.TextMessage, payload))
 }
 
 // readLoop translates server frames into events until the connection ends.
-func (s *STT) readLoop() {
+func (s *STT) readLoop(conn *websocket.Conn, readDone chan struct{}) {
+	defer close(readDone)
 	for {
-		_, raw, err := s.conn.ReadMessage()
+		_, raw, err := conn.ReadMessage()
 		if err != nil {
 			s.handleReadError(err)
 			return
@@ -465,7 +591,9 @@ func (s *STT) readLoop() {
 			s.logger.Debug("undecodable frame", "error", err, "payload", string(raw))
 			continue
 		}
-		s.handleMessage(message)
+		if s.handleMessage(message) {
+			return
+		}
 	}
 }
 
@@ -489,18 +617,23 @@ func (s *STT) handleReadError(err error) {
 	s.emitter.Send(stt.Error{
 		Provider: ProviderName,
 		Model:    s.options.Model,
-		Err:      err,
+		Err:      providerfailure.Wrap(err),
 		Context:  "read",
 		Fatal:    true,
 	})
 }
 
-func (s *STT) handleMessage(message serverMessage) {
+func (s *STT) handleMessage(message serverMessage) (fatal bool) {
 	switch message.MessageType {
-	case eventPartialTranscript:
-		s.heard(message.Text)
+	case eventPartialTranscript, eventEagerEndOfTurn:
+		// Both partials and eager_end_of_turn restate the current utterance without
+		// settling it; an eager end-of-turn may still be revoked by turn_resumed.
+		s.heard(message.Text, message.TurnProbability)
+	case eventTurnResumed:
+		// Scribe v3 Live sends turn_resumed when the speaker kept talking after an
+		// eager_end_of_turn; the utterance is still open under the same number.
 	case eventCommittedTranscript, eventCommittedTranscriptWithTimings:
-		s.settle(message.Text, message.LanguageCode)
+		s.settle(message.MessageType, message.Text, message.LanguageCode)
 	case eventCommittedTranscriptEntities:
 		// The entities found in a segment that has already been reported. Nothing in the
 		// shared contract carries them, and the text is the same text.
@@ -510,7 +643,15 @@ func (s *STT) handleMessage(message serverMessage) {
 		s.logger.Debug("the server warned about this session", "warning", message.Warning)
 	case eventCommitThrottled, eventInsufficientAudioActivity:
 		// The session carries on: one commit was refused or one segment had nothing in
-		// it, which is not the same as the call being over.
+		// it, which is not the same as the call being over. Wake any Close flush waiting
+		// for this commit, and suppress teardown noise once Close has started.
+		s.reachedABoundary()
+		s.mu.Lock()
+		closed := s.closed
+		s.mu.Unlock()
+		if closed {
+			return false
+		}
 		s.emitter.Send(stt.Error{
 			Provider: ProviderName,
 			Model:    s.options.Model,
@@ -523,35 +664,39 @@ func (s *STT) handleMessage(message serverMessage) {
 		// rather than by name means a reason added later is still reported.
 		if message.Error == "" {
 			s.logger.Debug("unhandled frame", "type", message.MessageType)
-			return
+			return false
 		}
 		s.emitter.Send(stt.Error{
 			Provider: ProviderName,
 			Model:    s.options.Model,
-			Err:      errors.New(message.failure()),
+			Err:      providerfailure.Wrap(errors.New(message.failure())),
 			Context:  message.MessageType,
 			Fatal:    true,
 		})
+		s.reachedABoundary()
+		return true
 	}
+	return false
 }
 
-// heard reports what the caller seems to be saying. A partial restates the segment, so it
-// is a replacement, and it is the frame that tells a settled segment from the next one
-// beginning.
-func (s *STT) heard(text string) {
+// heard reports what the caller seems to be saying. A partial or eager_end_of_turn
+// restates the segment, so it is a replacement, and it is the frame that tells a settled
+// segment from the next one beginning.
+func (s *STT) heard(text string, confidence float64) {
 	if strings.TrimSpace(text) == "" {
 		return
 	}
-	s.sendTranscript(text, "", stt.ModeReplacement)
+	s.sendTranscript("", text, "", confidence, stt.ModeReplacement)
 }
 
 // settle reports the segment the server has committed.
 //
 // The same text arrives more than once when the session was asked for timestamps or
 // entities: those frames annotate a committed segment rather than replacing it. Reporting
-// each would tell the rest of the call the caller said it twice, so a segment that has
-// already settled on this text is only acknowledged.
-func (s *STT) settle(text, language string) {
+// each would tell the rest of the call the caller said it twice, so a different committed
+// frame kind restating the same text is only acknowledged, while a second frame of the same
+// kind starts a new turn.
+func (s *STT) settle(kind, text, language string) {
 	settled := strings.TrimSpace(text)
 	if settled == "" {
 		// Nothing was said in the audio that was committed, but a Close waiting on it has
@@ -560,21 +705,22 @@ func (s *STT) settle(text, language string) {
 		return
 	}
 
-	if s.alreadySettled(settled) {
+	if s.alreadySettled(kind, settled) {
 		s.reachedABoundary()
 		return
 	}
-	s.sendTranscript(text, language, stt.ModeFinal)
+	s.sendTranscript(kind, text, language, 0, stt.ModeFinal)
 	s.reachedABoundary()
 }
 
-func (s *STT) sendTranscript(text, language string, mode stt.Mode) {
-	participant, utterance, latencyMs := s.snapshot(text, mode)
+func (s *STT) sendTranscript(kind, text, language string, confidence float64, mode stt.Mode) {
+	participant, utterance, latencyMs := s.snapshot(kind, text, mode)
 	s.emitter.Send(stt.Transcript{
 		Participant:      participant,
 		Mode:             mode,
 		Utterance:        utterance,
 		Text:             strings.TrimSpace(text),
+		Confidence:       confidence,
 		Language:         language,
 		Provider:         ProviderName,
 		Model:            s.options.Model,
@@ -582,12 +728,17 @@ func (s *STT) sendTranscript(text, language string, mode stt.Mode) {
 	})
 }
 
-// alreadySettled reports whether this is the text the current run of speech settled on.
-func (s *STT) alreadySettled(text string) bool {
+// alreadySettled reports whether kind is an annotation frame restating the segment just settled.
+func (s *STT) alreadySettled(kind, text string) bool {
+	bit := settledBit(kind)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return s.committed && s.settledText == text
+	if !s.committed || s.settledText != text || bit == 0 || (s.settledMask&bit) != 0 {
+		return false
+	}
+	s.settledMask |= bit
+	return true
 }
 
 // snapshot returns the current speaker, the run of speech this text belongs to, and how
@@ -596,7 +747,7 @@ func (s *STT) alreadySettled(text string) bool {
 // A partial after a commit is the next run of speech beginning, which is the only thing
 // this protocol says about where one ends: the segments are the server's and it never
 // numbers them.
-func (s *STT) snapshot(text string, mode stt.Mode) (stt.Participant, int64, float64) {
+func (s *STT) snapshot(kind, text string, mode stt.Mode) (stt.Participant, int64, float64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -604,10 +755,12 @@ func (s *STT) snapshot(text string, mode stt.Mode) (stt.Participant, int64, floa
 		s.utterance++
 		s.committed = false
 		s.settledText = ""
+		s.settledMask = 0
 	}
 	if mode == stt.ModeFinal {
 		s.committed = true
 		s.settledText = strings.TrimSpace(text)
+		s.settledMask = settledBit(kind)
 	}
 
 	var latencyMs float64

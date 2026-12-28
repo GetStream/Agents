@@ -52,6 +52,6 @@ refresh:
 rate_limit:
   # Per workspace: row 5, here the tenant.
   per: tenant
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp

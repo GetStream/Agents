@@ -143,7 +143,7 @@ func (r *Router) Start(ctx context.Context, request Request) (_ *Session, err er
 	// The session takes its lease's first minute as it opens, after the provider has
 	// answered, so the trace shows what the hold costs.
 	_, leased := tracer.Start(ctx, "stt.lease")
-	session := newSession(provider, config, core.Owner(), r.Recorder(), reopen, cancel)
+	session := newSession(ctx, provider, config, core.Owner(), r.Recorder(), reopen, cancel)
 	leased.End()
 	return session, nil
 }
@@ -153,6 +153,9 @@ func (r *Router) Start(ctx context.Context, request Request) (_ *Session, err er
 // A list with one live entry passes, and Realtime keeps it to that half. Start checks it,
 // and so can a caller that opens sessions later, to refuse once rather than on each.
 func (r *Router) Live(request Request) error {
+	if err := routing.CheckPriorityList(request.Options.Providers); err != nil {
+		return err
+	}
 	pinned := request.Options.Providers
 	if len(pinned) == 0 {
 		pinned = []string{request.Target}

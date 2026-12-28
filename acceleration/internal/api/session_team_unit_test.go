@@ -2,17 +2,19 @@ package api
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation/field"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
 func backendAsking(categories ...string) context.Context {
-	ctx := context.WithValue(context.Background(), serverSideContextKey{}, true)
+	ctx := reqctx.WithServerSide(context.Background(), true)
 	return routing.WithAttribution(ctx, routing.Attribution{UsageCategories: categories})
 }
 
@@ -20,7 +22,7 @@ func TestADeviceMayNotNameASessionsTeam(t *testing.T) {
 	failure, refused := refuseSessionRequest(context.Background(), CreateSessionRequest{Team: new("finance")})
 
 	require.True(t, refused)
-	require.Equal(t, errDeviceTeam, failure)
+	require.Equal(t, deviceRefusal("team"), failure)
 }
 
 func TestABackendNamesATeamOrTheOneItsTokenWasSignedFor(t *testing.T) {
@@ -31,7 +33,7 @@ func TestABackendNamesATeamOrTheOneItsTokenWasSignedFor(t *testing.T) {
 
 	failure, refused := refuseSessionRequest(backendAsking("team:sales"), CreateSessionRequest{Team: new("finance")})
 	require.True(t, refused)
-	require.Contains(t, failure.Message, `the team "sales" the token was signed for`)
+	require.Contains(t, failure.Message, `must be the team "sales" of the token`)
 
 	failure, refused = refuseSessionRequest(backendAsking(), CreateSessionRequest{Team: new("fin:ance")})
 	require.True(t, refused)
@@ -39,16 +41,11 @@ func TestABackendNamesATeamOrTheOneItsTokenWasSignedFor(t *testing.T) {
 }
 
 func TestASessionReportsTheTeamItsUsageIsCountedUnder(t *testing.T) {
-	var rendered Session
-	describe(&rendered, session.Spec{Team: "sales", Attribution: routing.Attribution{UsageCategories: []string{"team:finance"}}})
-	require.Equal(t, new("finance"), rendered.Team, "the token's team, which the session is counted under")
-
 	stored := Session{}
 	mergeStored(&stored, &store.AgentSession{Team: "finance"})
 	require.Equal(t, new("finance"), stored.Team)
 
 	none := Session{}
-	describe(&none, session.Spec{})
 	mergeStored(&none, &store.AgentSession{})
 	require.Nil(t, none.Team, "a session counted under no team reports none")
 }
@@ -56,10 +53,10 @@ func TestASessionReportsTheTeamItsUsageIsCountedUnder(t *testing.T) {
 func TestASessionsTeamIsItsRequestsOverItsConfigsTag(t *testing.T) {
 	config := &store.AgentConfig{ID: "c", Tags: map[string]string{"team": "support"}}
 
-	require.Equal(t, "support", specOf(CreateSessionRequest{}, "acme", config).Team)
-	require.Equal(t, "finance", specOf(CreateSessionRequest{Team: new("finance")}, "acme", config).Team)
-	require.Empty(t, specOf(CreateSessionRequest{Tags: &map[string]string{"team": "sales"}}, "acme", nil).Team,
-		"a session's own tags, which a device may send, name no team")
+	require.Equal(t, "support", testSessionSpec(CreateSessionRequest{}, "acme", config).Team)
+	require.Equal(t, "finance", testSessionSpec(CreateSessionRequest{Team: new("finance")}, "acme", config).Team)
+	require.Empty(t, testSessionSpec(CreateSessionRequest{Tags: &map[string]string{"team": "sales"}}, "acme", nil).Team,
+		"a session's own tags name no team")
 }
 
 func TestAConfigsTeamTagIsATeamsName(t *testing.T) {
@@ -70,8 +67,24 @@ func TestAConfigsTeamTagIsATeamsName(t *testing.T) {
 
 	message, ok := teamTagComplaint(map[string]string{"team": "customer support"}, nil)
 	require.False(t, ok)
-	require.Contains(t, message, `tags.team "customer support" is not a team`)
+	require.Contains(t, message, `tags.team "customer support" is not a correct team name`)
 
 	_, ok = teamTagComplaint(map[string]string{"team": "customer support"}, map[string]string{"team": "customer support"})
 	require.True(t, ok, "a tag the config already held is let through")
+}
+
+func TestATeamRefusalPointsAtTheTeamField(t *testing.T) {
+	for name, ctx := range map[string]context.Context{"malformed": backendAsking(), "not the signed one": backendAsking("team:sales")} {
+		team := "fin:ance"
+		if name != "malformed" {
+			team = "finance"
+		}
+		err := (&CreateSessionRequest{Team: &team}).Validate(ctx)
+
+		errs, ok := errors.AsType[field.Errors](err)
+		require.True(t, ok, name)
+		require.Len(t, errs, 1, name)
+		require.Equal(t, "team", errs[0].Field, name)
+		require.Contains(t, errs.Prefix("body").Error(), "(body.team:", name)
+	}
 }

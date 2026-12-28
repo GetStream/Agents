@@ -2,6 +2,9 @@ package core
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
@@ -19,6 +22,30 @@ type ToolSource interface {
 	// Open returns a Toolset that exposes only the granted tools whose digest still
 	// matches.
 	Open(ctx context.Context, b ResolvedBinding, grants []ToolGrant) (Toolset, error)
+}
+
+// InstructedSource is a ToolSource whose server also says how to use its tools: the mcp source.
+// DiscoverInstructions lists the tools as Discover does and returns what the server said, as
+// Toolset.Instructions would, so a validate can show it and compare it with the pin.
+type InstructedSource interface {
+	DiscoverInstructions(ctx context.Context, b ResolvedBinding) ([]ToolSpec, string, error)
+}
+
+// InstructionsPin is the name under which a connection pins its server's instructions, next to its
+// tool pins. An approve and changed_tools use the same name. MCP 2025-11-25 «Tool Names» says a
+// tool name SHOULD use only letters, digits, "_", "-" and ".", and the mcp source drops a tool
+// with this name anyway, so no tool pin takes this row.
+const InstructionsPin = "(instructions)"
+
+// InstructionsDigest is the SHA-256, in hex, of the JSON of what a server said about using
+// its tools. Empty text has a digest too, so a server that said nothing when it was pinned and
+// says something later has changed.
+func InstructionsDigest(text string) string {
+	data, _ := json.Marshal(struct {
+		Instructions string `json:"instructions"`
+	}{Instructions: text})
+	digest := sha256.Sum256(data)
+	return hex.EncodeToString(digest[:])
 }
 
 // EventSource is a ToolSource whose server can also deliver events to a webhook the router
@@ -111,6 +138,25 @@ func (e *ToolError) Error() string {
 	return e.Message
 }
 
+// UnreachedError is a call that got no whole answer to read: the request could not be sent, the
+// egress policy refused where it went, or the answer stopped part way. Its Error is Message, one
+// fixed sentence the model reads, since Err, what failed, names the request's URL with the
+// model's arguments in it and the egress policy's or the resolver's words, which tell a private
+// host from one that does not resolve. Err stays behind Unwrap, for errors.Is, and goes on the
+// call's log line (LoggedMessage).
+type UnreachedError struct {
+	Message string
+	Err     error
+}
+
+func (e *UnreachedError) Error() string {
+	return e.Message
+}
+
+func (e *UnreachedError) Unwrap() error {
+	return e.Err
+}
+
 // ResolvedBinding is one binding resolved against one connection.
 type ResolvedBinding struct {
 	Binding    Binding
@@ -143,6 +189,19 @@ type Binding struct {
 type ToolGrant struct {
 	Name         string
 	SchemaDigest string
+	// Approval is what Stream approved for the tool besides SchemaDigest. Only a grant whose digest
+	// is the connection's pin has one, since a digest that an agent config wrote is for its admin to change.
+	Approval ToolApproval
+}
+
+// ToolApproval is what a built-in's latest revision approved for one tool (Manifest.Approval).
+type ToolApproval struct {
+	// Digests are the schema digests Stream approved.
+	Digests []string
+	// Masks are old and new pairs, as strings.NewReplacer takes them: a value of the connection
+	// that the provider writes into the tool's description, and the placeholder that replaces
+	// it before the tool's digest is compared with Digests.
+	Masks []string
 }
 
 // ToolSpec is one discovered tool, in the source's own naming.
@@ -171,4 +230,9 @@ type Connection struct {
 	Inputs    map[string]string
 	Metadata  map[string]string
 	Status    string
+	// GrantedScopes are the scopes the provider granted at the last consent, empty when unknown.
+	GrantedScopes []string
+	// ScopeSubset is the scopes the app asks its users for at the connector, nil when it asks
+	// for every scope (ScopePolicy.Offered).
+	ScopeSubset []string
 }

@@ -26,6 +26,6 @@ refresh:
   # Expiration minus the margin (row 10); the margin is our choice.
   access_ttl: 1h
   margin: 5m
-sources:
+tool_sources:
   - kind: http
     endpoint: api_base

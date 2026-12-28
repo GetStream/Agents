@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 )
 
@@ -46,7 +47,7 @@ func (s *WritesIntoSuite) TestAnAppOfItsOwnIsItsOwn() {
 
 func (s *WritesIntoSuite) TestADeploymentWithNoStreamAppWritesNowhere() {
 	server := s.server(streamapp.DeploymentOptions{})
-	ctx := context.WithValue(context.Background(), customerContextKey{}, "acme")
+	ctx := reqctx.WithCustomer(context.Background(), "acme")
 
 	read, err := server.getAppSettings(ctx, nil)
 

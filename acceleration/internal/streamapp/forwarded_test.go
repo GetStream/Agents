@@ -3,10 +3,14 @@
 package streamapp
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -50,8 +54,12 @@ func (s *StoredSuite) gateway() *gateway {
 		}
 		expires := g.clock.Now().Add(lasts)
 		claims["exp"] = expires.Unix()
+		apiKey, _ := body["api_key"].(string)
+		if apiKey == "" {
+			apiKey = forwardedKey
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"api_key": body["api_key"], "token": signed(claims), "expires_at": expires,
+			"api_key": apiKey, "token": signed(claims), "expires_at": expires,
 		})
 	}))
 	s.T().Cleanup(g.Close)
@@ -160,6 +168,59 @@ func (s *StoredSuite) TestATokenAboutToExpireIsRefreshedAtTheGateway() {
 	s.Equal(forwardedKey, asked[0]["api_key"])
 }
 
+func (s *StoredSuite) TestAskingWhereAnAppWithATokenAboutToExpireActsAsksTheGatewayNothing() {
+	mint := s.gateway()
+	forwarded := s.forwarded(mint)
+	_, err := forwarded.Keep(s.ctx, s.customer, forwardedKey, s.serverToken(30*time.Minute))
+	s.Require().NoError(err)
+
+	app, err := NewClients(s.forwardedSource(forwarded), ClientsOptions{}).Placed(s.ctx, s.customer)
+
+	s.Require().NoError(err)
+	s.Equal(s.app, app, "its own app, as For answers")
+	s.Empty(mint.requests())
+}
+
+// With no fallback an app's work is made in its own app or nowhere, so a token that has run out
+// leaves it there. Catches an app that stopped acting read as sharing the deployment's app, which
+// would let it hold a number against every app on the deployment.
+func (s *StoredSuite) TestAskingWhereAnAppWhoseTokenRanOutActsAnswersItsOwnApp() {
+	mint := s.gateway()
+	forwarded := s.forwarded(mint)
+	_, err := forwarded.Keep(s.ctx, s.customer, forwardedKey, s.serverToken(time.Hour+time.Minute))
+	s.Require().NoError(err)
+	s.clock.Advance(2 * time.Hour)
+
+	app, err := NewClients(s.forwardedSource(forwarded), ClientsOptions{}).Placed(s.ctx, s.customer)
+
+	s.Require().NoError(err)
+	s.Equal(s.app, app)
+	s.Empty(mint.requests(), "asking where is not acting")
+}
+
+// An app whose policy requires an app of its own is in the same place with the fallback on.
+// Catches it answered as ErrNoIdentity, a settled answer that reads as sharing every app, which
+// would refuse a trunk owner's calls from a number this app bought.
+func (s *StoredSuite) TestAskingWhereAnAppThatMustActInItsOwnAndWhoseTokenRanOutActsAnswersItsOwnApp() {
+	mint := s.gateway()
+	forwarded := s.forwarded(mint)
+	_, err := forwarded.Keep(s.ctx, s.customer, forwardedKey, s.serverToken(time.Hour+time.Minute))
+	s.Require().NoError(err)
+	s.clock.Advance(2 * time.Hour)
+	source, err := NewStored(StoredOptions{
+		Store: s.store, Deployment: s.deployment, Forwarded: forwarded, Now: s.clock.Now,
+		FallbackToDeployment: true,
+	})
+	s.Require().NoError(err)
+	source.SetFloor(func(context.Context, string) (bool, error) { return true, nil })
+
+	app, err := NewClients(source, ClientsOptions{}).Placed(s.ctx, s.customer)
+
+	s.Require().NoError(err)
+	s.Equal(s.app, app)
+	s.Empty(mint.requests(), "asking where is not acting")
+}
+
 func (s *StoredSuite) TestAnExpiredTokenTheGatewayWillNotReplaceActsNowhere() {
 	forwarded := s.forwarded(nil)
 	_, err := forwarded.Keep(s.ctx, s.customer, forwardedKey, s.serverToken(time.Hour+time.Minute))
@@ -180,7 +241,7 @@ func (s *StoredSuite) TestAnAppNoTokenWasForwardedForActsNowhere() {
 // placeholder is the row the migration seeds for an app that had registered its keys: no
 // token, already expired, naming the key to mint with.
 func (s *StoredSuite) placeholder() {
-	_, err := s.store.KeepStreamAppToken(s.ctx, store.StreamAppToken{
+	_, err := s.store.StreamAppTokens.Keep(s.ctx, &store.StreamAppToken{
 		StreamAppPK: s.app, CustomerID: s.customer, APIKey: forwardedKey, Sealed: []byte{}, ExpiresAt: time.Unix(0, 0),
 	})
 	s.Require().NoError(err)
@@ -277,6 +338,20 @@ func (s *StoredSuite) TestAUserTokenForAForwardedAppIsSignedAtTheGateway() {
 	s.Equal(forwardedKey, key)
 }
 
+func (s *StoredSuite) TestTheGatewayMintsNoTokenThatSaysARole() {
+	mint := s.gateway()
+	forwarded := s.forwarded(mint)
+	_, err := forwarded.Keep(s.ctx, s.customer, forwardedKey, s.serverToken(24*time.Hour))
+	s.Require().NoError(err)
+	clients := NewClients(s.forwardedSource(forwarded), ClientsOptions{Now: s.clock.Now})
+	bound, err := clients.For(s.ctx, s.customer)
+	s.Require().NoError(err)
+
+	_, _, err = clients.MintUserTokenAs(s.ctx, bound, "", "guest-1", "guest", "", time.Hour)
+
+	s.ErrorIs(err, ErrCannotMint)
+}
+
 func (s *StoredSuite) TestAUserTokenIsMintedForTheKeyOfTheRequestBeingServed() {
 	// The app is called with two keys and the token held is the other key's.
 	mint := s.gateway()
@@ -304,4 +379,154 @@ func (s *StoredSuite) TestAKeptTokenIsUsedForACustomerThatHadNoneAMomentAgo() {
 
 	_, err = clients.For(s.ctx, s.customer)
 	s.NoError(err)
+}
+
+func (s *StoredSuite) TestAnAppWithNoStoredTokenPullsAServerTokenFromTheMintEndpoint() {
+	mint := s.gateway()
+	forwarded := s.forwarded(mint)
+
+	// Request-scoped pull forwards the caller's vouched api_key to the gateway.
+	ctx := WithRequestKey(s.ctx, "caller-vouched-key")
+	identity, err := s.forwardedSource(forwarded).For(ctx, s.customer)
+
+	s.Require().NoError(err)
+	s.Equal(s.app, identity.StreamApp)
+	s.Equal("caller-vouched-key", identity.APIKey)
+	s.NotEmpty(identity.Token.Reveal())
+	s.Require().Len(mint.requests(), 1)
+	s.Equal("/internal/v1/apps/"+s.customer+"/server-token", mint.requests()[0]["path"])
+	s.Equal("caller-vouched-key", mint.requests()[0]["api_key"])
+
+	// Subsequent calls reuse the sealed token from Postgres without hitting mint again.
+	again, err := s.forwardedSource(forwarded).For(s.ctx, s.customer)
+	s.Require().NoError(err)
+	s.Equal(identity.Token.Reveal(), again.Token.Reveal())
+	s.Len(mint.requests(), 1)
+}
+
+func (s *StoredSuite) TestBackgroundPullWithoutRequestKeyUsesGatewayDefaultKey() {
+	mint := s.gateway()
+	forwarded := s.forwarded(mint)
+
+	identity, err := s.forwardedSource(forwarded).For(s.ctx, s.customer)
+
+	s.Require().NoError(err)
+	s.Equal(s.app, identity.StreamApp)
+	s.Equal(forwardedKey, identity.APIKey)
+	s.NotEmpty(identity.Token.Reveal())
+	s.Require().Len(mint.requests(), 1)
+	s.Equal("/internal/v1/apps/"+s.customer+"/server-token", mint.requests()[0]["path"])
+	s.Empty(mint.requests()[0]["api_key"])
+}
+
+// refusingGateway answers every mint with a 503 and counts the calls. Each call waits for hold
+// to be closed, if it is not nil.
+func (s *StoredSuite) refusingGateway(hold chan struct{}) (*httptest.Server, *atomic.Int32) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if hold != nil {
+			<-hold
+		}
+		http.Error(w, "the gateway has no token for this app", http.StatusServiceUnavailable)
+	}))
+	s.T().Cleanup(server.Close)
+	return server, &calls
+}
+
+func (s *StoredSuite) forwardedLogging(url string, logs *bytes.Buffer) *Forwarded {
+	mint, err := NewMint(url, gatewayBearer)
+	s.Require().NoError(err)
+	forwarded, err := NewForwarded(ForwardedOptions{
+		Store: s.store, Sealer: s.sealer, Mint: mint, BaseURL: s.stream.URL, Now: s.clock.Now,
+		Logger: slog.New(slog.NewTextHandler(logs, nil)),
+	})
+	s.Require().NoError(err)
+	return forwarded
+}
+
+func (s *StoredSuite) TestAGatewayThatRefusesAnAppIsAskedOnceAndLogged() {
+	gateway, calls := s.refusingGateway(nil)
+	var logs bytes.Buffer
+	source := s.forwardedSource(s.forwardedLogging(gateway.URL, &logs))
+
+	for range 3 {
+		_, err := source.For(s.ctx, s.customer)
+		s.ErrorIs(err, ErrNoIdentity)
+	}
+
+	s.Equal(int32(1), calls.Load(), "the refusal is remembered, not asked again for each call")
+	s.Contains(logs.String(), "the gateway has no token for this app", "the refusal is logged with the gateway's answer")
+	s.Equal(1, bytes.Count(logs.Bytes(), []byte("minted no server token")), "one line for the refusal, not one per call")
+}
+
+func (s *StoredSuite) TestAGatewayThatRefusedAnAppIsAskedAgainAfterTheWindow() {
+	gateway, calls := s.refusingGateway(nil)
+	var logs bytes.Buffer
+	source := s.forwardedSource(s.forwardedLogging(gateway.URL, &logs))
+	_, err := source.For(s.ctx, s.customer)
+	s.ErrorIs(err, ErrNoIdentity)
+
+	s.clock.Advance(refusalWindow + time.Second)
+	_, err = source.For(s.ctx, s.customer)
+
+	s.ErrorIs(err, ErrNoIdentity)
+	s.Equal(int32(2), calls.Load())
+}
+
+func (s *StoredSuite) TestAnAppGetsATokenOnceTheGatewayStopsRefusing() {
+	mint := s.gateway()
+	failing := true
+	var failingMu sync.Mutex
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		failingMu.Lock()
+		down := failing
+		failingMu.Unlock()
+		if down {
+			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		}
+		http.Redirect(w, r, mint.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	s.T().Cleanup(proxy.Close)
+	var logs bytes.Buffer
+	source := s.forwardedSource(s.forwardedLogging(proxy.URL, &logs))
+	_, err := source.For(s.ctx, s.customer)
+	s.ErrorIs(err, ErrNoIdentity)
+
+	failingMu.Lock()
+	failing = false
+	failingMu.Unlock()
+	s.clock.Advance(refusalWindow + time.Second)
+	identity, err := source.For(s.ctx, s.customer)
+
+	s.Require().NoError(err)
+	s.Equal(s.app, identity.StreamApp)
+}
+
+func (s *StoredSuite) TestSessionsThatAskAtTheSameTimeShareOneRequestToTheGateway() {
+	hold := make(chan struct{})
+	gateway, calls := s.refusingGateway(hold)
+	var logs bytes.Buffer
+	source := s.forwardedSource(s.forwardedLogging(gateway.URL, &logs))
+	const sessions = 5
+	var wg sync.WaitGroup
+	errs := make(chan error, sessions)
+	for range sessions {
+		wg.Go(func() {
+			_, err := source.For(s.ctx, s.customer)
+			errs <- err
+		})
+	}
+	s.Require().Eventually(func() bool { return calls.Load() >= 1 }, 5*time.Second, 5*time.Millisecond)
+	// The other sessions are asking by now: none of them can finish while the one request waits.
+	s.Never(func() bool { return calls.Load() > 1 }, 300*time.Millisecond, 10*time.Millisecond)
+	close(hold)
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		s.ErrorIs(err, ErrNoIdentity)
+	}
+	s.Equal(int32(1), calls.Load())
 }

@@ -69,7 +69,7 @@ func (s *Scheme) discover(ctx context.Context, m core.ResolvedManifest) (server,
 	if d.Issuer == "" && (d.Authorize == "" || d.Token == "" || registers) {
 		mcp := m.Endpoints["mcp"]
 		if mcp == "" {
-			return server{}, errors.New("oauth2code: the manifest has no authorize and token endpoints, and no issuer or mcp endpoint to discover them from")
+			return server{}, &ManifestError{Reason: "the manifest has no authorize and token endpoints, and no issuer or mcp endpoint to discover them from"}
 		}
 		resource, err := s.protectedResource(ctx, mcp)
 		if err != nil {
@@ -101,7 +101,7 @@ func (s *Scheme) discover(ctx context.Context, m core.ResolvedManifest) (server,
 		d.HasMetadata = true
 	}
 	if d.Authorize == "" || d.Token == "" {
-		return server{}, errors.New("oauth2code: no authorize or token endpoint in the manifest or the authorization server metadata")
+		return server{}, &ManifestError{Reason: "no authorize or token endpoint in the manifest or the authorization server metadata"}
 	}
 	// Every endpoint, pinned or discovered, is held to the egress policy before it is used.
 	// The authorize URL goes to the browser, so egress never dials it and this is its only
@@ -136,12 +136,12 @@ func (s *Scheme) discover(ctx context.Context, m core.ResolvedManifest) (server,
 func (s *Scheme) checkEndpoint(ctx context.Context, endpoint string) error {
 	u, err := url.Parse(endpoint)
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Fragment != "" {
-		return fmt.Errorf("oauth2code: endpoint %q is not an https URL without userinfo or fragment", endpoint)
+		return &ManifestError{Reason: "an authorization server endpoint is not an https URL without userinfo or fragment"}
 	}
 	bare := *u
 	bare.RawQuery, bare.ForceQuery = "", false
 	if err := s.cfg.PublicEndpoint(ctx, bare.String()); err != nil {
-		return fmt.Errorf("oauth2code: endpoint %q: %w", endpoint, err)
+		return &core.EndpointError{Endpoint: endpoint, Err: err}
 	}
 	return nil
 }
@@ -151,11 +151,11 @@ func (d server) checkPKCE() error {
 	switch {
 	case len(d.CodeChallengeMethods) > 0 && !slices.Contains(d.CodeChallengeMethods, "S256"):
 		// RFC 9700 section 2.1.1: S256 is the only method that does not expose the verifier.
-		return errors.New("oauth2code: the authorization server does not support PKCE S256")
+		return &ManifestError{Reason: "the authorization server does not support PKCE S256"}
 	case d.ViaResource && len(d.CodeChallengeMethods) == 0:
 		// MCP 2025-11-25 «Authorization Code Protection»: if code_challenge_methods_supported
 		// is absent, «MCP clients MUST refuse to proceed».
-		return errors.New("oauth2code: the MCP server's authorization server does not advertise PKCE")
+		return &ManifestError{Reason: "the MCP server's authorization server does not advertise PKCE"}
 	}
 	// Otherwise PKCE is sent anyway: RFC 7636 section 5, clients «SHOULD send the
 	// additional parameters ... to all servers», and a server without it ignores them.
@@ -210,7 +210,7 @@ func isScopeToken(scope string) bool {
 func (s *Scheme) protectedResource(ctx context.Context, endpoint string) (protectedResourceMetadata, error) {
 	u, err := url.Parse(endpoint)
 	if err != nil {
-		return protectedResourceMetadata{}, fmt.Errorf("oauth2code: mcp endpoint: %w", err)
+		return protectedResourceMetadata{}, &hostsLogged{fmt.Errorf("oauth2code: mcp endpoint: %w", err)}
 	}
 	root := u.Scheme + "://" + u.Host
 	// RFC 9728 section 3.1: a terminating slash after the host is removed before the
@@ -231,8 +231,8 @@ func (s *Scheme) protectedResource(ctx context.Context, endpoint string) (protec
 		var metadata protectedResourceMetadata
 		found, err := s.getJSON(ctx, c.url, &metadata)
 		switch {
-		case ctx.Err() != nil:
-			return protectedResourceMetadata{}, ctx.Err()
+		case err != nil && ctx.Err() != nil:
+			return protectedResourceMetadata{}, ended(ctx, err)
 		case err != nil:
 			failures = append(failures, err)
 		case !found:
@@ -240,14 +240,15 @@ func (s *Scheme) protectedResource(ctx context.Context, endpoint string) (protec
 		case metadata.Resource != c.identifier:
 			// RFC 9728 section 3.3: resource «MUST be identical» to the identifier the
 			// well-known suffix was inserted into, or the document «MUST NOT be used».
-			failures = append(failures, fmt.Errorf("oauth2code: protected resource metadata at %s names resource %q, not %q", c.url, metadata.Resource, c.identifier))
+			failures = append(failures, fmt.Errorf("oauth2code: protected resource metadata at %s names resource %q, not %q", c.url, sentValue(metadata.Resource), origin(c.identifier)))
 		case len(metadata.AuthorizationServers) == 0:
 			failures = append(failures, fmt.Errorf("oauth2code: protected resource metadata at %s names no authorization server", c.url))
 		default:
 			return metadata, nil
 		}
 	}
-	return protectedResourceMetadata{}, errors.Join(append([]error{fmt.Errorf("oauth2code: no usable protected resource metadata for %s", endpoint)}, failures...)...)
+	return protectedResourceMetadata{}, &DiscoveryError{URL: endpoint,
+		Err: errors.Join(append([]error{fmt.Errorf("oauth2code: no usable protected resource metadata for %s", origin(endpoint))}, failures...)...)}
 }
 
 type authorizationServerMetadata struct {
@@ -269,7 +270,7 @@ func (s *Scheme) authorizationServer(ctx context.Context, issuer string) (author
 	u, err := url.Parse(issuer)
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.RawQuery != "" || u.Fragment != "" {
 		// RFC 8414 section 2: an issuer is an https URL with no query or fragment.
-		return authorizationServerMetadata{}, fmt.Errorf("oauth2code: issuer %q is not an https URL without query or fragment", issuer)
+		return authorizationServerMetadata{}, &ManifestError{Reason: "the issuer is not an https URL without query or fragment"}
 	}
 	root := u.Scheme + "://" + u.Host
 	// RFC 8414 section 3.1: «any terminating "/" MUST be removed».
@@ -287,8 +288,8 @@ func (s *Scheme) authorizationServer(ctx context.Context, issuer string) (author
 		var metadata authorizationServerMetadata
 		found, err := s.getJSON(ctx, candidate, &metadata)
 		switch {
-		case ctx.Err() != nil:
-			return authorizationServerMetadata{}, ctx.Err()
+		case err != nil && ctx.Err() != nil:
+			return authorizationServerMetadata{}, ended(ctx, err)
 		case err != nil:
 			failures = append(failures, err)
 		case !found:
@@ -296,12 +297,81 @@ func (s *Scheme) authorizationServer(ctx context.Context, issuer string) (author
 		case metadata.Issuer != issuer:
 			// RFC 8414 section 3.3 and OpenID Connect Discovery 1.0 section 4.3: the issuer
 			// «MUST be identical» to the one the URL was built from, or the metadata is not used.
-			failures = append(failures, fmt.Errorf("oauth2code: metadata at %s names issuer %q, not %q", candidate, metadata.Issuer, issuer))
+			failures = append(failures, fmt.Errorf("oauth2code: metadata at %s names issuer %q, not %q", candidate, sentValue(metadata.Issuer), origin(issuer)))
 		default:
 			return metadata, nil
 		}
 	}
-	return authorizationServerMetadata{}, errors.Join(append([]error{fmt.Errorf("oauth2code: no usable authorization server metadata for %s", issuer)}, failures...)...)
+	return authorizationServerMetadata{}, &DiscoveryError{URL: issuer,
+		Err: errors.Join(append([]error{fmt.Errorf("oauth2code: no usable authorization server metadata for %s", origin(issuer))}, failures...)...)}
+}
+
+// hostsLogged is an error whose text names a URL with a path or query that can hold a token: a
+// discovery the caller's context ended, a registration that failed or was cut, or a token or
+// revocation request transport error. It is no DiscoveryError, which the API refuses as the
+// app's mistake. Its log line keeps each URL to its host (core.HostsLogged).
+type hostsLogged struct{ error }
+
+func (e *hostsLogged) Unwrap() error { return e.error }
+
+func (*hostsLogged) LoggedWithHostsOnly() {}
+
+// LoggedText strips URLs in a wrapped LoggedText to scheme and host. Otherwise it returns "" so
+// core.LoggedError uses HostsLogged and keeps outer error prefixes.
+func (e *hostsLogged) LoggedText() string {
+	var written interface{ LoggedText() string }
+	if errors.As(e.error, &written) {
+		if text := written.LoggedText(); text != "" {
+			return core.KeepHosts(text)
+		}
+	}
+	return ""
+}
+
+// ended is a discovery that the caller's context ended: err with the context's error added.
+func ended(ctx context.Context, err error) error {
+	return &hostsLogged{withCause(ctx.Err(), err)}
+}
+
+// cutBy returns why the answer to response was cut: the caller's context error, or
+// context.DeadlineExceeded once the request's own deadline has passed. The client's Timeout sets
+// that deadline too. It returns nil when neither happened.
+func cutBy(ctx context.Context, response *http.Response) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if core.PastDeadline(response.Request) {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+// withCause adds cause to err when cause is set and err does not hold it. An empty 200 that
+// arrives as the deadline fires gives an error without the deadline.
+func withCause(cause, err error) error {
+	if cause == nil || errors.Is(err, cause) {
+		return err
+	}
+	return &cutAnswer{cause: cause, err: err}
+}
+
+// cutAnswer is an answer that failed because cause cut its request. The log line names cause
+// too, since a readError alone would log only its read error.
+type cutAnswer struct{ cause, err error }
+
+func (e *cutAnswer) Error() string { return e.cause.Error() + ": " + e.err.Error() }
+
+func (e *cutAnswer) LoggedText() string {
+	return e.cause.Error() + ": " + core.LoggedError(&hostsLogged{e.err})
+}
+
+func (e *cutAnswer) Unwrap() []error { return []error{e.cause, e.err} }
+
+// sentValue reduces a resource or issuer value to scheme://host (capped at quote.Limit) or
+// "<not an absolute URL>" for discovery and id_token issuer errors, because untrusted
+// metadata and id_token claims can embed tokens in paths, queries, unsafe hosts, or non-URL strings.
+func sentValue(value string) string {
+	return core.HostOnlyURLOr(value, "<not an absolute URL>")
 }
 
 // getJSON reads one metadata document. found is false for a 404 or 410, which is how a
@@ -310,7 +380,7 @@ func (s *Scheme) authorizationServer(ctx context.Context, issuer string) (author
 func (s *Scheme) getJSON(ctx context.Context, target string, into any) (found bool, err error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return false, err
+		return false, &hostsLogged{err}
 	}
 	request.Header.Set("Accept", "application/json")
 	response, err := s.cfg.HTTP.Do(request)
@@ -340,13 +410,25 @@ func (s *Scheme) getJSON(ctx context.Context, target string, into any) (found bo
 func read(body io.Reader) ([]byte, error) {
 	raw, err := io.ReadAll(io.LimitReader(body, maxResponseBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("oauth2code: read response: %w", err)
+		return nil, &readError{cause: err}
 	}
 	if len(raw) > maxResponseBytes {
-		return nil, errors.New("oauth2code: response is larger than 1 MiB")
+		return nil, errors.New("the answer of the provider is larger than 1 MiB")
 	}
 	return bytes.TrimSpace(raw), nil
 }
+
+// readError omits the cause from Error since it can hold hosts and addresses. LoggedText keeps
+// the cause with any URLs reduced to their scheme and host.
+type readError struct{ cause error }
+
+func (e *readError) Error() string { return "the router cannot read the answer of the provider" }
+
+func (e *readError) LoggedText() string {
+	return e.Error() + ": " + core.LoggedError(&hostsLogged{e.cause})
+}
+
+func (e *readError) Unwrap() error { return e.cause }
 
 // firstSet is the first of its arguments that is set.
 func firstSet(values ...string) string {

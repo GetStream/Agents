@@ -67,6 +67,21 @@ func (s *ConnectorRegistrySuite) TestWithConnectorsOnEveryVerifierIsRegisteredBy
 	s.Len(registry.Verifiers, 3)
 }
 
+// AI-3674: a manifest's tool_sources[].kind names mcp or http, and validate and a session find each
+// source by it (sourceKinds, internal/api/connection_tools.go and internal/session).
+func (s *ConnectorRegistrySuite) TestWithConnectorsOnBothToolSourcesAreRegisteredByKind() {
+	s.settings.Connectors.Enabled = true
+
+	registry, err := newConnectorRegistry(s.settings, nil)
+
+	s.Require().NoError(err)
+	for _, kind := range []string{core.SourceKindMCP, core.SourceKindHTTP} {
+		s.Require().Contains(registry.ToolSources, kind)
+		s.Equal(kind, registry.ToolSources[kind].Kind())
+	}
+	s.Len(registry.ToolSources, 2)
+}
+
 func (s *ConnectorRegistrySuite) TestWithConnectorsOffNoVerifierIsRegistered() {
 	registry, err := newConnectorRegistry(s.settings, nil)
 
@@ -94,7 +109,7 @@ func (s *ConnectorRegistrySuite) TestAnHTTPSPublicURLIsTheClientIDUnderCIMD() {
 func (s *ConnectorRegistrySuite) TestTheOperatorsClientComesFromTheEnvironment() {
 	srv := fakeprovider.New(s.T())
 	environment := map[string]string{"FAKE_MCP_CLIENT_ID": srv.ClientID, "FAKE_MCP_CLIENT_SECRET": srv.ClientSecret}
-	cfg := connectorSchemeConfig(s.settings, api.ConnectorClients(nil, nil, func(name string) string { return environment[name] }))
+	cfg := connectorSchemeConfig(s.settings, api.ConnectorClients(nil, nil, nil, func(name string) string { return environment[name] }))
 
 	out, err := s.begin(srv, cfg, core.ClientPolicy{
 		Registration: []core.ClientRegistrationMethod{core.ClientOperator},
@@ -113,6 +128,16 @@ func (s *ConnectorRegistrySuite) TestAPlainHTTPPublicURLStartsWithCIMDOff() {
 	_, err := s.beginWithCIMDOnly()
 
 	s.ErrorIs(err, oauth2code.ErrNoClient, "an http client_id URL is not CIMD's (section 3), so none is passed")
+}
+
+func (s *ConnectorRegistrySuite) TestAnInvalidHTTPSPublicURLStartsWithCIMDOff() {
+	for _, bad := range []string{"https://user:pass@router.example", "https://router.example?a=1"} {
+		s.settings.PublicURL = bad
+
+		_, err := s.beginWithCIMDOnly()
+
+		s.ErrorIs(err, oauth2code.ErrNoClient, bad)
+	}
 }
 
 // beginWithCIMDOnly starts a consent with the scheme the router builds from s.settings,
@@ -139,6 +164,7 @@ func (s *ConnectorRegistrySuite) begin(srv *fakeprovider.Server, cfg oauth2code.
 	return scheme.Begin(context.Background(), core.BeginInput{
 		Ref: core.ConnectionRef{CustomerID: "acme", ConnectionID: "conn-1"},
 		Manifest: core.ResolvedManifest{
+			Builtin:   true,
 			Scheme:    oauth2code.Name,
 			Endpoints: map[string]string{"mcp": srv.URL + fakeprovider.PathMCP},
 			Client:    client,

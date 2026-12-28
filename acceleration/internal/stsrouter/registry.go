@@ -4,6 +4,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts/gemini"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/sts/geminilive"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/sts/muse"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts/openailive"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts/openairealtime"
 )
@@ -16,7 +18,7 @@ func NewRegistry() *Registry { return routing.NewRegistry[sts.STS]() }
 func DefaultRegistry() *Registry {
 	registry := NewRegistry()
 
-	// Three vendors, one package: xAI and Alibaba speak OpenAI's events, and differ from
+	// Four vendors, one package: xAI, Alibaba and Fish speak OpenAI's events, and differ from
 	// it only in how a session is configured, which the vendor value says. OpenAI's Live
 	// models are the exception: same vendor, different API, so the model says which.
 	openaiRealtime := realtime(openairealtime.OpenAI)
@@ -29,18 +31,36 @@ func DefaultRegistry() *Registry {
 			return nil, err
 		}
 		return openailive.New(openailive.Options{
-			Model:        spec.Model,
-			Voice:        spec.Voice,
-			Instructions: spec.STS.Instructions,
-			Tools:        spec.Tools,
-			Backend:      settings.BackendModel,
-			Logger:       spec.Logger,
+			Model:             spec.Model,
+			Voice:             spec.Voice,
+			Instructions:      spec.STS.Instructions,
+			Tools:             spec.Tools,
+			Backend:           settings.BackendModel,
+			SpeechEagerness:   settings.SpeechEagerness,
+			IncludeInputAudio: settings.IncludeInputAudio,
+			Logger:            spec.Logger,
 		})
 	})
 	registry.Register(openairealtime.XAI.Provider, realtime(openairealtime.XAI))
 	registry.Register(openairealtime.Qwen.Provider, realtime(openairealtime.Qwen))
+	registry.Register(openairealtime.Fish.Provider, realtime(openairealtime.Fish))
 
 	registry.Register(gemini.ProviderName, func(spec routing.Spec) (sts.STS, error) {
+		if geminilive.Serves(spec.Model) {
+			settings := geminiLiveSettings{}
+			if err := spec.Settings(&settings); err != nil {
+				return nil, err
+			}
+			return geminilive.New(geminilive.Options{
+				Model:         spec.Model,
+				Voice:         spec.Voice,
+				Language:      firstLanguage(spec),
+				Instructions:  spec.STS.Instructions,
+				Tools:         spec.Tools,
+				ThinkingLevel: settings.ThinkingLevel,
+				Logger:        spec.Logger,
+			})
+		}
 		settings := geminiSettings{}
 		if err := spec.Settings(&settings); err != nil {
 			return nil, err
@@ -48,9 +68,10 @@ func DefaultRegistry() *Registry {
 		return gemini.New(gemini.Options{
 			Model:            spec.Model,
 			Voice:            spec.Voice,
+			Language:         firstLanguage(spec),
 			Instructions:     spec.STS.Instructions,
 			Tools:            spec.Tools,
-			NonBlocking:      gemini.TakesNonBlocking(spec.Model),
+			NonBlocking:      gemini.TakesNonBlocking(spec.Model, settings.ThinkingLevel),
 			SilenceMs:        spec.STS.SilenceMs,
 			PrefixPaddingMs:  spec.STS.PrefixPaddingMs,
 			StartSensitivity: settings.StartSensitivity,
@@ -62,6 +83,21 @@ func DefaultRegistry() *Registry {
 			InputTranscript:  on(spec.STS.InputTranscript),
 			OutputTranscript: on(spec.STS.OutputTranscript),
 			Logger:           spec.Logger,
+		})
+	})
+
+	registry.Register(muse.ProviderName, func(spec routing.Spec) (sts.STS, error) {
+		settings := museSettings{}
+		if err := spec.Settings(&settings); err != nil {
+			return nil, err
+		}
+		return muse.New(muse.Options{
+			Model:        spec.Model,
+			Voice:        spec.Voice,
+			Instructions: spec.STS.Instructions,
+			Tools:        spec.Tools,
+			Backend:      settings.BackendModel,
+			Logger:       spec.Logger,
 		})
 	})
 
@@ -79,6 +115,7 @@ func realtime(vendor openairealtime.Vendor) routing.Factory[sts.STS] {
 			Vendor:             vendor,
 			Model:              spec.Model,
 			Voice:              spec.Voice,
+			Language:           firstLanguage(spec),
 			Instructions:       spec.STS.Instructions,
 			Tools:              spec.Tools,
 			TurnDetection:      spec.STS.TurnDetection,
@@ -89,6 +126,7 @@ func realtime(vendor openairealtime.Vendor) routing.Factory[sts.STS] {
 			InterruptResponse:  spec.STS.InterruptResponse,
 			InputTranscript:    on(spec.STS.InputTranscript),
 			TranscriptionModel: settings.TranscriptionModel,
+			SafetyIdentifier:   spec.SafetyIdentifier,
 			Logger:             spec.Logger,
 		})
 	}
@@ -108,8 +146,15 @@ func capabilitiesFor(provider, model string) (sts.Capabilities, bool) {
 		return openairealtime.CapabilitiesFor(openairealtime.XAI, model), true
 	case openairealtime.Qwen.Provider:
 		return openairealtime.CapabilitiesFor(openairealtime.Qwen, model), true
+	case openairealtime.Fish.Provider:
+		return openairealtime.CapabilitiesFor(openairealtime.Fish, model), true
 	case gemini.ProviderName:
+		if geminilive.Serves(model) {
+			return geminilive.CapabilitiesFor(model), true
+		}
 		return gemini.CapabilitiesFor(model), true
+	case muse.ProviderName:
+		return muse.CapabilitiesFor(model), true
 	default:
 		return sts.Capabilities{}, false
 	}
@@ -128,9 +173,24 @@ type realtimeSettings struct {
 }
 
 // liveSettings are what a caller can reach at OpenAI's Live models through overwrites: the
-// Responses model that reasoning and tools are delegated to, which is billed on its own.
+// Responses model that reasoning and tools are delegated to (billed on its own), how readily
+// the model starts replying during a pause, and whether delegated requests include caller audio.
 type liveSettings struct {
+	BackendModel      string `json:"backend_model"`
+	SpeechEagerness   string `json:"speech_eagerness"`
+	IncludeInputAudio *bool  `json:"include_input_audio"`
+}
+
+// museSettings are what a caller can reach at Meta's voice through overwrites: the Muse text
+// model its tool calls are delegated to, billed on its own.
+type museSettings struct {
 	BackendModel string `json:"backend_model"`
+}
+
+// geminiLiveSettings exposes only the thinking level overwrite supported by Google's Live
+// Interactions API so BidiGenerateContent-only settings are rejected.
+type geminiLiveSettings struct {
+	ThinkingLevel string `json:"thinking_level"`
 }
 
 // geminiSettings are what a caller can reach at Google through overwrites: the detector's
@@ -145,4 +205,19 @@ type geminiSettings struct {
 	MediaResolution  string `json:"media_resolution"`
 }
 
-func on(flag *bool) bool { return flag != nil && *flag }
+func on(flag *bool) bool  { return flag != nil && *flag }
+func off(flag *bool) bool { return flag != nil && !*flag }
+
+func firstLanguage(spec routing.Spec) string {
+	for _, lang := range spec.LanguageHints {
+		if lang != "" {
+			return lang
+		}
+	}
+	for _, lang := range spec.STS.Languages {
+		if lang != "" {
+			return lang
+		}
+	}
+	return ""
+}

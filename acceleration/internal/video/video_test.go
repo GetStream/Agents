@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -252,7 +253,7 @@ func (s *VideoSuite) TestAClipWithoutPictureIsRefused() {
 
 	_, _, err := Frames(s.T().Context(), "data:video/mp4;base64,"+base64.StdEncoding.EncodeToString(clip), 0)
 
-	s.ErrorContains(err, "not a video ffmpeg can read")
+	s.ErrorContains(err, "the file is not a video that the router can read")
 }
 
 // The frame a moment gets is the one showing then, not the next to begin: at 400ms of a
@@ -285,7 +286,7 @@ func (s *VideoSuite) TestAnHLSPlaylistIsRefusedWithoutOpeningWhatItNames() {
 
 	frames, _, err := Frames(s.T().Context(), referenceURI(hlsPlaylist(canary)), 2)
 
-	s.ErrorContains(err, "not a video ffmpeg can read")
+	s.ErrorContains(err, "the file is not a video that the router can read")
 	s.Nil(frames)
 	s.False(opened(), "ffmpeg opened the file the playlist names")
 }
@@ -298,7 +299,7 @@ func (s *VideoSuite) TestAConcatListIsRefusedWithoutOpeningWhatItNames() {
 
 	frames, _, err := Frames(s.T().Context(), referenceURI(concatList("canary.ts")), 2)
 
-	s.ErrorContains(err, "not a video ffmpeg can read")
+	s.ErrorContains(err, "the file is not a video that the router can read")
 	s.Nil(frames)
 	s.False(opened(), "ffmpeg opened the file the list names")
 }
@@ -335,7 +336,7 @@ func (s *VideoSuite) TestTheLengthIsReadOnlyFromAFile() {
 
 	_, err := duration(s.T().Context(), address)
 
-	s.ErrorContains(err, "not a video ffmpeg can read")
+	s.ErrorContains(err, "the file is not a video that the router can read")
 	s.False(hit.Load(), "ffprobe fetched the URL")
 }
 
@@ -354,7 +355,7 @@ func (s *VideoSuite) TestTheFrameTimesAreReadOnlyFromAFile() {
 
 	_, err := frameTimes(s.T().Context(), address)
 
-	s.ErrorContains(err, "not a video ffmpeg can read")
+	s.ErrorContains(err, "the file is not a video that the router can read")
 	s.False(hit.Load(), "ffprobe fetched the URL")
 }
 
@@ -369,7 +370,7 @@ func (s *VideoSuite) TestFfprobeIsReapedWhenItsOutputCannotBeRead() {
 
 	_, err := frameTimes(s.T().Context(), "clip.mp4")
 
-	s.ErrorContains(err, "not a video ffmpeg can read")
+	s.ErrorContains(err, "the file is not a video that the router can read")
 	raw, readErr := os.ReadFile(pidFile)
 	s.Require().NoError(readErr)
 	var pid int
@@ -421,6 +422,21 @@ func (s *VideoSuite) TestAClipIsFetchedFromAURL() {
 
 	s.Require().NoError(err)
 	s.Len(frames, 2)
+}
+
+func (s *VideoSuite) TestAClipWhoseConnectionIsResetMidBodyCouldNotBeFetched() {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		connection, _, err := w.(http.Hijacker).Hijack()
+		s.Require().NoError(err)
+		_, _ = connection.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\npart of a clip"))
+		s.Require().NoError(connection.(*net.TCPConn).SetLinger(0))
+		_ = connection.Close()
+	}))
+	defer server.Close()
+
+	_, _, err := frames(s.T().Context(), server.Client(), server.URL+"/clip.mp4", 2)
+
+	s.ErrorIs(err, ErrFetch)
 }
 
 func (s *VideoSuite) TestAURLOnThisMachineIsRefused() {
@@ -528,6 +544,29 @@ func (s *PublicOnlySuite) TestTheFetchRefusesAServerOnThisMachine() {
 
 	s.ErrorIs(err, errPrivate)
 	s.False(served, "the request reached the server")
+}
+
+// A fetch that reached no public host fails as one kind of error, whose text a caller is not told.
+func (s *PublicOnlySuite) TestAHostThatIsNotPublicFailsAsOneThatDoesNotResolve() {
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
+	_, port, err := net.SplitHostPort(server.Listener.Addr().String())
+	s.Require().NoError(err)
+	for _, source := range []string{"https://clips.invalid/clip.mp4", "http://localhost:" + port + "/clip.mp4", server.URL + "/clip.mp4",
+		"http://10.0.0.1/clip.mp4", "http://169.254.169.254/clip.mp4"} {
+		_, err := load(s.T().Context(), publicClient, source)
+		s.ErrorAs(err, new(*url.Error), source)
+	}
+}
+
+func (s *PublicOnlySuite) TestAURLTheCallerCanCorrectSaysWhatIsWrongWithIt() {
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
+
+	_, err := load(s.T().Context(), server.Client(), server.URL+"/clip.mp4")
+	s.EqualError(err, `the server of the video returned the status "404 Not Found"`)
+	_, err = load(s.T().Context(), server.Client(), "ftp://example.com/clip.mp4")
+	s.EqualError(err, "the url of the video must be an absolute HTTP or HTTPS URL with no credentials, or a data URI")
 }
 
 // A seek is told to ffmpeg to the microsecond: at three decimals the frames of a clip

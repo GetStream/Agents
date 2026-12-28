@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -52,7 +53,7 @@ func parseToolOutput(raw json.RawMessage) ([]llm.ContentPart, error) {
 func parseParts(raw json.RawMessage) ([]llm.ContentPart, error) {
 	var wires []wirePart
 	if err := json.Unmarshal(raw, &wires); err != nil {
-		return nil, fmt.Errorf("parts: %w", err)
+		return nil, errors.New("the value must be a string or a list of content parts")
 	}
 	return partsFromWire(wires)
 }
@@ -63,17 +64,17 @@ func partsFromWire(wires []wirePart) ([]llm.ContentPart, error) {
 		switch wire.Type {
 		case "text":
 			if wire.ImageURL != nil {
-				return nil, fmt.Errorf("a text part cannot contain an image")
+				return nil, fmt.Errorf("a content part of the type \"text\" cannot have image_url")
 			}
 			if wire.Text != "" {
 				parts = append(parts, llm.ContentPart{Text: wire.Text})
 			}
 		case "image_url":
 			if wire.Text != "" {
-				return nil, fmt.Errorf("an image part cannot contain text")
+				return nil, fmt.Errorf("a content part of the type \"image_url\" cannot have text")
 			}
 			if wire.ImageURL == nil {
-				return nil, fmt.Errorf("image_url is required")
+				return nil, fmt.Errorf("a content part of the type \"image_url\" must have image_url")
 			}
 			image, err := imageFromURL(wire.ImageURL.URL, wire.ImageURL.Detail)
 			if err != nil {
@@ -81,7 +82,7 @@ func partsFromWire(wires []wirePart) ([]llm.ContentPart, error) {
 			}
 			parts = append(parts, llm.ContentPart{Image: &image})
 		default:
-			return nil, fmt.Errorf("unknown content part type %q", wire.Type)
+			return nil, fmt.Errorf("the content part type %q is not valid: use \"text\" or \"image_url\"", echoedID(wire.Type))
 		}
 	}
 	return parts, nil
@@ -109,5 +110,16 @@ func imageFromURL(url, detail string) (llm.ImagePart, error) {
 		image = parsed
 		image.Detail = detail
 	}
-	return image, image.Validate()
+	if err := image.Validate(); err != nil {
+		return llm.ImagePart{}, err
+	}
+	return image, nil
+}
+
+// invalidContent is the answer to content the caller sent that no model can be given.
+func invalidContent(err error) APIError {
+	if errors.Is(err, llm.ErrInvalidImage) {
+		return APIError{Type: ErrorTypeInvalidRequest, Code: codeInvalidImage, Message: err.Error()}
+	}
+	return invalidRequest(err.Error())
 }

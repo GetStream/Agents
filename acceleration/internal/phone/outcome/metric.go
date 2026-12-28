@@ -17,9 +17,12 @@ const (
 	// stored: the stored outcome of such a call stays completed.
 	dropped = "dropped"
 	// refused is a dial the vendor refused: it never rang, and has no row.
-	refused     = "refused"
-	inbound     = "inbound"
-	outbound    = "outbound"
+	refused  = "refused"
+	inbound  = "inbound"
+	outbound = "outbound"
+	// transfer is the leg of a transfer: a call the router placed to a person, into a call
+	// already up, with no row.
+	transfer    = "transfer"
 	otherVendor = "other"
 )
 
@@ -27,10 +30,11 @@ var callOutcomes = promauto.NewCounterVec(prometheus.CounterOpts{
 	Namespace: "router",
 	Name:      "phone_call_outcomes_total",
 	Help: "Phone calls, each counted once when its leg first ends, by vendor (one the router knows, else other), direction " +
-		"(inbound, or outbound for a call the router placed; a transfer's leg is not counted) and outcome: the stored " +
+		"(inbound, outbound for a call the router placed, or transfer for a transfer's leg) and outcome: the stored " +
 		"one (completed, busy, no_answer, failed, canceled, unknown; an inbound call is completed, or failed when the " +
-		"router refused it), dropped for an answered call whose agent left it without ending it, or refused for a dial " +
-		"the vendor refused, counted when it refused (internal/phone/outcome/AGENTS.md)",
+		"router refused it; a transfer's leg is completed, or unknown when nobody answered), dropped for an answered " +
+		"call whose agent left it without ending it, refused for a dial the vendor refused, counted when it refused, " +
+		"or failed for a dial that failed with no refusal from the vendor (internal/phone/outcome/AGENTS.md)",
 }, []string{"vendor", "direction", "outcome"})
 
 var sipResponses = promauto.NewCounterVec(prometheus.CounterOpts{
@@ -59,38 +63,39 @@ var shortCalls = promauto.NewCounterVec(prometheus.CounterOpts{
 		"counts them (internal/phone/outcome/AGENTS.md)",
 }, []string{"vendor", "direction"})
 
-// seed sets every series a call of one of vendors can be counted under to 0, so the first call
-// of a pod moves its series from 0 to 1 and increase() and rate() read it. A call is counted under
-// a vendor the keeper names, else under other. The labels come from where each is counted: an
-// outbound call has any stored outcome, dropped or refused, an inbound one completed, failed
-// (refused by the router) or dropped, and only outbound calls have a SIP response and a
-// post-dial delay. Setting a series again changes nothing.
-func seed(vendors []string) {
+// seedAtStart sets every outcome and short-call series of vendor to 0. A request can count a call as soon as it
+// hears of it (a refused dial, for example), before a scrape reads a 0 made with the call. An alert reads the
+// outcomes and dashboards read both. The label lists follow where each series is counted (see AGENTS.md).
+func seedAtStart(vendor string) {
 	outcomes := map[string][]string{
 		inbound:  {string(Completed), string(Failed), dropped},
 		outbound: {dropped, refused},
+		transfer: {string(Completed), string(Unknown)},
 	}
 	for _, o := range stored {
 		outcomes[outbound] = append(outcomes[outbound], string(o))
 	}
+	for direction, labels := range outcomes {
+		for _, label := range labels {
+			callOutcomes.WithLabelValues(vendor, direction, label)
+		}
+		shortCalls.WithLabelValues(vendor, direction)
+	}
+}
+
+// seed sets the SIP response and post-dial delay series of vendor to 0 when the keeper first hears of a call of
+// that vendor. Only dashboards read these series, so they do not need to exist at start.
+func seed(vendor string) {
 	var codes []string
 	for code := 200; code <= 699; code++ {
 		if label, _ := sipCodeLabel(code); !slices.Contains(codes, label) {
 			codes = append(codes, label)
 		}
 	}
-	for _, vendor := range append([]string{otherVendor}, vendors...) {
-		for direction, labels := range outcomes {
-			for _, label := range labels {
-				callOutcomes.WithLabelValues(vendor, direction, label)
-			}
-			shortCalls.WithLabelValues(vendor, direction)
-		}
-		for _, code := range codes {
-			sipResponses.WithLabelValues(vendor, outbound, code)
-		}
-		postDialDelay.WithLabelValues(vendor, outbound)
+	for _, code := range codes {
+		sipResponses.WithLabelValues(vendor, outbound, code)
 	}
+	postDialDelay.WithLabelValues(vendor, outbound)
 }
 
 // shortCall is the shortest an answered call lasts and is not short: Twilio's
@@ -129,7 +134,7 @@ func sipCodeLabel(code int) (string, bool) {
 // the first ringing report times the post-dial delay, and the first final report gives the
 // SIP response and the bridge's post-dial delay.
 func (k *Keeper) countReport(before Call, report Report, at time.Time) {
-	vendor := k.vendorLabel(before.Vendor)
+	vendor := k.seeded(before.Vendor)
 	// Only a call with no outcome can still start ringing: the leg's end decides one.
 	if report.Ringing && before.Outcome == "" && before.VendorStatus != report.Word {
 		postDialDelay.WithLabelValues(vendor, outbound).Observe(at.Sub(before.PlacedAt).Seconds())
@@ -157,10 +162,10 @@ func finalReportKept(c Call) bool {
 }
 
 // endsTheCall are the session end reasons (session.EndReason, internal/session/timeout.go) of a
-// session that ended its call or followed the caller's leaving: agent_hangup and voicemail end
-// the call at Stream, transferred leaves the caller with a person, and hangup comes after the
-// caller left. Written out because session imports this package.
-var endsTheCall = []string{"agent_hangup", "transferred", "voicemail", "hangup"}
+// session that ended its call or followed the caller's leaving: agent_hangup, voicemail, alone,
+// max_duration and idle end the call at Stream, transferred leaves the caller with a person, and
+// hangup comes after the caller left. Written out because session imports this package.
+var endsTheCall = []string{"agent_hangup", "transferred", "voicemail", "hangup", "alone", "max_duration", "idle"}
 
 // EndsTheCall reports whether a session that ended for reason ended its call, or followed the
 // caller's leaving, rather than leaving a caller on the line.

@@ -1,8 +1,11 @@
 package llmrouter
 
 import (
+	"cmp"
 	"context"
+	"crypto/rand"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -14,6 +17,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/llmtest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing/failovertest"
 )
 
 // lateAfter is how long the rigs below let a reply say nothing before it is asked again.
@@ -101,13 +105,16 @@ func newHedgeRig(t *testing.T, hedges Options, candidates ...string) *rig {
 	var config routing.ModalityConfig
 	var members []string
 	for _, name := range candidates {
+		// A candidate named for one test alone, so the failovers counted against it are that
+		// test's, has model m.
+		model := cmp.Or(models[name], "m")
 		registry.Register(name, func(spec routing.Spec) (Provider, error) {
 			return &pace{rig: r, name: name, model: spec.Model}, nil
 		})
 		config.Providers = append(config.Providers, routing.ProviderConfig{
-			Provider: name, Model: models[name], Languages: []string{"en"}, IgnoresTools: name == "gamma",
+			Provider: name, Model: model, Languages: []string{"en"}, IgnoresTools: name == "gamma",
 		})
-		members = append(members, name+"/"+models[name])
+		members = append(members, name+"/"+model)
 	}
 	config.Aliases = map[string]routing.Alias{"voice": {Prefer: members[0], Only: members}}
 	router, err := New(Options{Config: config, Registry: registry, ReplyHedge: hedges.ReplyHedge, FlowHedge: hedges.FlowHedge})
@@ -392,6 +399,82 @@ func TestWhenBothFailTheOriginalsOutcomeStands(t *testing.T) {
 	})
 }
 
+func TestAnOriginalThatFailedIsNoFailoverHereWhenItsHedgeFailedToo(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		original := "alpha" + strings.ToLower(rand.Text())
+		r := newRig(t, lateAfter, original, "beta")
+		r.slow(original, 2*lateAfter)
+		r.fail(original, errors.New("alpha is down: 503"))
+		r.slow("beta", 2*lateAfter)
+		r.fail("beta", errors.New("beta is down: 503"))
+		asked := r.ask(context.Background(), r.params())
+
+		pass(5 * lateAfter)
+		require.Equal(t, "create_failed", r.called()["beta"])
+		require.Equal(t, "create_failed", r.called()[original])
+		require.True(t, asked.answered())
+		require.Error(t, asked.err)
+		require.Empty(t, failovertest.Of(t, original), "no hedge answered: nothing moved here")
+	})
+}
+
+func TestAnOriginalThatFailedBeforeItsHedgeAnsweredIsAFailover(t *testing.T) {
+	for name, test := range map[string]struct {
+		err     error
+		counted map[string]float64
+	}{
+		"when its vendor failed":       {errors.New("alpha is down: 503"), map[string]float64{"llm session vendor": 1}},
+		"when it refused the settings": {routing.Refused(errors.New("alpha: too long")), map[string]float64{"llm session request": 1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				original := "alpha" + strings.ToLower(rand.Text())
+				r := newRig(t, lateAfter, original, "beta")
+				r.slow(original, 2*lateAfter)
+				r.fail(original, test.err)
+				asked := r.ask(context.Background(), r.params())
+
+				pass(lateAfter)
+				require.Equal(t, 1, r.requests("beta"), "the original was late, so the hedge is out")
+				pass(lateAfter)
+				require.Equal(t, "create_failed", r.called()[original], "the original failed while the hedge was out")
+				require.False(t, asked.answered())
+				r.say("beta", "Hello")
+				require.True(t, asked.answered())
+				require.NoError(t, asked.err)
+
+				require.Equal(t, "beta", r.finish("beta", asked).Provider)
+				require.Equal(t, test.counted, failovertest.Of(t, original), "the hedge took the response over, once")
+			})
+		})
+	}
+}
+
+func TestAnOriginalThatHadNotFailedWhenItsHedgeAnsweredIsNoFailover(t *testing.T) {
+	for name, trouble := range map[string]func(r *rig, original string){
+		"while it was still silent":     func(*rig, string) {},
+		"after it ended saying nothing": func(r *rig, original string) { r.script(original).Done(); synctest.Wait() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				original := "alpha" + strings.ToLower(rand.Text())
+				r := newRig(t, lateAfter, original, "beta")
+				asked := r.ask(context.Background(), r.params())
+
+				pass(lateAfter)
+				require.Equal(t, 1, r.requests("beta"))
+				trouble(r, original)
+				require.False(t, asked.answered())
+				r.say("beta", "Hello")
+				require.True(t, asked.answered())
+
+				require.Equal(t, "beta", r.finish("beta", asked).Provider)
+				require.Empty(t, failovertest.Of(t, original), "nothing failed: the hedge only answered first")
+			})
+		})
+	}
+}
+
 func TestARequestIsNotHedgedAtZeroOrWhenNobodyIsWaitingOnIt(t *testing.T) {
 	for name, change := range map[string]func(*llm.ResponseParams){
 		"at zero":                    func(*llm.ResponseParams) {},
@@ -405,7 +488,7 @@ func TestARequestIsNotHedgedAtZeroOrWhenNobodyIsWaitingOnIt(t *testing.T) {
 				if name == "at zero" {
 					after = 0
 				}
-				r := newRig(t, after, "alpha", "beta")
+				r := newHedgeRig(t, Options{ReplyHedge: after, FlowHedge: after}, "alpha", "beta")
 				params := r.params()
 				change(&params)
 				asked := r.ask(context.Background(), params)
@@ -489,6 +572,71 @@ func TestALateFlowDecisionIsAskedOfAnotherCandidateSoonerThanAReply(t *testing.T
 		require.NoError(t, asked.err)
 		require.True(t, r.script("alpha").Abandoned(), "the stalled decision was stopped once it lost")
 		require.Equal(t, "beta", r.finish("beta", asked).Provider)
+	})
+}
+
+// refusalQuestion asks whether a person refuses a warm transfer. The people on the call can wait on it in silence.
+func (r *rig) refusalQuestion() llm.ResponseParams {
+	params := r.params()
+	params.Purpose = llm.PurposeTransfer
+	return params
+}
+
+func TestALateRefusalQuestionIsAskedOfAnotherCandidateAsSoonAsAFlowDecision(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newHedgeRig(t, Options{ReplyHedge: lateAfter, FlowHedge: flowLateAfter}, "alpha", "beta")
+		asked := r.ask(context.Background(), r.refusalQuestion())
+
+		pass(flowLateAfter - time.Millisecond)
+		require.Zero(t, r.requests("beta"))
+		pass(time.Millisecond)
+		require.Equal(t, 1, r.requests("beta"))
+
+		const stay = `{"decision":"stay"}`
+		r.say("beta", stay)
+		require.True(t, asked.answered())
+		require.NoError(t, asked.err)
+		require.True(t, r.script("alpha").Abandoned(), "the stalled model still works on the question")
+		require.Equal(t, stay, r.finish("beta", asked).OutputText)
+	})
+}
+
+// The conversation's model answers the question when a judge rules the floor.
+func TestARefusalQuestionToTheConversationsModelIsNotHedgedAtAZeroReplyHedge(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newHedgeRig(t, Options{FlowHedge: flowLateAfter}, "alpha", "beta")
+		params := r.refusalQuestion()
+		params.LateAsReply = true
+		r.ask(context.Background(), params)
+
+		pass(5 * lateAfter)
+		require.Zero(t, r.requests("beta"), "a flow decision's hedge is not the conversation's")
+	})
+}
+
+func TestARefusalQuestionIsNotHedgedAtAZeroFlowHedge(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newHedgeRig(t, Options{ReplyHedge: lateAfter}, "alpha", "beta")
+		r.ask(context.Background(), r.refusalQuestion())
+
+		pass(5 * lateAfter)
+		require.Zero(t, r.requests("beta"), "a reply's hedge is not the flow controller's")
+	})
+}
+
+// The agent cancels a question when the person says more, since only the question about all their words counts.
+func TestACancelledRefusalQuestionStopsBothRequests(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newHedgeRig(t, Options{FlowHedge: flowLateAfter}, "alpha", "beta")
+		ctx, cancel := context.WithCancel(context.Background())
+		asked := r.ask(ctx, r.refusalQuestion())
+		pass(flowLateAfter)
+
+		cancel()
+		synctest.Wait()
+
+		require.ErrorIs(t, asked.err, context.Canceled)
+		require.Equal(t, map[string]string{"alpha": routing.ErrorCancelled, "beta": routing.ErrorCancelled}, r.called())
 	})
 }
 

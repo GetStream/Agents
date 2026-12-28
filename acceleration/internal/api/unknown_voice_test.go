@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 
@@ -35,7 +36,7 @@ func (sarahOnly) Shaped(id string) bool { return (*voices.ElevenLabs)(nil).Shape
 const unknownVoice = "ZZZZnotARealVoice123"
 
 // suggestion is what a refusal of unknownVoice names.
-const suggestion = `the closest in its library is "Sarah - Mature, Reassuring, Confident" (stub-sarah)`
+const suggestion = `use the voice "Sarah - Mature, Reassuring, Confident" with ID "stub-sarah"`
 
 // UnknownVoiceSuite is every way a voice is asked for, the socket, a session's agent and a
 // recording, run against a router whose resolver checks the stub provider's library, as
@@ -66,7 +67,7 @@ func (s *UnknownVoiceSuite) TestASocketOpenedWithAVoiceTheProviderDoesNotHaveIsR
 
 	refused := s.await(speaking, "error")
 
-	s.Contains(refused["error"], `stub has no voice "ZZZZnotARealVoice123"; `+suggestion)
+	s.Contains(refused["error"], `the provider "stub" has no voice with ID "ZZZZnotARealVoice123": `+suggestion)
 	s.await(speaking, "closed")
 }
 
@@ -93,6 +94,22 @@ func (s *UnknownVoiceSuite) TestARecordingInAVoiceTheProviderDoesNotHaveFailsNam
 
 	s.Equal(RecordingStatusFailed, spoken.Status)
 	s.Contains(value(spoken.Error), suggestion)
+}
+
+func (s *UnknownVoiceSuite) TestARecordingJobInAVoiceTheProviderDoesNotHaveFailsNamingTheClosest() {
+	var accepted Speech
+	s.Require().Equal(http.StatusAccepted, s.serverClient.do(http.MethodPost, "/v1/tts/recordings",
+		map[string]any{"text": "hello", "options": map[string]any{"voice": unknownVoice}}, &accepted))
+
+	var finished Speech
+	s.Require().Eventually(func() bool {
+		finished = Speech{}
+		s.serverClient.do(http.MethodGet, "/v1/tts/recordings/"+accepted.Id, nil, &finished)
+		return finished.Status != RecordingStatusQueued && finished.Status != RecordingStatusRunning
+	}, settleFor, 25*time.Millisecond, "the job never finished")
+
+	s.Equal(RecordingStatusFailed, finished.Status)
+	s.Contains(value(finished.Error), suggestion, "a queued job's refusal is the caller's to correct, as an inline one's is")
 }
 
 // speak opens a text-to-speech socket asking for a voice.

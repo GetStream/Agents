@@ -2,151 +2,129 @@ package api
 
 import (
 	"context"
-	"crypto/subtle"
+	"errors"
+	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	apiauth "github.com/GetStream/Vision-Agents/acceleration/internal/api/auth"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-// manageKeyHeader carries the key Stream's proxy adds to a staff call, to read price lists and
-// set limits with.
-const manageKeyHeader = "X-Manage-Key"
+// manageSecurity marks a Management API operation requiring a ManageAuth JWT with the "manage" scope.
+var manageSecurity = []map[string][]string{{"ManageAuth": {auth.ScopeManage}}}
 
-// manageSecurity marks an operation as Stream staff's billing, reached with the manage key
-// and no customer at all.
-var manageSecurity = []map[string][]string{{"ManageKey": {}}}
+var activitySecurity = apiauth.ActivitySecurity
 
-// staffTag keeps an operation out of every generated SDK: it is Stream's, not a customer's.
-const staffTag = "Staff"
+const staffTag = apiauth.StaffTag
 
 // actorIDLimit is the longest actor a management call may name, in characters.
 const actorIDLimit = 256
 
+type managePrincipalContextKey struct{}
+
 var (
-	// errNoManagement is what a management path says on a deployment with no manage key.
-	errNoManagement = APIError{Type: ErrorTypeNotFound, Code: codeNotConfigured,
-		Message: "the management API is not available: no manage key configured"}
-	errNoActor = invalidRequest("a management call names its actor in " + actorIDHeader +
-		", 1 to 256 characters")
-	errActorID   = invalidRequest(actorIDHeader + " holds a control character or is not UTF-8")
-	errActorName = invalidRequest(actorNameHeader + " holds a % that is not percent-encoded UTF-8")
+	// errNoManagement is what a management path says on a deployment with no manage keys.
+	errNoManagement = apierr.ErrNoManagement
+	errActorID      = invalidRequest("the actor_id claim must be valid UTF-8 with 256 characters or fewer and no control characters")
 )
 
-// staffKey is the header and the key an operation is reached with, when it is staff's.
-func (s *Server) staffKey(operation *huma.Operation) (header, key string, staff bool) {
-	switch staffScheme(operation) {
-	case "OpsKey":
-		return opsKeyHeader, s.opsKey, true
-	case "ManageKey":
-		return manageKeyHeader, s.manageKey, true
-	}
-	return "", "", false
-}
-
-// staffScheme is the scheme a staff operation is reached with, OpsKey or ManageKey, and
-// empty for every other operation.
-func staffScheme(operation *huma.Operation) string {
-	for _, requirement := range operation.Security {
-		for _, scheme := range []string{"OpsKey", "ManageKey"} {
-			if _, ok := requirement[scheme]; ok {
-				return scheme
-			}
-		}
-	}
-	return ""
-}
-
-// staffOperation reports whether an operation is reached with a staff key rather than as a
-// customer.
+// staffOperation reports whether an operation is reached with ManageAuth rather than as a customer.
 func staffOperation(operation *huma.Operation) bool {
-	return staffScheme(operation) != ""
+	if operation == nil {
+		return false
+	}
+	for _, requirement := range operation.Security {
+		if _, ok := requirement["ManageAuth"]; ok {
+			return true
+		}
+	}
+	return false
 }
 
-// requireStaffKey answers a staff operation called without its key with a 401, whatever
-// customer credential came with it: the two keys are not interchangeable, and neither is an
-// app's. An ops operation on a deployment with no ops key is answered the same, since nobody
-// is staff there. A management operation on a deployment with no manage key answers 404
-// not_configured, as the rest of a feature the deployment lacks does, and one called with
-// the key must name its actor, who is what ActorFrom and managedBy answer from then on.
-func (s *Server) requireStaffKey(api huma.API) func(huma.Context, func(huma.Context)) {
-	return func(ctx huma.Context, next func(huma.Context)) {
-		header, key, staff := s.staffKey(ctx.Operation())
-		if !staff {
-			next(ctx)
-			return
-		}
-		manage := staffScheme(ctx.Operation()) == "ManageKey"
-		if manage && key == "" {
-			writeOperationError(ctx, errNoManagement)
-			return
-		}
-		if key == "" || subtle.ConstantTimeCompare([]byte(ctx.Header(header)), []byte(key)) != 1 {
-			writeOperationError(ctx, unauthenticated("this operation is Stream staff's: it needs "+header))
-			return
-		}
-		if !manage {
-			next(ctx)
-			return
-		}
-		actor, failure, ok := manageActor(ctx)
-		if !ok {
-			writeOperationError(ctx, failure)
-			return
-		}
-		next(huma.WithValue(ctx, actorContextKey{}, actor))
+// manageAuthMiddleware builds the Management API auth middleware configuration for routes.MountManageAPI.
+func (s *Server) manageAuthMiddleware() *apiauth.ManageAuth {
+	return &apiauth.ManageAuth{
+		Authenticator: s.manageAuth,
+		WrapHTTP: func(next http.Handler) http.Handler {
+			return s.withRequestLog(s.mux, next)
+		},
+		OnOperation: func(ctx context.Context, op *huma.Operation) {
+			if op != nil {
+				nameOperation(ctx, pascalCase(op.OperationID))
+			}
+		},
+		OnAuthenticated: func(ctx context.Context, principal auth.ManagePrincipal) (context.Context, error) {
+			actor, err := manageActorFromPrincipal(principal)
+			if err != nil {
+				return nil, err
+			}
+			ctx = context.WithValue(ctx, actorContextKey{}, actor)
+			ctx = context.WithValue(ctx, managePrincipalContextKey{}, principal)
+			return ctx, nil
+		},
+		WriteError: func(w http.ResponseWriter, _ *http.Request, err error) {
+			var failure APIError
+			switch {
+			case errors.Is(err, auth.ErrManageDisabled):
+				failure = errNoManagement
+			case errors.Is(err, auth.ErrForbidden):
+				failure = forbidden(`the scope claim of the management JWT does not allow this operation: use the scope "manage", or "activity:read" for the activity, usage and credit operations`)
+			case errors.Is(err, auth.ErrUnauthenticated):
+				failure = unauthenticated("this operation requires a valid management JWT")
+			case errors.As(err, &failure):
+			default:
+				failure = internalError()
+			}
+			writeError(w, failure)
+		},
 	}
 }
 
-// manageActor reads who a management call is made by. The actor id is stored as it was sent,
-// so one that is not UTF-8 or holds a control character is refused. The proxy writes a name
-// as it is when it is printable ASCII without a %, and percent-encoded otherwise, so a name
-// holding a % is always an encoding: one that does not decode to UTF-8 is refused rather
-// than stored as it was sent. It decodes with PathUnescape, which leaves a + alone where
-// QueryUnescape would read a space.
-func manageActor(ctx huma.Context) (Actor, APIError, bool) {
-	id := strings.TrimSpace(ctx.Header(actorIDHeader))
-	if id == "" || utf8.RuneCountInString(id) > actorIDLimit {
-		return Actor{}, errNoActor, false
-	}
-	if !utf8.ValidString(id) || strings.ContainsFunc(id, unicode.IsControl) {
-		return Actor{}, errActorID, false
-	}
-	name := ctx.Header(actorNameHeader)
-	if strings.Contains(name, "%") {
-		decoded, err := url.PathUnescape(name)
-		if err != nil || !utf8.ValidString(decoded) {
-			return Actor{}, errActorName, false
+func manageActorFromPrincipal(principal auth.ManagePrincipal) (Actor, error) {
+	id := strings.TrimSpace(principal.ActorID)
+	if id != "" {
+		if utf8.RuneCountInString(id) > actorIDLimit || !utf8.ValidString(id) || strings.ContainsFunc(id, unicode.IsControl) {
+			return Actor{}, errActorID
 		}
-		name = decoded
 	}
+	name := trimmedTo(withoutControls(principal.ActorName), actorNameLimit)
 	return Actor{
 		Source: store.AuditSourceManage,
 		ID:     id,
-		Name:   trimmedTo(withoutControls(name), actorNameLimit),
-	}, APIError{}, true
+		Name:   name,
+	}, nil
 }
 
-// managedBy is who a management call is made by, source manage, as requireStaffKey read it
-// before the operation ran. It is what an operation under manageSecurity audits with.
+// managedBy is who a management call is made by, source manage, as parsed from the management JWT.
 func managedBy(ctx context.Context) Actor {
 	return ActorFrom(ctx)
 }
 
+func managePrincipalFrom(ctx context.Context) auth.ManagePrincipal {
+	p, _ := ctx.Value(managePrincipalContextKey{}).(auth.ManagePrincipal)
+	return p
+}
+
 // ManageStatus is who the management API took a call to be from.
 type ManageStatus struct {
-	Actor string `json:"actor" doc:"The X-Stream-Actor-Id the call named."`
-	Name  string `json:"name,omitempty" doc:"The X-Stream-Actor-Name it named, decoded from percent-encoding. Absent when it named none."`
+	Actor string `json:"actor,omitempty" doc:"The actor_id claim of the management JWT."`
+	Name  string `json:"name,omitempty" doc:"The actor_name claim of the management JWT. It is absent if the token has no actor_name."`
+	Scope string `json:"scope" doc:"The scope claim of the management JWT."`
+	KeyID string `json:"kid" doc:"The ID (kid) of the key that signed the management JWT."`
 }
 
 func (*ManageStatus) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Description = "Who a management call is recorded as made by: the actor and the name " +
-		"the call named, as the audit log keeps them."
+	schema.Description = "The actor of a management call, from its management JWT. The audit log records the same actor."
 	return schema
 }
 
@@ -154,34 +132,211 @@ type manageStatusResponse struct {
 	Body ManageStatus
 }
 
-// getManageStatus answers who the call is from, so the manage key and the actor can be
-// checked end to end, through whatever is in front of the router, without changing anything.
+// getManageStatus answers who the call is from, so the management JWT and actor claims can be
+// checked end to end without changing anything.
 func (s *Server) getManageStatus(ctx context.Context, _ *struct{}) (*manageStatusResponse, error) {
 	actor := managedBy(ctx)
-	return &manageStatusResponse{Body: ManageStatus{Actor: actor.ID, Name: actor.Name}}, nil
+	principal := managePrincipalFrom(ctx)
+	return &manageStatusResponse{Body: ManageStatus{
+		Actor: actor.ID,
+		Name:  actor.Name,
+		Scope: principal.Scope,
+		KeyID: principal.KeyID,
+	}}, nil
 }
 
-// registerManage declares the management API's own operations, which take the manage key.
-func (s *Server) registerManage(api huma.API) {
-	huma.Register(api, huma.Operation{
+// UpsertOrganizationRequest creates or updates an organization in the router's store.
+type UpsertOrganizationRequest struct {
+	Name string `json:"name" minLength:"1" doc:"The display name of the organization."`
+	Tier string `json:"tier,omitempty" doc:"The billing tier of the organization. If you do not set it in an update, the stored value does not change."`
+}
+
+// ManagedOrganization is an organization record returned by the Management API.
+type ManagedOrganization struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Tier      string    `json:"tier,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type upsertOrganizationRequest struct {
+	OrganizationID string `path:"organization_id" doc:"The ID of the organization."`
+	Body           UpsertOrganizationRequest
+}
+
+type managedOrganizationResponse struct {
+	Body ManagedOrganization
+}
+
+func (s *Server) upsertOrganization(ctx context.Context, request *upsertOrganizationRequest) (*managedOrganizationResponse, error) {
+	if s.store == nil {
+		return nil, notConfigured("organizations", "this deployment cannot store organizations")
+	}
+	id := strings.TrimSpace(request.OrganizationID)
+	name := strings.TrimSpace(request.Body.Name)
+	if id == "" || name == "" {
+		return nil, invalidRequest("organization_id and name must not be blank")
+	}
+	var before *ManagedOrganization
+	if existing, err := s.store.Organizations.Get(ctx, id); err == nil {
+		before = &ManagedOrganization{
+			ID:        existing.ID,
+			Name:      existing.Name,
+			Tier:      existing.Tier,
+			CreatedAt: existing.CreatedAt,
+		}
+	} else if !errors.Is(err, store.ErrNoOrganization) {
+		return nil, err
+	}
+	org := store.Organization{
+		ID:   id,
+		Name: name,
+		Tier: strings.TrimSpace(request.Body.Tier),
+	}
+	// Keep an existing tier atomically under tierLock so a concurrent SetTier is not overwritten.
+	if err := s.store.Organizations.UpsertPreservingTier(ctx, &org); err != nil {
+		return nil, err
+	}
+	if s.policies != nil {
+		s.policies.DropOrganization(org.ID, "")
+	}
+	after := ManagedOrganization{
+		ID:        org.ID,
+		Name:      org.Name,
+		Tier:      org.Tier,
+		CreatedAt: org.CreatedAt,
+	}
+	action := store.AuditCreated
+	if before != nil {
+		action = store.AuditUpdated
+	}
+	s.auditAs(ctx, "", auditRecord{
+		ResourceType: store.AuditOrganization,
+		ResourceID:   org.ID,
+		ResourceName: org.Name,
+		Action:       action,
+		Changes:      auditDiff(before, after),
+	})
+	return &managedOrganizationResponse{Body: after}, nil
+}
+
+// UpsertAppRequest creates or updates an app under an organization in the router's store.
+type UpsertAppRequest struct {
+	OrganizationID string `json:"organization_id" minLength:"1" doc:"The ID of the organization of the app."`
+	Name           string `json:"name" minLength:"1" doc:"The display name of the app."`
+}
+
+// ManagedApp is an app record returned by the Management API.
+type ManagedApp struct {
+	ID             string    `json:"id"`
+	OrganizationID string    `json:"organization_id"`
+	Name           string    `json:"name"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+type upsertAppRequest struct {
+	AppID string `path:"app_id" doc:"The ID of the app."`
+	Body  UpsertAppRequest
+}
+
+type managedAppResponse struct {
+	Body ManagedApp
+}
+
+func (s *Server) upsertApp(ctx context.Context, request *upsertAppRequest) (*managedAppResponse, error) {
+	if s.store == nil {
+		return nil, notConfigured("apps", "this deployment cannot store apps")
+	}
+	id := strings.TrimSpace(request.AppID)
+	orgID := strings.TrimSpace(request.Body.OrganizationID)
+	name := strings.TrimSpace(request.Body.Name)
+	if id == "" || orgID == "" || name == "" {
+		return nil, invalidRequest("app_id, organization_id and name must not be blank")
+	}
+	if _, err := s.store.Organizations.Get(ctx, orgID); errors.Is(err, store.ErrNoOrganization) {
+		return nil, APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed,
+			Message: fmt.Sprintf("the organization with ID %q does not exist (body.organization_id)", quote.Value(orgID))}
+	} else if err != nil {
+		return nil, err
+	}
+	var before *ManagedApp
+	if existing, err := s.store.Apps.Get(ctx, id); err == nil {
+		before = &ManagedApp{
+			ID:             existing.ID,
+			OrganizationID: existing.OrganizationID,
+			Name:           existing.Name,
+			CreatedAt:      existing.CreatedAt,
+		}
+	} else if !errors.Is(err, store.ErrNoApp) {
+		return nil, err
+	}
+	app := store.App{
+		ID:             id,
+		OrganizationID: orgID,
+		Name:           name,
+	}
+	if err := s.store.Apps.Upsert(ctx, &app); err != nil {
+		return nil, err
+	}
+	if s.policies != nil {
+		s.policies.DropOrganization(app.OrganizationID, app.ID)
+	}
+	after := ManagedApp{
+		ID:             app.ID,
+		OrganizationID: app.OrganizationID,
+		Name:           app.Name,
+		CreatedAt:      app.CreatedAt,
+	}
+	action := store.AuditCreated
+	if before != nil {
+		action = store.AuditUpdated
+	}
+	s.auditAs(ctx, app.ID, auditRecord{
+		ResourceType: store.AuditApp,
+		ResourceID:   app.ID,
+		ResourceName: app.Name,
+		Action:       action,
+		Changes:      auditDiff(before, after),
+	})
+	return &managedAppResponse{Body: after}, nil
+}
+
+// registerManage declares the management API's own operations, which take a management JWT.
+func (s *Server) registerManage(route *apirouting.Router) {
+	manageErrs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden}
+	route.Get("/status", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getManageStatus",
-		Method:      http.MethodGet,
-		Path:        "/v1/manage/status",
-		Summary:     "Check a management call gets through",
-		Description: "Answers who the call is from, as `X-Stream-Actor-Id` and " +
-			"`X-Stream-Actor-Name` name them, and changes nothing. It is how a deployment, or " +
-			"the proxy in front of it, checks that the manage key and the actor reach the " +
-			"router.\n\n" +
-			"Every management call names its actor in `X-Stream-Actor-Id`, 1 to 256 " +
-			"characters of UTF-8 with no control character, or is refused with a 400. " +
-			"`X-Stream-Actor-Name` is optional; a name " +
-			"that is not printable ASCII, or holds a `%`, is sent percent-encoded as UTF-8. On " +
-			"a deployment with no manage key every management operation answers 404 " +
-			"`not_configured`.\n\n" +
-			"Stream staff only: it needs the manage key.",
+		Summary:     "Get the actor of a management call",
+		Description: "Returns the actor of the call from the claims of the management JWT. It changes nothing. " +
+			"Use it to check that the management JWT and the actor get to the router.\n\n" +
+			"If the token of a management call has no actor_id claim, the response is a 401. If actor_id has more " +
+			"than 256 characters or has control characters, the response is a 400. " +
+			"On a deployment with no management JWT keys, the response of each management operation is a 400 `not_configured`.\n\n" +
+			"Only Stream staff can call it, with a management JWT that has the scope `manage`. A client device cannot call it.",
 		Tags:      []string{staffTag},
 		Security:  manageSecurity,
-		Responses: map[string]*huma.Response{"200": {Description: "Who the call is from"}},
-		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound},
-	}, s.getManageStatus)
+		Responses: map[string]*huma.Response{"200": {Description: "The actor of the call"}},
+		Errors:    manageErrs,
+	}, s.getManageStatus))
+	route.Put("/organizations/{organization_id}", apirouting.LegacyHumaController(huma.Operation{
+		OperationID: "upsertOrganization",
+		Summary:     "Create or update an organization",
+		Description: "Creates or updates an organization with its name and billing tier. " +
+			"A field that you do not set gets its default value, unless its description says otherwise.\n\n" +
+			"Only Stream staff can call it, with a management JWT that has the scope `manage`. A client device cannot call it.",
+		Tags:      []string{staffTag},
+		Security:  manageSecurity,
+		Responses: map[string]*huma.Response{"200": {Description: "The organization"}},
+		Errors:    manageErrs,
+	}, s.upsertOrganization))
+	route.Put("/apps/{app_id}", apirouting.LegacyHumaController(huma.Operation{
+		OperationID: "upsertApp",
+		Summary:     "Create or update an app",
+		Description: "Creates or updates an app with its organization and name.\n\n" +
+			"Only Stream staff can call it, with a management JWT that has the scope `manage`. A client device cannot call it.",
+		Tags:      []string{staffTag},
+		Security:  manageSecurity,
+		Responses: map[string]*huma.Response{"200": {Description: "The app"}},
+		Errors:    manageErrs,
+	}, s.upsertApp))
 }

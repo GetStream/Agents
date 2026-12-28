@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -72,8 +73,10 @@ type FlowTurn struct {
 	Text         string
 	Speaking     bool
 	// Reply is what the agent is currently saying, so the controller can tell a cough
-	// overlapping a read-back from a caller who is correcting it.
-	Reply string
+	// overlapping a read-back from a caller who is correcting it, and ReplyID the turn it is
+	// saying it for, which a check over it is about.
+	Reply   string
+	ReplyID string
 	// Heard is how much of Reply the caller has heard by now, as the agent's voice has played
 	// it, when Measured says the agent could tell; otherwise Reply stands for it.
 	Heard    string
@@ -112,7 +115,19 @@ type FlowTurn struct {
 	ParticipantID string
 }
 
+// flowLifecycle is the coalescer state of a flow controller.
+type flowLifecycle int
+
+const (
+	flowIdle flowLifecycle = iota
+	flowRunning
+	flowRunningWithQueued
+	flowClosed
+)
+
 type flow struct {
+	// call is the context of the call (Options.Call). The decisions start under it.
+	call  context.Context
 	model *llmrouter.Session
 	// judge, when set, is asked in place of model.
 	judge Judge
@@ -125,21 +140,20 @@ type flow struct {
 	deadline time.Duration
 
 	mu sync.Mutex
-	// pending holds each candidate still with the controller: when it was asked about, so
-	// the wait it cost the caller can be reported with the answer, and the stream it is
-	// being answered on, so a candidate whose transcript changed can be abandoned.
-	pending map[string]*candidate
-	// waiting is the newest turn that has not started Create yet. A later Decide
-	// replaces it, so Cerebras only ever sees the latest words plus at most one round
-	// trip already in flight.
-	waiting *candidate
-	// inFlight is the turn whose Create is running, empty when the controller is idle.
-	// Cancel uses it to start the waiter immediately: Cerebras often keeps a cancelled
-	// request open until headers or a 429 retry, and waiting for that used to leave the
-	// follow-up never asked.
-	inFlight string
-	// closed prevents new decisions from starting once Close begins waiting for active runs.
-	closed bool
+	// state is the coalescer lifecycle:
+	//   flowIdle:              active == nil, queued == nil, len(waiting) == 0
+	//   flowRunning:           active != nil, queued == nil, len(waiting) == 0
+	//   flowRunningWithQueued: active != nil, queued != nil (waiting may hold other speakers)
+	//   flowClosed:            active == nil, queued == nil, len(waiting) == 0
+	state flowLifecycle
+	// active is the candidate currently running. Identifying it by pointer rather than
+	// turn.ID keeps a later Decide with the same turn.ID from overwriting or forgetting it.
+	active *candidate
+	// queued is the next candidate to run. A later Decide from the same speaker replaces
+	// that speaker's queued entry in place, while distinct speakers wait in waiting so one
+	// speaker cannot silently evict another speaker's unruled turn.
+	queued  *candidate
+	waiting []*candidate
 	// retired are controllers a swap replaced, closed with the flow so a decision they
 	// were still making can settle.
 	retired []*llmrouter.Session
@@ -160,12 +174,17 @@ type candidate struct {
 	turn    FlowTurn
 	askedAt time.Time
 	stream  *llm.Stream
+	// done is set under f.mu once the candidate has either claimed its ruling or been
+	// abandoned by Cancel or Close, so a late Cancel or completion cannot act twice.
+	done bool
 	// ctx and cancel abandon Create itself, not only a stream that has already started. A
 	// revision that moved on while the HTTP request was still waiting for headers used to
 	// leave that round trip occupying the model, which is how a barge-in sat for seconds
-	// behind a decision nobody needed.
-	ctx    context.Context
-	cancel context.CancelFunc
+	// behind a decision nobody needed. deadline is applied once run() starts, so time spent
+	// waiting in the queue does not expire an overlap decision before it is evaluated.
+	ctx      context.Context
+	cancel   context.CancelFunc
+	deadline time.Duration
 }
 
 type flowAnswer struct {
@@ -221,12 +240,11 @@ func newFlow(model *llmrouter.Session, emitter *Emitter, logger *slog.Logger) *f
 		model:    model,
 		emitter:  emitter,
 		logger:   logger,
-		pending:  map[string]*candidate{},
 		deadline: FlowDeadline,
 	}
 }
 
-func (f *flow) Decide(turn FlowTurn) error {
+func (f *flow) Decide(ctx context.Context, turn FlowTurn) error {
 	if strings.TrimSpace(turn.ID) == "" {
 		return stack.Wrap(errors.New("harness: a flow candidate id is required"))
 	}
@@ -238,30 +256,59 @@ func (f *flow) Decide(turn FlowTurn) error {
 	if turn.Unfinished && turn.Speaking {
 		deadline = overlapDeadline
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), deadline)
-	asked := &candidate{turn: turn, askedAt: time.Now(), ctx: ctx, cancel: cancel}
 
 	f.mu.Lock()
-	if f.closed {
+	if f.state == flowClosed {
 		// The conversation is over, and Close is waiting for the decisions that were
 		// started before it.
 		f.mu.Unlock()
-		cancel()
 		return nil
 	}
-	f.pending[turn.ID] = asked
-	f.dropWaitingLocked()
-	if f.inFlight != "" {
-		f.waiting = asked
-		f.mu.Unlock()
-		return nil
-	}
-	f.inFlight = turn.ID
-	f.running.Add(1)
-	f.mu.Unlock()
+	cctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	asked := &candidate{turn: turn, askedAt: time.Now(), ctx: cctx, cancel: cancel, deadline: deadline}
 
-	go f.run(asked)
+	var dropped *candidate
+	switch f.state {
+	case flowIdle:
+		f.active = asked
+		f.state = flowRunning
+		f.running.Add(1)
+		f.mu.Unlock()
+		goroutine.Go(f.call, func() { f.run(asked) })
+		return nil
+	case flowRunning:
+		f.queued = asked
+		f.state = flowRunningWithQueued
+	default:
+		key := speakerKey(turn)
+		if speakerKey(f.queued.turn) == key {
+			dropped = f.queued
+			f.queued = asked
+		} else {
+			replaced := false
+			for i, existing := range f.waiting {
+				if speakerKey(existing.turn) == key {
+					dropped = existing
+					f.waiting[i] = asked
+					replaced = true
+					break
+				}
+			}
+			if !replaced {
+				f.waiting = append(f.waiting, asked)
+			}
+		}
+	}
+	f.mu.Unlock()
+	if dropped != nil {
+		dropped.cancel()
+	}
 	return nil
+}
+
+// speakerKey identifies which speaker a candidate belongs to for per-speaker coalescing.
+func speakerKey(turn FlowTurn) string {
+	return cmp.Or(turn.ParticipantID, turn.Participant)
 }
 
 // run asks the model and waits for the decision. It is a goroutine of its own because
@@ -270,20 +317,28 @@ func (f *flow) Decide(turn FlowTurn) error {
 func (f *flow) run(asked *candidate) {
 	turn := asked.turn
 	defer f.running.Done()
-	defer f.advance(turn.ID)
+	defer f.advance(asked)
+	defer asked.cancel()
 
-	if f.hearer != nil && f.runHearer(asked) {
+	rctx, rcancel := context.WithTimeout(asked.ctx, asked.deadline)
+	defer rcancel()
+
+	if f.hearer != nil && f.runHearer(rctx, asked) {
 		return
 	}
 	if f.judge != nil {
-		f.runJudge(asked)
+		f.runJudge(rctx, asked)
 		return
 	}
 
 	f.mu.Lock()
+	if f.active != asked || asked.done || f.model == nil {
+		f.mu.Unlock()
+		return
+	}
 	model := f.model
 	f.mu.Unlock()
-	stream, err := model.Create(asked.ctx, llm.ResponseParams{
+	stream, err := model.Create(rctx, llm.ResponseParams{
 		ID:           turn.ID,
 		Purpose:      "flow",
 		TurnID:       turn.ID,
@@ -297,10 +352,10 @@ func (f *flow) run(asked *candidate) {
 		Text:            llm.TextParams{Format: llm.FormatJSONSchema, Schema: flowSchema},
 	})
 	if err != nil {
-		if f.forget(turn.ID) == nil {
+		if !f.claim(asked) {
 			return
 		}
-		if f.yieldExpiredOverlap(asked) {
+		if f.yieldExpiredOverlap(rctx, asked) {
 			return
 		}
 		f.logger.Error("flow controller failed", "provider", model.Provider(), "model", model.Model(), "error", err)
@@ -314,51 +369,55 @@ func (f *flow) run(asked *candidate) {
 
 	f.mu.Lock()
 	asked.stream = stream
-	abandoned := f.pending[turn.ID] != asked
+	abandoned := f.active != asked || asked.done
 	f.mu.Unlock()
 	if abandoned {
 		stream.Close()
 		return
 	}
 
-	stopExpiry := context.AfterFunc(asked.ctx, func() { _ = stream.Close() })
+	stopExpiry := context.AfterFunc(rctx, func() { _ = stream.Close() })
 	defer stopExpiry()
-	f.consume(asked, stream, model)
+	f.consume(rctx, asked, stream, model)
 }
 
-// advance starts the newest waiting turn, or marks the controller idle.
+// advance starts the newest queued turn, or marks the controller idle.
 //
-// Cancel of the in-flight turn may already have started the waiter. That leftover Create
-// must not start it again, or two decisions about the same words race.
-func (f *flow) advance(turnID string) {
+// Cancel may already have started the queued turn while this candidate's Create was still
+// running. Then f.active has moved on and advance returns, so the queued turn does not start twice.
+func (f *flow) advance(asked *candidate) {
 	f.mu.Lock()
-	if f.inFlight != turnID {
+	if f.active != asked {
 		f.mu.Unlock()
 		return
 	}
-	next := f.waiting
-	f.waiting = nil
-	if next == nil {
-		f.inFlight = ""
-		f.mu.Unlock()
-		return
-	}
-	f.inFlight = next.turn.ID
-	f.running.Add(1)
+	next := f.promoteQueuedLocked()
 	f.mu.Unlock()
-	go f.run(next)
+	if next != nil {
+		goroutine.Go(f.call, func() { f.run(next) })
+	}
 }
 
-// dropWaitingLocked forgets a turn that never reached Create, because newer words
-// replaced it. The caller holds f.mu.
-func (f *flow) dropWaitingLocked() {
-	next := f.waiting
-	f.waiting = nil
-	if next == nil {
-		return
+// promoteQueuedLocked transitions out of the current active candidate, starting the queued
+// candidate if one is waiting or returning to flowIdle. The caller holds f.mu.
+func (f *flow) promoteQueuedLocked() *candidate {
+	if f.state == flowRunningWithQueued {
+		next := f.queued
+		if len(f.waiting) > 0 {
+			f.queued = f.waiting[0]
+			f.waiting[0] = nil
+			f.waiting = f.waiting[1:]
+		} else {
+			f.queued = nil
+			f.state = flowRunning
+		}
+		f.active = next
+		f.running.Add(1)
+		return next
 	}
-	delete(f.pending, next.turn.ID)
-	next.cancel()
+	f.active = nil
+	f.state = flowIdle
+	return nil
 }
 
 // flowQuestion is the whole of what the controller is asked.
@@ -384,7 +443,7 @@ func flowQuestion(turn FlowTurn) string {
 		if message.Role == llm.Assistant {
 			speaker = "Agent"
 		}
-		fmt.Fprintf(&asked, "%s: %s\n", speaker, message.Content)
+		fmt.Fprintf(&asked, "%s: %s\n", speaker, cmp.Or(message.Content, llm.TextOf(message.Parts)))
 	}
 
 	state := "is not speaking"
@@ -420,29 +479,55 @@ func flowQuestion(turn FlowTurn) string {
 
 func (f *flow) Cancel(candidateID string) error {
 	f.mu.Lock()
-	if f.waiting != nil && f.waiting.turn.ID == candidateID {
-		f.dropWaitingLocked()
-		f.mu.Unlock()
-		return nil
-	}
-	asked, pending := f.pending[candidateID]
+	var dropped []*candidate
+	var cancelled, next *candidate
 	var stream *llm.Stream
-	if pending {
-		delete(f.pending, candidateID)
-		// run sets the stream under this lock. If it sets the stream after this, run closes
-		// it once it sees the turn is no longer pending.
-		stream = asked.stream
+
+	if len(f.waiting) > 0 {
+		kept := f.waiting[:0]
+		for _, item := range f.waiting {
+			if item.turn.ID == candidateID {
+				dropped = append(dropped, item)
+			} else {
+				kept = append(kept, item)
+			}
+		}
+		clear(f.waiting[len(kept):])
+		f.waiting = kept
+	}
+	if f.state == flowRunningWithQueued && f.queued.turn.ID == candidateID {
+		dropped = append(dropped, f.queued)
+		if len(f.waiting) > 0 {
+			f.queued = f.waiting[0]
+			f.waiting[0] = nil
+			f.waiting = f.waiting[1:]
+		} else {
+			f.queued = nil
+			f.state = flowRunning
+		}
+	}
+	if (f.state == flowRunning || f.state == flowRunningWithQueued) && !f.active.done && f.active.turn.ID == candidateID {
+		cancelled = f.active
+		cancelled.done = true
+		// run stores the stream while holding this lock. If run stores it after Cancel has marked
+		// the candidate done, run sees that and closes the stream itself.
+		stream = cancelled.stream
+		// Create can take a while to return after a cancel, and the queued turn must not wait for it.
+		// Start the queued turn now. When Create returns, advance finds that f.active has changed and
+		// does nothing.
+		next = f.promoteQueuedLocked()
 	}
 	f.mu.Unlock()
 
-	if !pending {
-		return nil
+	for _, item := range dropped {
+		item.cancel()
 	}
-	asked.cancel()
-	// A cancelled Create can take a while to come back, and the turn waiting behind it
-	// must not wait for that. advance starts it now, and the leftover call from run does
-	// nothing because the turn in flight has moved on.
-	f.advance(candidateID)
+	if cancelled != nil {
+		cancelled.cancel()
+	}
+	if next != nil {
+		goroutine.Go(f.call, func() { f.run(next) })
+	}
 	if stream == nil {
 		return nil
 	}
@@ -451,14 +536,35 @@ func (f *flow) Cancel(candidateID string) error {
 
 func (f *flow) Close() error {
 	f.mu.Lock()
-	f.closed = true
-	f.dropWaitingLocked()
-	for _, asked := range f.pending {
-		asked.cancel()
+	alreadyClosed := f.state == flowClosed
+	f.state = flowClosed
+	queued := f.queued
+	f.queued = nil
+	waiting := f.waiting
+	f.waiting = nil
+	active := f.active
+	f.active = nil
+	if active != nil {
+		active.done = true
 	}
-	clear(f.pending)
-	sessions := append([]*llmrouter.Session{f.model}, f.retired...)
+	sessions := make([]*llmrouter.Session, 0, len(f.retired)+1)
+	if f.model != nil {
+		sessions = append(sessions, f.model)
+		f.model = nil
+	}
+	sessions = append(sessions, f.retired...)
+	f.retired = nil
 	f.mu.Unlock()
+
+	if queued != nil {
+		queued.cancel()
+	}
+	for _, item := range waiting {
+		item.cancel()
+	}
+	if active != nil {
+		active.cancel()
+	}
 
 	// Closing the session abandons whatever the controller is still deciding, which is
 	// what lets every consumer reach the end of its stream.
@@ -472,7 +578,7 @@ func (f *flow) Close() error {
 		}
 	}
 	f.running.Wait()
-	if f.judge != nil {
+	if !alreadyClosed && f.judge != nil {
 		if err := f.judge.Close(); err != nil {
 			failures = append(failures, err)
 		}
@@ -483,32 +589,41 @@ func (f *flow) Close() error {
 // setModel decides from the next candidate on another session.
 func (f *flow) setModel(model *llmrouter.Session) {
 	f.mu.Lock()
-	f.retired = append(f.retired, f.model)
+	if f.state == flowClosed {
+		f.mu.Unlock()
+		if model != nil {
+			_ = model.Close()
+		}
+		return
+	}
+	if f.model != nil {
+		f.retired = append(f.retired, f.model)
+	}
 	f.model = model
 	f.mu.Unlock()
 }
 
 // consume waits for one decision and reports it.
-func (f *flow) consume(asked *candidate, stream *llm.Stream, primary *llmrouter.Session) {
+func (f *flow) consume(ctx context.Context, asked *candidate, stream *llm.Stream, primary *llmrouter.Session) {
 	candidateID := asked.turn.ID
 	response, err := llm.Collect(stream)
-	if f.forget(candidateID) == nil {
+	if !f.claim(asked) {
 		// The transcript moved on, so nobody is waiting for this any more.
 		return
 	}
 	took := millis(time.Since(asked.askedAt))
-	if f.yieldExpiredOverlap(asked) {
+	if f.yieldExpiredOverlap(ctx, asked) {
 		return
 	}
 	if err != nil {
 		if response.Status == llm.StatusCancelled {
-			if !errors.Is(asked.ctx.Err(), context.DeadlineExceeded) {
+			if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				return
 			}
 			// The deadline closed a stream that had started but sent no decision. Returning
 			// here left the caller's finished question with no ruling, so it was never
 			// answered: the ruling carries the timeout, as one for a Create that timed out does.
-			err = fmt.Errorf("harness: decide flow: %w", asked.ctx.Err())
+			err = fmt.Errorf("harness: decide flow: %w", ctx.Err())
 		}
 		// The failing stream may come from a hedge or a failover, another provider behind the session.
 		f.logger.Error("flow controller failed", "provider", cmp.Or(response.Provider, primary.Provider()),
@@ -553,10 +668,10 @@ func (f *flow) consume(asked *candidate, stream *llm.Stream, primary *llmrouter.
 	})
 }
 
-// The caller has already removed this candidate from pending, so a superseded
-// or closed request cannot produce a late interruption here.
-func (f *flow) yieldExpiredOverlap(asked *candidate) bool {
-	if !asked.turn.Unfinished || !asked.turn.Speaking || !errors.Is(asked.ctx.Err(), context.DeadlineExceeded) {
+// The caller has already claimed this candidate, so a superseded or closed
+// request cannot produce a late interruption here.
+func (f *flow) yieldExpiredOverlap(ctx context.Context, asked *candidate) bool {
+	if !asked.turn.Unfinished || !asked.turn.Speaking || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return false
 	}
 	f.emitter.Send(Decided{
@@ -566,18 +681,16 @@ func (f *flow) yieldExpiredOverlap(asked *candidate) bool {
 	return true
 }
 
-// forget drops a candidate and hands it back, so the wait it cost the caller is measured
-// from the moment it was asked about rather than guessed at from the model's own timings.
-// Nil means the transcript moved on and nobody is waiting for the answer.
-func (f *flow) forget(candidateID string) *candidate {
+// claim marks asked as settled and reports whether it was still the active candidate.
+// False means the candidate was cancelled or the flow was closed, so nobody is waiting for its answer.
+func (f *flow) claim(asked *candidate) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	asked, ok := f.pending[candidateID]
-	if !ok {
-		return nil
+	if f.active != asked || asked.done {
+		return false
 	}
-	delete(f.pending, candidateID)
-	return asked
+	asked.done = true
+	return true
 }
 
 func millis(took time.Duration) float64 {

@@ -7,13 +7,18 @@ import (
 	"fmt"
 	"image/jpeg"
 	"io"
+	"slices"
 	"strings"
+	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/klippa-app/go-pdfium"
 	"github.com/klippa-app/go-pdfium/enums"
 	pdfiumerrors "github.com/klippa-app/go-pdfium/errors"
 	"github.com/klippa-app/go-pdfium/references"
 	"github.com/klippa-app/go-pdfium/requests"
+	"github.com/klippa-app/go-pdfium/responses"
 	"github.com/klippa-app/go-pdfium/webassembly"
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
@@ -36,6 +41,11 @@ const renderDPI = 160
 // of paper, which JPEG keeps legible at a fraction of PNG's size.
 const renderQuality = 85
 
+// pdfCompilationCache shares the compiled PDFium WebAssembly module across Extractor
+// instances in the same process so concurrent suites (and separate chat/knowledge extractors)
+// do not recompile PDFium from scratch.
+var pdfCompilationCache = wazero.NewCompilationCache()
+
 // pdfEngine is PDFium compiled to WebAssembly and run in process, so reading a PDF needs
 // neither cgo nor a program installed next to the router.
 type pdfEngine struct {
@@ -50,6 +60,7 @@ func startPDF(workers int) (*pdfEngine, error) {
 		// file of the host's to reach.
 		FSConfig: wazero.NewFSConfig(),
 		RuntimeConfig: wazero.NewRuntimeConfig().
+			WithCompilationCache(pdfCompilationCache).
 			WithCoreFeatures(api.CoreFeaturesV2 | experimental.CoreFeaturesExceptionHandling).
 			WithMemoryLimitPages(pdfMemory / (64 << 10)),
 		Stdout: io.Discard,
@@ -79,12 +90,17 @@ func (e *Extractor) engine() (*pdfEngine, error) {
 type pdfSession struct {
 	instance pdfium.Pdfium
 	document references.FPDF_DOCUMENT
-	stop     func() bool
+	stop     func()
 }
 
 // open takes a worker and opens the document in it. PDFium takes no context, so a file
 // that keeps it busy past the deadline is stopped by killing the worker it runs in.
 func (e *Extractor) open(ctx context.Context, data []byte) (*pdfSession, error) {
+	// A deadline that has passed already takes no worker: the pool may still hand one out, and
+	// the kill then races a read that is short enough to finish first.
+	if err := ctx.Err(); err != nil {
+		return nil, stack.Wrap(fmt.Errorf("extract: open the PDF: %w", err))
+	}
 	engine, err := e.engine()
 	if err != nil {
 		return nil, err
@@ -93,7 +109,7 @@ func (e *Extractor) open(ctx context.Context, data []byte) (*pdfSession, error) 
 	if err != nil {
 		return nil, stack.Wrap(fmt.Errorf("extract: a PDF worker: %w", err))
 	}
-	stop := context.AfterFunc(ctx, func() { _ = instance.Kill() })
+	stop := killOnDone(ctx, instance)
 	opened, err := instance.OpenDocument(&requests.OpenDocument{File: &data})
 	if err != nil {
 		stop()
@@ -104,9 +120,27 @@ func (e *Extractor) open(ctx context.Context, data []byte) (*pdfSession, error) 
 		if errors.Is(err, pdfiumerrors.ErrPassword) {
 			return nil, fail(Encrypted, PDF, errors.New("the PDF is protected by a password"))
 		}
-		return nil, fail(Corrupt, PDF, fmt.Errorf("the PDF cannot be opened: %w", err))
+		return nil, fail(Corrupt, PDF, fmt.Errorf("the router cannot open the PDF: %w", err))
 	}
 	return &pdfSession{instance: instance, document: opened.Document, stop: stop}, nil
+}
+
+// killOnDone kills the worker once ctx is done. The stop it returns, called once and before the
+// worker is closed, waits for a kill that has begun: PDFium's Kill and Close race when they
+// overlap.
+func killOnDone(ctx context.Context, instance pdfium.Pdfium) (stop func()) {
+	var killing sync.WaitGroup
+	killing.Add(1)
+	cancel := context.AfterFunc(ctx, func() {
+		defer killing.Done()
+		_ = instance.Kill()
+	})
+	return func() {
+		if cancel() {
+			killing.Done()
+		}
+		killing.Wait()
+	}
 }
 
 func (s *pdfSession) close() {
@@ -158,9 +192,17 @@ func (s *pdfSession) read(index int) (pdfPage, error) {
 	if err != nil {
 		return page, err
 	}
-	for _, rect := range text.Rects {
+	chars, err := s.instance.GetPageTextStructured(&requests.GetPageTextStructured{
+		Page: s.page(index),
+		Mode: requests.GetPageTextStructuredModeChars,
+	})
+	if err != nil {
+		return page, err
+	}
+	contents := rectTexts(text.Rects, chars.Chars)
+	for i, rect := range text.Rects {
 		// PDFium reports the hyphen a line was broken at as U+0002.
-		content := strings.ReplaceAll(strings.ReplaceAll(rect.Text, "\x00", ""), "\x02", "-")
+		content := strings.ReplaceAll(strings.ReplaceAll(contents[i], "\x00", ""), "\x02", "-")
 		for _, r := range content {
 			if r == '\uFFFD' || (r < ' ' && r != '\t' && r != '\r' && r != '\n') {
 				page.unreadable++
@@ -196,14 +238,97 @@ func (s *pdfSession) read(index int) (pdfPage, error) {
 	err = s.walk(&page, objects{
 		count: func() (int, error) {
 			counted, err := s.instance.FPDFPage_CountObjects(&requests.FPDFPage_CountObjects{Page: onPage})
-			return counted.Count, err
+			if err != nil {
+				return 0, err
+			}
+			return counted.Count, nil
 		},
 		at: func(i int) (references.FPDF_PAGEOBJECT, error) {
 			object, err := s.instance.FPDFPage_GetObject(&requests.FPDFPage_GetObject{Page: onPage, Index: i})
-			return object.PageObject, err
+			if err != nil {
+				return "", err
+			}
+			return object.PageObject, nil
 		},
 	}, identity, 0, &walked)
 	return page, err
+}
+
+// rectTexts is the text of each rect, built from the chars inside it. PDFium builds a
+// rect from a run of chars of one text object, so each char lies inside its own rect.
+// The text PDFium gives a rect holds every char whose box overlaps it instead, so where
+// kerning makes two glyph boxes overlap (the "V" and "e" of "Ve") the char at the edge
+// is read in both rects. Rects come in the order of their chars, so a char is looked for
+// from the rect of the char before it on: an earlier rect that it also lies inside is
+// another text object drawn under it. Once the chars of a rect fill it, a char that also
+// lies inside the next rect starts that one, as PDFium's rects of text drawn over other
+// text have it.
+func rectTexts(rects []*responses.GetPageTextStructuredRect, chars []*responses.GetPageTextStructuredChar) []string {
+	texts := make([]strings.Builder, len(rects))
+	current := -1
+	var filled responses.CharPosition
+	for _, char := range chars {
+		box := normalized(char.PointPosition)
+		at := -1
+		if box.Right-box.Left >= generatedSize && box.Top-box.Bottom >= generatedSize {
+			at = rectOf(box, rects, max(current, 0))
+			if at >= 0 && at == current && at+1 < len(rects) && filled == normalized(rects[at].PointPosition) && inside(box, normalized(rects[at+1].PointPosition)) {
+				at++
+			}
+		}
+		if at < 0 {
+			// A space PDFium adds between words is in no rect, and so is a space such as a
+			// no-break space whose box is shorter than generatedSize. It goes with the char
+			// before it, as it does in PDFium's own text of the rect; a line break PDFium
+			// adds does not.
+			if space, _ := utf8.DecodeRuneInString(char.Text); current >= 0 && unicode.IsSpace(space) && space != '\r' && space != '\n' {
+				texts[current].WriteString(char.Text)
+			}
+			continue
+		}
+		if at != current {
+			filled = box
+		}
+		filled = responses.CharPosition{
+			Left: min(filled.Left, box.Left), Right: max(filled.Right, box.Right),
+			Bottom: min(filled.Bottom, box.Bottom), Top: max(filled.Top, box.Top),
+		}
+		current = at
+		texts[current].WriteString(char.Text)
+	}
+	out := make([]string, len(rects))
+	for i := range texts {
+		out[i] = texts[i].String()
+	}
+	return out
+}
+
+// rectOf is the index of the first rect from the one at from on that a box lies inside,
+// or -1.
+func rectOf(box responses.CharPosition, rects []*responses.GetPageTextStructuredRect, from int) int {
+	at := slices.IndexFunc(rects[from:], func(rect *responses.GetPageTextStructuredRect) bool {
+		return inside(box, normalized(rect.PointPosition))
+	})
+	if at < 0 {
+		return -1
+	}
+	return from + at
+}
+
+// generatedSize is PDFium's kSizeEpsilon: a char with a box narrower or shorter than
+// this is one it generated, and is in no rect.
+const generatedSize = 0.01
+
+// normalized is a box in float32, as PDFium computes its rects, with left under right
+// and bottom under top.
+func normalized(box responses.CharPosition) responses.CharPosition {
+	left, right := float32(min(box.Left, box.Right)), float32(max(box.Left, box.Right))
+	bottom, top := float32(min(box.Bottom, box.Top)), float32(max(box.Bottom, box.Top))
+	return responses.CharPosition{Left: float64(left), Right: float64(right), Bottom: float64(bottom), Top: float64(top)}
+}
+
+func inside(box, rect responses.CharPosition) bool {
+	return box.Left >= rect.Left && box.Right <= rect.Right && box.Bottom >= rect.Bottom && box.Top <= rect.Top
 }
 
 // objects are the objects a page or a form holds.
@@ -272,11 +397,17 @@ func (s *pdfSession) walk(page *pdfPage, holder objects, onPage matrix, depth in
 			err = s.walk(page, objects{
 				count: func() (int, error) {
 					counted, err := s.instance.FPDFFormObj_CountObjects(&requests.FPDFFormObj_CountObjects{PageObject: form})
-					return counted.Count, err
+					if err != nil {
+						return 0, err
+					}
+					return counted.Count, nil
 				},
 				at: func(i int) (references.FPDF_PAGEOBJECT, error) {
 					child, err := s.instance.FPDFFormObj_GetObject(&requests.FPDFFormObj_GetObject{PageObject: form, Index: uint64(i)})
-					return child.PageObject, err
+					if err != nil {
+						return "", err
+					}
+					return child.PageObject, nil
 				},
 			}, matrixOf(placed.Matrix).then(onPage), depth+1, walked)
 			if err != nil {
@@ -362,10 +493,13 @@ func (e *Extractor) readPDF(ctx context.Context, data []byte) (Document, error) 
 
 	count, err := session.instance.FPDF_GetPageCount(&requests.FPDF_GetPageCount{Document: session.document})
 	if err != nil {
-		return Document{}, fail(Corrupt, PDF, fmt.Errorf("the pages cannot be counted: %w", err))
+		if ctx.Err() != nil {
+			return Document{}, stack.Wrap(fmt.Errorf("extract: count the PDF's pages: %w", ctx.Err()))
+		}
+		return Document{}, fail(Corrupt, PDF, fmt.Errorf("the router cannot count the pages: %w", err))
 	}
 	if count.PageCount > e.options.MaxPages {
-		return Document{}, fail(TooLarge, PDF, fmt.Errorf("the PDF has %d pages, more than the %d allowed", count.PageCount, e.options.MaxPages))
+		return Document{}, fail(TooLarge, PDF, PageLimit{fmt.Errorf("the PDF has %d pages, more than the %d allowed", count.PageCount, e.options.MaxPages), e.options.MaxPages})
 	}
 
 	pages := make([]pdfPage, 0, count.PageCount)
@@ -375,7 +509,7 @@ func (e *Extractor) readPDF(ctx context.Context, data []byte) (Document, error) 
 			if ctx.Err() != nil {
 				return Document{}, stack.Wrap(fmt.Errorf("extract: read the PDF: %w", ctx.Err()))
 			}
-			return Document{}, fail(Corrupt, PDF, fmt.Errorf("page %d cannot be read: %w", index+1, err))
+			return Document{}, fail(Corrupt, PDF, fmt.Errorf("the router cannot read page %d: %w", index+1, err))
 		}
 		pages = append(pages, page)
 	}

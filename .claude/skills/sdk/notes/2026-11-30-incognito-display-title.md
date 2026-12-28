@@ -1,0 +1,1 @@
+An incognito reply's `ai_tool_call` step has no `display_title`, while a kept reply's step carries one (`parts.go`), so `AIToolCallPart` falls back to the tool name. Every client SDK has it from `ToolCallState.displayTitle`. Swift (`TurnMessage.swift`), Kotlin (`TurnMessage.kt`), JavaScript (`turn-messages.ts`) and Dart (`turn_message.dart`) should put it on the step.

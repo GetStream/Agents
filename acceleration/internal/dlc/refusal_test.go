@@ -24,7 +24,7 @@ func (s *GateSuite) TestARefusalOverTheConcurrentLimitSaysSo() {
 
 func (s *GateSuite) TestARefusalOfARecipientOutsideTheSandboxDoesNotReset() {
 	gate := s.newGate(dlc.Sandbox{Enabled: true, Recipients: 2}, config.LimitsEnforce)
-	s.Require().NoError(s.money.Store.SetSandboxRecipients(s.ctx, s.app(), []string{"+15125550001"}))
+	s.Require().NoError(s.money.Store.SandboxRecipients.Replace(s.ctx, s.app(), []string{"+15125550001"}))
 
 	err := gate.Allow(s.ctx, s.app(), dlc.SMS, "+15125550003")
 
@@ -41,8 +41,23 @@ func (s *GateSuite) TestARefusalOfACountryDoesNotReset() {
 	s.False(dlc.RefusalResets(dlc.RefusalCode(err)))
 }
 
+func (s *GateSuite) TestACallToASipAddressIsNotRefusedForItsCountry() {
+	s.limit(map[string]usage.ChannelLimits{dlc.Voice: {Countries: []string{"US"}}})
+
+	s.NoError(s.gate.Allow(s.ctx, s.app(), dlc.Voice, "sips:queue@pbx.example.com"))
+	s.Equal("country", dlc.RefusalCode(s.gate.Allow(s.ctx, s.app(), dlc.Voice, "+442079460000")),
+		"a number outside the countries is still refused")
+}
+
+func (s *GateSuite) TestATextToASipAddressIsStillRefusedForItsCountry() {
+	s.limit(map[string]usage.ChannelLimits{dlc.SMS: {Countries: []string{"US"}}})
+
+	s.Equal("country", dlc.RefusalCode(s.gate.Allow(s.ctx, s.app(), dlc.SMS, "sip:queue@pbx.example.com")),
+		"only a voice transfer may name a SIP address, so a text keeps the country limit")
+}
+
 func (s *GateSuite) TestARefusalOfAnOptedOutRecipientDoesNotReset() {
-	s.Require().NoError(s.money.Store.OptOut(s.ctx, &store.OptOut{
+	s.Require().NoError(s.money.Store.OptOuts.Insert(s.ctx, &store.OptOut{
 		CustomerID: s.app(), Recipient: "+15125550002", Channel: dlc.SMS, Source: "test",
 	}))
 
@@ -67,7 +82,7 @@ func (s *GateSuite) TestARefusalStillIsErrRefused() {
 	err := s.gate.Allow(s.ctx, s.app(), dlc.SMS, "+442079460000")
 
 	s.ErrorIs(err, dlc.ErrRefused)
-	s.ErrorContains(err, "the default tier is not allowed to reach GB by sms")
+	s.ErrorContains(err, `the channel limits of the organization do not allow "sms" to "GB"`)
 }
 
 func (s *GateSuite) TestAnErrorThatIsNoRefusalHasNoCode() {
@@ -103,8 +118,8 @@ func (s *GateSuite) TestARefusalOverTheCallsAtOnceIsATierLimit() {
 
 func (s *GateSuite) TestARefusalOfTheSandboxOrAnOptOutIsNoTierLimit() {
 	gate := s.newGate(dlc.Sandbox{Enabled: true, Recipients: 2}, config.LimitsEnforce)
-	s.Require().NoError(s.money.Store.SetSandboxRecipients(s.ctx, s.app(), []string{"+15125550001"}))
-	s.Require().NoError(s.money.Store.OptOut(s.ctx, &store.OptOut{
+	s.Require().NoError(s.money.Store.SandboxRecipients.Replace(s.ctx, s.app(), []string{"+15125550001"}))
+	s.Require().NoError(s.money.Store.OptOuts.Insert(s.ctx, &store.OptOut{
 		CustomerID: s.app(), Recipient: "+15125550001", Channel: dlc.SMS, Source: "test",
 	}))
 

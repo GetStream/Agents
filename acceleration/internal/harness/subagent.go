@@ -2,8 +2,10 @@ package harness
 
 import (
 	"context"
+	"errors"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
 )
 
@@ -39,11 +41,11 @@ func (m *manager) open(start func(context.Context) (*llmrouter.Session, error)) 
 	m.warming.Add(1)
 	m.mu.Unlock()
 
-	go func() {
+	goroutine.Go(m.call, func() {
 		defer m.warming.Done()
 		defer close(opened.ready)
 		opened.session, opened.err = start(m.ctx)
-	}()
+	})
 }
 
 // current is the subagent new work is asked of.
@@ -55,10 +57,16 @@ func (m *manager) current() *opening {
 
 func (m *manager) model(ctx context.Context) (*llmrouter.Session, error) {
 	current := m.current()
+	if current == nil {
+		return nil, errors.New("harness: no subagent session")
+	}
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-current.ready:
+		if current.session == nil && current.err == nil {
+			return nil, errors.New("harness: no subagent session")
+		}
 		return current.session, current.err
 	}
 }

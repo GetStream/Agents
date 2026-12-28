@@ -13,11 +13,11 @@ import (
 
 	getstream "github.com/GetStream/getstream-go/v5"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
 // AI-2505: the session a dispatch worker opens to answer a message the router handed it
@@ -96,22 +96,19 @@ func (s *MessageHooksSuite) TestAnotherPersonsMessageIsAnsweredByTheWorkersSessi
 }
 
 // TestOnlyTheBackendOfTheChannelsCustomerOpensItsChannel: a session another customer's
-// backend, the customer's own end user, or its backend acting for one of its users opens
-// under the channel's id keeps a channel of its own, as on base.
+// backend, or the customer's backend acting for one of its users, opens under the channel's
+// id keeps a channel of its own, as on base. The customer's own end user names no agent id.
 func (s *MessageHooksSuite) TestOnlyTheBackendOfTheChannelsCustomerOpensItsChannel() {
 	handed := s.handedOut()
 	owner := s.app
-	asked := CreateSessionRequest{AgentId: &handed.AgentID, Llm: pointerTo("en-low-latency")}
+	asked := CreateSessionRequest{AgentId: &handed.AgentID}
 
-	for name, opener := range map[string]*testClient{
-		"end user":                  s.client,
-		"backend acting for a user": s.serverClient.actingFor(s.client),
-	} {
-		opened := opener.createSession(asked)
-		s.Equal(chatlog.ChannelType+":"+opened.Id, value(opened.ConversationId), name)
-	}
+	status, body := s.client.call(http.MethodPost, "/v1/agents/sessions", asked)
+	s.Equal(http.StatusForbidden, status, "end user: %s", body)
+	opened := s.serverClient.actingFor(s.client).createSession(asked)
+	s.Equal(chatlog.ChannelType+":"+opened.Id, value(opened.ConversationId), "backend acting for a user")
 	s.useApp(s.data.createApp())
-	opened := s.serverClient.createSession(asked)
+	opened = s.serverClient.createSession(asked)
 	s.Equal(chatlog.ChannelType+":"+opened.Id, value(opened.ConversationId), "another customer")
 	s.useApp(owner)
 }
@@ -220,13 +217,14 @@ func (s *MessageHooksSuite) TestAWorkersQuestionAskedAgainIsAnsweredOnce() {
 // (probe in the PR's author log).
 func (s *MessageHooksSuite) TestACommandToASessionOfItsOwnStillWritesThePersonsMessage() {
 	for name, opener := range map[string]struct {
-		client *testClient
-		author string
+		client  *testClient
+		author  string
+		agentID *string
 	}{
-		"a backend's session":   {s.serverClient, "support-operator"},
-		"an end user's session": {s.client, s.client.userID},
+		"a backend's session":   {s.serverClient, "support-operator", pointerTo("agent-" + s.utils.uuid())},
+		"an end user's session": {s.client, s.client.userID, nil},
 	} {
-		opened := opener.client.createSession(CreateSessionRequest{AgentId: pointerTo("agent-" + s.utils.uuid()), Llm: pointerTo("en-low-latency")})
+		opened := opener.client.createSession(CreateSessionRequest{AgentId: opener.agentID})
 		s.Require().Equal(chatlog.ChannelType+":"+opened.Id, value(opened.ConversationId), name)
 		watching := opener.client.opens("/v1/agents/sessions/" + opened.Id + "/events")
 		id := s.utils.uuid()
@@ -365,7 +363,7 @@ func (s *ChatInboundQueueSuite) TestQueuedMessagesToAWorkersSessionAreEachAnswer
 	defer release()
 	config := deliveredConfig(&s.RouterSuite, s.customerID())
 	first := "is it raining in " + s.utils.uuid() + "?"
-	s.Require().NoError(s.router.AnswerChatInbound(ctx, s.writtenAndQueued(config, first)))
+	s.Require().NoError(s.router.AnswerAsyncChatInbound(ctx, s.writtenAndQueued(config, first)))
 	handed := s.handed(worker.Messages())
 	opened := s.serverClient.createSession(CreateSessionRequest{AgentId: &handed.AgentID, ConfigId: &handed.ConfigID, Llm: pointerTo("holding/holding-model")})
 	s.Require().Equal(chatlog.ChannelType+":"+s.channelID, value(opened.ConversationId))
@@ -378,9 +376,7 @@ func (s *ChatInboundQueueSuite) TestQueuedMessagesToAWorkersSessionAreEachAnswer
 	second := "and in " + s.utils.uuid() + "?"
 	queued := s.writtenAndQueued(config, second)
 	ended := make(chan error, 1)
-	go func() { ended <- s.router.AnswerChatInbound(ctx, queued) }()
-	// Its row is settled just before the session is handed the message.
-	s.Require().Eventually(func() bool { return s.row(queued.MessageID).State == store.ChatInboundDone }, settleFor, 5*time.Millisecond)
+	go func() { ended <- s.router.AnswerAsyncChatInbound(ctx, queued) }()
 	s.Never(func() bool { return len(ended) > 0 }, dropped, 20*time.Millisecond, "gave up on a message while the reply before it was written")
 	s.holding.answers()
 	select {
@@ -393,18 +389,18 @@ func (s *ChatInboundQueueSuite) TestQueuedMessagesToAWorkersSessionAreEachAnswer
 
 	third := "and tomorrow in " + s.utils.uuid() + "?"
 	queued = s.writtenAndQueued(config, third)
-	s.Require().NoError(s.router.AnswerChatInbound(ctx, queued))
+	s.Require().NoError(s.router.AnswerAsyncChatInbound(ctx, queued))
 	s.Eventually(func() bool { return s.told(third) == 1 }, settleFor, 20*time.Millisecond, "a later message")
-	s.Require().NoError(s.router.AnswerChatInbound(ctx, queued))
+	s.Require().NoError(s.router.AnswerAsyncChatInbound(ctx, queued))
 	s.Never(func() bool { return s.told(third) > 1 }, dropped, 20*time.Millisecond, "one queued delivery is one answer")
 	s.False(s.reachesWorker(worker.Messages()), "a message to a running session was dispatched again")
 }
 
-// writtenAndQueued writes a person's message in the suite's channel and queues its delivery,
+// writtenAndQueued writes a person's message in the suite's channel and builds its async task,
 // naming config, as the endpoint would.
-func (s *ChatInboundQueueSuite) writtenAndQueued(config, text string) store.ChatInbound {
+func (s *ChatInboundQueueSuite) writtenAndQueued(config, text string) chatinboundtasks.DispatchMessage {
 	s.writesIn(s.channelID, text)
-	return s.row(s.queue(strings.Replace(s.message(suiteStreamApp, config, ""), "is my order on its way?", text, 1)))
+	return s.queueTask(strings.Replace(s.message(suiteStreamApp, config, ""), "is my order on its way?", text, 1))
 }
 
 // told is how many replies the holding model was asked with text the last thing said to it.

@@ -2,6 +2,7 @@ package keypool
 
 import (
 	"context"
+	"crypto/rand"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -418,6 +419,44 @@ func (s *KeyPoolSuite) TestProvidersBuiltFromTheSameKeysShareAPool() {
 	s.NotSame(fromEnv, FromEnv("shared-1"))
 }
 
+// A customer's key is in no variable the router reads, and a pool kept for it would stay in
+// memory until the router restarts, so every provider built with one gets a pool of its own.
+func (s *KeyPoolSuite) TestAPoolOfACustomersKeyIsNotKept() {
+	before := keptPools()
+	key := "customer-" + rand.Text()
+
+	first := FromEnv(key, "KEYPOOL_TEST_CUSTOMER")
+	for range 3 {
+		FromEnv("customer-"+rand.Text(), "KEYPOOL_TEST_CUSTOMER")
+	}
+
+	s.Equal(before, keptPools())
+	s.NotSame(first, FromEnv(key, "KEYPOOL_TEST_CUSTOMER"))
+}
+
+// The router's own keys keep one pool per key set however many providers are built with them,
+// so a key one session rested is rested for the next.
+func (s *KeyPoolSuite) TestThePoolOfTheRoutersKeysIsKeptOnce() {
+	keyVar := "KEYPOOL_TEST_KEPT_" + rand.Text()
+	s.T().Setenv(keyVar, "kept-"+rand.Text()+",kept-"+rand.Text())
+	before := keptPools()
+
+	pool := FromEnv("", keyVar)
+	for range 3 {
+		s.Same(pool, FromEnv("", keyVar))
+		s.Same(pool, FromEnv(Getenv(keyVar), "KEYPOOL_TEST_CUSTOMER"))
+	}
+
+	s.Equal(before+1, keptPools())
+}
+
+// keptPools is how many pools FromEnv keeps for the providers built after it.
+func keptPools() int {
+	sharedMu.Lock()
+	defer sharedMu.Unlock()
+	return len(shared)
+}
+
 func (s *KeyPoolSuite) TestARefusedHandshakeIsDialledAgainOnTheNextKey() {
 	s.refuse("k1")
 	pool := New("k1,k2")
@@ -446,4 +485,48 @@ func (s *KeyPoolSuite) TestAHandshakeEveryKeyRefusesFailsWithThe429() {
 	s.Require().Error(err)
 	s.Equal(http.StatusTooManyRequests, response.StatusCode)
 	s.Equal([]string{"k1", "k2"}, s.keysSeen())
+}
+
+func (s *KeyPoolSuite) TestDialCancelsAStalledUpgradeHandshake() {
+	requestSeen := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case requestSeen <- struct{}{}:
+		default:
+		}
+		<-release
+	}))
+	defer func() {
+		releaseOnce.Do(func() { close(release) })
+		server.Close()
+	}()
+
+	pool := New("k1")
+	endpoint := "ws" + strings.TrimPrefix(server.URL, "http")
+	ctx, cancel := context.WithCancel(s.T().Context())
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		_, _, _, err := pool.Dial(ctx, &websocket.Dialer{HandshakeTimeout: 15 * time.Second}, func(key string) (string, http.Header) {
+			return endpoint, http.Header{"Authorization": {"Bearer " + key}}
+		})
+		done <- err
+	}()
+
+	select {
+	case <-requestSeen:
+	case <-time.After(5 * time.Second):
+		s.FailNow("Dial did not reach server")
+	}
+	cancel()
+
+	select {
+	case err := <-done:
+		s.Require().ErrorIs(err, context.Canceled)
+	case <-time.After(2 * time.Second):
+		s.FailNow("Dial hung waiting on stalled upgrade after ctx cancellation")
+	}
 }

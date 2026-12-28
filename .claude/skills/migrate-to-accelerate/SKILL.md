@@ -36,7 +36,7 @@ Read exactly one of these before mapping anything, plus this file:
 - GPT Live: [references/gpt-live.md](references/gpt-live.md)
 - Deepgram Agents: [references/deepgram-agents.md](references/deepgram-agents.md)
 
-Then set up with the CLI skill at https://getstream.io/SKILL-agents.md (`getstream init`,
+Then set up with the CLI skill at https://getstream.io/SKILL.md (`getstream init`,
 `getstream agents init --template voice|text`, `getstream docs` for anything not covered
 here). For Stream Chat, Video, or Moderation work the migration touches, use the Stream
 skills at https://www.skills.sh/getstream/agent-skills/stream.
@@ -58,7 +58,7 @@ skills at https://www.skills.sh/getstream/agent-skills/stream.
 4. **Sync and test.** `getstream agents sync <path>` then
    `echo "Where is order NW-1001?" | getstream agents test <name>` (stdin lines in a
    non-interactive terminal). Fix what the sync refuses; do not silence it by dropping
-   fields silently. A session that refuses to start with `unknown target` means a model
+   fields silently. A sync or a session refused with `does not exist` means a model
    field names something unserved: go back to `ListRoutes`, do not retry spellings.
    `agents test` runs the stored config only: Python `register_function` tools in the
    entry point do not execute there. Validate tools by running the Python agent joined
@@ -109,7 +109,7 @@ filter becomes `tools:`. Pick the shape by how the server signs in:
 | --- | --- | --- |
 | Public, no credential | `["none"]` | The app's, saved with empty credentials. Keep `connection` in the binding: without it the binding gets no tools |
 | An API key in a header | `["api_key"]` | The app's, with the key and the header name (never `Authorization`). The key is never copied into the folder |
-| Each user signs in (OAuth) | `["oauth2_code"]` with `client: {registration: ["cimd", "dcr"]}` | Each user's own: leave `connection` out. The server must publish its OAuth protected resource metadata |
+| Each user signs in (OAuth) | `["oauth2_code"]` with `client: {registration: ["cimd", "dcr"]}` | Each user's own, a user connection: leave `connection` out (`connection: user` says the same, but only for the SDK releases that include #3319 and a CLI release that includes GetStream/cli#189; CLI 1.17.0 and earlier read `user` as a label). The server must publish its OAuth protected resource metadata |
 
 Creating the connector and its connection takes the app's server token, so unless you were
 given one, report each server under "migrated" with the one-time setup call the app's backend
@@ -117,9 +117,14 @@ still has to make. Never write the source's header values or tokens into the out
 [Custom connectors](https://getstream.io/agents/docs/python/connectors/mcp/).
 
 Provider/model spellings: a competitor's model name is almost never a valid target.
-`openai/gpt-4.1-mini`, `deepgram/nova-3`, and `cartesia/sonic-3` all fail session start
-with `routing: unknown target`. Before writing any `stt`/`tts`/`sts`/`llm` value, list
-what the deployment serves:
+`openai/gpt-4.1-mini` and `cartesia/sonic-3` do not exist here, and `deepgram/nova-3` is for
+recordings only. The sync refuses an `stt` or a `tts` that does not exist with a 400 `validation_failed`
+that names the field. The sync checks them only when the config opens a voice after the sync (a voice
+config without an `sts` model). A text config that the sync turns into voice is checked even when its `stt` and
+`tts` are unchanged. A config that already opened a voice is checked only for an `stt` or `tts` the sync changes.
+A text config and a config with an `sts` model are not checked. An `llm` that does not
+exist fails when the session starts. Before writing any
+`stt`/`tts`/`sts`/`llm` value, list what the deployment serves:
 
 ```bash
 getstream agents api ListRoutes --modality llm   # also stt, tts, sts

@@ -14,6 +14,19 @@ at a time and is judged on time-to-first-byte. A recording is a job at `/v1/tts/
 which returns one file — nobody is listening to an audiobook while it is being made, and that
 is exactly what lets a codec and a bitrate be chosen instead of raw PCM.
 
+A voice agent's `tts` is checked where its `stt` is ([router-stt](../router-stt/SKILL.md)): when the
+config is saved or synced, when a session is created or updated, when voice starts, and before a
+campaign or scheduled call rings. A `tts` that is not a model or shortcut of the deployment
+(`cartesia/sonic-3`), is retired, or is a vendor's name alone is refused with a 400
+`validation_failed` that names `tts`, `model_overwrites.tts`, or the `config_id` or `agent` whose
+config holds it. Two cases name no field, because no field can fix them. They get a 400
+`invalid_request`: a voice starts on a text session whose `tts` does not exist, or the deployment's
+own default `tts` does not exist. When the `stt` does not exist either, the `stt` is refused first.
+A model marked `realtime: false` (`mock/mock-tts`) passes, since only a target that does not exist
+is refused. A text agent and an agent with an STS model are not checked. An empty `tts` passes a
+config save or a session create, because the router picks one; on a voice session without an `sts`
+target, a session update with `tts: ""` is refused as an empty target.
+
 ## The three that carry the live path, and what each calls the same thing
 
 `eleven_v3_conversational`, Sonic 3.6 and Realtime TTS-2 are the models the router leans on.
@@ -33,7 +46,7 @@ from, and it is the only one of the four that still has all of it.
 | elevenlabs overwrite `voice_settings.style` | — (refused) | — | — | `voice_settings.style`, 0–1 |
 | `format` | `output_format=pcm_<rate>` | `output_format.{container,encoding,sample_rate}`, `raw` only on the socket | `audioConfig.{audioEncoding,sampleRateHertz,bitRate}` | `output_format` |
 | `pronunciations` | `pronunciation_dictionary_locators`, first message only | `pronunciation_dict_id` | — | same as v3 |
-| `chunk_schedule` | — | `max_buffer_delay_ms`, 0–5000, default 3000 | `maxBufferDelayMs` and `bufferCharThreshold` (≤1000) | `generation_config.chunk_length_schedule` |
+| buffer (no router option) | — | `max_buffer_delay_ms`, 0–5000, default 3000 | `maxBufferDelayMs` and `bufferCharThreshold` (≤1000) | `generation_config.chunk_length_schedule` |
 
 What the table is saying:
 
@@ -61,10 +74,10 @@ What the table is saying:
   dictionary uploaded first and referenced by id; Inworld has nothing. `map[string]string` on
   the options is the wrong shape, and the honest fix is the voice-catalogue treatment: prepare
   it once, reference it per session.
-- **`chunk_schedule` is characters for one vendor and milliseconds for two.** It is really
-  "how long to buffer before speaking". v3 conversational decides for itself — it waits for
-  roughly 40 characters and 8 words — and gives you `flush` as the only lever, which is what
-  `Final` already sends.
+- **The buffer is not a router option.** It is the time to buffer before speaking:
+  characters for one vendor and milliseconds for two. No model used `chunk_schedule`, so the
+  router removed it. v3 conversational sets its own buffer. It waits for roughly 40 characters
+  and 8 words. Its only control is `flush`, and `Final` sends it.
 - **Format barely matters live.** Every socket here is PCM. It is the recorded path that needs
   it: `mp3_44100_128` for a file somebody downloads, `ulaw_8000` for telephony.
 
@@ -180,7 +193,6 @@ ElevenLabs, Cartesia and Inworld, each only with a key here. Listings are cached
   2.78-2.93s a page of 100 on 2026-10-19, so `provider=fish` answers how to use a Fish voice
   instead (`unbrowsable` in `library.go`): by its model id, which the router sends to Fish as
   `reference_id` ([docs](https://docs.fish.audio/developer-guide/core-features/text-to-speech)).
-  Any other provider with no library still says it `publishes no voice library`.
 - A listing the vendor answers with a 401 or 403 says the key cannot list voices
   (`listRefused`); a refused voice, a preview and a 5xx keep `refused`'s wording. That error
   reaches the caller only when it asked for one provider; with several, the provider is in
@@ -224,7 +236,7 @@ ElevenLabs, Cartesia and Inworld, each only with a key here. Listings are cached
 
 - A recording is built by `ttsrouter.DefaultRecorderRegistry` (`ttsrouter/recordings.go`), which
   has ElevenLabs, Cartesia and Inworld. Every other vendor in `router.yaml` (Breeze, Speechify,
-  Gemini, Fish, s2pro) only streams. Any ElevenLabs model is offered as a recorder, but only
+  Gemini, Mistral, Fish, s2pro) only streams. Any ElevenLabs model is offered as a recorder, but only
   `eleven_v4` is verified (staging, 2026-10-19: an inline recording returned audio); the other
   five in `router.yaml` (`eleven_flash_v2_5`, `eleven_v4_turbo`, `eleven_multilingual_v2`,
   `eleven_v3_conversational`, `eleven_v3`) are `unverified`. On the same day a recording on

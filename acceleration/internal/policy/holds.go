@@ -97,6 +97,9 @@ type hold struct {
 	// estimate it was reserved at, let go at expires if the work is never recorded.
 	settled bool
 	expires time.Time
+	// unfundedMicros is how much of this hold has already been added to the global unfunded
+	// spend circuit breaker, so settling the same usage id twice counts it once.
+	unfundedMicros int64
 	// grantsLetGo is when a count of the row let it go from its grants here, zero until then
 	// and for one let go uncounted.
 	grantsLetGo time.Time
@@ -262,16 +265,22 @@ func (e *Enforcer) accountOf(owner routing.Owner) string {
 
 // Reserve sets micros aside for one unit of work before it starts, under the usage id its row
 // will carry, for at most ttl unless the work is recorded first (Settle) or never reaches a
-// vendor (Release). It answers from memory: the hold counts at once in this process and
-// reaches the other routers with the next flush, and nothing waits on Redis. A nil answer is
-// the admission.
+// vendor (Release). It answers from memory: the hold counts at once in this process and reaches
+// the other routers with the next flush. An organization with no paid credit is the exception
+// when limits are enforced and holds are shared. A reservation of it that memory admits waits
+// one round trip, in which Redis checks the hold against every router's holds and writes it in
+// the same step (reserve.go). A Redis that does not answer within reserveTimeout refuses the
+// reservation as unchecked (ErrSpendCheckUnavailable). A nil answer is the admission.
 //
 // It checks what Admit checks for billable work, in the same order, counting every hold, the
 // other routers' included: suspension, then whether holds could be shared, then credit, the
 // spend hard limit, and the customer's limits on every subject the work counts for, a spent
 // one passing on a live grant with room, which holds the work too. A refusal is the error Admit
-// would give and holds nothing. An estimate larger than the room left is admitted while there
-// is any room: the last unit may take the balance below zero by its estimate.
+// would give and holds nothing. An estimate past the tier's per-request cost limit
+// (MaxRequestCostMicros) is refused (ErrSystemLimit). For a funded account, an estimate larger
+// than the room left is admitted while there is any room: the last unit may take the balance
+// below zero by its estimate. For an unfunded account, the estimate must fit within the
+// available balance.
 //
 // Reserving again under the same id replaces the first reservation, which is how a lease is
 // renewed, and its own amount is no reason to refuse it; one refused keeps the first until it
@@ -284,7 +293,16 @@ func (e *Enforcer) Reserve(owner routing.Owner, usageID uuid.UUID, micros int64,
 	if ttl <= 0 {
 		ttl = ReserveTTL
 	}
+	return e.reserve(owner, usageID, micros, ttl, nil, "")
+}
+
+// reserve is Reserve. A reservation that the shared Redis must check comes back here once it
+// has the turn of organization turnOf (reserve.go), and so is checked again with what is held then.
+func (e *Enforcer) reserve(owner routing.Owner, usageID uuid.UUID, micros int64, ttl time.Duration, turn context.Context, turnOf string) error {
 	organization := e.accountOf(owner)
+	if turn != nil && organization != turnOf {
+		return errTurnMoved
+	}
 	decided, _ := e.decided(owner.CustomerID)
 	m := &e.money
 	now, at := time.Now(), m.settings.Now()
@@ -322,18 +340,43 @@ func (e *Enforcer) Reserve(owner routing.Owner, usageID uuid.UUID, micros int64,
 		}
 	}
 	var grants []int64
-	refusal, spend, reason, named := m.refusal(acct, organization, owner, decided, now, &grants)
+	refusal, spend, reason, named := m.refusal(acct, organization, owner, decided, now, false, &grants)
+	if spend == errUnshared && billed(organization) && !acct.read.IsZero() && !acct.standing.Funded {
+		// The shared Redis cannot hold this organization's reservation either.
+		spend = errUnheld
+	}
+	// shared says the hold is also checked against the other routers' holds in the shared Redis.
+	// room is the balance less this router's holds.
+	shared, room := false, int64(0)
+	if refusal == nil && spend == nil && !acct.read.IsZero() && m.billing(organization) && micros > 0 {
+		if maxCost, ok := acct.standing.Limits.MaxRequestCost(); ok && micros > maxCost {
+			spend = refusedWith(ErrSystemLimit, "the request's estimated cost of %s exceeds the tier's per-request limit of %s",
+				dollars(micros), dollars(maxCost))
+			reason = reasonMaxRequestCost
+		} else if !acct.standing.Funded {
+			available := acct.standing.BalanceMicros - acct.held - acct.remoteOrganization(organization)
+			if micros > available {
+				spend = errNoBalance
+				reason = reasonNoCredit
+			}
+			// What memory refuses never reaches Redis. What it admits may still be over the balance,
+			// since the other routers' holds are read a second late.
+			shared, room = holding && m.checksShared(), acct.standing.BalanceMicros-acct.held
+		}
+	}
 	seen := seenOf(acct)
 	refused := refusal != nil || spend != nil
 	shadow := m.settings.Mode == config.LimitsShadow
-	if refused && !shadow || !holding {
+	if refused && !shadow || !holding || shared && turn == nil {
 		if previous != nil {
-			previousIn.holds[usageID] = previous
-			previousIn.count(previous, 1)
+			m.putBack(usageID, previous, previousIn, previousKey)
 		}
 		m.mu.Unlock()
 		if !known {
 			m.wake()
+		}
+		if shared && turn == nil && !refused {
+			return e.reserveInTurn(owner, usageID, micros, ttl, organization, seen, now)
 		}
 		if refused {
 			holdsRefused.WithLabelValues(reason).Inc()
@@ -357,12 +400,22 @@ func (e *Enforcer) Reserve(owner routing.Owner, usageID uuid.UUID, micros int64,
 	acct.count(held, 1)
 	m.holdOf[usageID] = organization
 	m.touch(organization, usageID, now)
+	var check *sharedCheck
+	if shared {
+		check = m.startCheck(sharedCheck{key: organization, id: usageID, held: held, room: room,
+			previous: previous, previousIn: previousIn, previousKey: previousKey})
+	}
 	m.mu.Unlock()
 	if !known {
 		m.wake()
 	}
 	if refused {
 		e.answer(organization, owner.CustomerID, refusal, spend, reason, named, seen, now)
+	}
+	if check != nil {
+		if reason, spend := m.checkShared(turn, check); spend != nil {
+			return e.refuseChecked(organization, owner, reason, spend, seen, now)
+		}
 	}
 	return nil
 }
@@ -463,6 +516,12 @@ func (e *Enforcer) Settle(owner routing.Owner, usageID uuid.UUID, micros int64) 
 	held.subjectsKey = strings.Join(held.subjects, subjectsSeparator)
 	held.app, held.micros, held.made = owner.CustomerID, micros, now
 	held.settled, held.expires = true, time.Time{}
+	if billed(organization) && !acct.read.IsZero() && !acct.standing.Funded {
+		if delta := micros - held.unfundedMicros; delta > 0 {
+			m.unfunded.add(at, delta)
+			held.unfundedMicros = micros
+		}
+	}
 	acct.holds[usageID] = held
 	acct.count(held, 1)
 	m.holdOf[usageID] = organization
@@ -657,7 +716,7 @@ func (m *money) release(key string, acct *account, now time.Time) {
 				acct.letGoGrants(held)
 			case held.countedAt.IsZero() && !held.writtenAt.IsZero() && now.Sub(held.writtenAt) > uncountable:
 				// The reconcile misses a row written past its overlap after it started, and
-				// AddGrantUses refuses one naming a grant long ended: neither ever counts.
+				// store.LimitGrantUses.InsertMany refuses one naming a grant long ended: neither ever counts.
 				stranded += held.micros
 				strandedGrants = append(strandedGrants, held.grants...)
 				acct.letGoGrants(held)
@@ -886,7 +945,7 @@ func (m *money) shipped(ctx context.Context) {
 	if m.settings.Usage == nil {
 		return
 	}
-	db := m.enforcer.config.DB()
+	db := m.enforcer.config
 	if db == nil {
 		return
 	}
@@ -915,7 +974,7 @@ func (m *money) shipped(ctx context.Context) {
 			ids[i] = each.id
 		}
 		call, cancel := context.WithTimeout(ctx, readTimeout)
-		found, err := db.Shipped(call, ids)
+		found, err := db.Requests.Shipped(call, ids)
 		cancel()
 		if err != nil {
 			m.failedRead("could not ask the shard which held rows it has shipped, so their timers start again", err, "rows", len(asked))
@@ -980,7 +1039,7 @@ func (m *money) countedByReconcile(ctx context.Context, db *store.Store) {
 		for i, each := range part {
 			ids[i] = each.id
 		}
-		found, err := db.GrantUsesCounted(call, ids)
+		found, err := db.LimitGrantUses.Count(call, ids)
 		if err != nil {
 			m.failedRead("could not ask which rows held against their grants count toward them, so they are kept", err, "rows", len(asked))
 			return

@@ -103,7 +103,7 @@ scopes:
 	mine := s.connected(s.client, connector)
 	s.provider.Use(fakeprovider.ClientCredentials, fakeprovider.ClaimsChallenge)
 	refused := s.validate(mine)
-	consents := ConnectorConsents(s.store, s.connectors, s.sealer, s.publicURL)
+	consents := ConnectorConsents(s.store, s.connectors, s.sealer, nil, s.publicURL)
 
 	consent, err := consents(context.Background(), session.ConsentRequest{
 		CustomerID: s.customerID(), ConnectorID: connector, UserID: s.client.userID, ConnectionID: mine,
@@ -203,7 +203,7 @@ func (s *ChatLoginsSuite) echoRanOn(events *websocket.Conn) map[string]any {
 // attemptsOn is how many consents were begun on connection.
 func (s *ChatLoginsSuite) attemptsOn(connection string) int {
 	var attempts int
-	s.Require().NoError(s.store.DB().QueryRowContext(context.Background(),
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
 		"SELECT count(*) FROM connector_authorization_attempts WHERE connection_id = ?", connection).Scan(&attempts))
 	return attempts
 }

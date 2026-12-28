@@ -4,12 +4,14 @@ package ledger_test
 
 import (
 	"context"
+	"math"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/suite"
+	"github.com/uptrace/bun"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage/ledger"
@@ -371,5 +373,42 @@ func (s *LedgerSuite) TestMigratingAgainChangesNothing() {
 	s.Require().NoError(s.ledger.Migrate(s.ctx))
 	var version int64
 	s.Require().NoError(s.ledger.DB().QueryRowContext(s.ctx, "SELECT max(version_id) FROM goose_db_version").Scan(&version))
-	s.Equal(int64(7), version)
+	s.Equal(int64(8), version)
+}
+
+// A migration that waits longer than the serving pool's read timeout, behind another
+// replica's or a long query, still finishes rather than failing while the server runs on.
+func (s *LedgerSuite) TestAMigrationThatWaitsPastTheReadTimeoutFinishes() {
+	unlock := usagetest.HoldMigrateLock(s.T(), s.ledger.DB())
+	released := time.AfterFunc(11*time.Second, unlock)
+	defer released.Stop()
+
+	s.NoError(s.ledger.Migrate(s.ctx))
+}
+
+func (s *LedgerSuite) TestMinInt64AdvisoryLockKeysWorkInPostgres() {
+	minKey := int64(math.MinInt64)
+	err := s.ledger.DB().RunInTx(s.ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		return ledger.LockTiersKey(ctx, tx, minKey)
+	})
+	s.Require().NoError(err)
+
+	conn, err := s.ledger.DB().DB.Conn(s.ctx)
+	s.Require().NoError(err)
+	defer conn.Close()
+	locked, err := ledger.TryLockMigrations(s.ctx, conn, minKey)
+	s.Require().NoError(err)
+	s.Require().True(locked)
+
+	other, err := s.ledger.DB().DB.Conn(s.ctx)
+	s.Require().NoError(err)
+	defer other.Close()
+	locked, err = ledger.TryLockMigrations(s.ctx, other, minKey)
+	s.Require().NoError(err)
+	s.Require().False(locked)
+	s.Require().NoError(ledger.UnlockMigrations(s.ctx, conn, minKey))
+	locked, err = ledger.TryLockMigrations(s.ctx, other, minKey)
+	s.Require().NoError(err)
+	s.Require().True(locked)
+	s.Require().NoError(ledger.UnlockMigrations(s.ctx, other, minKey))
 }

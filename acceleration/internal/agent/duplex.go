@@ -60,6 +60,14 @@ const lostReply = "Sorry, something went wrong on my side. Could you ask me that
 // out every few seconds is nagging, and the answer is what they are waiting for.
 var updateGaps = []time.Duration{10 * time.Second, 15 * time.Second}
 
+// updateRetryGap is the shortest time between two requests for an update while the model fails to write one. A
+// request that takes longer than this, up to updateTimeout, puts off the next one until it ends.
+const updateRetryGap = 5 * time.Second
+
+// maxUnwrittenUpdates is how many updates may go unwritten in one wait before the agent stops asking. It is
+// arrivalTimeout (45 s) divided by updateRetryGap, which is more requests than one transfer's ring has time for.
+const maxUnwrittenUpdates = 9
+
 // uncertainNote is what the model is told about a turn the transcriber was doubtful
 // about. Checking is cheaper than confidently answering the wrong question.
 const uncertainNote = "You did not catch all of that. Check what they meant before " +
@@ -106,6 +114,17 @@ type duplex struct {
 	// often they were told about it since they last spoke.
 	updating string
 	updates  int
+	// unwritten is how many tries at an update produced none in this wait, and retryAt is the earliest time to
+	// ask for an update again when the last try produced none. Both start over at waitSince, which is when the
+	// caller last spoke or the agent last had no work running. They do not start over when the name of the work
+	// changes, since the caller is still in the same wait.
+	unwritten int
+	retryAt   time.Time
+	waitSince time.Time
+	// writing is when the agent asked for the update that the model is writing in this wait, and writingFor is the
+	// work it is about. writing is zero when no update is being written.
+	writing    time.Time
+	writingFor string
 }
 
 // speaker is what one participant is in the middle of.
@@ -141,6 +160,7 @@ func (d *duplex) Heard(participant stt.Participant, text string, quiet bool) str
 	// one is worth asking about again.
 	d.asked = 0
 	d.updates = 0
+	d.startWaitOverLocked()
 	current := d.speakerFor(participant)
 
 	if !d.options.Backchannel || !quiet {
@@ -201,7 +221,7 @@ func (d *duplex) Idle(lastActivity time.Time, quiet, asked bool) bool {
 
 // Update reports whether a caller who has heard nothing for a while is due word that the
 // work they are waiting on is still going. Work names what is running, so new work starts
-// its updates over.
+// its updates over. It does not start the unwritten tries over, since the caller has waited all along.
 func (d *duplex) Update(work string, lastSpokeAt time.Time) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -210,13 +230,65 @@ func (d *duplex) Update(work string, lastSpokeAt time.Time) bool {
 		d.updating = work
 		d.updates = 0
 	}
+	// The agent does not ask for an update while the model is writing one. For new work it waits only until
+	// that request is updateRetryGap old, since the line being written is about the older work.
+	beingWritten := !d.writing.IsZero() && (work == d.writingFor || time.Since(d.writing) < updateRetryGap)
 	gaps := d.options.updateGaps
-	if work == "" || lastSpokeAt.IsZero() || d.updates >= len(gaps) ||
-		time.Since(lastSpokeAt) < gaps[d.updates] {
+	if beingWritten || work == "" || lastSpokeAt.IsZero() || d.updates >= len(gaps) || d.unwritten >= maxUnwrittenUpdates ||
+		time.Since(lastSpokeAt) < gaps[d.updates] || time.Now().Before(d.retryAt) {
 		return false
 	}
 	d.updates++
 	return true
+}
+
+// NoWork records that no work is running, so the tries at an update start over with the next work.
+func (d *duplex) NoWork() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.startWaitOverLocked()
+}
+
+// UpdateAsked records that the model is writing the update asked for at asked. An update it was still writing for
+// this wait is replaced, so that one counts as unwritten.
+func (d *duplex) UpdateAsked(asked time.Time) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.writing.IsZero() {
+		d.unwritten++
+	}
+	d.writing, d.writingFor = asked, d.updating
+}
+
+// UpdateEnded records that the model is no longer writing the update asked for at asked.
+func (d *duplex) UpdateEnded(asked time.Time) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.writing.Equal(asked) {
+		d.writing = time.Time{}
+	}
+}
+
+// UpdateUnwritten removes an unwritten update from the count, so the agent can ask for it again. asked is
+// when the agent tried to write that update.
+func (d *duplex) UpdateUnwritten(asked time.Time) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	// The caller spoke, or the work ended, while the line was written. The line was for an earlier wait, so it
+	// changes nothing in this one. UpdateAsked already counted a line that a newer request replaced.
+	if asked.Before(d.waitSince) || asked.Before(d.writing) {
+		return
+	}
+	// The count can be zero already, since the caller can speak just before asked is taken.
+	d.updates = max(d.updates-1, 0)
+	d.unwritten++
+	d.retryAt = asked.Add(updateRetryGap)
+}
+
+// startWaitOverLocked forgets the tries at an update that produced none. It must be called with the lock held.
+func (d *duplex) startWaitOverLocked() {
+	d.unwritten, d.retryAt, d.waitSince, d.writing = 0, time.Time{}, time.Now(), time.Time{}
 }
 
 // Note is what the model should know about a turn beyond its words, which for now is

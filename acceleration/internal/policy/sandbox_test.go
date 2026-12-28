@@ -4,13 +4,14 @@ package policy
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/redis/rueidis"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/appconfig"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
@@ -31,7 +32,7 @@ type sandboxed struct {
 
 func (s *PolicySuite) sandboxed(change ...func(*Settings)) *sandboxed {
 	service := usagetest.Start(s.T(), usagetest.Options{
-		DSN: usagetest.Database(s.T(), "usage_policy_sandbox"), ManageKey: "manage-" + uuid.NewString(),
+		DSN: usagetest.Database(s.T(), fmt.Sprintf("usage_policy_sandbox_%d", s.workerID)), ManageKey: "manage-" + uuid.NewString(),
 		Logger: slog.New(slog.DiscardHandler),
 	})
 	file, err := ledger.ReadTierFile(devTiers)
@@ -46,8 +47,7 @@ func (s *PolicySuite) sandboxed(change ...func(*Settings)) *sandboxed {
 
 // readingSandboxes is another enforcer reading the same usage service, as another router.
 func (s *PolicySuite) readingSandboxes(service *usagetest.Service, tiers map[string]usage.Tier, change ...func(*Settings)) *sandboxed {
-	configs, err := appconfig.New(appconfig.Options{Store: s.store})
-	s.Require().NoError(err)
+	configs := s.store
 	client, err := usage.NewClient(usage.ClientOptions{URL: service.URL, Token: service.Token})
 	s.Require().NoError(err)
 	written := &logs{}
@@ -60,7 +60,7 @@ func (s *PolicySuite) readingSandboxes(service *usagetest.Service, tiers map[str
 
 // on puts the suite's organization on tier and waits for its standing to be read.
 func (s *PolicySuite) on(enforcer *Enforcer, tier string) {
-	enforcer.Join(s.app, s.org, tier)
+	s.joinTier(enforcer, s.app, s.org, tier)
 	s.eventually(func() bool {
 		enforcer.money.mu.Lock()
 		defer enforcer.money.mu.Unlock()
@@ -106,7 +106,7 @@ func (s *PolicySuite) TestATierWithNetworkNoneGetsNoNetwork() {
 		err := s.sandboxAllowed(b.Enforcer, ask)
 		s.Require().ErrorIs(err, ErrSandboxLimit, name)
 		s.False(Transient(err), name)
-		s.Contains(err.Error(), `the "`+tier.Name+`" tier allows sandboxes no network`, name)
+		s.Contains(err.Error(), `the sandbox limits of the tier "`+tier.Name+`" allow no network access`, name)
 	}
 	s.NoError(s.sandboxAllowed(b.Enforcer, SandboxAsk{}), "an isolated sandbox")
 }
@@ -125,7 +125,7 @@ func (s *PolicySuite) TestASandboxAboveTheTierIsRefused() {
 		err := s.sandboxAllowed(b.Enforcer, SandboxAsk{Config: ask})
 		s.Require().ErrorIs(err, ErrSandboxLimit, field)
 		s.Contains(err.Error(), "sandbox_options."+field, "the limit is named")
-		s.Contains(err.Error(), `the "`+tier.Name+`" tier allows at most`)
+		s.Contains(err.Error(), `the sandbox limits of the tier "`+tier.Name+`" allow a maximum of`)
 	}
 	s.NoError(s.sandboxAllowed(b.Enforcer, SandboxAsk{Config: sandbox.Config{
 		CPU: *limits.MaxCPU, MemoryGB: *limits.MaxMemoryGB, DiskGB: *limits.MaxDiskGB,
@@ -143,6 +143,23 @@ func (s *PolicySuite) TestATierWithAnAllowListAllowsOneAndNotTheWholeNetwork() {
 	s.ErrorIs(s.sandboxAllowed(b.Enforcer, SandboxAsk{Config: sandbox.Config{Network: true}}), ErrSandboxLimit)
 }
 
+func (s *PolicySuite) TestAnAllowListOfEveryAddressCountsAsFullNetworkAccess() {
+	b := s.sandboxed()
+	tier := s.limited(b.tiers, usage.NetworkAllowList)
+	s.on(b.Enforcer, tier.Name)
+
+	s.NoError(s.sandboxAllowed(b.Enforcer, SandboxAsk{Config: sandbox.Config{NetworkAllowList: []string{"203.0.113.0/24"}}}))
+	s.NoError(s.sandboxAllowed(b.Enforcer, SandboxAsk{Config: sandbox.Config{AllowedDomains: []string{"*.example.org"}}}))
+	for _, ranges := range [][]string{{"0.0.0.0/0"}, {"::/0"}, {"203.0.113.0/24", "32.0.0.0/3"}, {"2000::/3"}} {
+		err := s.sandboxAllowed(b.Enforcer, SandboxAsk{Config: sandbox.Config{NetworkAllowList: ranges}})
+		s.Require().ErrorIs(err, ErrSandboxLimit, "%v", ranges)
+		s.Contains(err.Error(), "an allow list entry in sandbox_options covers the whole network, which counts as full network access")
+	}
+	for _, domains := range [][]string{{"*"}, {"*.com"}, {"api.example.org", "*.co.uk"}} {
+		s.ErrorIs(s.sandboxAllowed(b.Enforcer, SandboxAsk{Config: sandbox.Config{AllowedDomains: domains}}), ErrSandboxLimit, "%v", domains)
+	}
+}
+
 func (s *PolicySuite) TestAnOrganizationsOwnSandboxLimitsAreLaidOverItsTiers() {
 	b := s.sandboxed()
 	tier := s.limited(b.tiers, usage.NetworkNone)
@@ -157,10 +174,10 @@ func (s *PolicySuite) TestAnOrganizationsOwnSandboxLimitsAreLaidOverItsTiers() {
 	s.NoError(s.sandboxAllowed(b.Enforcer, SandboxAsk{Config: sandbox.Config{CPU: cpu}}))
 	err := s.sandboxAllowed(b.Enforcer, SandboxAsk{Config: sandbox.Config{CPU: cpu + 1}})
 	s.Require().ErrorIs(err, ErrSandboxLimit)
-	s.Contains(err.Error(), "the organization's own sandbox limits")
+	s.Contains(err.Error(), "the sandbox limits of the organization allow")
 	err = s.sandboxAllowed(b.Enforcer, SandboxAsk{Config: sandbox.Config{DiskGB: *limits.MaxDiskGB + 1}})
 	s.Require().ErrorIs(err, ErrSandboxLimit)
-	s.Contains(err.Error(), `the "`+tier.Name+`" tier`, "a field the override leaves is the tier's")
+	s.Contains(err.Error(), `the sandbox limits of the tier "`+tier.Name+`"`, "a field the override leaves is the tier's")
 }
 
 func (s *PolicySuite) TestATierWithNoSandboxLimitsBoundsNothing() {
@@ -189,7 +206,7 @@ func (s *PolicySuite) TestOffChecksNoSandboxAndCountsNone() {
 	_, client := s.redis()
 	b := s.sandboxed(sharingSlots(client), func(settings *Settings) { settings.Mode = config.LimitsOff })
 	tier := s.limited(b.tiers, usage.NetworkNone)
-	b.Join(s.app, s.org, tier.Name)
+	s.joinTier(b.Enforcer, s.app, s.org, tier.Name)
 
 	slots, err := b.Sandbox(s.ctx, ownerOf(s.app), SandboxAsk{Config: sandbox.Config{Network: true, CPU: 64}})
 
@@ -202,12 +219,11 @@ func (s *PolicySuite) TestOffChecksNoSandboxAndCountsNone() {
 func (s *PolicySuite) unread(change ...func(*Settings)) *Enforcer {
 	unreachable, err := usage.NewClient(usage.ClientOptions{URL: "http://127.0.0.1:1", Token: "none"})
 	s.Require().NoError(err)
-	configs, err := appconfig.New(appconfig.Options{Store: s.store})
-	s.Require().NoError(err)
+	configs := s.store
 	enforcer := s.newEnforcer(configs, nil, append([]func(*Settings){func(settings *Settings) {
 		settings.Usage, settings.FirstRead = unreachable, 20*time.Millisecond
 	}}, change...)...)
-	enforcer.Join(s.app, s.org, usage.DefaultTier)
+	s.joinTier(enforcer, s.app, s.org, usage.DefaultTier)
 	return enforcer
 }
 
@@ -268,7 +284,10 @@ func (s *PolicySuite) TestOneSandboxMoreThanTheTierRunsAtOnceIsRefusedOnEveryRou
 	}
 	_, err := there.Take(s.ctx, false)
 	s.Require().ErrorIs(err, ErrSandboxLimit, "another router counts this one's")
-	s.Contains(err.Error(), "at a time")
+	s.Contains(err.Error(), "at the same time")
+	busy, ok := errors.AsType[*SandboxesBusy](err)
+	s.Require().True(ok, "a reader that may learn only the limit can read it")
+	s.Equal(most, busy.Most)
 
 	releases[0]()
 	releases[0]()
@@ -323,7 +342,7 @@ func (s *PolicySuite) TestASandboxRunsWhenTheSlotsCannotBeCounted() {
 	tier := s.limited(b.tiers, usage.NetworkNone)
 	s.on(b.Enforcer, tier.Name)
 	slots := s.slots(b)
-	proxy.stop()
+	proxy.Stop()
 
 	release, err := slots.Take(s.ctx, false)
 
@@ -331,7 +350,7 @@ func (s *PolicySuite) TestASandboxRunsWhenTheSlotsCannotBeCounted() {
 	s.Nil(release, "no slot held, so the sandbox asks for one again")
 	s.Contains(b.logs.String(), "could not count the organization's running sandboxes")
 
-	proxy.down.Store(false)
+	proxy.Down.Store(false)
 	s.eventually(func() bool {
 		release, err = slots.Take(s.ctx, false)
 		return err == nil && release != nil
@@ -345,7 +364,7 @@ func (s *PolicySuite) TestASandboxCanceledWhileCountingLogsNothing() {
 	tier := s.limited(b.tiers, usage.NetworkNone)
 	s.on(b.Enforcer, tier.Name)
 	slots := s.slots(b)
-	proxy.stop()
+	proxy.Stop()
 	canceled, cancel := context.WithCancel(s.ctx)
 	cancel()
 

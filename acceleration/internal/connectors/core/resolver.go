@@ -2,8 +2,42 @@ package core
 
 import (
 	"context"
+	"errors"
 	"time"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
+
+// ErrKeyUnavailable means the connection's credentials could not be opened because the key that
+// protects them cannot be used just now. The credentials are fine and the connection stays as it is,
+// so the caller fails this use and the user can try again later.
+// The wrapped cause can name a setting or a KMS key, so pass the error through KeyFault before it
+// reaches a sandbox or a model.
+var ErrKeyUnavailable = errors.New("the key that protects this connection's credentials is unavailable, " +
+	"so they could not be used. The connection is unchanged. Try again in a few minutes")
+
+// KeyFault is ErrKeyUnavailable without its cause when err is one, and err as it is otherwise.
+func KeyFault(err error) error {
+	if errors.Is(err, ErrKeyUnavailable) {
+		return stack.Wrap(ErrKeyUnavailable)
+	}
+	return err
+}
+
+// ResolveError is an error the Resolver returned for the credential of a request a transport
+// sends, with the same text and cause. The request's error wraps it, so a caller can tell a
+// failure to get the credential from the provider's answer.
+type ResolveError struct {
+	Err error
+}
+
+func (e *ResolveError) Error() string {
+	return e.Err.Error()
+}
+
+func (e *ResolveError) Unwrap() error {
+	return e.Err
+}
 
 // ConnectionRef names one connection within one tenant. It is all a caller passes to get a
 // credential, so no caller can choose the scheme, the stored credentials or the store.
@@ -30,6 +64,10 @@ type Resolver interface {
 	// (Signal.At), zero when it does not say: a connection a consent connected after it
 	// holds a newer grant than the one the signal is about, and stays connected.
 	Revoke(ctx context.Context, ref ConnectionRef, why SignalKind, endedAt time.Time) error
+	// RevokeOfClient marks a connected connection as needing a reconnect only when its stored
+	// credentials were issued by the given OAuth client registration and client ID, regardless of
+	// when the grant was connected.
+	RevokeOfClient(ctx context.Context, ref ConnectionRef, why SignalKind, registration ClientRegistrationMethod, clientID string) error
 }
 
 // CredentialRequest is what one call asks of a credential.
@@ -87,4 +125,12 @@ type CredentialState struct {
 	// DefinitionRevision is the manifest revision the connection reads: the one the consent
 	// that stored Credentials ran on, which sets it. A refresh keeps it.
 	DefinitionRevision int
+	// Inputs are what the connection was created with. A write that moves DefinitionRevision
+	// keeps only the inputs that revision declares, since a build that refuses an undeclared
+	// input must still read the connection.
+	Inputs map[string]string
+	// Client is the OAuth client that Credentials were issued to. It is zero when no client is recorded.
+	// A consent or a credentials write whose scheme names its client sets it in the same commit that
+	// stores the new Credentials. Any other write keeps it.
+	Client OAuthClient
 }

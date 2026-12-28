@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/sdks/go/acceleration"
-	"github.com/GetStream/Vision-Agents/sdks/go/agents"
-	"github.com/GetStream/Vision-Agents/sdks/go/stream"
+	"github.com/GetStream/stream-agents-go/acceleration"
+	"github.com/GetStream/stream-agents-go/agents"
+	"github.com/GetStream/stream-agents-go/stream"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/gorilla/websocket"
@@ -134,8 +134,9 @@ func newRouter(t *testing.T) *router {
 			backend.mu.Unlock()
 			// The router hangs up once a close has ended the session
 			// (acceleration/internal/api/sessionws.go, case "close"), and Leave waits for
-			// that hang-up for up to five seconds (sdks/go/stream/accelerated.go,
-			// awaitHangup). A stand-in that kept reading would hold every close that long.
+			// that hang-up for up to five seconds (stream/accelerated.go, awaitHangup, in
+			// GetStream/stream-agents-go). A stand-in that kept reading would hold every close
+			// that long.
 			if frame["type"] == "close" {
 				return
 			}
@@ -330,7 +331,7 @@ func step(cmd tea.Cmd, patience time.Duration) []tea.Msg {
 // out. Only that command is: what it leads to re-arms itself, like the cursor's blink.
 func settle(m *Model, cmd tea.Cmd) {
 	patience := silence
-	if m.connecting {
+	if m.phase == phaseConnecting {
 		patience = 10 * time.Second
 	}
 	feed(m, step(cmd, patience))

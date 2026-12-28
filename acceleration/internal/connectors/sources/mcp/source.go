@@ -6,8 +6,6 @@ package mcp
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,7 +22,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
-// Kind is the name a manifest's sources[].kind gives this source, and its key in
+// Kind is the name a manifest's tool_sources[].kind gives this source, and its key in
 // core.Registry.ToolSources.
 const Kind = core.SourceKindMCP
 
@@ -68,7 +66,10 @@ type Source struct {
 	callTimeout    time.Duration
 }
 
-var _ core.ToolSource = (*Source)(nil)
+var (
+	_ core.ToolSource       = (*Source)(nil)
+	_ core.InstructedSource = (*Source)(nil)
+)
 
 // New is the mcp source.
 func New() *Source {
@@ -83,10 +84,17 @@ func (*Source) Kind() string {
 // Discover lists every tool the connection's MCP server offers, reading every tools/list page,
 // each with its schema digest and the scopes the manifest says it needs.
 func (s *Source) Discover(ctx context.Context, b core.ResolvedBinding) ([]core.ToolSpec, error) {
+	specs, _, err := s.DiscoverInstructions(ctx, b)
+	return specs, err
+}
+
+// DiscoverInstructions lists the tools as Discover does, and also returns what the server
+// said about using them at initialize, trimmed as Open trims it.
+func (s *Source) DiscoverInstructions(ctx context.Context, b core.ResolvedBinding) ([]core.ToolSpec, string, error) {
 	// The connection's client as it is: validate's requests keep its timeout.
 	session, listed, err := s.open(ctx, b, b.HTTP)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer func() { _ = session.Close() }()
 	rule := sourceRule(b.Manifest)
@@ -94,11 +102,11 @@ func (s *Source) Discover(ctx context.Context, b core.ResolvedBinding) ([]core.T
 	for _, tool := range listed {
 		digest, err := ToolSchemaDigest(tool)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		schema, err := schemaObject(tool.InputSchema)
 		if err != nil {
-			return nil, stack.Wrap(fmt.Errorf("mcp: tool %q: %w", tool.Name, err))
+			return nil, "", stack.Wrap(fmt.Errorf("the input schema of the MCP tool %q is not a JSON object", tool.Name))
 		}
 		specs = append(specs, core.ToolSpec{
 			Name:         tool.Name,
@@ -108,13 +116,14 @@ func (s *Source) Discover(ctx context.Context, b core.ResolvedBinding) ([]core.T
 			NeedsScopes:  needsScopes(rule, tool.Name),
 		})
 	}
-	return specs, nil
+	return specs, strings.TrimSpace(session.InitializeResult().Instructions), nil
 }
 
 // Open lists the server's tools and keeps only the granted ones whose schema digest still
-// matches the grant, each offered to the model as the binding's alias, Separator and its
-// name. A tool not granted, or whose schema changed since it was granted, is not offered and
-// never called; nor is one whose input schema does not compile.
+// matches the grant, or that the grant's approval approves (Approved), each offered to the
+// model as the binding's alias, Separator and its name. A tool not granted, or whose schema
+// changed since it was granted and is not approved, is not offered and never called; nor is
+// one whose input schema does not compile.
 //
 // The alias must not hold Separator, so the name a model calls splits back into one alias
 // and one tool: two bindings cannot offer the same name.
@@ -127,23 +136,29 @@ func (s *Source) Open(ctx context.Context, b core.ResolvedBinding, grants []core
 	if err != nil {
 		return nil, err
 	}
-	granted := make(map[string]string, len(grants))
+	granted := make(map[string]core.ToolGrant, len(grants))
 	for _, grant := range grants {
-		granted[grant.Name] = grant.SchemaDigest
+		granted[grant.Name] = grant
 	}
 	set := &Toolset{session: session, timeout: b.Binding.Timeout, targets: map[string]target{},
-		instructions: strings.TrimSpace(session.InitializeResult().Instructions)}
+		instructions: strings.TrimSpace(session.InitializeResult().Instructions), maskedDigests: map[string]string{}}
 	for _, tool := range listed {
-		want, found := granted[tool.Name]
+		grant, found := granted[tool.Name]
 		if !found {
 			continue
 		}
 		digest, err := ToolSchemaDigest(tool)
-		if err != nil || digest != want {
+		if err != nil {
 			continue
 		}
 		schema, err := schemaObject(tool.InputSchema)
 		if err != nil {
+			continue
+		}
+		if spec := (core.ToolSpec{Name: tool.Name, Description: tool.Description, InputSchema: schema}); digest != grant.SchemaDigest && !grant.Approval.Approves(spec) {
+			if masked, err := grant.Approval.MaskedDigest(spec); err == nil && len(grant.Approval.Masks) > 0 {
+				set.maskedDigests[tool.Name] = masked
+			}
 			continue
 		}
 		validator, err := compileSchema(schema)
@@ -157,21 +172,9 @@ func (s *Source) Open(ctx context.Context, b core.ResolvedBinding, grants []core
 	return set, nil
 }
 
-// ToolSchemaDigest is the SHA-256, in hex, of the JSON of a tool's name, description and input
-// schema: everything the model is shown. encoding/json writes map keys sorted, so the same
-// schema has the same digest whatever order the server sent it in. The prototype's
-// (internal/mcp/mcp.go:166-178 at cf62af0d).
+// ToolSchemaDigest is core.MCPToolDigest of tool: the digest a grant pins.
 func ToolSchemaDigest(tool *mcp.Tool) (string, error) {
-	data, err := json.Marshal(struct {
-		Name        string `json:"name"`
-		Description string `json:"description"`
-		InputSchema any    `json:"input_schema"`
-	}{Name: tool.Name, Description: tool.Description, InputSchema: tool.InputSchema})
-	if err != nil {
-		return "", stack.Wrap(fmt.Errorf("mcp: tool %q schema: %w", tool.Name, err))
-	}
-	digest := sha256.Sum256(data)
-	return hex.EncodeToString(digest[:]), nil
+	return core.MCPToolDigest(tool.Name, tool.Description, tool.InputSchema)
 }
 
 // callClient is the connection's client for an opened Toolset: the same client, with a
@@ -217,7 +220,7 @@ func (s *Source) open(ctx context.Context, b core.ResolvedBinding, client *http.
 	}()
 	select {
 	case got := <-done:
-		return got.session, asked(b.Manifest, rule, got.listed), got.err
+		return got.session, asked(b, rule, got.listed), got.err
 	case <-startup.Done():
 		// The SDK's Connect can outlast its context: against a server that never answers it
 		// returns only when the client's Timeout cuts the request (go-sdk v1.8.0), 10 s for
@@ -255,13 +258,15 @@ func connect(ctx context.Context, b core.ResolvedBinding, base *http.Client, end
 		// session stays open for the calls after it (refuseAuthorization).
 		OAuthHandler: refuseAuthorization{},
 	}, nil)
+	// The SDK error has the text of the server. The caller of a validate receives it with no
+	// prefix (last_validation.error). The log lines contain the connector.
 	if err != nil {
-		return nil, nil, stack.Wrap(fmt.Errorf("mcp: connect to %s: %w", b.Manifest.ConnectorID, err))
+		return nil, nil, stack.Wrap(err)
 	}
 	listed, err := listTools(ctx, session)
 	if err != nil {
 		_ = session.Close()
-		return nil, nil, stack.Wrap(fmt.Errorf("mcp: %s: %w", b.Manifest.ConnectorID, err))
+		return nil, nil, stack.Wrap(err)
 	}
 	return session, listed, nil
 }
@@ -277,14 +282,14 @@ func listTools(ctx context.Context, session *mcp.ClientSession) ([]*mcp.Tool, er
 	for {
 		result, err := session.ListTools(ctx, &mcp.ListToolsParams{Cursor: cursor})
 		if err != nil {
-			return nil, fmt.Errorf("tools/list: %w", err)
+			return nil, err
 		}
 		listed = append(listed, result.Tools...)
 		if result.NextCursor == "" {
 			return listed, nil
 		}
 		if seen[result.NextCursor] {
-			return nil, errors.New("tools/list repeated a pagination cursor")
+			return nil, errors.New("the MCP server sent the same pagination cursor twice in its list of tools")
 		}
 		seen[result.NextCursor] = true
 		cursor = result.NextCursor
@@ -293,16 +298,21 @@ func listTools(ctx context.Context, session *mcp.ClientSession) ([]*mcp.Tool, er
 
 // sourceRule is the manifest's mcp source, or nil.
 func sourceRule(m core.ResolvedManifest) *core.SourceRule {
-	return core.MCPSource(m.Sources)
+	return core.MCPSource(m.ToolSources)
 }
 
 // asked is listed without each tool the manifest says needs a scope its scopes.list never
-// asks for (AI-1394): no consent grants that scope, so a call could only be refused. Discover
-// and Open both read the list through open, so a validate, the tools it stores and a session
-// never see such a tool.
-func asked(m core.ResolvedManifest, rule *core.SourceRule, listed []*mcp.Tool) []*mcp.Tool {
+// asks for (AI-1394): no consent grants that scope, so a call could only be refused. When the
+// app asks for a subset of the list, a scope outside the subset or the connection's grant
+// counts as never asked for (core.ScopePolicy.Offered). Discover and Open both read the list
+// through open, so a validate, the tools it stores and a session never see such a tool.
+//
+// A tool named core.InstructionsPin is left out too, since its pin would be the one the
+// server's instructions are pinned in.
+func asked(b core.ResolvedBinding, rule *core.SourceRule, listed []*mcp.Tool) []*mcp.Tool {
+	scopes := b.Manifest.Scopes.Offered(b.Connection.ScopeSubset, b.Connection.GrantedScopes)
 	return slices.DeleteFunc(listed, func(tool *mcp.Tool) bool {
-		return len(rule.UnaskedScopes(m.Scopes, tool.Name)) > 0
+		return tool.Name == core.InstructionsPin || len(rule.UnaskedScopes(scopes, tool.Name)) > 0
 	})
 }
 
@@ -377,7 +387,7 @@ func (refuseAuthorization) Authorize(_ context.Context, _ *http.Request, respons
 	return fmt.Errorf("mcp: the server refused the request with %d %s", response.StatusCode, http.StatusText(response.StatusCode))
 }
 
-// capped sets headers, the manifest's sources[].headers, on a copy of each request, hands it to
+// capped sets headers, the manifest's tool_sources[].headers, on a copy of each request, hands it to
 // base and caps what can be read of the response at maxResponseBytes.
 type capped struct {
 	base    http.RoundTripper

@@ -21,6 +21,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/mcp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -77,6 +78,38 @@ type dispatcher struct {
 	// instructions are what the servers of the custom bindings opened said about using
 	// their tools (said).
 	instructions []serverSaid
+	// held are the connections the session's bindings are open on. A login's dispatcher has its
+	// own, which openLogin copies here once the login opens its binding.
+	held *heldConnections
+}
+
+// heldConnections are the connections a session's bindings are open on, by alias: each one on
+// which the session's open or a later login offered the model at least one tool. A delegation
+// weighs the parent's bindings there (childRunner.sensitiveComplaint).
+type heldConnections struct {
+	mu      sync.Mutex
+	byAlias map[string]string
+}
+
+func (h *heldConnections) hold(alias, connectionID string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.byAlias[alias] = connectionID
+}
+
+// of returns the connection each of bindings is open on, "" for one that is open on none. A
+// session with no bindings has no heldConnections.
+func (h *heldConnections) of(bindings []store.ConnectorBinding) map[string]string {
+	held := make(map[string]string, len(bindings))
+	if h == nil {
+		return held
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, binding := range bindings {
+		held[binding.Name] = h.byAlias[binding.Name]
+	}
+	return held
 }
 
 // said is what the servers of the custom bindings d opened said about using their tools,
@@ -115,12 +148,14 @@ func (d *dispatcher) Run(ctx context.Context, call llm.ToolCall) ([]llm.ContentP
 	if !ok {
 		// A name under a bound alias that was not opened is a tool the grant does not
 		// allow, or one the provider stopped offering. It goes nowhere else.
-		if alias, _, cut := strings.Cut(call.Name, mcp.Separator); cut && d.spec.boundAlias(alias) {
+		alias, _, cut := strings.Cut(call.Name, mcp.Separator)
+		if binding, bound := d.spec.binding(alias); cut && bound {
 			// A binding waiting for its person to log in answers with the login.
 			if waiting, ok := d.logins.waiting(alias); ok {
 				return d.runLogin(ctx, waiting, call)
 			}
 			if why, found := d.leftOut[call.Name]; found {
+				reportRefused(ctx, binding.ConnectorID, store.InvocationDenied, why)
 				return llm.TextParts(toolLeftOut(why)), nil
 			}
 			return nil, errUnknownTool(call.Name)
@@ -137,28 +172,38 @@ func (d *dispatcher) Run(ctx context.Context, call llm.ToolCall) ([]llm.ContentP
 // for a tool the binding's require_approval names as the session opened it or as the config is
 // now, once the session's user allows the call (holdForApproval). A person can answer minutes
 // later, so an allowed call is read again before it is sent, and its row counts its latency
-// from the answer. It records the call's row, refused or run.
+// from the answer. It records the call's row, refused or run. A tool's own failure
+// (core.ToolError) is returned without what the call's Exchange redacts: the model and the
+// caller read it, and it can echo the connection's credential.
 func (d *dispatcher) checkedCall(ctx context.Context, r route, call llm.ToolCall) ([]llm.ContentPart, error) {
 	started := time.Now()
 	current, err := d.recheck(ctx, r)
 	if err != nil {
-		d.record(r, call, started, failure{kind: store.InvocationDenied}, err)
+		d.record(ctx, r, call, started, failure{kind: store.InvocationDenied}, err)
 		return nil, err
 	}
 	if r.binding.RequiresApproval(r.tool) || current.RequiresApproval(r.tool) {
+		if !d.approvals.mayApprove(ctx, d.spec, r.binding.RequiresApproval(r.tool)) {
+			parts, how := cannotApprove(call)
+			d.record(ctx, r, call, started, how, nil)
+			return parts, nil
+		}
 		allowed, parts, how, err := d.holdForApproval(ctx, r, call)
 		if !allowed {
-			d.record(r, call, started, how, err)
+			d.record(ctx, r, call, started, how, err)
 			return parts, err
 		}
 		started = time.Now()
 		if _, err := d.recheck(ctx, r); err != nil {
-			d.record(r, call, started, failure{kind: store.InvocationDenied}, err)
+			d.record(ctx, r, call, started, failure{kind: store.InvocationDenied}, err)
 			return nil, err
 		}
 	}
 	parts, how, err := d.call(ctx, r, call)
-	d.record(r, call, started, how, err)
+	d.record(ctx, r, call, started, how, err)
+	if reported, ok := errors.AsType[*core.ToolError](err); ok && how.redact != nil {
+		return parts, stack.Wrap(harness.Correctable(&core.ToolError{Message: how.redact(reported.Message)}))
+	}
 	return parts, err
 }
 
@@ -189,8 +234,7 @@ func answerOf(exchange *core.Exchange) failure {
 
 // record queues the row of one call that started at started and ended now, as how says.
 // The row names the binding, the connection and the tool, and the shape of call's arguments
-// (argumentShape), never what the call was asked or answered, except the start of the
-// provider's error for a call that failed (error_message, below). An incognito session's names no
+// (argumentShape), never what the call was asked or answered. An incognito session's names no
 // session and keeps no shape: the lengths come from the conversation.
 //
 // A call that failed or was refused also leaves one Warn line, "connector call failed", on the
@@ -209,13 +253,17 @@ func answerOf(exchange *core.Exchange) failure {
 // names the row it wrote.
 //
 // A failed call's row keeps the status, nil when none was answered, and an error_message: the
-// line's provider_body when the provider answered a 4xx or a 5xx with one, since the MCP
-// client's error for it often says only the status, else its provider_message, so the row holds
-// nothing the line does not (AI-1244). Example: a 403 whose body says why keeps that body; an
-// MCP isError, which comes in a 200, keeps the tool's words.
+// router's own words for a call it held (heldByTheRouter, heldByTheCap), else "the call failed
+// with the error_type" and the error type in quotes. A caller reads the row, so it keeps nothing
+// of what the provider said: the line has that, under the row's id. Example: a 403 keeps `the
+// call failed with the error_type "customer_auth"`; an MCP isError, which comes in a 200, keeps
+// `the call failed with the error_type "external_server"`.
 //
-// Every call is also counted, by its connector and how it ended, and timed (metrics.go).
-func (d *dispatcher) record(r route, call llm.ToolCall, started time.Time, how failure, err error) {
+// Every call is also counted, by its connector and how it ended, and timed (metrics.go), and
+// reported to the agent for its own line (agent.ReportTool): the connector, the kind and the
+// line's redacted words of the failure: its provider_body when it has one, else its
+// provider_message. A denied call is reported as refused, since nothing was sent.
+func (d *dispatcher) record(ctx context.Context, r route, call llm.ToolCall, started time.Time, how failure, err error) {
 	sessionID := d.spec.ID
 	var arguments []store.ArgumentShape
 	if d.spec.Incognito {
@@ -239,25 +287,33 @@ func (d *dispatcher) record(r route, call llm.ToolCall, started time.Time, how f
 		message = core.LoggedMessage(err, how.redact)
 	}
 	// A call that answered has no failure to say: no status, no message. The body is "" unless
-	// the last answer was a 4xx or a 5xx (core.Exchange.ErrorBody).
-	row.ErrorMessage = cmp.Or(body, message)
+	// the last answer was a 4xx or a 5xx (core.Exchange.ErrorBody). The row keeps the router's
+	// own words for a call it held, else fixed words with the error type: the provider's answer
+	// and the call's error name hosts, addresses and what the provider said, so they are the
+	// log line's below, under the invocation's id.
+	row.ErrorMessage = how.message
+	if row.ErrorMessage == "" && how.kind != "" {
+		row.ErrorMessage = fmt.Sprintf("the call failed with the error_type %q", how.kind)
+	}
 	if how.status != 0 {
 		row.ProviderStatus = &how.status
 	}
 	d.invocations.Record(row)
+	agent.ReportTool(ctx, agent.ToolReport{Connector: row.ConnectorID, ErrorCode: how.kind, Error: cmp.Or(body, message),
+		Refused: how.kind == store.InvocationDenied})
 	if how.kind == "" {
 		return
 	}
-	fields := []any{"customer", row.CustomerID, "connection", row.ConnectionID,
+	fields := []any{"app_id", row.CustomerID, "connection", row.ConnectionID,
 		"connector", row.ConnectorID, "binding", row.Binding, "tool", row.Tool, "session", row.SessionID,
 		"invocation", row.ID, "error_type", row.ErrorType, "latency_ms", row.LatencyMs,
 		"provider_status", how.status, "provider_message", message,
 		"provider_host", how.host, "provider_body", body}
 	if how.challenge != "" {
-		fields = append(fields, "www_authenticate", core.CutAtRune(how.challenge, providerMessageBytes))
+		fields = append(fields, "www_authenticate", quote.CutAtRune(how.challenge, providerMessageBytes))
 	}
 	if how.retryAfter != "" {
-		fields = append(fields, "retry_after", core.CutAtRune(how.retryAfter, providerMessageBytes))
+		fields = append(fields, "retry_after", quote.CutAtRune(how.retryAfter, providerMessageBytes))
 	}
 	d.logger.Warn("connector call failed", fields...)
 }
@@ -434,12 +490,17 @@ func (d *dispatcher) admit(ctx context.Context, deadline time.Time, r route, cal
 	}
 	waiting, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	release, err := d.slots.take(waiting, r.connection.ID, r.maxInFlight)
+	release, waited, err := d.slots.take(waiting, r.connection.ID, r.maxInFlight)
 	if err != nil {
 		if ctx.Err() == nil {
 			return nil, llm.TextParts(busy(call.Name, r.maxInFlight)), failure{kind: store.InvocationDenied, message: heldByTheCap(r.maxInFlight)}, nil
 		}
 		return nil, nil, failure{kind: store.InvocationClientTimeout}, stack.Wrap(fmt.Errorf("session: %s was not sent: %w", call.Name, err))
+	}
+	// Only a call that waited for its slot reads the hold again: the call it waited behind may
+	// have been answered 429 meanwhile.
+	if !waited {
+		return release, nil, failure{}, nil
 	}
 	if wait := d.limiter.Wait(ctx, r.limit); wait > 0 {
 		release()
@@ -484,7 +545,8 @@ func (d *dispatcher) send(ctx context.Context, deadline time.Time, r route, call
 // for the call's log line, with the rest of what the requests saw (answerOf).
 //
 //	the connection has no credential to give (resolver.ErrNotConnected), or
-//	  the provider answered 401 or 403                      customer_auth
+//	  the provider answered 401 or 403, or a 2xx that
+//	  refused the credential (core.JudgeAnswer)             customer_auth
 //	the provider could not renew the credential just now    external_server
 //	the turn ended (an interruption) after a request left    outcome_unknown
 //	  before any left                                        client_timeout
@@ -505,7 +567,8 @@ func failed(turn context.Context, exchange *core.Exchange) failure {
 func failedAs(turn context.Context, seen *core.Exchange, status int) string {
 	credential := seen.CredentialError()
 	switch {
-	case errors.Is(credential, resolver.ErrNotConnected) || status == http.StatusUnauthorized || status == http.StatusForbidden:
+	case errors.Is(credential, resolver.ErrNotConnected) || status == http.StatusUnauthorized || status == http.StatusForbidden ||
+		seen.CredentialRefused():
 		return store.InvocationCustomerAuth
 	case errors.Is(credential, resolver.ErrTemporarilyUnavailable):
 		return store.InvocationExternalServer
@@ -537,9 +600,9 @@ func rateLimited(name string, wait time.Duration) string {
 // heldByTheRouter is the error_message, and the log line's provider_message, of a call the
 // limiter held before sending (AI-1244): its error_type stays denied, as on the base, and this
 // says why, with the seconds the model reads. The form is fixed, for a reader to match on:
-// "rate limited by the router: retry after <seconds>s".
+// "the provider limits the rate of calls: try again after <seconds> seconds".
 func heldByTheRouter(wait time.Duration) string {
-	return fmt.Sprintf("rate limited by the router: retry after %ds", retryAfterSeconds(wait))
+	return fmt.Sprintf("the provider limits the rate of calls: try again after %d seconds", retryAfterSeconds(wait))
 }
 
 // busy is what the model reads of a call that waited its whole timeout behind the
@@ -550,10 +613,10 @@ func busy(name string, limit int) string {
 }
 
 // heldByTheCap is the error_message, and the log line's provider_message, of a call busy
-// answered. The form is fixed, for a reader to match on: "held by the router: in-flight
-// limit <limit> reached on the connection".
+// answered. The form is fixed, for a reader to match on: "the number of calls in progress on
+// the connection is at the maximum of <limit>".
 func heldByTheCap(limit int) string {
-	return fmt.Sprintf("held by the router: in-flight limit %d reached on the connection", limit)
+	return fmt.Sprintf("the number of calls in progress on the connection is at the maximum of %d", limit)
 }
 
 // retryAfterSeconds is wait in whole seconds rounded up, as Retry-After's delay-seconds are
@@ -577,7 +640,7 @@ func (d *dispatcher) recheck(ctx context.Context, r route) (store.ConnectorBindi
 		return store.ConnectorBinding{}, stack.Wrap(fmt.Errorf("session: connector %q: %s, so %s was not called",
 			r.binding.Name, why, r.binding.Name+mcp.Separator+r.tool))
 	}
-	config, err := d.store.AgentConfig(ctx, d.spec.CustomerID, d.spec.ConfigID)
+	config, err := d.store.AgentConfigs.Get(ctx, d.spec.CustomerID, d.spec.ConfigID)
 	if err != nil {
 		return refuse("the agent config could not be read")
 	}
@@ -596,7 +659,7 @@ func (d *dispatcher) recheck(ctx context.Context, r route) (store.ConnectorBindi
 	case !slices.Contains(current.Tools, store.ToolGrant{Name: r.tool, SchemaDigest: r.digest}):
 		return refuse("the tool is no longer granted")
 	}
-	connection, err := d.store.ConnectorConnection(ctx, d.spec.CustomerID, r.connection.ID)
+	connection, err := d.store.ConnectorConnections.Get(ctx, d.spec.CustomerID, r.connection.ID)
 	switch {
 	case errors.Is(err, store.ErrNoConnectorConnection):
 		return refuse("the connection is gone")
@@ -613,9 +676,19 @@ func (d *dispatcher) recheck(ctx context.Context, r route) (store.ConnectorBindi
 	return current, nil
 }
 
-// boundAlias reports whether a connector binding of the spec is called alias.
-func (s Spec) boundAlias(alias string) bool {
-	return slices.ContainsFunc(s.ConnectorBindings, func(b store.ConnectorBinding) bool { return b.Name == alias })
+// binding is the connector binding of the spec called alias, if there is one.
+func (s Spec) binding(alias string) (store.ConnectorBinding, bool) {
+	index := slices.IndexFunc(s.ConnectorBindings, func(b store.ConnectorBinding) bool { return b.Name == alias })
+	if index < 0 {
+		return store.ConnectorBinding{}, false
+	}
+	return s.ConnectorBindings[index], true
+}
+
+// reportRefused reports a call the router answered itself, without calling the provider. The
+// agent's line then logs it as refused, not as a call that worked.
+func reportRefused(ctx context.Context, connector, code, why string) {
+	agent.ReportTool(ctx, agent.ToolReport{Connector: connector, ErrorCode: code, Error: why, Refused: true})
 }
 
 // toolPolicy is what the binding of the tool offered as name asks of the agent
@@ -625,11 +698,11 @@ func (s Spec) boundAlias(alias string) bool {
 // bound alias, or a binding with no policy.
 func (d *dispatcher) toolPolicy(name string) agent.ToolPolicy {
 	alias, _, cut := strings.Cut(name, mcp.Separator)
-	index := slices.IndexFunc(d.spec.ConnectorBindings, func(b store.ConnectorBinding) bool { return b.Name == alias })
-	if !cut || index < 0 || d.spec.ConnectorBindings[index].Policy == nil {
+	binding, bound := d.spec.binding(alias)
+	if !cut || !bound || binding.Policy == nil {
 		return agent.ToolPolicy{}
 	}
-	policy := d.spec.ConnectorBindings[index].Policy
+	policy := binding.Policy
 	return agent.ToolPolicy{PreSpeech: policy.PreSpeech, Waits: policy.OnInterrupt == store.InterruptWait,
 		Cancels: policy.OnInterrupt == store.InterruptCancel}
 }

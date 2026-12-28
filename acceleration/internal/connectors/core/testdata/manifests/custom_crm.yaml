@@ -17,6 +17,6 @@ endpoints:
 schemes: [api_key]
 # Operations are reviewed, digest-pinned data of the http source (row 12; T25), not this
 # schema.
-sources:
+tool_sources:
   - kind: http
     endpoint: api_base

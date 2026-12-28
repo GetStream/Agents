@@ -151,7 +151,7 @@ func (s *TelnyxSuite) TestANumberNoLongerForSaleIsNotOrdered() {
 
 	_, err := s.provider.BuyNumber(s.ctx, phone.Order{E164: "+15125551234"})
 
-	s.ErrorContains(err, "not for sale")
+	s.ErrorContains(err, "does not sell the phone number")
 	s.ErrorIs(err, phone.ErrInvalid)
 	s.Equal(http.MethodGet, s.seen.method)
 }
@@ -174,6 +174,34 @@ func (s *TelnyxSuite) TestANumberThisAccountDoesNotOwnCannotBeReleased() {
 	err := s.provider.ReleaseNumber(s.ctx, "+15125551234")
 
 	s.ErrorContains(err, "not one of this account's numbers")
+}
+
+func (s *TelnyxSuite) TestANumberThisAccountHoldsIsFoundByItsNumber() {
+	s.answer(`{"data":[{"id":"num-3","phone_number":"+15125551234","status":"purchase-pending"}]}`)
+
+	id, held, err := s.provider.HoldsNumber(s.ctx, "+15125551234")
+
+	s.Require().NoError(err)
+	s.True(held, "a purchase still pending is the account's number")
+	s.Empty(id, "the number's own id is not the purchase's, which is its order's")
+	s.Equal("+15125551234", s.seen.query.Get("filter[phone_number]"))
+}
+
+// A number Telnyx still lists after its purchase failed, or after it was given back or ported
+// away, is not one the account holds.
+func (s *TelnyxSuite) TestANumberListedAsFailedOrGoneIsNotHeld() {
+	for _, status := range []string{"purchase-failed", "port-failed", "deleted", "ported-out"} {
+		s.answer(`{"data":[{"id":"num-3","phone_number":"+15125551234","status":"` + status + `"}]}`)
+
+		_, held, err := s.provider.HoldsNumber(s.ctx, "+15125551234")
+
+		s.Require().NoError(err)
+		s.False(held, status)
+	}
+	s.answer(`{"data":[]}`)
+	_, held, err := s.provider.HoldsNumber(s.ctx, "+15125551234")
+	s.Require().NoError(err)
+	s.False(held, "not listed at all")
 }
 
 func (s *TelnyxSuite) TestConfiguringInboundAssignsTheNumberToTheConnection() {
@@ -233,6 +261,27 @@ func (s *TelnyxSuite) TestDiallingOutStartsATeXMLCallThatDialsTheTrunk() {
 
 	s.Equal("v3:cc-1", placed.VendorCallID)
 	s.Equal("queued", placed.Status)
+}
+
+func (s *TelnyxSuite) TestASecureSipAddressIsDialledAsSipOverTLS() {
+	s.answer(`{"call_sid":"v3:cc-1","status":"queued"}`)
+	placing := s.outbound()
+	placing.To = "sips:queue@pbx.example.com"
+
+	_, err := s.provider.Dial(s.ctx, placing)
+	s.Require().NoError(err)
+
+	s.Equal("sip:queue@pbx.example.com;transport=tls", s.seen.body["To"])
+}
+
+func (s *TelnyxSuite) TestASipAddressWithAnIPHostIsNotSentToTelnyx() {
+	placing := s.outbound()
+	placing.To = "sip:queue@10.0.0.5"
+
+	_, err := s.provider.Dial(s.ctx, placing)
+
+	s.ErrorIs(err, phone.ErrInvalid)
+	s.Nil(s.seen.body, "nothing is sent to Telnyx")
 }
 
 func (s *TelnyxSuite) TestCallsShareTheirNumbersTrunk() {
@@ -335,15 +384,19 @@ func (s *TelnyxSuite) TestACallPlacedWithNoStatusIsQueued() {
 
 func (s *TelnyxSuite) TestDiallingRefusesTermsItCannotSend() {
 	bridge := phone.Bridge{URI: "sip:+15125550100@app.sip.example.com"}
-	for refusal, outbound := range map[string]phone.Outbound{
-		"telnyx: telnyx rings for 5 to 120 seconds, not 3":   {RingTimeout: 3 * time.Second},
-		"telnyx: telnyx rings for 5 to 120 seconds, not 121": {RingTimeout: 121 * time.Second},
-		`telnyx: TeXML plays only "0123456789*#w", not "W1"`: {InitialDigits: "W1"},
-		`telnyx: TeXML plays only "0123456789*#w", not "1A"`: {InitialDigits: "1A"},
-		"telnyx: custom SIP headers are not known to reach the person on a TeXML call": {
-			Headers: map[string]string{"X-Ticket": "42"},
-		},
+	ringRefusal := `ring_timeout_seconds must be 5 or higher and 120 or lower for the vendor "telnyx"`
+	digitsRefusal := `initial_digits must contain only the keys "0123456789*#w" for the vendor "telnyx"`
+	for _, refused := range []struct {
+		refusal  string
+		outbound phone.Outbound
+	}{
+		{ringRefusal, phone.Outbound{RingTimeout: 3 * time.Second}},
+		{ringRefusal, phone.Outbound{RingTimeout: 121 * time.Second}},
+		{digitsRefusal, phone.Outbound{InitialDigits: "W1"}},
+		{digitsRefusal, phone.Outbound{InitialDigits: "1A"}},
+		{`the vendor "telnyx" cannot send custom SIP headers`, phone.Outbound{Headers: map[string]string{"X-Ticket": "42"}}},
 	} {
+		refusal, outbound := refused.refusal, refused.outbound
 		outbound.From, outbound.To, outbound.Bridge = "+15125550100", "+15125550123", bridge
 		s.seen = request{}
 
@@ -655,13 +708,13 @@ func (s *TelnyxSuite) TestPressingDigitsActsOnThePersonsLegWithoutEndingIt() {
 
 func (s *TelnyxSuite) TestPressingWithoutACallOrDigitsIsRejected() {
 	s.ErrorContains(s.provider.SendDigits(s.ctx, "", "1"), "call to press them on")
-	s.ErrorContains(s.provider.SendDigits(s.ctx, "cc-1", ""), "digits to press")
+	s.ErrorContains(s.provider.SendDigits(s.ctx, "cc-1", ""), "digits must not be empty")
 }
 
 func (s *TelnyxSuite) TestACallWithoutBothEndsIsRejected() {
 	_, err := s.provider.Dial(s.ctx, phone.Outbound{To: "+15550001111"})
 
-	s.ErrorContains(err, "from and a to")
+	s.ErrorContains(err, "from and to must not be empty")
 }
 
 func (s *TelnyxSuite) TestAFailureFromTelnyxSaysWhatTelnyxSaid() {

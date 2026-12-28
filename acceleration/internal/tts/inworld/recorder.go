@@ -17,6 +17,8 @@ import (
 	"unicode/utf16"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 )
@@ -49,6 +51,13 @@ var ErrFormat = errors.New("inworld: format is not one Inworld records")
 
 // ErrTextTooLong says a recording's text is more than one request to /tts/v1/voice takes.
 var ErrTextTooLong = errors.New("inworld: text is longer than one recording takes")
+
+// marked marks err as mark and does not change its text. The caller receives the text with no
+// prefix.
+type marked struct{ err, mark error }
+
+func (m marked) Error() string   { return m.err.Error() }
+func (m marked) Unwrap() []error { return []error{m.err, m.mark} }
 
 // minRecordingSampleRate and maxRecordingSampleRate bound sampleRateHertz
 // (https://docs.inworld.ai/api-reference/ttsAPI/texttospeech/synthesize-speech, read 2026-10-19).
@@ -160,9 +169,9 @@ func (r *Recorder) Voice() string { return r.options.VoiceID }
 func (r *Recorder) Check(recording tts.Recording) error {
 	// One request is one file, and files are not joined: mp3 and wav cannot be cut
 	// together byte for byte, so a longer text goes to a vendor that takes it.
-	if units := utf16Length(recording.Text); units > MaxRecordingText {
-		return stack.Wrap(fmt.Errorf("%w: %d UTF-16 code units, at most %d",
-			ErrTextTooLong, units, MaxRecordingText))
+	if utf16Length(recording.Text) > MaxRecordingText {
+		return stack.Wrap(marked{err: fmt.Errorf("text must have %d UTF-16 code units or fewer for this model", MaxRecordingText),
+			mark: ErrTextTooLong})
 	}
 	return nil
 }
@@ -211,27 +220,37 @@ func (r *Recorder) Record(ctx context.Context, recording tts.Recording) (tts.Rec
 	request.Header.Set("Authorization", "Basic "+r.options.APIKey)
 	request.Header.Set("Content-Type", "application/json")
 
+	// A failure after the request is sent is Inworld's, unless the router cancelled the
+	// request or its time ran out.
 	response, err := r.client.Do(request)
 	if err != nil {
-		return tts.Recorded{}, stack.Wrap(fmt.Errorf("inworld: record: %w", err))
+		err = fmt.Errorf("inworld: record: %w", err)
+		if ctx.Err() == nil {
+			err = providerfailure.Wrap(err)
+		}
+		return tts.Recorded{}, stack.Wrap(err)
 	}
 	defer response.Body.Close()
 
 	raw, err := io.ReadAll(response.Body)
 	if err != nil {
-		return tts.Recorded{}, stack.Wrap(fmt.Errorf("inworld: read response: %w", err))
+		err = fmt.Errorf("inworld: read response: %w", err)
+		if ctx.Err() == nil {
+			err = providerfailure.Wrap(err)
+		}
+		return tts.Recorded{}, stack.Wrap(err)
 	}
 	if response.StatusCode != http.StatusOK {
-		return tts.Recorded{}, stack.Wrap(fmt.Errorf("inworld: record: %s: %s",
-			response.Status, strings.TrimSpace(string(raw))))
+		return tts.Recorded{}, stack.Wrap(providerfailure.Wrap(fmt.Errorf("inworld: record: %s: %s",
+			response.Status, strings.TrimSpace(string(raw)))))
 	}
 	var answer recorderResponse
 	if err := json.Unmarshal(raw, &answer); err != nil {
-		return tts.Recorded{}, stack.Wrap(fmt.Errorf("inworld: decode response: %w", err))
+		return tts.Recorded{}, stack.Wrap(providerfailure.Wrap(fmt.Errorf("inworld: decode response: %w", err)))
 	}
 	audio, err := base64.StdEncoding.DecodeString(answer.AudioContent)
 	if err != nil {
-		return tts.Recorded{}, stack.Wrap(fmt.Errorf("inworld: decode audio: %w", err))
+		return tts.Recorded{}, stack.Wrap(providerfailure.Wrap(fmt.Errorf("inworld: decode audio: %w", err)))
 	}
 
 	return tts.Recorded{
@@ -271,7 +290,7 @@ func recordingFormat(name string) (audioConfig, error) {
 	if name == "" {
 		name = DefaultRecordingFormat
 	}
-	refused := stack.Wrap(fmt.Errorf("%w: %s", ErrFormat, name))
+	refused := stack.Wrap(marked{err: fmt.Errorf("the format %q is not available for this model", quote.Value(name)), mark: ErrFormat})
 	parts := strings.Split(name, "_")
 	encoding, known := recordingEncodings[parts[0]]
 	if !known || len(parts) < 2 {

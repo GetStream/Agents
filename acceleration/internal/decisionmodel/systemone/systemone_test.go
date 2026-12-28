@@ -264,7 +264,7 @@ func (s *SystemOneSuite) TestTheStateReachesTheWireWithItsPartsNamed() {
 func (s *SystemOneSuite) TestARequestWithNoQuestionsIsNotSent() {
 	_, err := s.ask("anything", map[string]decisionmodel.Question{})
 
-	s.ErrorContains(err, "at least one question")
+	s.ErrorContains(err, "questions must have 1 item or more")
 	s.Zero(s.web.calls)
 }
 
@@ -402,4 +402,14 @@ func (s *SystemOneSuite) TestAVendorThatSendsNoCostHasNone() {
 	s.Require().NoError(err)
 
 	s.Zero(answers.VendorCostMicros())
+}
+
+func (s *SystemOneSuite) TestAudioInputIsRefusedBeforeCallingTheAPI() {
+	_, err := s.client.Classify(s.ctx, decisionmodel.Request{
+		Audio:     []decisionmodel.Audio{{Data: []byte("wav"), MIMEType: "audio/wav"}},
+		Questions: map[string]decisionmodel.Question{"heard": decisionmodel.Noul("Did anyone speak?", "", "")},
+	})
+
+	s.ErrorContains(err, "audio input is not supported")
+	s.Empty(s.web.path, "no request should be sent for an unsupported modality")
 }

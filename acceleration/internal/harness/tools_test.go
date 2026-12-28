@@ -1,11 +1,14 @@
 package harness
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 )
 
 // testTools are two tools whose schemas are the shape a real one has, so a test about what
@@ -54,6 +57,20 @@ func (s *ToolsSuite) TestTheBuiltInSetIsUsable() {
 
 	_, known = tools.Lookup("press")
 	s.True(known)
+}
+
+func (s *ToolsSuite) TestATransferSaysGoodbyeOnlyWithoutASummary() {
+	tools, err := DefaultTools()
+	s.Require().NoError(err)
+
+	transfer, known := tools.Lookup("transfer")
+	s.Require().True(known)
+	s.Contains(transfer.Description, "Do not say goodbye, because you stay with them if nobody answers.")
+	s.Contains(transfer.Description, "tell the caller that you are connecting them and ask them to hold.")
+	s.Contains(transfer.Description, "Give a summary to introduce the caller to whoever picks up")
+	s.Contains(transfer.Description, "Say goodbye only if you leave it out.")
+	s.NotContains(transfer.Description, "say goodbye in the same reply")
+	s.Equal([]any{"to"}, transfer.Parameters["required"], "a transfer to a number may be cold")
 }
 
 func (s *ToolsSuite) TestOnlyAModelWithToolsIsToldHowToUseThem() {
@@ -158,6 +175,20 @@ func (s *ToolsSuite) TestAToolWithoutADescriptionIsRefused() {
 	s.ErrorContains(err, "description")
 }
 
+func (s *ToolsSuite) TestARefusalRepeatsOnlyTheStartOfALongToolName() {
+	long := strings.Repeat("n", 20*quote.Limit)
+
+	for label, tools := range map[string][]Tool{
+		"no description": {{Name: long}},
+		"declared twice": {{Name: long, Description: "one"}, {Name: long, Description: "two"}},
+	} {
+		err := Tools{Tools: tools}.Validate()
+
+		s.ErrorContains(err, `"`+long[:quote.Limit]+`"`, label)
+		s.Less(len(err.Error()), 400, label)
+	}
+}
+
 func (s *ToolsSuite) TestAToolWithoutANameIsRefused() {
 	err := Tools{Tools: []Tool{{Description: "does something"}}}.Validate()
 
@@ -171,7 +202,7 @@ func (s *ToolsSuite) TestTwoToolsWithOneNameAreRefused() {
 		{Name: "transfer", Description: "another way"},
 	}}.Validate()
 
-	s.ErrorContains(err, "twice")
+	s.ErrorContains(err, `two tools have the name "transfer"`)
 }
 
 func (s *ToolsSuite) TestAnEmptySetOffersNothingRatherThanAnEmptyList() {
@@ -228,6 +259,83 @@ func (s *ToolsSuite) TestTheBuiltInSourcesDeferToTheOnesAboveThem() {
 
 	s.Contains(lookup.Description, "after a matching skill and before searching the web")
 	s.Contains(search.Description, "only when a matching skill and the knowledge base have nothing")
+}
+
+func (s *ToolsSuite) TestTheLookupToolsSayTheSearchMatchesWordsAndToRetryAMiss() {
+	// A query finds nothing when none of its words is in any passage, and a passage that says
+	// the same thing in other words is ranked low or missed, so a model that is not told so
+	// concludes the knowledge base has no answer.
+	built, err := DefaultTools()
+	s.Require().NoError(err)
+	lookup, known := built.Lookup("lookup")
+	s.Require().True(known)
+	s.Equal("Search the agent's knowledge base for authoritative documents, reference material, "+
+		"and answers. Use it whenever a question is not already answered by your instructions or a "+
+		"matching skill, rather than guessing or saying you cannot help. Look here after a matching "+
+		"skill and before searching the web: the knowledge base is the authoritative source for this "+
+		"agent, even where the web says otherwise. The search matches the words of the query, not "+
+		"their meaning. When it finds nothing, search again with synonyms, related terms or another "+
+		"form of the word before concluding that the knowledge base does not cover the question.", strings.TrimSpace(lookup.Description))
+
+	noop := func(context.Context, string, string) (string, error) { return "", nil }
+	offered := (&manager{lookup: noop}).tools(&task{})
+	s.Require().Len(offered, 1)
+	s.Equal("Search the agent's knowledge base for authoritative documents, reference material, and "+
+		"answers. The knowledge base is the authoritative source for this agent, even where the web "+
+		"says otherwise. The search matches the words of the query, not their meaning. When it finds "+
+		"nothing, search again with synonyms, related terms or another form of the word before "+
+		"concluding that the knowledge base does not cover the question.", offered[0].Description)
+}
+
+func (s *ToolsSuite) TestTheBuiltInLookupToolMakesNoAppOrVoiceAssumptions() {
+	built, err := DefaultTools()
+	s.Require().NoError(err)
+	lookup, known := built.Lookup("lookup")
+	s.Require().True(known)
+
+	combined := strings.ToLower(lookup.Description + "\n" + queryDescription(s, lookup.Parameters))
+	s.NotContains(combined, "opening hours")
+	s.NotContains(combined, "handbook")
+	s.NotContains(combined, "this business")
+	s.NotContains(combined, "fills the pause")
+	s.NotContains(combined, "caller")
+}
+
+func (s *ToolsSuite) TestTheBuiltInSearchToolMakesNoAppOrVoiceAssumptions() {
+	built, err := DefaultTools()
+	s.Require().NoError(err)
+	search, known := built.Lookup("search")
+	s.Require().True(known)
+
+	combined := strings.ToLower(search.Description + "\n" + queryDescription(s, search.Parameters))
+	s.NotContains(combined, "handbook")
+	s.NotContains(combined, "whether a place is open")
+	s.NotContains(combined, "the road")
+	s.NotContains(combined, "fills the pause")
+	s.NotContains(combined, "caller")
+}
+
+func (s *ToolsSuite) TestSubagentLookupAndSearchToolsMakeNoAppAssumptions() {
+	noop := func(context.Context, string, string) (string, error) { return "", nil }
+	offered := (&manager{lookup: noop, search: noop}).tools(&task{})
+	s.Require().Len(offered, 2)
+
+	for _, tool := range offered {
+		combined := strings.ToLower(tool.Description + "\n" + queryDescription(s, tool.Parameters))
+		s.NotContains(combined, "this business", tool.Name)
+		s.NotContains(combined, "opening hours", tool.Name)
+		s.NotContains(combined, "handbook", tool.Name)
+		s.NotContains(combined, "prices", tool.Name)
+	}
+}
+
+func queryDescription(s *ToolsSuite, parameters map[string]any) string {
+	properties, ok := parameters["properties"].(map[string]any)
+	s.Require().True(ok)
+	query, ok := properties["query"].(map[string]any)
+	s.Require().True(ok)
+	description, _ := query["description"].(string)
+	return description
 }
 
 func (s *ToolsSuite) TestLookupMissesWhatWasNeverDeclared() {

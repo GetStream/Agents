@@ -16,8 +16,10 @@ const (
 	MemorySearch = "search"
 	// MemoryAdd is an exchange handed over to be learned from.
 	MemoryAdd = "add"
-	// MemoryForget is a session's or a user's memories deleted.
+	// MemoryForget is a session's, some of its turns' or a user's memories deleted.
 	MemoryForget = "forget"
+	// MemoryList is a page of a user's or a session's memories read.
+	MemoryList = "list"
 )
 
 // memoryFailed is the error code of a memory call that failed.
@@ -86,18 +88,58 @@ func (o OwnedMemory) Remember(ctx context.Context, scope memory.Scope, messages 
 	return err
 }
 
-// Truncate deletes everything known about one user of one app.
-func (o OwnedMemory) Truncate(ctx context.Context, appID, userID string) error {
-	_, err := routing.Call(ctx, o.memory.meter(o.owner, MemoryForget), func(ctx context.Context) (memory.Billed, error) {
+// List reads a page of a user's or a session's memories.
+func (o OwnedMemory) List(ctx context.Context, appID string, of memory.Of, page memory.Page) (memory.Listed, error) {
+	return routing.Call(ctx, o.memory.meter(o.owner, MemoryList), func(ctx context.Context) (memory.Listed, error) {
+		return o.memory.backend.List(ctx, appID, of, page)
+	})
+}
+
+// Truncate deletes everything known about one user of one app, and says how many memories it
+// deleted.
+func (o OwnedMemory) Truncate(ctx context.Context, appID, userID string) (int, error) {
+	forgot, err := routing.Call(ctx, o.memory.meter(o.owner, MemoryForget), func(ctx context.Context) (memory.Forgot, error) {
 		return o.memory.backend.Truncate(ctx, appID, userID)
+	})
+	return forgot.Deleted, err
+}
+
+// ForgetRun deletes what one session of one app learned, and says how many memories it deleted.
+func (o OwnedMemory) ForgetRun(ctx context.Context, appID, runID string) (int, error) {
+	forgot, err := routing.Call(ctx, o.memory.meter(o.owner, MemoryForget), func(ctx context.Context) (memory.Forgot, error) {
+		return o.memory.backend.ForgetRun(ctx, appID, runID)
+	})
+	return forgot.Deleted, err
+}
+
+// ForgetTurns deletes what some turns of one session of one app taught the store.
+func (o OwnedMemory) ForgetTurns(ctx context.Context, appID, runID string, turnIDs []string) error {
+	if len(turnIDs) == 0 {
+		return nil
+	}
+	_, err := routing.Call(ctx, o.memory.meter(o.owner, MemoryForget), func(ctx context.Context) (memory.Billed, error) {
+		return o.memory.backend.ForgetTurns(ctx, appID, runID, turnIDs)
 	})
 	return err
 }
 
-// ForgetRun deletes what one session of one app learned.
-func (o OwnedMemory) ForgetRun(ctx context.Context, appID, runID string) error {
+// MoveUser runs a pass of filing what is known about one user of one app under another. It is
+// recorded as an add, billed per memory copied; a pass that copied nothing records no row.
+func (o OwnedMemory) MoveUser(ctx context.Context, appID, fromUserID, toUserID string, held func(context.Context) error) (memory.Moved, error) {
+	meter := o.memory.meter(o.owner, MemoryAdd)
+	meter.Omit = func(used pricing.Quantities) bool { return used[pricing.Requests] == 0 }
+	return routing.Call(ctx, meter, func(ctx context.Context) (memory.Moved, error) {
+		return o.memory.backend.MoveUser(ctx, appID, fromUserID, toUserID, held)
+	})
+}
+
+// DeleteMemories deletes memories of one app by id.
+func (o OwnedMemory) DeleteMemories(ctx context.Context, appID string, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
 	_, err := routing.Call(ctx, o.memory.meter(o.owner, MemoryForget), func(ctx context.Context) (memory.Billed, error) {
-		return o.memory.backend.ForgetRun(ctx, appID, runID)
+		return o.memory.backend.DeleteMemories(ctx, appID, ids)
 	})
 	return err
 }

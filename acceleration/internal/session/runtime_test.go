@@ -117,12 +117,13 @@ func (s *RuntimeSuite) manages() {
 	s.T().Cleanup(speaker.Close)
 
 	manager, err := NewManager(ManagerOptions{
-		LLM:    reasoner,
-		STT:    transcriber,
-		TTS:    speaker,
-		Store:  s.store,
-		Pricer: s.prices,
-		Logger: logger,
+		Permissions: testPermissions,
+		LLM:         reasoner,
+		STT:         transcriber,
+		TTS:         speaker,
+		Store:       s.store,
+		Pricer:      s.prices,
+		Logger:      logger,
 		Edge: func(context.Context, Spec, streamapp.Bound, *slog.Logger) (agent.Edge, error) {
 			edge := newQuietEdge()
 			s.edgesMu.Lock()
@@ -165,7 +166,7 @@ func (s *RuntimeSuite) runtime(sessionID string) []store.Request {
 // written is the session's runtime rows written so far, oldest first.
 func (s *RuntimeSuite) written(sessionID string) []store.Request {
 	var rows []store.Request
-	s.Require().NoError(s.store.DB().NewSelect().Model(&rows).
+	s.Require().NoError(s.store.GlobalDB().NewSelect().Model(&rows).
 		Where("customer_id = ?", s.customer).
 		Where("session_id = ?", sessionID).
 		Where("modality = ?", string(routing.Runtime)).
@@ -202,7 +203,7 @@ func totalSeconds(rows []store.Request) int64 {
 
 func (s *RuntimeSuite) TestASessionRecordsRuntimeUntilItCloses() {
 	s.manages()
-	created, err := s.opens(Spec{Text: true})
+	created, err := s.opens(Spec{Origin: OriginBackend, Text: true})
 	s.Require().NoError(err)
 
 	time.Sleep(runtimeSlice*2 + runtimeSlice/2)
@@ -223,7 +224,7 @@ func (s *RuntimeSuite) TestASessionRecordsRuntimeUntilItCloses() {
 
 func (s *RuntimeSuite) TestASessionsRuntimeIsPricedInItsRegion() {
 	s.manages()
-	created, err := s.opens(Spec{Text: true, Region: pricing.RegionEU})
+	created, err := s.opens(Spec{Origin: OriginBackend, Text: true, Region: pricing.RegionEU})
 	s.Require().NoError(err)
 
 	time.Sleep(runtimeSlice)
@@ -239,7 +240,7 @@ func (s *RuntimeSuite) TestASessionsRuntimeIsPricedInItsRegion() {
 
 func (s *RuntimeSuite) TestStartingVoiceSwitchesTheRuntimeMode() {
 	s.manages()
-	created, err := s.opens(Spec{Text: true})
+	created, err := s.opens(Spec{Origin: OriginBackend, Text: true})
 	s.Require().NoError(err)
 
 	time.Sleep(runtimeSlice)
@@ -266,20 +267,20 @@ func (s *RuntimeSuite) TestASessionThatFailsToOpenIsNotBilled() {
 	s.refuses = true
 	id := "runtime-" + uuid.NewString()
 
-	_, err := s.opens(Spec{ID: id})
+	_, err := s.opens(Spec{Origin: OriginBackend, ID: id})
 	s.Require().Error(err)
 
 	s.Empty(s.runtime(id), "the time spent failing to join is not the customer's")
-	kept, err := s.store.SessionExists(s.ctx, id)
+	kept, err := s.store.Sessions.Exists(s.ctx, id)
 	s.Require().NoError(err)
 	s.False(kept, "a session that never opened is not one to list or count")
 }
 
 func (s *RuntimeSuite) TestShuttingDownStopsEverySessionsRuntimeBeforeClosingAny() {
 	s.manages()
-	first, err := s.opens(Spec{})
+	first, err := s.opens(Spec{Origin: OriginBackend})
 	s.Require().NoError(err)
-	second, err := s.opens(Spec{})
+	second, err := s.opens(Spec{Origin: OriginBackend})
 	s.Require().NoError(err)
 	// Each call is still speaking, so closing it waits for the speech to go out.
 	s.edgesMu.Lock()
@@ -344,7 +345,7 @@ func (s *RuntimeSuite) TestShuttingDownStopsEverySessionsRuntimeBeforeClosingAny
 
 func (s *RuntimeSuite) TestTheGreetingIsTheSessionsFirstRecordedTurn() {
 	s.manages()
-	created, err := s.opens(Spec{Greeting: "Hi, I'm listening."})
+	created, err := s.opens(Spec{Origin: OriginBackend, Greeting: "Hi, I'm listening."})
 	s.Require().NoError(err)
 	s.edgesMu.Lock()
 	call := s.edges[0]
@@ -355,12 +356,12 @@ func (s *RuntimeSuite) TestTheGreetingIsTheSessionsFirstRecordedTurn() {
 	// Eventually runs its condition off the test goroutine, where a failed Require cannot stop the test.
 	s.Require().EventuallyWithT(func(c *assert.CollectT) {
 		require.NoError(c, created.FlushRecords(s.ctx))
-		turns, err = s.store.SessionResponses(s.ctx, s.customer, created.ID(), 10, nil)
+		turns, err = s.store.Responses.Select(s.ctx, s.customer, created.ID(), store.ResponseFilter{Limit: 10})
 		require.NoError(c, err)
 		require.NotEmpty(c, turns)
 		require.Equal(c, store.ResponseCompleted, turns[0].Status)
 	}, settleFor, 10*time.Millisecond, "the greeting was never written down")
-	items, err := s.store.SessionItems(s.ctx, s.customer, created.ID(), turns[0].ID, 10, nil)
+	items, err := s.store.ResponseItems.Select(s.ctx, s.customer, created.ID(), store.ItemFilter{ResponseID: turns[0].ID, Limit: 10})
 	s.Require().NoError(err)
 	said := slices.IndexFunc(items, func(item store.AgentResponseItem) bool {
 		return item.Kind == store.ItemAnswer && item.Text == "Hi, I'm listening."

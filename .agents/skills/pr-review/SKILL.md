@@ -101,8 +101,7 @@ branches, stashes, or discards changes. Do not do its steps by hand.
 All reads, searches, and tests for this review run in the printed directory. Say which path you
 used.
 
-Set up only what the tests you run need: `uv sync` in the Python package under test, `npm install`
-in `sdks/js` or `dashboard`. Go needs nothing.
+Go needs no workspace setup.
 
 Leave the worktree in place when you finish. Reuse that path on the next review of the same number. Remove it only if the user asks.
 
@@ -148,31 +147,41 @@ misleads a reader, `Nit:`. A passing test suite does not clear an untested branc
 
 For performance, compare the new path with the code it replaces. Flag a query, request, or lock that now runs once per item in a loop, a chatty call moved onto a hot path, or an unbounded read where the old code was bounded. Name the loop and the call inside it. Do not flag a single extra query with no multiplier.
 
-Before judging tests, read the matching skill: `.claude/skills/go-testing/SKILL.md` for Go, `AGENTS.md` for Python (`uv`, never `python -m`, no mocks). Do not run integration tests unless the finding depends on them.
+Before judging tests, read the matching skill: `.claude/skills/go-testing/SKILL.md` for Go. Do not run integration tests unless the finding depends on them.
 
 ## Repo checks
 
-Before judging a change, read the skill for the area it touches: the `router-*` skill for a router
-option or provider, `pagination` and `query` for a list endpoint, `sdk` and the `sdk-<lang>` skill
-for an SDK.
+Before judging a change, read the skill for the area it touches: the `go` skill
+(`.claude/skills/go/SKILL.md` and the file that its list names for the change) for Go code, the
+`router-*` skill for a router option or provider, `pagination` and `query` for a list endpoint,
+`sdk` and the `sdk-<lang>` skill for an SDK.
 
 - **Generated files.** A change to a Huma operation must ship a regenerated
-  `acceleration/api/openapi.yaml` and regenerated clients. Do not review those files or another
-  SDK's generated models line by line. When the diff touches `acceleration/internal/api/`,
-  `acceleration/api/`, or `sdks/js/`, run `"$SKILL/scripts/generated.sh" <review-dir> <baseRefName>`.
-  It checks `openapi.yaml` and `sdks/js/src/generated/api.ts` at the head and at the merge base,
-  and exits 1 only for drift the PR introduces. Drift it reports as inherited from the base is not
+  `acceleration/api/openapi.yaml`. Do not review that file line by line. When the diff touches
+  `acceleration/internal/api/` or `acceleration/api/`, run
+  `"$SKILL/scripts/generated.sh" <review-dir> <baseRefName>`.
+  It checks `openapi.yaml` at the head and at the merge base. It still exits 1 only for
+  drift that the PR introduces. Drift it reports as inherited from the base is not
   a finding. Leave the posture integration test to CI. An operation added to
   `acceleration/api/legacy.yaml` is a finding.
 - **Client access.** An operation newly marked `x-client-accessible` can be called from an end
   user's device. Review it as a security change: what a user's token can now read or change.
-- **SDKs.** An SDK change lands in Go first, with a note at the bottom of the sdk skill that the other
-  SDKs still need it; the others catch up in their own PRs. A non-Go SDK change is a finding only when
-  the Go change is not on the base yet and the sdk skill has no note for it.
+- **SDKs.** An SDK change lands in Go first, in GetStream/stream-agents-go, with a new file in `.claude/skills/sdk/notes/` saying what
+  the other SDKs still need; the others catch up in their own PRs. Each SDK regenerates its own code from the spec
+  in its own repository.
+  A non-Go SDK change is a finding only
+  when the Go change is not in GetStream/stream-agents-go yet and `notes/` has no note for it. A note added to the end of
+  `.claude/skills/sdk/SKILL.md` instead of a file, or any edit to the root `CHANGELOG.md` outside a release PR other than one
+  breaking-change line under `# Unreleased`, is a finding: both made every two open PRs conflict.
 - **Migrations.** A file under `acceleration/migrations/` must apply to existing rows, not only an
   empty database. Flag a lock or rewrite of a large table and a down migration that loses data.
 - **Plugins.** A `plugins/*/pyproject.toml` must keep `packages = ["vision_agents"]` and
   `readme = "README.md"`.
+- **Errors and descriptions.** For a new or changed message or code of an `APIError`, a socket
+  error frame or the `error` field of a resource, read "Messages for a caller" in
+  `.claude/skills/go/errors.md`. For a new or changed `doc:` tag or other API description, read
+  "Descriptions" in `.claude/skills/go/api.md`. A new or changed text that breaks these rules is a
+  finding: name the rule. Do not report old texts that the PR does not change.
 
 ## Report
 
@@ -209,8 +218,8 @@ diff.
 models inside the loop over policies, one query per policy where the old code ran one join. Not run:
 no fixture with more than one policy.
 
-**Question:** `sdks/js/src/generated/api.ts` changed, but `generated.sh` was not run (`npm ci`
-failed offline). Running it settles whether the client matches the spec.
+**Question:** `sdks/rust/src/types.rs` changed, but `generated.sh` was not run (Docker was
+not running). Running it settles whether the client matches the spec.
 
 **Nit:** `acceleration/internal/api/policies.go:140`: `p2` holds the organization policy;
 `orgPolicy` says so.

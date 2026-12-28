@@ -5,16 +5,20 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/stretchr/testify/suite"
@@ -22,8 +26,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core/contracttest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2cc"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
 )
 
@@ -364,7 +368,7 @@ func (s *OAuth2CCSuite) TestAClientRFC6749CannotSendIsRefusedWithoutQuotingIt() 
 		{oauth2cc.SuppliedClientID: "idé", oauth2cc.SuppliedClientSecret: srv.ClientSecret},
 	} {
 		_, _, err := s.scheme(srv.Client()).Complete(s.ctx, core.CompleteInput{Manifest: manifest(srv), Supplied: client})
-		s.ErrorContains(err, "oauth2cc: client_")
+		s.ErrorContains(err, "values.client_")
 		s.NotContains(err.Error(), srv.ClientSecret)
 	}
 	s.Zero(srv.Hits(fakeprovider.PathToken))
@@ -375,7 +379,7 @@ func (s *OAuth2CCSuite) TestASuppliedValueItDoesNotTakeIsRefused() {
 	in := supplied(srv)
 	in["api_key"] = srv.ClientSecret
 	_, _, err := s.scheme(srv.Client()).Complete(s.ctx, core.CompleteInput{Manifest: manifest(srv), Supplied: in})
-	s.ErrorContains(err, `"api_key" is not a value oauth2_client_credentials takes`)
+	s.EqualError(err, `values must not contain the key "api_key": use "client_id" and "client_secret"`)
 	s.NotContains(err.Error(), srv.ClientSecret)
 }
 
@@ -508,6 +512,62 @@ func (s *OAuth2CCSuite) TestALostAnswerIsTransientSinceARetrySpendsNothing() {
 	s.Equal(core.OutcomeTransient, s.outcome(err).Kind)
 }
 
+// With its context live, a token answer that fails to read is Transient and no network
+// failure, so PUT credentials still answers 400 "try again later". An empty 200 is no token.
+func (s *OAuth2CCSuite) TestATokenAnswerThatFailsInTimeIsTheProvidersFault() {
+	srv := fakeprovider.New(s.T(), fakeprovider.ClientCredentials)
+	for _, row := range []struct {
+		body func() io.Reader
+		text string
+	}{
+		{unreadable, "transient: oauth2cc: token: the router cannot read the answer of the provider"},
+		{empty, "transient: oauth2cc: token: HTTP 200 without a readable access_token"},
+	} {
+		client := s.answeringAt(srv, fakeprovider.PathToken, row.body, false)
+
+		_, _, err := s.scheme(client).Complete(s.ctx, core.CompleteInput{Manifest: manifest(srv), Supplied: supplied(srv)})
+
+		s.Equal(row.text, err.Error())
+		s.Equal(core.OutcomeTransient, s.outcome(err).Kind, row.text)
+		_, network := errors.AsType[net.Error](err)
+		s.False(network, row.text)
+	}
+}
+
+// With its context live, a revocation answer that fails to read is no network failure. An
+// empty 200 revokes.
+func (s *OAuth2CCSuite) TestARevocationAnswerThatFailsInTimeIsTheProvidersFault() {
+	srv := fakeprovider.New(s.T(), fakeprovider.ClientCredentials)
+	client := s.answeringAt(srv, fakeprovider.PathRevoke, unreadable, false)
+	scheme := s.scheme(client)
+	stored := s.complete(srv, scheme, manifest(srv))
+
+	err := scheme.Revoke(s.ctx, stored, manifest(srv))
+
+	s.Equal("uncertain: oauth2cc: revoke: the router cannot read the answer of the provider", err.Error())
+	_, network := errors.AsType[net.Error](err)
+	s.False(network)
+
+	client = s.answeringAt(srv, fakeprovider.PathRevoke, empty, false)
+	s.NoError(s.scheme(client).Revoke(s.ctx, stored, manifest(srv)))
+}
+
+// A token answer that fails to read once the caller's deadline has passed names the deadline,
+// as oauth2_code's token answers do.
+func (s *OAuth2CCSuite) TestAnUnreadableTokenAnswerAfterTheDeadlineNamesTheDeadline() {
+	srv := fakeprovider.New(s.T(), fakeprovider.ClientCredentials)
+	client := s.answeringAt(srv, fakeprovider.PathToken, unreadable, true)
+	ctx, cancel := context.WithTimeout(s.ctx, 100*time.Millisecond)
+	defer cancel()
+
+	_, _, err := s.scheme(client).Complete(ctx, core.CompleteInput{Manifest: manifest(srv), Supplied: supplied(srv)})
+
+	s.Equal("transient: oauth2cc: token: context deadline exceeded: the router cannot read the answer of the provider", err.Error())
+	s.ErrorIs(err, context.DeadlineExceeded)
+	_, network := errors.AsType[net.Error](err)
+	s.True(network, "PUT credentials answers it as a request cut before any answer")
+}
+
 func (s *OAuth2CCSuite) TestAFailedReplacementBeforeExpiryHandsOutTheValidToken() {
 	srv := fakeprovider.New(s.T(), fakeprovider.ClientCredentials)
 	scheme := s.scheme(srv.Client())
@@ -535,6 +595,27 @@ func (s *OAuth2CCSuite) TestATokenEndpointThatIsNotPublicIsRefusedBeforeTheSecre
 	s.Zero(srv.Hits(fakeprovider.PathToken))
 }
 
+func (s *OAuth2CCSuite) TestATokenEndpointThatIsNotPublicIsRefusedAsOneThatDoesNotResolve() {
+	srv := fakeprovider.New(s.T(), fakeprovider.ClientCredentials)
+	scheme, err := oauth2cc.New(oauth2cc.Config{HTTP: srv.Client(), Now: s.clock})
+	s.Require().NoError(err)
+	for endpoint, cause := range map[string]string{
+		"https://tokens.invalid/token": "egress: endpoint host could not be resolved",
+		"https://localhost/token":      "egress: endpoint host resolved to a non-public address",
+		"https://10.0.0.1/token":       "egress: endpoint host is not publicly routable",
+		"https://10.0.0.1/a?key=k-1":   "egress: endpoint host is not publicly routable",
+	} {
+		m := manifest(srv)
+		m.Endpoints["token"] = endpoint
+		_, _, err = scheme.Complete(s.ctx, core.CompleteInput{Manifest: m, Supplied: supplied(srv)})
+		before := `transient: oauth2cc: token: oauth2code: the request was not sent: the endpoint "`
+		after := `" must be an https URL of a public host that has a DNS record`
+		s.EqualError(err, before+endpoint+after)
+		host := strings.Join(strings.SplitN(endpoint, "/", 4)[:3], "/")
+		s.Equal(before+host+after+": "+cause, core.LoggedError(err), "the log says why, and names the host alone")
+	}
+}
+
 func (s *OAuth2CCSuite) TestRevokeWithNoEndpointSaysSoAndSendsNothing() {
 	srv := fakeprovider.New(s.T(), fakeprovider.ClientCredentials)
 	scheme := s.scheme(srv.Client())
@@ -554,15 +635,201 @@ func (s *OAuth2CCSuite) TestRevokingAnAccessTokenTheProviderDoesNotRevokeSaysSo(
 	s.ErrorIs(scheme.Revoke(s.ctx, stored, manifest(srv)), oauth2cc.ErrTokenTypeNotRevocable)
 }
 
-// The built-in Salesforce manifest, every endpoint role it writes pointed at the fake and
-// none added: a connection is made from the client alone, and its account id is the
-// identity URL the token response carries, as the manifest's capture and identity rules say.
+func (s *OAuth2CCSuite) revokeWith(srv *fakeprovider.Server, status int, body string) (*oauth2cc.Scheme, core.StoredCredentials, core.ResolvedManifest) {
+	base := s.scheme(srv.Client())
+	stored := s.complete(srv, base, manifest(srv))
+	revoker := s.answering(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	})
+	m := manifest(srv)
+	m.Endpoints["revoke"] = revoker.URL + fakeprovider.PathRevoke
+	return s.scheme(revoker.Client()), stored, m
+}
+
+func (s *OAuth2CCSuite) TestRevokeAcceptsHTTP200WithoutJSONError() {
+	for name, body := range map[string]string{
+		"empty body":            "",
+		"whitespace only":       "   \n",
+		"plain text":            "ok",
+		"json null":             "null",
+		"json array":            "[]",
+		"empty object":          "{}",
+		"ok true":               `{"ok":true}`,
+		"ok true empty error":   `{"ok":true,"error":""}`,
+		"ok string false":       `{"ok":"false"}`,
+		"bool false error":      `{"error":false}`,
+		"null error alone":      `{"error":null}`,
+		"whitespace error only": `{"error":"   "}`,
+	} {
+		srv := fakeprovider.New(s.T(), fakeprovider.ClientCredentials)
+		scheme, stored, m := s.revokeWith(srv, http.StatusOK, body)
+		s.NoError(scheme.Revoke(s.ctx, stored, m), name)
+	}
+}
+
+func (s *OAuth2CCSuite) TestRevokeFailsOnHTTP200JSONErrorsAndBareRefusals() {
+	const okFalseCode = "ok_false"
+	for name, row := range map[string]struct {
+		status int
+		body   string
+		kind   core.OutcomeKind
+		code   string
+	}{
+		"ok false with invalid_auth":  {status: http.StatusOK, body: `{"ok":false,"error":"invalid_auth"}`, kind: core.OutcomeInvalidGrant, code: "invalid_auth"},
+		"ok false alone":              {status: http.StatusOK, body: `{"ok":false}`, kind: core.OutcomeTransient, code: okFalseCode},
+		"ok false with empty error":   {status: http.StatusOK, body: `{"ok":false,"error":""}`, kind: core.OutcomeTransient, code: okFalseCode},
+		"ok false with numeric error": {status: http.StatusOK, body: `{"ok":false,"error":123}`, kind: core.OutcomeTransient, code: okFalseCode},
+		"ok false with spaces error":  {status: http.StatusOK, body: `{"ok":false,"error":"   "}`, kind: core.OutcomeTransient, code: okFalseCode},
+		"object error alone":          {status: http.StatusOK, body: `{"error":{"reason":"bad"}}`, kind: core.OutcomeTransient, code: okFalseCode},
+		"numeric error alone":         {status: http.StatusOK, body: `{"error":123}`, kind: core.OutcomeTransient, code: okFalseCode},
+		"array error alone":           {status: http.StatusOK, body: `{"error":["bad"]}`, kind: core.OutcomeTransient, code: okFalseCode},
+		"bool true error alone":       {status: http.StatusOK, body: `{"error":true}`, kind: core.OutcomeTransient, code: okFalseCode},
+		"error invalid_auth alone":    {status: http.StatusOK, body: `{"error":"invalid_auth"}`, kind: core.OutcomeInvalidGrant, code: "invalid_auth"},
+		"ok true with error":          {status: http.StatusOK, body: `{"ok":true,"error":"invalid_auth"}`, kind: core.OutcomeInvalidGrant, code: "invalid_auth"},
+		"trimmed custom error":        {status: http.StatusOK, body: `{"error":"  custom_error  "}`, kind: core.OutcomeTransient, code: "custom_error"},
+		"non-200 ok false alone":      {status: http.StatusBadRequest, body: `{"ok":false}`, kind: core.OutcomeTransient, code: okFalseCode},
+		"bare 404 keeps empty code":   {status: http.StatusNotFound, body: "", kind: core.OutcomeTransient, code: ""},
+	} {
+		srv := fakeprovider.New(s.T(), fakeprovider.ClientCredentials)
+		scheme, stored, m := s.revokeWith(srv, row.status, row.body)
+		err := scheme.Revoke(s.ctx, stored, m)
+		s.Require().Error(err, name)
+		s.Equal(row.kind, s.outcome(err).Kind, name)
+		tokErr, ok := errors.AsType[*oauth2code.TokenError](err)
+		s.Require().True(ok, name)
+		s.Equal(row.status, tokErr.Status, name)
+		s.Equal(row.code, tokErr.Code, name)
+	}
+}
+
+func (s *OAuth2CCSuite) TestRevokeRedactsAccessTokenAndClientSecretOnHTTP200Error() {
+	srv := fakeprovider.New(s.T(), fakeprovider.ClientCredentials)
+	base := s.scheme(srv.Client())
+	stored := s.complete(srv, base, manifest(srv))
+	token := s.token(stored)
+	revoker := s.answering(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprintf(w, `{"ok":false,"error":"%s %s"}`, token, srv.ClientSecret)
+	})
+	m := manifest(srv)
+	m.Endpoints["revoke"] = revoker.URL + fakeprovider.PathRevoke
+	err := s.scheme(revoker.Client()).Revoke(s.ctx, stored, m)
+	s.Require().Error(err)
+	s.Equal(core.OutcomeTransient, s.outcome(err).Kind)
+	s.NotContains(err.Error(), token)
+	s.NotContains(err.Error(), srv.ClientSecret)
+	tokErr, ok := errors.AsType[*oauth2code.TokenError](err)
+	s.Require().True(ok)
+	s.Equal(http.StatusOK, tokErr.Status)
+	s.Equal("[redacted] [redacted]", tokErr.Code)
+}
+
+func (s *OAuth2CCSuite) TestRevokeRedactsMixedCasePercentEscapedSecretsOnHTTP200Error() {
+	const accessToken = "at/a+b=c&d"
+	const clientSecret = "tok/a+b=c&d"
+	mixPlusCase := func(v string) string {
+		return strings.ReplaceAll(url.QueryEscape(v), "%2B", "%2b")
+	}
+	echoedSecret := mixPlusCase(clientSecret)
+	echoedToken := mixPlusCase(accessToken)
+	provider := s.answering(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		if r.URL.Path == fakeprovider.PathRevoke {
+			_, _ = fmt.Fprintf(w, `{"ok":false,"error":"refused: %s %s"}`, echoedSecret, echoedToken)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"access_token":%q,"token_type":"Bearer","expires_in":3600}`, accessToken)
+	})
+	m := at(provider.URL)
+	m.Endpoints["revoke"] = provider.URL + fakeprovider.PathRevoke
+	scheme := s.scheme(provider.Client())
+	stored, _, err := scheme.Complete(s.ctx, core.CompleteInput{
+		Manifest: m,
+		Supplied: map[string]string{oauth2cc.SuppliedClientID: "mixed-case-client", oauth2cc.SuppliedClientSecret: clientSecret},
+	})
+	s.Require().NoError(err)
+
+	err = scheme.Revoke(s.ctx, stored, m)
+	s.Require().Error(err)
+	s.Equal(core.OutcomeTransient, s.outcome(err).Kind)
+	s.NotContains(core.LoggedError(err), echoedSecret)
+	s.NotContains(core.LoggedError(err), echoedToken)
+	tokErr, ok := errors.AsType[*oauth2code.TokenError](err)
+	s.Require().True(ok)
+	s.Equal(http.StatusOK, tokErr.Status)
+	s.Equal("refused: [redacted] [redacted]", tokErr.Code)
+}
+
+func (s *OAuth2CCSuite) TestRevokeReturnsErrTokenTypeNotRevocableOnUnsupportedTokenType() {
+	for status, body := range map[int]string{
+		http.StatusOK:         `{"ok":false,"error":"unsupported_token_type"}`,
+		http.StatusBadRequest: `{"error":"  unsupported_token_type  "}`,
+	} {
+		srv := fakeprovider.New(s.T(), fakeprovider.ClientCredentials)
+		scheme, stored, m := s.revokeWith(srv, status, body)
+		err := scheme.Revoke(s.ctx, stored, m)
+		s.ErrorIs(err, oauth2cc.ErrTokenTypeNotRevocable)
+		s.EqualError(err, fmt.Sprintf("oauth2cc: the provider does not revoke access tokens (HTTP %d)", status))
+		var failed *core.OutcomeError
+		s.False(errors.As(err, &failed))
+	}
+}
+
+func (s *OAuth2CCSuite) TestRevokeAndMintTransportErrorsRedactURLsAndKeepPrefix() {
+	srv := fakeprovider.New(s.T(), fakeprovider.ClientCredentials)
+	stored := s.complete(srv, s.scheme(srv.Client()), manifest(srv))
+	m := manifest(srv)
+	m.Endpoints["revoke"] = srv.URL + "/revoke/secret-seg?tok=secret-val"
+	m.Endpoints["token"] = srv.URL + "/token/secret-seg?tok=secret-val"
+	failing := s.scheme(&http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, io.EOF
+	})})
+
+	revoked := failing.Revoke(s.ctx, stored, m)
+	s.Require().Error(revoked)
+	s.Equal(core.OutcomeTransient, s.outcome(revoked).Kind)
+	s.Equal(fmt.Sprintf(`transient: oauth2cc: revoke: oauth2code: the request was not sent: Post %q: EOF`, srv.URL), core.LoggedError(revoked))
+
+	s.now = s.now.Add(fakeprovider.AccessTTL)
+	_, _, minted := failing.Retrieve(s.ctx, stored, m, core.RetrieveOptions{})
+	s.Require().Error(minted)
+	s.Equal(core.OutcomeTransient, s.outcome(minted).Kind)
+	s.Equal(fmt.Sprintf(`transient: oauth2cc: token: oauth2code: the request was not sent: Post %q: EOF`, srv.URL), core.LoggedError(minted))
+}
+
+func (s *OAuth2CCSuite) TestRevokeRedirectRefusalRedactsLocationAndKeepsPrefix() {
+	srv := fakeprovider.New(s.T(), fakeprovider.ClientCredentials)
+	stored := s.complete(srv, s.scheme(srv.Client()), manifest(srv))
+	redirect := s.answering(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", "https://redirect.example/cb/redir-secret?code=redir-tok")
+		w.WriteHeader(http.StatusFound)
+	})
+	m := manifest(srv)
+	m.Endpoints["revoke"] = redirect.URL + "/revoke/secret-seg?tok=secret-val"
+	client := redirect.Client()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return errors.New("redirect refused") }
+
+	err := s.scheme(client).Revoke(s.ctx, stored, m)
+	s.Require().Error(err)
+	s.Equal(core.OutcomeUncertain, s.outcome(err).Kind)
+	s.Equal(`uncertain: oauth2cc: revoke: Post "https://redirect.example": redirect refused`, core.LoggedError(err))
+}
+
+// The Salesforce manifest at revision 4, with every endpoint pointed at the fake. A connection is made
+// from the client alone, and its account id is the identity URL in the token response. Tokens
+// come from the org's My Domain with no resource, because Salesforce refuses the grant on the
+// login host and with a resource.
 func (s *OAuth2CCSuite) TestTheSalesforceManifestConnectsWithoutABrowser() {
 	srv := fakeprovider.New(s.T(), fakeprovider.ClientCredentials, fakeprovider.IdentityURL, fakeprovider.NoExpiresIn)
 	sent := &recorder{next: srv.Client().Transport}
 	scheme := s.scheme(&http.Client{Transport: sent})
-	resolved := salesforce(s.T(), nil)
-	s.Equal("https://login.salesforce.com/services/oauth2/token", resolved.Endpoints["token"])
+	resolved := salesforce(s.T(), map[string]string{"my_domain": "acme.my.salesforce.com"})
+	s.Equal(map[string]string{
+		"token":  "https://acme.my.salesforce.com/services/oauth2/token",
+		"revoke": "https://acme.my.salesforce.com/services/oauth2/revoke",
+		"mcp":    "https://api.salesforce.com/platform/mcp/v1/platform/sobject-all",
+	}, resolved.Endpoints)
 	resolved.Endpoints = fake(s.T(), srv, resolved.Endpoints)
 
 	out, err := scheme.Begin(s.ctx, core.BeginInput{Manifest: resolved})
@@ -574,16 +841,79 @@ func (s *OAuth2CCSuite) TestTheSalesforceManifestConnectsWithoutABrowser() {
 
 	requests := sent.all()
 	s.Require().Len(requests, 1, "one token request and no authorize")
-	s.Equal(url.Values{"grant_type": {"client_credentials"}, "resource": {srv.URL + fakeprovider.PathMCP}}, requests[0].form)
+	s.Equal(url.Values{"grant_type": {"client_credentials"}}, requests[0].form)
 	credential, _, err := scheme.Retrieve(s.ctx, stored, resolved, core.RetrieveOptions{})
 	s.Require().NoError(err)
 	s.Equal(http.StatusOK, s.wrapped(srv, scheme, credential))
 	s.WithinDuration(s.now.Add(15*time.Minute), credential.ExpiresAt, 0, "no expires_in, so the manifest's access_ttl")
 }
 
-func (s *OAuth2CCSuite) TestTheSalesforceSandboxGetsItsTokenFromTheSandboxLoginHost() {
-	resolved := salesforce(s.T(), map[string]string{"environment": "sandbox"})
-	s.Equal("https://test.salesforce.com/services/oauth2/token", resolved.Endpoints["token"])
+func (s *OAuth2CCSuite) TestTheSalesforceSandboxGetsItsTokenFromItsMyDomain() {
+	resolved := salesforce(s.T(), map[string]string{"environment": "sandbox", "my_domain": "acme--uat.sandbox.my.salesforce.com"})
+	s.Equal(map[string]string{
+		"token":  "https://acme--uat.sandbox.my.salesforce.com/services/oauth2/token",
+		"revoke": "https://acme--uat.sandbox.my.salesforce.com/services/oauth2/revoke",
+		"mcp":    "https://api.salesforce.com/platform/mcp/v1/sandbox/platform/sobject-all",
+	}, resolved.Endpoints)
+}
+
+// The router sends the client's secret to the My Domain, so the manifest takes only a host under
+// my.salesforce.com, in the production or the sandbox form.
+func (s *OAuth2CCSuite) TestTheSalesforceManifestTakesOnlyAMyDomain() {
+	m := salesforceManifest(s.T())
+	for _, value := range []string{"", "evil.example.com", "acme.my.salesforce.com.evil.example", "acme.my.salesforce.com/x",
+		"acme.my.salesforce.com:8443", "user@acme.my.salesforce.com", "https://acme.my.salesforce.com", "127.0.0.1",
+		".my.salesforce.com", "-acme.my.salesforce.com", "acme.my.salesforce.com.", "acme.evil.my.salesforce.com",
+		"acme.sandbox.my.salesforce.com.evil.example", "acme.my.salesforce.com\n", "acme.my-salesforce.com",
+		"acme-.my.salesforce.com", "acme-.sandbox.my.salesforce.com", strings.Repeat("a", 64) + ".my.salesforce.com",
+		strings.Repeat("a", 64) + ".develop.my.salesforce.com", "acme.other.my.salesforce.com", "acme.sandbox.develop.my.salesforce.com"} {
+		_, err := m.Resolve(oauth2cc.Name, map[string]string{"my_domain": value}, nil)
+		s.EqualError(err, `inputs.my_domain must match the pattern "[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\\.(sandbox|develop|scratch|demo|patch|trailblaze|free))?\\.my\\.salesforce\\.com"`, value)
+	}
+}
+
+// Every host form in the sfdx-core list the manifest cites is taken, so a real org can connect:
+// production, a sandbox, and a developer, scratch, demo, patch, trailblaze or free org, with a
+// first label from one character to the 63 a DNS label holds.
+func (s *OAuth2CCSuite) TestTheSalesforceManifestTakesEveryFormOfAMyDomain() {
+	m := salesforceManifest(s.T())
+	for _, value := range []string{"a.my.salesforce.com", "acme.my.salesforce.com", "acme-uat.my.salesforce.com",
+		"acme--uat.sandbox.my.salesforce.com", "acme.develop.my.salesforce.com", "acme.scratch.my.salesforce.com",
+		"acme.demo.my.salesforce.com", "acme.patch.my.salesforce.com", "acme.trailblaze.my.salesforce.com",
+		"acme.free.my.salesforce.com", strings.Repeat("a", 63) + ".my.salesforce.com",
+		"a" + strings.Repeat("-", 61) + "a.sandbox.my.salesforce.com"} {
+		resolved, err := m.Resolve(oauth2cc.Name, map[string]string{"my_domain": value}, nil)
+		s.Require().NoError(err, value)
+		s.Equal("https://"+value+"/services/oauth2/token", resolved.Endpoints["token"], value)
+	}
+}
+
+// Every byte at each place of a My Domain: only letters, digits and an inner hyphen fill the
+// first label, and the dots of the fixed parts are dots.
+func (s *OAuth2CCSuite) TestEveryByteOfAMyDomain() {
+	m := salesforceManifest(s.T())
+	alnum := func(c string) bool {
+		return len(c) == 1 && (c[0] >= 'a' && c[0] <= 'z' || c[0] >= 'A' && c[0] <= 'Z' || c[0] >= '0' && c[0] <= '9')
+	}
+	for b := 0; b < 256; b++ {
+		c := string([]byte{byte(b)})
+		for value, want := range map[string]bool{
+			c + "acme.my.salesforce.com":             alnum(c),
+			"ac" + c + "me.my.salesforce.com":        alnum(c) || c == "-",
+			"acme" + c + ".my.salesforce.com":        alnum(c),
+			"acme" + c + "my.salesforce.com":         c == ".",
+			"acme.my" + c + "salesforce.com":         c == ".",
+			"acme.my.salesforce" + c + "com":         c == ".",
+			"acme" + c + "sandbox.my.salesforce.com": alnum(c) || c == "-" || c == ".",
+		} {
+			_, err := m.Resolve(oauth2cc.Name, map[string]string{"my_domain": value}, nil)
+			s.Equal(want, err == nil, "%q", value)
+		}
+	}
+	for value, want := range map[string]bool{"ACME.my.salesforce.com": true, "Acme--UAT.sandbox.my.salesforce.com": true} {
+		_, err := m.Resolve(oauth2cc.Name, map[string]string{"my_domain": value}, nil)
+		s.Equal(want, err == nil, value)
+	}
 }
 
 func (s *OAuth2CCSuite) scheme(client *http.Client) *oauth2cc.Scheme {
@@ -679,6 +1009,32 @@ func (s *OAuth2CCSuite) described(a answer) core.Outcome {
 	return s.outcome(err)
 }
 
+// empty and unreadable are the bodies of a 200 that answeringAt gives.
+var (
+	empty      = func() io.Reader { return strings.NewReader("") }
+	unreadable = func() io.Reader { return iotest.ErrReader(io.ErrUnexpectedEOF) }
+)
+
+// answeringAt is srv's client with each request for path answered 200 with body. With late,
+// the answer comes once the request's context has ended.
+func (s *OAuth2CCSuite) answeringAt(srv *fakeprovider.Server, path string, body func() io.Reader, late bool) *http.Client {
+	base := srv.Client().Transport
+	return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != path {
+			return base.RoundTrip(r)
+		}
+		if late {
+			<-r.Context().Done()
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(body()), Request: r}, nil
+	})}
+}
+
+// roundTripFunc is an http.RoundTripper made of a function.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 // answering is a TLS token endpoint that answers every request with handler.
 func (s *OAuth2CCSuite) answering(handler http.HandlerFunc) *httptest.Server {
 	server := httptest.NewTLSServer(handler)
@@ -709,9 +1065,19 @@ func supplied(srv *fakeprovider.Server) map[string]string {
 	return map[string]string{oauth2cc.SuppliedClientID: srv.ClientID, oauth2cc.SuppliedClientSecret: srv.ClientSecret}
 }
 
-// salesforce is the built-in manifest resolved for this scheme with inputs.
+// salesforce is the Salesforce manifest at revision 4 resolved for this scheme with inputs.
 func salesforce(t *testing.T, inputs map[string]string) core.ResolvedManifest {
-	raw, err := fs.ReadFile(providers.FS, "salesforce.yaml")
+	resolved, err := salesforceManifest(t).Resolve(oauth2cc.Name, inputs, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resolved
+}
+
+// salesforceManifest is the Salesforce manifest at revision 4 as the router parses it. Revision 5
+// dropped client credentials, and the connections made on revision 4 keep using it.
+func salesforceManifest(t *testing.T) core.Manifest {
+	raw, err := os.ReadFile("../../providers/testdata/salesforce_revision4.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -719,11 +1085,7 @@ func salesforce(t *testing.T, inputs map[string]string) core.ResolvedManifest {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resolved, err := parsed.Resolve(oauth2cc.Name, inputs, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return resolved
+	return parsed
 }
 
 // fake points every endpoint role in endpoints at the fake's endpoint for that role, and adds

@@ -154,7 +154,7 @@ func (s *RoutingSuite) TestARegionNoInstanceRunsInIsRefusedNamingIt() {
 		DataPolicy: options.DataPolicy{Region: pricing.RegionEU}})
 
 	s.Require().ErrorIs(err, ErrRequest, "the caller's to change, and no model's health pays for it")
-	s.ErrorContains(err, "no candidate in region eu")
+	s.ErrorContains(err, `no model for the request runs in the region "eu"`)
 }
 
 func (s *RoutingSuite) TestAPriorityListIsNeverServedInAnotherRegion() {
@@ -211,7 +211,7 @@ func (s *RoutingSuite) TestTheWorksRegionAndAnotherAskedByItsDataPolicyAreRefuse
 
 	s.Require().ErrorIs(err, options.ErrRegionConflict)
 	s.ErrorIs(err, ErrRequest)
-	s.ErrorContains(err, "the work is done in eu and its data policy asks for us")
+	s.ErrorContains(err, `the region of the work must be the same as the region of the data policy: the region of the work is "eu" and the region of the data policy is "us"`)
 }
 
 func (s *RoutingSuite) TestTheWorksRegionAndTheSameAskedByItsDataPolicyAreServedThere() {
@@ -286,14 +286,25 @@ func (s *RoutingSuite) TestAKeyVariableTheFactoryDoesNotTakeIsRefusedAtStart() {
 	s.ErrorContains(err, "quick/en in eu sets api_key_env, which the quick factory does not take")
 }
 
-func (s *RoutingSuite) TestAKeyVariableThatIsUnsetIsRefusedAtStartWithoutAValue() {
+func (s *RoutingSuite) TestAKeyVariableThatIsUnsetLeavesTheInstanceUnavailableWithoutFallingBack() {
 	config := s.regionalConfig()
 	config.Providers[euQuick].APIKeyEnv = "QUICK_EU_KEY_UNSET"
 	s.T().Setenv("QUICK_EU_KEY_UNSET", "")
+	builds := &built{}
 
-	_, err := s.regionalRouter(config, Admission{}, &built{}, OverrideBaseURL, OverrideAPIKey)
+	router, err := s.regionalRouter(config, Admission{}, builds, OverrideBaseURL, OverrideAPIKey)
+	s.Require().NoError(err)
+	s.T().Cleanup(router.Close)
 
-	s.ErrorContains(err, "quick/en in eu names its key in QUICK_EU_KEY_UNSET, which is not set")
+	s.ErrorContains(router.ready(config.Providers[euQuick]), "quick/en in eu names its key in QUICK_EU_KEY_UNSET, which is not set")
+	_, _, err = router.Select(s.ctx, Request{CustomerID: "acme", Target: "quick/en", DataPolicy: options.DataPolicy{Region: pricing.RegionEU}})
+	s.ErrorContains(err, "QUICK_EU_KEY_UNSET")
+	s.Empty(builds.specs, "the factory is never called with an empty key that could fall back to the default region")
+
+	// The US instance without api_key_env still works.
+	_, _, err = router.Select(s.ctx, Request{CustomerID: "acme", Target: "quick/en"})
+	s.Require().NoError(err)
+	s.Len(builds.specs, 1)
 }
 
 func (s *RoutingSuite) TestAnInstancesKeyReachesItsFactoryAndNoOtherInstances() {

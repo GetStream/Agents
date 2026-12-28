@@ -17,7 +17,9 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/voiceid"
 )
 
 // Term is one optional thing a request asks a provider for beyond a target and a
@@ -59,7 +61,6 @@ const (
 	Stability       Term = "stability"
 	Similarity      Term = "similarity"
 	Pronunciations  Term = "pronunciations"
-	ChunkSchedule   Term = "chunk_schedule"
 	Domains         Term = "domains"
 	Category        Term = "category"
 	Recency         Term = "recency"
@@ -204,7 +205,7 @@ type DataPolicy struct {
 
 // ErrRegionConflict says a request names two different regions, the one its work is done in
 // and the one its data policy asks for, so nowhere meets both.
-var ErrRegionConflict = errors.New("options: the request names two different regions")
+var ErrRegionConflict = errors.New("the region of the work must be the same as the region of the data policy")
 
 // Asks reports whether this policy requires anything at all.
 func (p DataPolicy) Asks() bool {
@@ -225,11 +226,11 @@ func (p DataPolicy) Valid() bool {
 // Validate says what makes this policy one a provider could not be measured against.
 func (p DataPolicy) Validate() error {
 	if p.Region != "" && !pricing.ValidRegion(p.Region) {
-		return stack.Wrap(fmt.Errorf("options: region is a letter and up to 31 of a-z, 0-9 and hyphens, such as %s, not %q",
-			pricing.RegionEU, p.Region))
+		return stack.Wrap(fmt.Errorf("region %q must start with a-z and have 1 to 32 characters of a-z, 0-9 and -, for example %q",
+			quote.Value(p.Region), pricing.RegionEU))
 	}
 	if !p.Valid() {
-		return stack.Wrap(fmt.Errorf("options: retention is none or a duration such as 30d, not %q", p.Retention))
+		return stack.Wrap(fmt.Errorf(`retention %q must be "none" or a duration such as "30d" or "24h"`, quote.Value(string(p.Retention))))
 	}
 	return nil
 }
@@ -397,17 +398,17 @@ func (o STT) Merge(over STT) STT {
 // than ignored once a socket is open.
 func (o STT) Validate() error {
 	if o.Mode != "" && o.Mode != ModeVerbatim && o.Mode != ModeSmart {
-		return stack.Wrap(fmt.Errorf("options: mode is %s or %s, not %q", ModeVerbatim, ModeSmart, o.Mode))
+		return stack.Wrap(fmt.Errorf("mode %q must be %q or %q", quote.Value(o.Mode), ModeVerbatim, ModeSmart))
 	}
 	// Smart rewrites what was said, and a word cannot be timed or attributed to a speaker
 	// once it may not be the word that was spoken. Refusing beats returning timings that
 	// point into a transcript nobody said.
 	if o.Mode == ModeSmart {
 		if on(o.Diarize) || o.MaxSpeakers != nil {
-			return stack.Wrap(errors.New("options: smart mode cannot diarize, since it rewrites what was said"))
+			return stack.Wrap(errors.New(`with the mode "smart", diarize must not be true and max_speakers must not be set`))
 		}
 		if on(o.Words) {
-			return stack.Wrap(errors.New("options: smart mode has no word timings, since it rewrites what was said"))
+			return stack.Wrap(errors.New(`with the mode "smart", words must not be true`))
 		}
 	}
 	if err := o.DataPolicy.Validate(); err != nil {
@@ -415,10 +416,10 @@ func (o STT) Validate() error {
 	}
 	for provider, block := range o.Overwrites {
 		if provider == "" {
-			return stack.Wrap(errors.New("options: an overwrite has to name the provider it is for"))
+			return stack.Wrap(errors.New("each key of overwrites must be the name of a provider"))
 		}
 		if !json.Valid(block) {
-			return stack.Wrap(fmt.Errorf("options: the overwrites for %s are not valid JSON", provider))
+			return stack.Wrap(fmt.Errorf("overwrites.%s must be valid JSON", quote.Value(provider)))
 		}
 	}
 	return nil
@@ -473,7 +474,6 @@ type TTS struct {
 	Similarity     *float64          `json:"similarity,omitempty"`
 	Format         string            `json:"format,omitempty"`
 	Pronunciations map[string]string `json:"pronunciations,omitempty"`
-	ChunkSchedule  []int             `json:"chunk_schedule,omitempty"`
 	// DataPolicy is what the caller requires of what happens to what is sent to be
 	// spoken, and to the voice speaking it.
 	DataPolicy DataPolicy `json:"data_policy,omitempty"`
@@ -509,7 +509,6 @@ func (o TTS) Merge(over TTS) TTS {
 	if len(over.Pronunciations) > 0 {
 		merged.Pronunciations = maps.Clone(over.Pronunciations)
 	}
-	overwriteSlice(&merged.ChunkSchedule, over.ChunkSchedule)
 	overwritePointer(&merged.DataPolicy.AllowTraining, over.DataPolicy.AllowTraining)
 	overwrite((*string)(&merged.DataPolicy.Retention), string(over.DataPolicy.Retention))
 	overwrite(&merged.DataPolicy.Region, over.DataPolicy.Region)
@@ -530,14 +529,34 @@ func (o TTS) Validate() error {
 	}
 	for provider, block := range o.Overwrites {
 		if provider == "" {
-			return stack.Wrap(errors.New("options: an overwrite has to name the provider it is for"))
+			return stack.Wrap(errors.New("each key of overwrites must be the name of a provider"))
 		}
 		if !json.Valid(block) {
-			return stack.Wrap(fmt.Errorf("options: the overwrites for %s are not valid JSON", provider))
+			return stack.Wrap(fmt.Errorf("overwrites.%s must be valid JSON", quote.Value(provider)))
+		}
+		// The voice_id the router hands the vendor (routing.Router.overwriteVoice reads it so).
+		var named struct {
+			VoiceID string `json:"voice_id"`
+		}
+		if json.Unmarshal(block, &named) == nil && named.VoiceID != "" {
+			if voiceid.Check(provider, named.VoiceID) != nil {
+				return stack.Wrap(invalidVoiceID{provider: provider})
+			}
 		}
 	}
 	return nil
 }
+
+// invalidVoiceID is an overwrite voice_id that is not a voice ID of its provider, see
+// voiceid.ErrInvalid.
+type invalidVoiceID struct{ provider string }
+
+func (e invalidVoiceID) Error() string {
+	return fmt.Sprintf("overwrites.%s.voice_id must be a voice ID of the provider %q",
+		quote.Value(e.provider), quote.Value(e.provider))
+}
+
+func (e invalidVoiceID) Unwrap() error { return voiceid.ErrInvalid }
 
 // Terms is what these options ask of a voice.
 func (o TTS) Terms() []Term {
@@ -551,7 +570,6 @@ func (o TTS) Terms() []Term {
 	asked = appendIf(asked, Similarity, o.Similarity != nil)
 	asked = appendIf(asked, Format, o.Format != "")
 	asked = appendIf(asked, Pronunciations, len(o.Pronunciations) > 0)
-	asked = appendIf(asked, ChunkSchedule, len(o.ChunkSchedule) > 0)
 	return asked
 }
 
@@ -562,18 +580,24 @@ type LLM struct {
 	Target string `json:"target,omitempty"`
 	// Providers is a priority list of where to try, in the order given, on the same terms
 	// as the other modalities. Empty leaves the choice to Target.
-	Providers       []string          `json:"providers,omitempty"`
-	Instructions    string            `json:"instructions,omitempty"`
-	MaxOutputTokens *int              `json:"max_output_tokens,omitempty"`
-	Temperature     *float64          `json:"temperature,omitempty"`
-	ReasoningEffort string            `json:"reasoning_effort,omitempty"`
-	Format          string            `json:"format,omitempty"`
-	Verbosity       string            `json:"verbosity,omitempty"`
-	ToolChoice      string            `json:"tool_choice,omitempty"`
-	Store           *bool             `json:"store,omitempty"`
-	PromptCacheKey  string            `json:"prompt_cache_key,omitempty"`
-	Metadata        map[string]string `json:"metadata,omitempty"`
+	Providers       []string `json:"providers,omitempty"`
+	Instructions    string   `json:"instructions,omitempty"`
+	MaxOutputTokens *int     `json:"max_output_tokens,omitempty"`
+	Temperature     *float64 `json:"temperature,omitempty"`
+	ReasoningEffort string   `json:"reasoning_effort,omitempty"`
+	Format          string   `json:"format,omitempty"`
+	Verbosity       string   `json:"verbosity,omitempty"`
+	ToolChoice      string   `json:"tool_choice,omitempty"`
+	Store           *bool    `json:"store,omitempty"`
+	PromptCacheKey  string   `json:"prompt_cache_key,omitempty"`
+	// PromptCacheTTL is how long the cached prefix stays warm, PromptCacheTTLs naming the
+	// lifetimes there are. Empty leaves the provider's default.
+	PromptCacheTTL string            `json:"prompt_cache_ttl,omitempty"`
+	Metadata       map[string]string `json:"metadata,omitempty"`
 }
+
+// PromptCacheTTLs are the cache lifetimes an agent may ask for, by name.
+var PromptCacheTTLs = map[string]time.Duration{"5m": 5 * time.Minute, "1h": time.Hour}
 
 // Merge returns these options with everything the other one names written over them.
 func (o LLM) Merge(over LLM) LLM {
@@ -589,6 +613,7 @@ func (o LLM) Merge(over LLM) LLM {
 	overwrite(&merged.ToolChoice, over.ToolChoice)
 	overwritePointer(&merged.Store, over.Store)
 	overwrite(&merged.PromptCacheKey, over.PromptCacheKey)
+	overwrite(&merged.PromptCacheTTL, over.PromptCacheTTL)
 	if len(over.Metadata) > 0 {
 		merged.Metadata = maps.Clone(over.Metadata)
 	}
@@ -779,31 +804,31 @@ func (o STS) Validate() error {
 	switch o.TurnDetection {
 	case "", TurnServerVAD, TurnSemantic, TurnManual:
 	default:
-		return stack.Wrap(fmt.Errorf("options: turn_detection is %s, %s or %s, not %q",
-			TurnServerVAD, TurnSemantic, TurnManual, o.TurnDetection))
+		return stack.Wrap(fmt.Errorf("turn_detection %q must be %q, %q or %q",
+			quote.Value(o.TurnDetection), TurnServerVAD, TurnSemantic, TurnManual))
 	}
 	// A silence threshold only means something to a silence timer. A model reading the
 	// words does not wait out a pause, so a threshold it was given would be a setting that
 	// was accepted and changed nothing.
 	if o.TurnDetection != "" && o.TurnDetection != TurnServerVAD && (o.SilenceMs != nil || o.PrefixPaddingMs != nil) {
-		return stack.Wrap(fmt.Errorf("options: silence_ms and prefix_padding_ms tune a %s turn detector, not %s",
-			TurnServerVAD, o.TurnDetection))
+		return stack.Wrap(fmt.Errorf("silence_ms and prefix_padding_ms must not be set when turn_detection is %q",
+			o.TurnDetection))
 	}
 	if o.SilenceMs != nil && *o.SilenceMs < 0 {
-		return stack.Wrap(fmt.Errorf("options: silence_ms cannot be negative, got %d", *o.SilenceMs))
+		return stack.Wrap(fmt.Errorf("silence_ms %d must be 0 or higher", *o.SilenceMs))
 	}
 	if o.PrefixPaddingMs != nil && *o.PrefixPaddingMs < 0 {
-		return stack.Wrap(fmt.Errorf("options: prefix_padding_ms cannot be negative, got %d", *o.PrefixPaddingMs))
+		return stack.Wrap(fmt.Errorf("prefix_padding_ms %d must be 0 or higher", *o.PrefixPaddingMs))
 	}
 	if err := o.DataPolicy.Validate(); err != nil {
 		return err
 	}
 	for provider, block := range o.Overwrites {
 		if provider == "" {
-			return stack.Wrap(errors.New("options: an overwrite has to name the provider it is for"))
+			return stack.Wrap(errors.New("each key of overwrites must be the name of a provider"))
 		}
 		if !json.Valid(block) {
-			return stack.Wrap(fmt.Errorf("options: the overwrites for %s are not valid JSON", provider))
+			return stack.Wrap(fmt.Errorf("overwrites.%s must be valid JSON", quote.Value(provider)))
 		}
 	}
 	return nil

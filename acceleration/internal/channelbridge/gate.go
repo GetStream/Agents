@@ -21,36 +21,52 @@ var (
 	// ErrHeldBack is a reply the sandbox gate holds back, such as one past a sandboxed
 	// customer's daily limit or to a number outside its recipients.
 	ErrHeldBack = errors.New("channelbridge: the sandbox gate holds replies to this person back")
-	// ErrOutsideWindow is a person who last wrote longer ago than the provider takes free text
-	// (episodeSource.window), on a manifest with no after_window template.
-	ErrOutsideWindow = errors.New("channelbridge: the person last wrote outside the reply window, and the manifest has no template for after it")
+	// ErrOutsideWindow means the person last wrote longer ago than the provider allows free text
+	// (episodeSource.window), and the manifest has no after_window template. Reachable returns it
+	// when the agent has no template to send either (Templates). Send and Reply return it for a
+	// reply's free text, which they do not send.
+	ErrOutsideWindow = errors.New("channelbridge: the person last wrote outside the reply window, so free text does not reach them; send an approved template instead")
 )
 
-// Reachable says whether a reply on a thread would go out now, the words aside, so a reply
-// nobody asked for, such as a scheduled task's, is refused before the turn that writes it is
-// paid for. It asks what Reply asks (refusesReply), and what the provider would refuse: a
-// connection that was removed (store.ErrNoConnectorConnection), and free text past the
-// provider's window (ErrOutsideWindow, pastWindow).
-func (b *Bridge) Reachable(ctx context.Context, thread store.ChannelThread) error {
-	connection, err := b.store.ConnectorConnection(ctx, thread.CustomerID, thread.ConnectionID)
+// Reachable says whether a reply on a thread would go out now. A reply nobody asked for, such
+// as a scheduled task's, is refused before the turn that writes it is paid for. It checks that
+// the connection still exists (store.ErrNoConnectorConnection), then what Reply checks
+// (refusesReply), then the provider's window (ErrOutsideWindow, pastWindow).
+// bindings reads the connector bindings of the agent that would write the reply. Past the window
+// the thread is still reachable when the bindings let the agent send a template (Templates), and
+// templateOnly is then true: only a template reaches the person. Reachable calls bindings only
+// then, and only on a connection with a waba_id, since most lines send no template and the read
+// can fail.
+func (b *Bridge) Reachable(ctx context.Context, thread store.ChannelThread, bindings func(context.Context) ([]store.ConnectorBinding, error)) (templateOnly bool, err error) {
+	connection, err := b.store.ConnectorConnections.Get(ctx, thread.CustomerID, thread.ConnectionID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := b.refusesReply(ctx, thread); err != nil {
-		return err
+		return false, err
 	}
-	definition, err := b.store.ConnectorDefinition(ctx, connection.CustomerID, connection.ConnectorID, connection.DefinitionRevision)
+	resolved, err := b.resolve(ctx, connection)
+	if err != nil || !windowClosed(thread, resolved) {
+		return false, err
+	}
+	if !sendsTemplates(connection) {
+		return false, stack.Wrap(ErrOutsideWindow)
+	}
+	listed, err := bindings(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
-	resolved, err := definition.Manifest.Resolve(connection.AuthScheme, connection.Inputs, connection.Metadata)
-	if err != nil {
-		return stack.Wrap(err)
+	if len(lineTemplates(connection, listed)) == 0 {
+		return false, stack.Wrap(ErrOutsideWindow)
 	}
-	if resolved.Channel != nil && pastWindow(thread.ConnectorID, resolved.Channel.Reply, time.Since(thread.LastInboundAt)) {
-		return stack.Wrap(ErrOutsideWindow)
-	}
-	return nil
+	return true, nil
+}
+
+// windowClosed says whether free text to the person of a thread is past the provider's window.
+// The window length comes from the episode source of the thread's connector (see pastWindow). It is
+// false when the manifest of the thread's connection has a template to send past the window instead.
+func windowClosed(thread store.ChannelThread, resolved core.ResolvedManifest) bool {
+	return resolved.Channel != nil && pastWindow(thread.ConnectorID, resolved.Channel.Reply, time.Since(thread.LastInboundAt))
 }
 
 // pastWindow is whether free text to a person who last wrote since ago is past the
@@ -85,7 +101,7 @@ func (b *Bridge) gateRefusal(ctx context.Context, customerID, connectorID, to st
 	err = b.gate.Allow(ctx, customerID, channel, to)
 	if errors.Is(err, dlc.ErrRefused) {
 		// The refusal names the number, which stays out of the logs.
-		b.logger.Info("the sandbox gate held a channel message back", "connector", connectorID, "customer", customerID)
+		b.logger.Info("the sandbox gate held a channel message back", "connector", connectorID, "app_id", customerID)
 		if dlc.TierLimit(err) != "" {
 			// A tier limit's refusal names no number, so it goes along to say which limit held it.
 			return fmt.Errorf("%w: %w", ErrHeldBack, err), nil
@@ -96,7 +112,7 @@ func (b *Bridge) gateRefusal(ctx context.Context, customerID, connectorID, to st
 		// The customer loses the message until it pays, so it is a warning; the refusal says
 		// why and names no number.
 		b.logger.Warn("held a channel message back: the organization may not pay for it", "connector", connectorID,
-			"customer", customerID, "reason", err)
+			"app_id", customerID, "reason", err)
 		return err, nil
 	}
 	return nil, err
@@ -115,7 +131,7 @@ func (b *Bridge) refusesReply(ctx context.Context, thread store.ChannelThread) e
 	if err != nil {
 		return err
 	}
-	optedOut, err := b.store.OptedOut(ctx, thread.CustomerID, to, source.optOuts)
+	optedOut, err := b.store.OptOuts.OptedOut(ctx, thread.CustomerID, to, source.optOuts)
 	if err != nil {
 		return err
 	}
@@ -136,7 +152,7 @@ func (b *Bridge) refusesReply(ctx context.Context, thread store.ChannelThread) e
 }
 
 // silenced is whether a chat thread reaches a person, one of the authors seen in it
-// (store.AddChannelThreadMember), with a live opt-out of the connector's channel (AI-2015). A
+// (store.ChannelThreadMembers.Insert), with a live opt-out of the connector's channel (AI-2015). A
 // reply to an iMessage group reaches everyone in it, and after STOP a person gets one
 // confirmation, then nothing (CTIA 5.1.3; Linq: «The block applies to that recipient across
 // every chat and every line», https://docs.linqapp.com/error/codes/2xxx/2024/).
@@ -145,7 +161,7 @@ func (b *Bridge) silenced(ctx context.Context, thread store.ChannelThread) (bool
 	if !source.chats || source.optOuts == "" {
 		return false, nil
 	}
-	return b.store.ChannelThreadMemberOptedOut(ctx, thread.CustomerID, thread.ChannelID, source.optOuts)
+	return b.store.ChannelThreadMembers.OptedOut(ctx, thread.CustomerID, thread.ChannelID, source.optOuts)
 }
 
 // replyTo is the person a thread's replies reach, as its opt-outs and the gate name them. On
@@ -153,9 +169,9 @@ func (b *Bridge) silenced(ctx context.Context, thread store.ChannelThread) (bool
 // one thread key part), a WhatsApp thread its digits (whatsapp.yaml's), which Read writes as
 // they are, since a number has no % or : to encode. A Linq thread is a chat, whose id names
 // nobody, so it is the person who started it: the contact map row of the thread's episode
-// (store.ThreadContact), with the agent that answers on the thread's connection (take). A chat
+// (store.ContactMapEntries.GetByThread), with the agent that answers on the thread's connection (take). A chat
 // with no episode, as under a config with episode_cards off, is the person recorded as its
-// starter (store.ChannelThreadStarter), the one its first message's episode would have named,
+// starter (store.ChannelThreads.Starter), the one its first message's episode would have named,
 // group or not. A chat with neither, such as one an email handle started, is "", which no
 // opt-out names and no sandbox lists.
 func (b *Bridge) replyTo(ctx context.Context, thread store.ChannelThread) (string, error) {
@@ -167,9 +183,9 @@ func (b *Bridge) replyTo(ctx context.Context, thread store.ChannelThread) (strin
 	if err != nil || len(configs) == 0 {
 		return "", err
 	}
-	contact, err := b.store.ThreadContact(ctx, thread.CustomerID, configs[0].ID, chatlog.ChannelType+":"+thread.ChannelID)
+	contact, err := b.store.ContactMapEntries.GetByThread(ctx, thread.CustomerID, configs[0].ID, chatlog.ChannelType+":"+thread.ChannelID)
 	if errors.Is(err, store.ErrNoContact) {
-		return b.store.ChannelThreadStarter(ctx, thread.ChannelID)
+		return b.store.ChannelThreads.Starter(ctx, thread.ChannelID)
 	}
 	if err != nil {
 		return "", err
@@ -191,7 +207,7 @@ func (b *Bridge) sent(thread store.ChannelThread) {
 	to, err := b.replyTo(ctx, thread)
 	if err != nil {
 		b.logger.Warn("could not tell who a reply reached, counting it alone", "connector", thread.ConnectorID,
-			"customer", thread.CustomerID, "error", err)
+			"app_id", thread.CustomerID, "error", err)
 	}
 	b.gate.Sent(ctx, thread.CustomerID, channel, to)
 }

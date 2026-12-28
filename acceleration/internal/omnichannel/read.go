@@ -18,6 +18,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/memory"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -84,6 +85,12 @@ type Reading struct {
 	OwnAgent string
 }
 
+// callerIDSources are the episodes whose person is known only by the number the caller
+// claims, which anybody can set. A Stream user's sessions read none of them, and a call
+// reads only its number's own episodes, though a link makes the user and the number one
+// omni-channel: a spoofer neither reads the user's app chat nor writes into it.
+var callerIDSources = []string{store.EpisodeCall}
+
 // told is one card as the model is handed it.
 type told struct {
 	Source    string    `json:"source"`
@@ -125,10 +132,17 @@ func (c *Cards) Context(ctx context.Context, reading Reading) ([]llm.Message, er
 	if err != nil {
 		return nil, err
 	}
-	cards, err := c.store.EpisodeCards(ctx, store.CardsQuery{
+	query := store.CardsQuery{
 		CustomerID: reading.CustomerID, AgentConfigID: reading.AgentConfigID, ConversationID: contact.ConversationID,
 		ExceptThread: cmp.Or(reading.Thread, reading.Chat, reading.Own), ExceptSession: reading.SessionID, Limit: maxCards,
-	})
+	}
+	switch {
+	case reading.Chat != "" || reading.User != "":
+		query.ExceptPhone = callerIDSources
+	case reading.Thread == "":
+		query.OnlyKind = reading.Person.Kind
+	}
+	cards, err := c.store.Episodes.Cards(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -154,9 +168,9 @@ func (c *Cards) whose(ctx context.Context, reading Reading) (store.ContactMapEnt
 		return c.deviceContact(ctx, reading)
 	}
 	if reading.Thread == "" {
-		return c.store.Contact(ctx, reading.CustomerID, reading.AgentConfigID, reading.Person.Kind, reading.Person.Address)
+		return c.store.ContactMapEntries.GetByAddress(ctx, reading.CustomerID, reading.AgentConfigID, reading.Person.Kind, reading.Person.Address)
 	}
-	contact, err := c.store.ThreadContact(ctx, reading.CustomerID, reading.AgentConfigID, reading.Thread)
+	contact, err := c.store.ContactMapEntries.GetByThread(ctx, reading.CustomerID, reading.AgentConfigID, reading.Thread)
 	if err != nil {
 		return store.ContactMapEntry{}, err
 	}
@@ -172,7 +186,7 @@ func (c *Cards) whose(ctx context.Context, reading Reading) (store.ContactMapEnt
 
 // alone reports whether every person's message the session reads in its thread channel is
 // by the one who started the thread. The channel bridge makes the channel as the author of
-// the thread's first message, the one the thread's episode is with (store.OpenEpisode). A
+// the thread's first message, the one the thread's episode is with (store.Episodes.Open). A
 // Slack thread somebody else replied in is not alone: Alice's cards are never read for Bob.
 func (c *Cards) alone(ctx context.Context, reading Reading) (bool, error) {
 	window, err := c.window(ctx, reading, reading.Thread)
@@ -199,7 +213,8 @@ func (c *Cards) alone(ctx context.Context, reading Reading) (bool, error) {
 // them, must be that user alone, or that user and the agent (Reading.ChatAgent), who writes
 // the session's replies there: a team channel, one with any other member, or one whose members
 // are not listed has no person. Every person's message the
-// session reads there, and every message with no source, which the router hands out whether
+// session reads there, and every message without the router's mark (conversation.SourceOf),
+// which the router hands out whether
 // it is a line or not (a voice recording alone, api.addressed), must be by that user: a
 // channel somebody else wrote in has no person, and Alice's cards are never read for Bob. A
 // hand-out naming nobody has none either. A row made in another Stream app of the customer is
@@ -217,7 +232,7 @@ func (c *Cards) chatContact(ctx context.Context, reading Reading) (store.Contact
 		return store.ContactMapEntry{}, stack.Wrap(store.ErrNoContact)
 	}
 	for _, message := range window.Messages {
-		_, sourced := message.Custom[chatlog.SourceField]
+		_, sourced := conversation.SourceOf(message.Custom)
 		if from, _, _ := lineOf(message); (from == fromPerson || !sourced) && message.User.ID != reading.ChatUser {
 			return store.ContactMapEntry{}, stack.Wrap(store.ErrNoContact)
 		}
@@ -278,7 +293,7 @@ func (c *Cards) streamUser(reading Reading, user string) (Person, error) {
 // pinnedContact is the contact map row of a Stream user, unless it was made in another Stream
 // app of the customer than the session's, where the same user id is somebody else (samePin).
 func (c *Cards) pinnedContact(ctx context.Context, reading Reading, person Person) (store.ContactMapEntry, error) {
-	contact, err := c.store.Contact(ctx, reading.CustomerID, reading.AgentConfigID, person.Kind, person.Address)
+	contact, err := c.store.ContactMapEntries.GetByAddress(ctx, reading.CustomerID, reading.AgentConfigID, person.Kind, person.Address)
 	if err != nil {
 		return store.ContactMapEntry{}, err
 	}
@@ -368,12 +383,13 @@ func summaryOf(ctx context.Context, bound streamapp.Bound, card store.EpisodeCar
 	if !writtenAsCard(message) || message.DeletedAt != nil || message.Text == cardText {
 		return "", nil
 	}
-	return strings.TrimSpace(message.Text), nil
+	// A card written before summaries were redacted may still hold a card number.
+	return memory.Redact(strings.TrimSpace(message.Text)), nil
 }
 
 // writtenAsCard reports whether a message is in an omni-channel, by the channel's own agent
 // user, as Write writes a card. Not only in the reader's omni-channel: once a link joins a
-// Stream user's and a number's rows (store.LinkUserPhone), the cards written before stay in the
+// Stream user's and a number's rows (store.UserPhones.Link), the cards written before stay in the
 // omni-channel their row pointed at then, and are still the person's.
 func writtenAsCard(message getstream.MessageWithChannelResponse) bool {
 	channelID, ok := strings.CutPrefix(message.Cid, chatlog.ChannelType+":")
@@ -384,7 +400,7 @@ func writtenAsCard(message getstream.MessageWithChannelResponse) bool {
 // episode: before Until and not before it started, for a session reading the card as for its
 // summary (Closer). A call channel can hold other callers' calls, and a thread channel holds
 // every episode of its thread, one after another: a number's SMS thread holds what it texted
-// before a link set those episodes aside (store.LinkUserPhone), so the card of its next
+// before a link set those episodes aside (store.UserPhones.Link), so the card of its next
 // episode, in progress, never hands them to the linked user.
 // A channel that is not the customer's has none, and so has a call card whose window holds a
 // person's line by anybody but the card's caller: two callers on one call id at once, or a
@@ -454,10 +470,17 @@ func linesOf(ctx context.Context, bound streamapp.Bound, card store.EpisodeCard,
 		if !ok {
 			continue
 		}
+		// An app chat's agent writes there as the channel's id (api.unopenedSpec, the session a
+		// worker opens for the agent id handed out), and the person, who writes with a token of
+		// their own, may set the agent's source on a message: one by anybody else is theirs.
+		if card.Source == store.EpisodeChat && message.User.ID != channelID {
+			from = fromPerson
+		}
 		if call && from == fromPerson && !callerOf(card, message.User.ID) {
 			return nil, nil
 		}
-		said := line{From: from, Text: text}
+		// A card number said in the episode reaches neither its summary nor a later session.
+		said := line{From: from, Text: memory.Redact(text)}
 		if from == fromPerson && message.User.Name != nil {
 			said.Name = truncate(*message.User.Name, conversation.MaxAuthorName)
 		}
@@ -489,12 +512,12 @@ func theirs(custom map[string]any, card store.EpisodeCard) bool {
 	if stamped, ok := custom[conversation.CustomerField]; ok {
 		return stamped == card.CustomerID
 	}
-	return card.Source == store.EpisodeChat && card.AgentConfigID != "" && custom[configField] == card.AgentConfigID
+	return card.Source == store.EpisodeChat && card.ConfigID != "" && custom[configField] == card.ConfigID
 }
 
 // lineOf is who a thread channel's message is from: the person for one a person wrote (no
-// source, as the channel bridge writes it) or said (source speech, as chatlog writes it); for
-// one with source agent, the agent, unless the conversation that wrote it says it is a user
+// router's mark, as conversation.SourceOf reads it) or said (source speech, as chatlog writes
+// it); for one with source agent, the agent, unless the conversation that wrote it says it is a user
 // turn (support_message.role). Its text is the message's, followed for a person's message on
 // the bridge by the note of the photos sent with it, as the session's own history says it
 // (conversation.ThreadPhotoNote): a photo sent alone is a line of the person too, so a thread
@@ -505,7 +528,7 @@ func lineOf(message getstream.MessageResponse) (string, string, bool) {
 		return "", "", false
 	}
 	text := message.Text
-	source, sourced := message.Custom[chatlog.SourceField]
+	source, sourced := conversation.SourceOf(message.Custom)
 	if note := conversation.ThreadPhotoNote(message.Attachments); !sourced && note != "" {
 		if text != "" {
 			text += "\n\n"
@@ -576,7 +599,7 @@ func render(cards []told) []llm.Message {
 	}{kept})
 	return []llm.Message{
 		{Role: llm.System, Content: cardsAttribution},
-		{Role: llm.User, Content: string(envelope)},
+		{Role: llm.User, Content: string(envelope), Router: true},
 	}
 }
 

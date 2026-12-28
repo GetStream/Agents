@@ -41,7 +41,7 @@ capture:
 identity: [team_id]
 # Whether Slack's hosted MCP server takes a bot token is unverified (T35), so tools go over the
 # Web API.
-sources:
+tool_sources:
   - kind: http
     endpoint: api_base
 channel:

@@ -21,12 +21,14 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2cc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/mcp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/llmtest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -45,6 +47,8 @@ var handoffToken = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 type ChatLoginsSuite struct {
 	RouterSuite
 	provider *fakeprovider.Server
+	// logged is what the router logged.
+	logged *lockedLog
 	// token is an access token the fake issued, for the twin connection that lists echo's
 	// schema digest. Synthetic, fresh per suite.
 	token string
@@ -54,17 +58,16 @@ func TestChatLoginsSuite(t *testing.T) {
 	runSuite(t, new(ChatLoginsSuite))
 }
 
-// SetupSuite builds oauth2_code against the fake with the operator's client in the
-// environment, as AuthorizationsSuite does, and bearer for the twin, with the mcp source.
+// SetupSuite builds oauth2_code against the fake with the router's own client lookup, where each
+// connector has the fake's client as the app's own, and bearer for the twin, with the mcp source.
 func (s *ChatLoginsSuite) SetupSuite() {
 	s.provider = fakeprovider.New(s.T(), fakeprovider.ClientCredentials)
 	s.provider.AllowRedirect(consentPublicURL + ConnectorCallbackPath)
-	environment := map[string]string{"FAKE_MCP_CLIENT_ID": s.provider.ClientID, "FAKE_MCP_CLIENT_SECRET": s.provider.ClientSecret}
 	code, err := oauth2code.New(oauth2code.Config{
 		HTTP: s.provider.Client(),
-		Clients: func(ctx context.Context, ref core.ConnectionRef, m core.ResolvedManifest, registration core.ClientRegistrationMethod) (oauth2code.Client, bool, error) {
-			return ConnectorClients(s.store, s.sealer, func(name string) string { return environment[name] })(ctx, ref, m, registration)
-		},
+		Clients: s.afterReadingAClient(func(ctx context.Context, ref core.ConnectionRef, m core.ResolvedManifest, registration core.ClientRegistrationMethod) (oauth2code.Client, bool, error) {
+			return ConnectorClients(s.store, s.sealer, nil, func(string) string { return "" })(ctx, ref, m, registration)
+		}),
 		PublicEndpoint: loopbackOrPublic,
 	})
 	s.Require().NoError(err)
@@ -74,6 +77,8 @@ func (s *ChatLoginsSuite) SetupSuite() {
 	}
 	s.connectorHTTP = s.provider.Client()
 	s.publicURL, s.dashboardURL = consentPublicURL, consentDashboard
+	s.logged = &lockedLog{}
+	s.logs = s.logged
 	s.RouterSuite.SetupSuite()
 	s.token = issuedToken(&s.RouterSuite, s.provider)
 }
@@ -172,7 +177,7 @@ func (s *ChatLoginsSuite) TestASecondUserCannotUseTheLaunchURL() {
 func (s *ChatLoginsSuite) TestAConnectionThatNeedsReauthorizationAsksForAReconnect() {
 	connector, grant := s.connector()
 	mine := s.connected(s.client, connector)
-	_, err := s.store.DB().ExecContext(context.Background(),
+	_, err := s.store.GlobalDB().ExecContext(context.Background(),
 		"UPDATE connector_connections SET status = ? WHERE id = ?", store.ConnectionNeedsReauthorization, mine)
 	s.Require().NoError(err)
 	opened := s.client.createSession(s.session(s.config(connector, grant), map[string]string{"crm": mine}))
@@ -321,6 +326,134 @@ func (s *ChatLoginsSuite) TestAChatMakesNoConnectionForAConnectorThatTakesOnlyAT
 	s.Zero(s.connectionsOf(s.client, connector))
 }
 
+// TestAChatLoginPassesOverAConnectionWhoseSchemeWasDropped checks that a chat login skips a
+// user connection whose scheme the latest revision dropped and starts a consent on the default scheme.
+func (s *ChatLoginsSuite) TestAChatLoginPassesOverAConnectionWhoseSchemeWasDropped() {
+	s.enableClientCredentials()
+	connector, grant := s.connectorOf(oauth2code.Name+", "+oauth2cc.Name, "scopes:\n  list: [chat:write]\n")
+	old := s.userConnection(s.client, connector, oauth2cc.Name)
+	s.revise(connector, func(manifest *core.Manifest) { manifest.Schemes = []string{oauth2code.Name} })
+	opened := s.client.createSession(s.session(s.config(connector, grant), nil))
+	events := s.client.opens("/v1/agents/sessions/" + opened.Id + "/events")
+
+	s.ask(opened.Id)
+	asked := s.loginOn(events, "")
+
+	created := asked["connection_id"].(string)
+	s.NotEqual(old, created)
+	s.Equal(oauth2code.Name, s.connectionOf(s.client, created).AuthScheme)
+	s.Zero(s.attemptsOn(old))
+	b := newBrowser(&s.RouterSuite, s.provider)
+	s.Equal(s.landing(created), b.finish(s.consent(b.handOff(s.started(asked)))).Header.Get("Location"))
+	s.Equal(connectorEchoText, s.carryOn(events).ran["result"])
+}
+
+// TestAChatLoginReusesAConnectionWhoseSchemeIsStillInLatest checks that a chat login asks for
+// consent on the existing connection when the latest revision still takes its scheme.
+func (s *ChatLoginsSuite) TestAChatLoginReusesAConnectionWhoseSchemeIsStillInLatest() {
+	connector, grant := s.connectorOf(oauth2code.Name+", "+oauth2cc.Name, "scopes:\n  list: [chat:write]\n")
+	kept := s.userConnection(s.client, connector, oauth2code.Name)
+	s.revise(connector, func(manifest *core.Manifest) { manifest.Schemes = []string{oauth2code.Name} })
+	opened := s.client.createSession(s.session(s.config(connector, grant), nil))
+	events := s.client.opens("/v1/agents/sessions/" + opened.Id + "/events")
+
+	s.ask(opened.Id)
+	asked := s.loginOn(events, "")
+
+	s.Equal(kept, asked["connection_id"])
+	s.Equal(1, s.connectionsOf(s.client, connector))
+}
+
+// TestAChatLoginReusesAConnectionWhoseSchemeIsNotTheFirstInLatest checks that a chat login reuses
+// an existing connection whose scheme appears after the first entry in latest.Manifest.Schemes.
+func (s *ChatLoginsSuite) TestAChatLoginReusesAConnectionWhoseSchemeIsNotTheFirstInLatest() {
+	s.enableClientCredentials()
+	connector, grant := s.connectorOf(oauth2cc.Name+", "+oauth2code.Name, "scopes:\n  list: [chat:write]\n")
+	kept := s.userConnection(s.client, connector, oauth2code.Name)
+	opened := s.client.createSession(s.session(s.config(connector, grant), nil))
+	events := s.client.opens("/v1/agents/sessions/" + opened.Id + "/events")
+
+	s.ask(opened.Id)
+	asked := s.loginOn(events, "")
+
+	s.Equal(kept, asked["connection_id"])
+	s.Equal(1, s.connectionsOf(s.client, connector))
+}
+
+// TestAChatLoginPicksAnOlderConnectionWhoseSchemeIsStillAllowed checks that skipping a newer
+// connection with a dropped scheme still selects an older connection with a valid scheme.
+func (s *ChatLoginsSuite) TestAChatLoginPicksAnOlderConnectionWhoseSchemeIsStillAllowed() {
+	s.enableClientCredentials()
+	connector, grant := s.connectorOf(oauth2code.Name+", "+oauth2cc.Name, "scopes:\n  list: [chat:write]\n")
+	valid := s.userConnection(s.client, connector, oauth2code.Name)
+	dropped := s.userConnection(s.client, connector, oauth2cc.Name)
+	_, err := s.store.GlobalDB().ExecContext(context.Background(),
+		"UPDATE connector_connections SET created_at = created_at - interval '1 minute' WHERE id = ?", valid)
+	s.Require().NoError(err)
+	s.revise(connector, func(manifest *core.Manifest) { manifest.Schemes = []string{oauth2code.Name} })
+	opened := s.client.createSession(s.session(s.config(connector, grant), nil))
+	events := s.client.opens("/v1/agents/sessions/" + opened.Id + "/events")
+
+	s.ask(opened.Id)
+	asked := s.loginOn(events, "")
+
+	s.Equal(valid, asked["connection_id"])
+	s.Equal(2, s.connectionsOf(s.client, connector))
+	s.Zero(s.attemptsOn(dropped))
+}
+
+// TestAChatLoginRetriesWithoutASelectedConnectionWhoseSchemeWasDropped checks that a chat whose
+// selected connection uses a dropped scheme starts a consent for a new connection and updates its selection.
+func (s *ChatLoginsSuite) TestAChatLoginRetriesWithoutASelectedConnectionWhoseSchemeWasDropped() {
+	s.listingReturnURLs()
+	s.enableClientCredentials()
+	connector, grant := s.connectorOf(oauth2code.Name+", "+oauth2cc.Name, "scopes:\n  list: [chat:write]\n")
+	old := s.userConnection(s.client, connector, oauth2cc.Name)
+	_, err := s.store.GlobalDB().ExecContext(context.Background(),
+		"UPDATE connector_connections SET status = ? WHERE id = ?", store.ConnectionNeedsReauthorization, old)
+	s.Require().NoError(err)
+	s.revise(connector, func(manifest *core.Manifest) { manifest.Schemes = []string{oauth2code.Name} })
+	opened := s.client.createSession(s.returningTo(s.session(s.config(connector, grant), map[string]string{"crm": old}), appReturnURL))
+	events := s.client.opens("/v1/agents/sessions/" + opened.Id + "/events")
+
+	s.ask(opened.Id)
+	asked := s.loginOn(events, "")
+
+	created := asked["connection_id"].(string)
+	s.NotEqual(old, created)
+	s.Equal(oauth2code.Name, s.connectionOf(s.client, created).AuthScheme)
+	s.Zero(s.attemptsOn(old))
+	b := newBrowser(&s.RouterSuite, s.provider)
+	s.Equal(s.backAtTheApp(created), b.finish(s.consent(b.handOff(s.started(asked)))).Header.Get("Location"))
+	s.Equal(connectorEchoText, s.carryOn(events).ran["result"])
+	s.Eventually(func() bool {
+		var stored string
+		return s.store.ShardDB().QueryRowContext(context.Background(),
+			"SELECT connector_selections::text FROM agent_sessions WHERE id = ?", opened.Id).Scan(&stored) == nil &&
+			stored == `[{"name": "crm", "connection_id": "`+created+`"}]`
+	}, settleFor, 20*time.Millisecond)
+}
+
+// TestAChatMakesNoConnectionWhenOnlyAStaticSchemeRemains checks that skipping a dropped-scheme
+// connection creates no connection when the latest revision leaves only a static scheme.
+func (s *ChatLoginsSuite) TestAChatMakesNoConnectionWhenOnlyAStaticSchemeRemains() {
+	connector, grant := s.connectorOf(oauth2code.Name+", "+bearer.Name, "scopes:\n  list: [chat:write]\n")
+	old := s.userConnection(s.client, connector, oauth2code.Name)
+	s.revise(connector, func(manifest *core.Manifest) { manifest.Schemes = []string{bearer.Name} })
+	opened := s.client.createSession(s.session(s.config(connector, grant), nil))
+	events := s.client.opens("/v1/agents/sessions/" + opened.Id + "/events")
+
+	s.ask(opened.Id)
+	told := s.carryOn(events).ran["result"]
+
+	s.Contains(told, `"status":"unavailable"`)
+	s.Equal(1, s.connectionsOf(s.client, connector))
+	s.Zero(s.attemptsOn(old))
+	_, err := ConnectorConsents(s.store, s.connectors, s.sealer, nil, s.publicURL)(context.Background(),
+		session.ConsentRequest{CustomerID: s.customerID(), ConnectorID: connector, UserID: s.client.userID})
+	s.ErrorContains(err, "takes only a static token or key")
+}
+
 // TestEachPersonIsAskedForTheirOwnConnection: Bob's session on the same config asks Bob, on a
 // connection of Bob's, and Alice's consent carries on in Alice's session only.
 func (s *ChatLoginsSuite) TestEachPersonIsAskedForTheirOwnConnection() {
@@ -384,7 +517,7 @@ func (s *ChatLoginsSuite) TestAReopenedChatUsesTheConnectionTheLoginChose() {
 		"the reopened chat runs the tool on the connection it chose")
 	s.Equal(1, s.connectionsOf(s.client, connector), "no second connection")
 	var attempts int
-	s.Require().NoError(s.store.DB().QueryRowContext(context.Background(),
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
 		"SELECT count(*) FROM connector_authorization_attempts WHERE connection_id = ?", chosen).Scan(&attempts))
 	s.Equal(1, attempts, "no second consent")
 }
@@ -408,7 +541,7 @@ func (s *ChatLoginsSuite) TestAConsentFinishedWithoutAHandBackIsPickedUpByTheWai
 
 	s.Equal(connectorEchoText, ran["result"])
 	var attempts int
-	s.Require().NoError(s.store.DB().QueryRowContext(context.Background(),
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
 		"SELECT count(*) FROM connector_authorization_attempts WHERE connection_id = ?", chosen).Scan(&attempts))
 	s.Equal(2, attempts, "the chat's and the backend's, no third")
 }
@@ -438,7 +571,7 @@ func (s *ChatLoginsSuite) TestANewChatUsesTheCallersOneConnectedConnection() {
 
 	s.Equal(1, s.connectionsOf(s.client, connector))
 	var attempts int
-	s.Require().NoError(s.store.DB().QueryRowContext(context.Background(),
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
 		"SELECT count(*) FROM connector_authorization_attempts WHERE connection_id = ?", mine).Scan(&attempts))
 	s.Equal(1, attempts, "no second consent")
 }
@@ -474,7 +607,7 @@ identity: [team_id, user_id]
 	account := s.connectionOf(s.client, mine).AccountID
 
 	// A connected one would be implied (session.impliedSelection), with no login to ask.
-	_, err := s.store.DB().ExecContext(context.Background(),
+	_, err := s.store.GlobalDB().ExecContext(context.Background(),
 		"UPDATE connector_connections SET status = ? WHERE id = ?", store.ConnectionNeedsReauthorization, mine)
 	s.Require().NoError(err)
 	s.provider.SwitchAccount()
@@ -513,7 +646,7 @@ func (s *ChatLoginsSuite) TestAStoppedReplyEndsTheCallWaitingForTheLogin() {
 			ran = frame
 		}
 	}
-	s.Contains(ran["result"], "stopped waiting for its login")
+	s.Equal("That did not work: the tool failed. Tell the caller, in your own words.", ran["result"])
 	s.Equal(before, s.provider.Hits(fakeprovider.PathMCP), "nothing reached the provider")
 }
 
@@ -607,20 +740,28 @@ func (s *ChatLoginsSuite) connectorWithoutTwin() string {
 	id := "custom_crm" + strings.ReplaceAll(s.utils.uuid(), "-", "")
 	s.define(id, oauth2code.Name, `
 client:
-  registration: [operator]
+  registration: [customer]
   auth_method: client_secret_post
-  env: FAKE
 scopes:
   list: [chat:write]
 `)
-	return id
+	return s.withFakeClient(id)
 }
 
-// pinsOf are the schema digests connection's tools are pinned at.
+// withFakeClient puts the fake's preregistered client as the app's own client of connector: a
+// custom connector never takes the operator's.
+func (s *ChatLoginsSuite) withFakeClient(connector string) string {
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPut, oauthClientPath(connector),
+		ConnectorOAuthClientRequest{ClientID: s.provider.ClientID, ClientSecret: s.provider.ClientSecret}, nil))
+	return connector
+}
+
+// pinsOf are the schema digests connection's tools are pinned at, not counting the pin of its
+// server's instructions, which a custom connector's session writes beside them.
 func (s *ChatLoginsSuite) pinsOf(connection string) []string {
 	var digests []string
-	s.Require().NoError(s.store.DB().NewSelect().Table("connector_tool_pins").Column("schema_digest").
-		Where("connection_id = ?", connection).Scan(context.Background(), &digests))
+	s.Require().NoError(s.store.GlobalDB().NewSelect().Table("connector_tool_pins").Column("schema_digest").
+		Where("connection_id = ? AND tool_name <> ?", connection, core.InstructionsPin).Scan(context.Background(), &digests))
 	return digests
 }
 
@@ -647,10 +788,28 @@ func (s *ChatLoginsSuite) withToken(user *testClient, connector, token string) s
 	return created.ID
 }
 
+// enableClientCredentials registers oauth2_client_credentials on the suite router for one test.
+func (s *ChatLoginsSuite) enableClientCredentials() {
+	clientCredentials, err := oauth2cc.New(oauth2cc.Config{HTTP: s.provider.Client()})
+	s.Require().NoError(err)
+	s.connectors.Schemes[oauth2cc.Name] = clientCredentials
+	s.T().Cleanup(func() { delete(s.connectors.Schemes, oauth2cc.Name) })
+}
+
+// userConnection creates a pending user connection on scheme for user.
+func (s *ChatLoginsSuite) userConnection(user *testClient, connector, scheme string) string {
+	sent := userOwned(connector, user)
+	sent["auth_scheme"] = scheme
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.actingFor(user).do(http.MethodPost, "/v1/agents/connections", sent, &created))
+	return created.ID
+}
+
 // connectionsOf is how many live connections user has to connector.
 func (s *ChatLoginsSuite) connectionsOf(user *testClient, connector string) int {
-	connections, err := s.store.ConnectorConnectionsByOwner(context.Background(), s.customerID(),
+	connections, err := s.store.ConnectorConnections.Select(context.Background(), s.customerID(),
 		store.ConnectionFilter{OwnerType: store.OwnerUser, OwnerID: user.userID, ConnectorID: connector})
+
 	s.Require().NoError(err)
 	return len(connections)
 }
@@ -670,16 +829,41 @@ func (s *ChatLoginsSuite) connectorWith(extra string) (string, map[string]any) {
 	return s.connectorOf(oauth2code.Name, extra)
 }
 
+// fakeManifest is the YAML of connector id at the fake provider, taking scheme, with more manifest YAML in extra.
+func (s *ChatLoginsSuite) fakeManifest(id, scheme, extra string) string {
+	return `
+id: ` + id + `
+revision: 1
+name: Fake
+endpoints:
+  authorize: ` + s.provider.URL + fakeprovider.PathAuthorize + `
+  token: ` + s.provider.URL + fakeprovider.PathToken + `
+  mcp: ` + s.provider.URL + fakeprovider.PathMCP + `
+schemes: [` + scheme + `]
+tool_sources:
+  - kind: mcp
+    endpoint: mcp
+` + extra
+}
+
 // connectorOf is connectorWith whose manifest lists schemes, comma separated.
 func (s *ChatLoginsSuite) connectorOf(schemes, extra string) (string, map[string]any) {
 	id := "custom_crm" + strings.ReplaceAll(s.utils.uuid(), "-", "")
 	s.define(id, schemes, `
 client:
-  registration: [operator]
+  registration: [customer]
   auth_method: client_secret_post
-  env: FAKE
 `+extra)
-	twin := id + "twin"
+	if strings.Contains(schemes, oauth2code.Name) {
+		s.withFakeClient(id)
+	}
+	return id, s.twinGrant(id)
+}
+
+// twinGrant is the grant of a config that binds connector, read through a twin connection of the app's that takes a
+// bearer token.
+func (s *ChatLoginsSuite) twinGrant(connector string) map[string]any {
+	twin := store.CustomPrefix + strings.TrimPrefix(connector, store.CustomPrefix) + "twin"
 	s.define(twin, bearer.Name, "")
 	var created Connection
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(twin), &created))
@@ -691,29 +875,17 @@ client:
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connections/"+created.ID+"/tools", nil, &tools))
 	for _, tool := range tools.Tools {
 		if tool.Name == "echo" {
-			return id, map[string]any{"name": tool.Name, "schema_digest": tool.SchemaDigest}
+			return map[string]any{"name": tool.Name, "schema_digest": tool.SchemaDigest}
 		}
 	}
 	s.Require().FailNow("the fake lists no echo")
-	return "", nil
+	return nil
 }
 
 func (s *ChatLoginsSuite) define(id, scheme, extra string) {
-	manifest, err := core.ParseManifest([]byte(`
-id: ` + id + `
-revision: 1
-name: Fake
-endpoints:
-  authorize: ` + s.provider.URL + fakeprovider.PathAuthorize + `
-  token: ` + s.provider.URL + fakeprovider.PathToken + `
-  mcp: ` + s.provider.URL + fakeprovider.PathMCP + `
-schemes: [` + scheme + `]
-sources:
-  - kind: mcp
-    endpoint: mcp
-` + extra))
+	manifest, err := core.ParseManifest([]byte(s.fakeManifest(id, scheme, extra)))
 	s.Require().NoError(err)
-	_, err = s.store.CreateConnectorDefinition(context.Background(), s.customerID(), manifest)
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
 	s.Require().NoError(err)
 }
 
@@ -721,14 +893,14 @@ sources:
 // YAML in extra, as a router start with that file does: only a built-in's later revision marks
 // an earlier one broken.
 func (s *ChatLoginsSuite) builtin(id string, revision int, extra string) {
-	s.Require().NoError(s.store.SeedConnectorDefinitions(context.Background(), fstest.MapFS{id + ".yaml": {Data: []byte(`
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), fstest.MapFS{id + ".yaml": {Data: []byte(`
 id: ` + id + `
 revision: ` + strconv.Itoa(revision) + `
 name: Fake
 endpoints:
   mcp: ` + s.provider.URL + fakeprovider.PathMCP + `
 schemes: [bearer]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 ` + extra)}}))
@@ -783,7 +955,7 @@ func (s *ChatLoginsSuite) askAs(user *testClient, id string) CommandReceipt {
 // attemptKind is the kind the consent's attempt was stored with.
 func (s *ChatLoginsSuite) attemptKind(id string) string {
 	var kind string
-	s.Require().NoError(s.store.DB().QueryRowContext(context.Background(),
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
 		"SELECT kind FROM connector_authorization_attempts WHERE id = ?", id).Scan(&kind))
 	return kind
 }

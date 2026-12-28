@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routes"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/outcome"
 )
@@ -14,7 +15,7 @@ import (
 // unansweredPeerPath is where a router asks the router holding a placed call's session to end
 // it, nobody having answered. It is served by hand and named in no spec, as scheduledPeerPath:
 // only a peer calls it, and only through the peer forwarder.
-const unansweredPeerPath = "/internal/phone/end-unanswered"
+const unansweredPeerPath = routes.UnansweredPeerPath
 
 // unansweredPeerRequest names the session a peer is asked to end.
 type unansweredPeerRequest struct {
@@ -32,7 +33,7 @@ func (s *Server) endUnanswered(ctx context.Context, customerID, sessionID string
 	}
 	ctx = context.WithoutCancel(ctx)
 	go func() {
-		ctx, cancel := context.WithTimeout(ctx, forwardTimeout)
+		ctx, cancel := context.WithTimeout(ctx, s.forwardTimeout)
 		defer cancel()
 		s.endUnansweredNow(ctx, customerID, sessionID)
 	}()
@@ -55,7 +56,7 @@ func (s *Server) endUnansweredNow(ctx context.Context, customerID, sessionID str
 	if s.sessions.EndUnanswered(customerID, sessionID) || s.directory == nil || s.forwarder == nil {
 		return
 	}
-	address, err := s.directory.Node(ctx, sessionID)
+	address, err := s.directory.Node(ctx, customerID, sessionID)
 	if err != nil {
 		s.logger.Warn("could not find the node holding an unanswered call's session",
 			"session", sessionID, "error", err)
@@ -95,12 +96,12 @@ func (s *Server) askToEndUnanswered(ctx context.Context, address string, asked u
 // somebody answered or is still ringing, is answered as no such call and nothing is ended.
 func (s *Server) endUnansweredForPeer(w http.ResponseWriter, r *http.Request) {
 	if !node.Forwarded(r.Context()) {
-		writeError(w, notFound("no such route"))
+		writeError(w, notFound("the route does not exist"))
 		return
 	}
 	var asked unansweredPeerRequest
 	if err := json.NewDecoder(r.Body).Decode(&asked); err != nil {
-		writeError(w, invalidRequest("the request could not be read"))
+		writeError(w, invalidRequest("the router cannot read the request"))
 		return
 	}
 	if s.sessions == nil {
@@ -117,7 +118,7 @@ func (s *Server) endUnansweredForPeer(w http.ResponseWriter, r *http.Request) {
 	case !unanswered:
 		s.logger.Warn("refused a peer's ask to end a session its stored call does not say went unanswered",
 			"session", asked.SessionID)
-		writeError(w, errUnknownCall)
+		writeError(w, notFound("the session has no unanswered call"))
 		return
 	}
 	s.sessions.EndUnanswered(call.CustomerID, call.CallID)

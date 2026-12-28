@@ -1,6 +1,7 @@
 package sipbridge
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -64,8 +65,9 @@ type sipLeg struct {
 	reinviteHost string
 	username     string
 	password     string
-	// callID is sent as CallIDHeader on the INVITE. Only the Stream leg sets it.
-	callID string
+	// callID is sent on the INVITE in callIDHeader. Only the Stream leg sets it.
+	callID       string
+	callIDHeader string
 	// responded is CallParams.Responded. Only the customer leg sets it.
 	responded func(time.Duration)
 	log       *slog.Logger
@@ -84,6 +86,9 @@ type sipLeg struct {
 	// lastSDP is the last SDP we sent this leg, repeated when it refreshes the session
 	// with a re-INVITE that carries no offer.
 	lastSDP []byte
+	// resumed says dlg was rebuilt from a stored state rather than set up by Invite. Its
+	// INVITE transaction is gone, and sipgo's ReadBye and WriteBye end that transaction.
+	resumed bool
 }
 
 func (l *sipLeg) newInvite(body []byte) *sip.Request {
@@ -96,7 +101,7 @@ func (l *sipLeg) newInvite(body []byte) *sip.Request {
 	contact.Address.UriParams.Add("transport", l.transport)
 	req.AppendHeader(contact)
 	if l.callID != "" {
-		req.AppendHeader(sip.NewHeader(CallIDHeader, l.callID))
+		req.AppendHeader(sip.NewHeader(cmp.Or(l.callIDHeader, CallIDHeader), l.callID))
 	}
 	if body != nil {
 		req.SetBody(body)
@@ -142,6 +147,10 @@ func (l *sipLeg) Invite(ctx context.Context, body []byte) ([]byte, error) {
 			// so the retry already carries the address the other side can reach us on.
 			if res.StatusCode == sip.StatusUnauthorized || res.StatusCode == sip.StatusProxyAuthRequired {
 				natContact(dlg.InviteRequest.Contact(), res)
+				// The resend adds this challenge's Record-Route as Route, on top of any an
+				// earlier resend added.
+				for dlg.InviteRequest.RemoveHeader("Route") {
+				}
 			}
 			return nil
 		},
@@ -255,7 +264,7 @@ func (l *sipLeg) Reinvite(ctx context.Context, body []byte) ([]byte, error) {
 		}
 	}
 	if !res.IsSuccess() {
-		return nil, stack.Wrap(fmt.Errorf("re-INVITE: %d %s", res.StatusCode, res.Reason))
+		return nil, stack.Wrap(&statusError{method: sip.INVITE, code: res.StatusCode, reason: res.Reason})
 	}
 	// A re-INVITE's 2xx is ACKed like the first one, but outside the initial INVITE
 	// transaction, so WriteAck does not fit.
@@ -296,8 +305,18 @@ func (l *sipLeg) Bye(ctx context.Context) error {
 	if l.answer == nil {
 		return nil
 	}
-	// WriteBye rather than Bye: Bye copies Route from the initial INVITE, which carries
-	// the route set when a 401 with Record-Route was retried, and WriteBye adds it again.
+	if l.resumed {
+		res, err := l.dlg.Do(ctx, l.inDialog(sip.BYE, "", nil))
+		if err != nil {
+			return stack.Wrap(err)
+		}
+		if !res.IsSuccess() {
+			return stack.Wrap(&statusError{method: sip.BYE, code: res.StatusCode, reason: res.Reason})
+		}
+		return nil
+	}
+	// A BYE built like the other in-dialog requests, with no Route: WriteBye adds the
+	// dialog's route set.
 	return stack.Wrap(l.dlg.WriteBye(ctx, l.inDialog(sip.BYE, "", nil)))
 }
 
@@ -316,6 +335,9 @@ func (l *sipLeg) keepalive(ctx context.Context) error {
 }
 
 func (l *sipLeg) readBye(req *sip.Request, tx sip.ServerTransaction) error {
+	if l.resumed {
+		return stack.Wrap(tx.Respond(sip.NewResponseFromRequest(req, sip.StatusOK, "OK", nil)))
+	}
 	return stack.Wrap(l.dlg.ReadBye(req, tx))
 }
 
@@ -338,7 +360,7 @@ func (l *sipLeg) State() LegState {
 	if l.answer == nil {
 		return LegState{}
 	}
-	return legState(l.dlg.InviteRequest, l.answer, l.dlg.CSEQ(), l.lastSDP)
+	return legState(l.dlg.InviteRequest, l.answer, l.dlg.CSEQ(), l.lastSDP, l.transport, l.reinviteHost)
 }
 
 func (l *sipLeg) contact() *sip.ContactHeader {

@@ -9,6 +9,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 )
 
 type SessionListSuite struct {
@@ -133,7 +135,9 @@ func (s *SessionListSuite) walk(client *testClient, asked SessionQuery, limit in
 func (s *SessionListSuite) reviewed(id string, score int) {
 	s.serverClient.querySessions(SessionQuery{})
 	s.Require().Eventually(func() bool {
-		return s.store.ReviewCall(context.Background(), s.customerID(), id, "", &score, "") == nil
+		var call Call
+		return s.sessionCall(id, &call) == http.StatusOK &&
+			s.store.Calls.Review(context.Background(), s.customerID(), call.Id, "", &score, "") == nil
 	}, settleFor, 20*time.Millisecond, "the session's call was never there to review")
 }
 
@@ -216,6 +220,68 @@ func (s *SessionListSuite) TestAStoppedSessionIsListedWithWhenItEnded() {
 		}
 		return false
 	}, 5*time.Second, 20*time.Millisecond, "the closed session was never listed as closed")
+}
+
+// A session a backend opened for a user reports the user the agent joined as in user_id and the
+// user it belongs to in owner_user_id, on every read, whether the process that answers still holds
+// it or reads it from its row.
+func (s *SessionListSuite) TestASessionReportsTheAgentsUserAndItsOwnerWhileLiveAndAfterItEnds() {
+	owner := s.data.createUser()
+	backend := s.serverClient.actingFor(owner)
+	joined := "support-bot-" + s.utils.uuid()
+	name := "support-" + s.utils.uuid()
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs",
+		map[string]any{"name": name, "identity": map[string]any{"user_id": joined}}, nil))
+	request := textSession(nil)
+	request.Agent = &name
+	opened := backend.createSession(request)
+	s.Equal(joined, opened.UserId, "created")
+	s.Equal(owner.userID, value(opened.OwnerUserId), "created")
+
+	s.assertReports(opened.Id, joined, owner.userID, backend, owner)
+	backend.stopSession(opened.Id)
+	s.Require().Eventually(func() bool {
+		return slices.Equal([]string{opened.Id}, s.listed(map[string]any{"state": "ended"}))
+	}, settleFor, 20*time.Millisecond, "the stopped session was never listed as ended")
+	s.assertReports(opened.Id, joined, owner.userID, backend, owner, s.serverClient)
+
+	var resumed Session
+	s.Require().Equal(http.StatusOK,
+		backend.do(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume", map[string]any{}, &resumed))
+	s.Equal(joined, resumed.UserId, "resumed")
+	s.Equal(owner.userID, value(resumed.OwnerUserId), "resumed")
+	s.assertReports(opened.Id, joined, owner.userID, backend, owner)
+}
+
+// A session no user owns has no owner_user_id, and still reports the user the agent joined as.
+func (s *SessionListSuite) TestASessionNoUserOwnsHasNoOwner() {
+	opened := s.serverClient.createSession(textSession(nil))
+
+	s.Nil(opened.OwnerUserId, "created")
+	s.assertReports(opened.Id, session.DefaultUserID, "", s.serverClient)
+	s.serverClient.stopSession(opened.Id)
+	s.Require().Eventually(func() bool {
+		return slices.Equal([]string{opened.Id}, s.listed(map[string]any{"state": "ended"}))
+	}, settleFor, 20*time.Millisecond, "the stopped session was never listed as ended")
+	s.assertReports(opened.Id, session.DefaultUserID, "", s.serverClient)
+}
+
+// assertReports checks, more than once, that each reader lists, reads and updates session id with
+// joined as its user_id and owner as its owner_user_id.
+func (s *SessionListSuite) assertReports(id, joined, owner string, readers ...*testClient) {
+	title := "Renamed " + s.utils.uuid()
+	for range 3 {
+		for _, reader := range readers {
+			listed := reader.querySessions(SessionQuery{}).Items
+			s.Require().Equal([]string{id}, ids(listed))
+			read := reader.getSession(id)
+			updated := reader.updateSession(id, UpdateSessionRequest{Title: &title})
+			for kind, rendered := range map[string]Session{"listed": listed[0], "read": read, "updated": updated} {
+				s.Equal(joined, rendered.UserId, kind)
+				s.Equal(owner, value(rendered.OwnerUserId), kind)
+			}
+		}
+	}
 }
 
 func (s *SessionListSuite) TestTheDocumentedQueriesAnswer() {
@@ -322,12 +388,12 @@ func (s *SessionListSuite) TestOnlyABackendFiltersOrSortsOnReviewScores() {
 	mine := s.client.createSession(textSession(nil))
 	s.reviewed(mine.Id, 1)
 
-	s.refuses(s.client, query(map[string]any{"review_score": 1}), "only a server-side caller may filter on review_score")
+	s.refuses(s.client, query(map[string]any{"review_score": 1}), "only a server-side caller can filter on review_score")
 	s.refuses(s.client, query(map[string]any{"$or": []any{
 		map[string]any{"project_id": "a"}, map[string]any{"review_score": map[string]any{"$lte": 2}}}}),
-		"only a server-side caller may filter on review_score")
+		"only a server-side caller can filter on review_score")
 	s.refuses(s.client, query(nil, SessionSort{Field: SessionSortReviewScore}),
-		"only a server-side caller may sort by review_score")
+		"only a server-side caller can sort by review_score")
 
 	listed := s.client.querySessions(SessionQuery{}).Items
 	s.Require().Len(listed, 1)
@@ -348,11 +414,11 @@ func (s *SessionListSuite) TestABackendListsOneUsersSessionsAndADeviceMayNotName
 
 	for _, named := range []string{stranger.userID, s.client.userID} {
 		s.refuses(s.client, query(map[string]any{"user_id": named}),
-			"only a server-side caller may list another user's sessions")
+			"only a server-side caller can filter on user_id")
 	}
 	s.refuses(s.serverClient, query(map[string]any{"$or": []any{
 		map[string]any{"user_id": s.client.userID}, map[string]any{"user_id": stranger.userID}}}),
-		"user_id may only be at the top level")
+		"user_id must be at the top level")
 }
 
 func (s *SessionListSuite) TestAnOrNeverListsAUserSomebodyElsesSessions() {
@@ -524,7 +590,7 @@ func (s *SessionListSuite) TestAnEndedSessionIsPinnedAndKeepsItsPlace() {
 	s.Require().Eventually(func() bool {
 		return s.client.getSession(first.Id).State == Ended
 	}, settleFor, 20*time.Millisecond, "the stopped session never read as ended")
-	before, err := s.store.StoredSession(context.Background(), s.customerID(), first.Id)
+	before, err := s.store.Sessions.Get(context.Background(), s.customerID(), first.Id)
 	s.Require().NoError(err)
 
 	pinned := s.client.updateSession(first.Id, UpdateSessionRequest{Pinned: pointerTo(true)})
@@ -533,7 +599,7 @@ func (s *SessionListSuite) TestAnEndedSessionIsPinnedAndKeepsItsPlace() {
 	again := s.client.updateSession(first.Id, UpdateSessionRequest{Pinned: pointerTo(true)})
 	s.True(again.PinnedAt.Equal(*pinned.PinnedAt), "pinning again keeps the time it was first pinned")
 
-	row, err := s.store.StoredSession(context.Background(), s.customerID(), first.Id)
+	row, err := s.store.Sessions.Get(context.Background(), s.customerID(), first.Id)
 	s.Require().NoError(err)
 	s.True(row.UpdatedAt.Equal(before.UpdatedAt), "a pin does not touch updated_at")
 	s.Equal(before.LastResponseAt, row.LastResponseAt)
@@ -559,27 +625,93 @@ func (s *SessionListSuite) TestNobodyPinsSomebodyElsesSessionOrOneNothingRecords
 	status, message := s.client.failure(http.MethodPatch, "/v1/agents/sessions/"+incognito.Id,
 		UpdateSessionRequest{Pinned: pointerTo(true), Title: pointerTo("Not applied")})
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(message, "an incognito session is not recorded, so it cannot be pinned")
+	s.Equal("a session that is not stored cannot be pinned", message)
 	s.Nil(s.client.getSession(incognito.Id).Title, "a refused change changes nothing")
+}
+
+// opened is a session the backend opens, against an agent config when one is given, and
+// recorded unless it is incognito, which is listed from memory.
+func (s *SessionListSuite) opened(config *AgentConfig, incognito bool, custom map[string]any) Session {
+	request := textSession(nil)
+	request.Incognito = &incognito
+	if config != nil {
+		request.Agent = &config.Name
+	}
+	if custom != nil {
+		request.Custom = &custom
+	}
+	return s.serverClient.createSession(request)
+}
+
+func (s *SessionListSuite) listed(filter map[string]any) []string {
+	return ids(s.serverClient.querySessions(query(filter)).Items)
+}
+
+func (s *SessionListSuite) TestAConfigIdNarrowsTheList() {
+	support, sales := s.data.createAgentConfig(), s.data.createAgentConfig()
+	recorded, unrecorded := s.opened(&support, false, nil), s.opened(&support, true, nil)
+	s.opened(&sales, false, nil)
+
+	s.ElementsMatch([]string{recorded.Id, unrecorded.Id}, s.listed(map[string]any{"config_id": support.Id}))
+	s.ElementsMatch([]string{recorded.Id, unrecorded.Id},
+		s.listed(map[string]any{"config_id": map[string]any{"$eq": support.Id}}))
+}
+
+func (s *SessionListSuite) TestAStateNarrowsTheListToLiveOrEndedSessions() {
+	running, unrecorded := s.opened(nil, false, nil), s.opened(nil, true, nil)
+	stopped := s.opened(nil, false, nil)
+
+	s.serverClient.stopSession(stopped.Id)
+
+	s.Require().Eventually(func() bool {
+		return slices.Equal([]string{stopped.Id}, s.listed(map[string]any{"state": "ended"}))
+	}, settleFor, 20*time.Millisecond, "the stopped session was never listed as ended")
+	s.ElementsMatch([]string{running.Id, unrecorded.Id}, s.listed(map[string]any{"state": map[string]any{"$eq": "live"}}))
+}
+
+func (s *SessionListSuite) TestACustomLabelNarrowsTheList() {
+	support := s.data.createAgentConfig()
+	test := map[string]any{"origin": "test", "attempt": 2}
+	recorded, unrecorded := s.opened(nil, false, test), s.opened(nil, true, test)
+	production := s.opened(nil, false, map[string]any{"origin": "production"})
+	unlabelled := s.opened(&support, false, nil)
+	tests := map[string]any{"custom": map[string]any{"origin": "test"}}
+
+	s.ElementsMatch([]string{recorded.Id, unrecorded.Id}, s.listed(tests))
+	s.Equal([]string{production.Id}, s.listed(map[string]any{"custom": map[string]any{"origin": "production"}}))
+	s.Empty(s.listed(map[string]any{"custom": map[string]any{"origin": "test", "case": "a"}}), "every label has to be held")
+	s.Empty(s.listed(map[string]any{"custom": map[string]any{"attempt": "2"}}), "a number is not the string it prints as")
+	s.ElementsMatch([]string{recorded.Id, unrecorded.Id, unlabelled.Id},
+		s.listed(map[string]any{"$or": []any{tests, map[string]any{"config_id": support.Id}}}),
+		"an $or chooses between a label and another field")
+}
+
+func (s *SessionListSuite) TestACreationWindowNarrowsTheList() {
+	first, second := s.opened(nil, false, nil), s.opened(nil, true, nil)
+	s.Require().Greater(second.CreatedAt.Sub(first.CreatedAt), 2*time.Microsecond)
+	between := first.CreatedAt.Add(second.CreatedAt.Sub(first.CreatedAt) / 2).Format(time.RFC3339Nano)
+
+	s.Equal([]string{second.Id}, s.listed(map[string]any{"created_at": map[string]any{"$gte": between}}))
+	s.Equal([]string{first.Id}, s.listed(map[string]any{"created_at": map[string]any{"$lt": between}}))
+	s.Empty(s.listed(map[string]any{"created_at": map[string]any{
+		"$gte": first.CreatedAt.Add(-time.Hour).Format(time.RFC3339Nano), "$lt": first.CreatedAt.Add(-time.Minute).Format(time.RFC3339Nano),
+	}}))
 }
 
 func (s *SessionListSuite) TestAFieldThatIsNoLongerFilteredOnIsRefusedByName() {
 	removed := map[string]any{
-		"agent_id":   "abc",
-		"config_id":  "abc",
-		"modality":   "text",
-		"state":      "live",
-		"team":       "finance",
-		"created_at": map[string]any{"$gte": "2026-10-05T00:00:00Z"},
-		"custom":     map[string]any{"origin": "test"},
-		"call_id":    "abc",
+		"agent_id": "abc",
+		"modality": "text",
+		"team":     "finance",
+		"call_id":  "abc",
 	}
 	for field, condition := range removed {
 		s.refuses(s.serverClient, query(map[string]any{field: condition}),
-			`"`+field+`" cannot be filtered on`,
-			"the fields that can be filtered are project_id, review_score, text, agent and user_id, combined with $and and $or")
+			`the field "`+field+`" is not a filter field`,
+			"use project_id, review_score, text, agent, user_id, config_id, state, "+
+				"created_at and custom, with $and and $or")
 		s.refuses(s.client, query(map[string]any{"$or": []any{map[string]any{field: condition}}}),
-			`"`+field+`" cannot be filtered on`)
+			`the field "`+field+`" is not a filter field`)
 	}
 }
 
@@ -599,21 +731,21 @@ func (s *SessionListSuite) TestAnOperatorOrAShapeTheFilterDoesNotTakeIsRefused()
 		filter any
 		says   string
 	}{
-		{map[string]any{"$nor": []any{project}}, `"$nor" cannot be filtered on`},
-		{map[string]any{"project_id": map[string]any{"$gt": "a"}}, `project_id does not take "$gt"`},
-		{map[string]any{"agent": map[string]any{"$in": []string{"a"}}}, `agent does not take "$in"`},
-		{map[string]any{"review_score": map[string]any{"$ne": 3}}, `review_score does not take "$ne"`},
-		{map[string]any{"review_score": 6}, "review_score is a whole number from 1 to 5"},
-		{map[string]any{"text": "refund"}, `text takes {"$q": "words"}`},
-		{map[string]any{"$or": []any{text, project}}, "text cannot be used inside $or"},
-		{map[string]any{"$and": []any{map[string]any{"$or": []any{text}}}}, "text cannot be used inside $or"},
-		{map[string]any{"text": map[string]any{"$q": "a"}, "$and": []any{text}}, "text may appear only once"},
-		{nested, "$and and $or nest at most 3 deep"},
-		{map[string]any{"$or": eleven}, "$or takes at most 10 filters, and was sent 11"},
-		{map[string]any{"$and": []any{}}, "$and takes a list of 1 to 10 filters"},
-		{map[string]any{"project_id": map[string]any{"$in": fiftyOne}}, "project_id $in takes a list of 1 to 50 strings"},
-		{thirtyOne, "a filter holds at most 30 field conditions"},
-		{"project_id", "a filter is an object"},
+		{map[string]any{"$nor": []any{project}}, `the field "$nor" is not a filter field`},
+		{map[string]any{"project_id": map[string]any{"$gt": "a"}}, `project_id must not have the operator "$gt"`},
+		{map[string]any{"agent": map[string]any{"$in": []string{"a"}}}, `agent must not have the operator "$in"`},
+		{map[string]any{"review_score": map[string]any{"$ne": 3}}, `review_score must not have the operator "$ne"`},
+		{map[string]any{"review_score": 6}, "review_score must be a whole number from 1 to 5"},
+		{map[string]any{"text": "refund"}, `text must be {"$q": "words"}`},
+		{map[string]any{"$or": []any{text, project}}, "text must not be in $or"},
+		{map[string]any{"$and": []any{map[string]any{"$or": []any{text}}}}, "text must not be in $or"},
+		{map[string]any{"text": map[string]any{"$q": "a"}, "$and": []any{text}}, "text must be in the filter only one time"},
+		{nested, "$and and $or must nest 3 levels or fewer"},
+		{map[string]any{"$or": eleven}, "$or must have 10 filters or fewer"},
+		{map[string]any{"$and": []any{}}, "$and must be a list of 1 to 10 filters"},
+		{map[string]any{"project_id": map[string]any{"$in": fiftyOne}}, "project_id $in must be a list of 1 to 50 strings"},
+		{thirtyOne, "a filter must have 30 field conditions or fewer"},
+		{"project_id", "a filter must be an object"},
 	}
 	for _, refusal := range refusals {
 		s.refuses(s.serverClient, map[string]any{"filter": refusal.filter}, refusal.says)
@@ -643,30 +775,32 @@ func (s *SessionListSuite) TestASortThatIsNotOfferedIsRefusedWithTheOnesThatAre(
 		query map[string]any
 		says  string
 	}{
-		{sorted(key("updated_at")), "updated_at is no longer a sort field"},
-		{sorted(key("updated_at", 1)), "updated_at is no longer a sort field"},
-		{sorted(key("created_at")), `"created_at" is not a field sessions sort on`},
-		{sorted(key("relevance")), "only a text search is sorted by relevance"},
-		{sorted(key("pinned", 1)), "pinned only sorts descending"},
-		{sorted(key("last_message_at"), key("pinned")), "that combination of sort fields is not offered"},
-		{sorted(key("pinned"), key("review_score")), "that combination of sort fields is not offered"},
-		{sorted(key("review_score"), key("last_message_at")), "that combination of sort fields is not offered"},
-		{sorted(key("pinned"), key("last_message_at"), key("review_score")), "that combination of sort fields is not offered"},
-		{sorted(key("last_message_at", 2)), "a sort direction is 1 or -1, not 2"},
-		{searching(sorted(key("last_message_at"))), "a text search is sorted by relevance"},
-		{searching(sorted(key("pinned"), key("last_message_at"))), "a text search is sorted by relevance"},
+		{sorted(key("updated_at")), "updated_at is not a sort field"},
+		{sorted(key("updated_at", 1)), "updated_at is not a sort field"},
+		{sorted(key("created_at")), `"created_at" is not a sort field`},
+		{sorted(key("relevance")), "only a text search can sort by relevance"},
+		{sorted(key("pinned", 1)), "pinned must sort descending"},
+		{sorted(key("last_message_at"), key("pinned")), "this combination of sort fields is not available"},
+		{sorted(key("pinned"), key("review_score")), "this combination of sort fields is not available"},
+		{sorted(key("review_score"), key("last_message_at")), "this combination of sort fields is not available"},
+		{sorted(key("pinned"), key("last_message_at"), key("review_score")), "this combination of sort fields is not available"},
+		{sorted(key("last_message_at", 2)), "the sort direction must be 1 or -1"},
 	}
 	for _, refusal := range refusals {
-		s.refuses(s.serverClient, refusal.query, refusal.says, `sort is one of [{"field":"last_message_at"}]`)
+		s.refuses(s.serverClient, refusal.query, refusal.says, `use [{"field":"last_message_at"}]`)
 	}
+	// A text search sorts only by relevance, so its refusal does not list the other sorts.
+	searchSort := `a text search must sort by relevance, descending: remove sort or use [{"field":"relevance"}]`
+	s.refuses(s.serverClient, searching(sorted(key("last_message_at"))), searchSort)
+	s.refuses(s.serverClient, searching(sorted(key("pinned"), key("last_message_at"))), searchSort)
 }
 
 func (s *SessionListSuite) TestAQueryWithAKeyOrALimitItDoesNotTakeIsRefused() {
 	s.refuses(s.serverClient, map[string]any{"filters": map[string]any{"project_id": "a"}},
-		`"filters" is not part of a session query`)
-	s.refuses(s.serverClient, map[string]any{"limit": 201}, "limit is from 1 to 200")
+		"body.filters")
+	s.refuses(s.serverClient, map[string]any{"limit": 201}, "body.limit")
 	s.refuses(s.serverClient, map[string]any{"limit": "many"})
-	s.refuses(s.serverClient, map[string]any{"cursor": "nonsense"}, "cursor is not one this list handed out")
+	s.refuses(s.serverClient, map[string]any{"cursor": "nonsense"}, "cursor must be the next_cursor of a page of this list")
 }
 
 func (s *SessionListSuite) TestACursorFromOneOrderIsRefusedByAnother() {
@@ -684,7 +818,7 @@ func (s *SessionListSuite) TestACursorFromOneOrderIsRefusedByAnother() {
 	}
 	for _, other := range others {
 		other.Cursor = *page.NextCursor
-		s.refuses(s.serverClient, other, "cursor is not one this list handed out")
+		s.refuses(s.serverClient, other, "cursor must be the next_cursor of a page of this list")
 	}
 	// The order it was made for takes it, written out or left to the default.
 	same := query(nil, SessionSort{Field: SessionSortLastMessageAt, Direction: -1})

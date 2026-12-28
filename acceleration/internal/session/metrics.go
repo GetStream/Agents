@@ -103,14 +103,16 @@ func (s *Session) kept() EndReason {
 	return s.endLabel()
 }
 
-// counted takes the session's end into the session metrics if the manager held it. Called
-// once, from close.
+// EndedFor is why the session ended, as its row keeps it. It is read once the session has
+// ended: before, it is the reason a session closed now would be kept under.
+func (s *Session) EndedFor() EndReason { return s.kept() }
+
+// counted adds the session's end to the metrics. close calls it once, and only for a
+// session the manager had held.
 func (s *Session) counted() {
-	if s.active.Load() {
-		sessionsActive.Dec()
-		endCounter(s.endLabel()).Inc()
-		s.countSilences()
-	}
+	sessionsActive.Dec()
+	endCounter(s.endLabel()).Inc()
+	s.countSilences()
 }
 
 // fault is whose doing the session's last model failure since its last answer was, empty
@@ -120,7 +122,8 @@ func (s *Session) fault() Fault {
 	return fault
 }
 
-// createFailure is the reason a session Create gave up on, by whose fault err is.
+// createFailure returns why a session Create gave up, judged by whose fault err is. A mistake in
+// the request (CallerMistake) counts as the customer's configuration.
 func createFailure(err error) EndReason {
 	if errors.Is(err, agent.ErrNoVideo) {
 		return EndCreateNoVideo
@@ -136,6 +139,12 @@ func createFailure(err error) EndReason {
 		return EndCreateConfigRefused
 	case FaultVendor:
 		return EndCreateVendorFailed
+	case FaultRouter:
+		return EndCreateFailed
+	}
+	// The API answers these with a 400 the caller corrects, so the router did nothing wrong.
+	if CallerMistake(err) {
+		return EndCreateConfigRefused
 	}
 	return EndCreateFailed
 }

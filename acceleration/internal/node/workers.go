@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/relay"
 )
@@ -62,7 +63,9 @@ type Workers struct {
 	bus       *relay.Bus
 	requests  string
 	replies   string
-	logger    *slog.Logger
+	// hosting is where each node says its workers host tools for an agent now.
+	hosting string
+	logger  *slog.Logger
 
 	mu      sync.Mutex
 	waiting map[string]chan workReply
@@ -72,6 +75,15 @@ type Workers struct {
 	// running is the work carried here that is still being done, by request id, so a
 	// peer giving up on it can stop it.
 	running map[string]context.CancelFunc
+	// onHost hears what another node's workers host (OnHost).
+	onHost func(customerID, agentID string)
+}
+
+// hostingNews says a node's workers host tools for an agent now.
+type hostingNews struct {
+	From       string `json:"from"`
+	CustomerID string `json:"customer_id"`
+	AgentID    string `json:"agent_id"`
 }
 
 // toolOffer is what one node's workers host for an agent.
@@ -108,6 +120,12 @@ type workReply struct {
 	Output   string            `json:"output,omitempty"`
 	WorkerID string            `json:"worker_id,omitempty"`
 	Failure  string            `json:"failure,omitempty"`
+	// Correctable says Failure is a harness.Correctable error, the tool's own words for the
+	// model. A node from before it never sets it, so its failures read as the tool failing.
+	Correctable bool `json:"correctable,omitempty"`
+	// NoWorker says the target node no longer had a connected worker to take the call, so
+	// the caller can immediately reroute to another peer node hosting the tool.
+	NoWorker bool `json:"no_worker,omitempty"`
 	// Update is how the call is going. Hold asks for the call to be held, and is the id
 	// the answer, Held, is sent back by to HoldReplyTo.
 	Update      *callUpdate `json:"update,omitempty"`
@@ -118,8 +136,9 @@ type workReply struct {
 
 // callUpdate is a running hosted call's tool_update, carried back to its conversation.
 type callUpdate struct {
-	Text     string `json:"text"`
-	Verbatim bool   `json:"verbatim,omitempty"`
+	Text     string         `json:"text"`
+	Verbatim bool           `json:"verbatim,omitempty"`
+	Custom   map[string]any `json:"custom,omitempty"`
 }
 
 // NewWorkers returns Workers over this node's pool, and starts taking the work its peers
@@ -137,18 +156,46 @@ func NewWorkers(ctx context.Context, pool *dispatch.Pool, directory *Directory, 
 		bus:       bus,
 		requests:  directory.requestsFor(directory.address),
 		replies:   directory.hosted + "replies:" + directory.address,
+		hosting:   directory.hosted + "hosting",
 		logger:    logger,
 		waiting:   map[string]chan workReply{},
 		progress:  map[string]carriedCall{},
 		running:   map[string]context.CancelFunc{},
 	}
-	if err := bus.Subscribe(ctx, workers.requests, func(payload []byte) { go workers.take(ctx, payload) }); err != nil {
+	if _, err := bus.Subscribe(ctx, workers.requests, func(payload []byte) { go workers.take(ctx, payload) }); err != nil {
 		return nil, err
 	}
-	if err := bus.Subscribe(ctx, workers.replies, workers.resolve); err != nil {
+	if _, err := bus.Subscribe(ctx, workers.replies, workers.resolve); err != nil {
+		return nil, err
+	}
+	if _, err := bus.Subscribe(ctx, workers.hosting, workers.hosted); err != nil {
 		return nil, err
 	}
 	return workers, nil
+}
+
+// OnHost has hosted hear each customer and agent id a worker anywhere in the deployment hosts
+// tools for, once the worker's node offers them. It hands anything slow on.
+func (w *Workers) OnHost(hosted func(customerID, agentID string)) {
+	w.pool.OnHost(hosted)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.onHost = hosted
+}
+
+// hosted passes on what another node's workers host; this node's pool told of its own.
+func (w *Workers) hosted(payload []byte) {
+	var news hostingNews
+	if err := json.Unmarshal(payload, &news); err != nil {
+		w.logger.Warn("ignoring news of hosted tools that could not be read", "error", err)
+		return
+	}
+	w.mu.Lock()
+	hosted := w.onHost
+	w.mu.Unlock()
+	if news.From != w.directory.address && hosted != nil {
+		hosted(news.CustomerID, news.AgentID)
+	}
 }
 
 // Offer says what the workers here host for an agent now, which a worker hosting tools or
@@ -165,17 +212,25 @@ func (w *Workers) Offer(ctx context.Context, customerID, agentID string) {
 		return
 	}
 	w.directory.Offer(ctx, customerID, agentID, offer)
+	news := hostingNews{From: w.directory.address, CustomerID: customerID, AgentID: agentID}
+	if err := w.bus.Publish(ctx, w.hosting, news); err != nil {
+		w.logger.Warn("could not tell the other nodes what this node's workers host", "app_id", customerID, "agent", agentID, "error", err)
+	}
 }
 
 // HostedTools is what the workers anywhere in the deployment run for sessions under an
 // agent, each name once, and how long the slowest of them is given.
 func (w *Workers) HostedTools(customerID, agentID string) ([]dispatch.Tool, time.Duration) {
-	offered, longest := w.pool.HostedTools(customerID, agentID)
+	var offered []dispatch.Tool
+	var longest time.Duration
+	if w.here(context.Background(), customerID) {
+		offered, longest = w.pool.HostedTools(customerID, agentID)
+	}
 	seen := map[string]bool{}
 	for _, tool := range offered {
 		seen[tool.Name] = true
 	}
-	for _, offer := range w.elsewhere(customerID, agentID) {
+	for _, offer := range w.elsewhere(context.Background(), customerID, agentID) {
 		longest = max(longest, offer.Timeout)
 		for _, tool := range offer.Tools {
 			if !seen[tool.Name] {
@@ -188,16 +243,21 @@ func (w *Workers) HostedTools(customerID, agentID string) ([]dispatch.Tool, time
 }
 
 // RunHosted runs one call on a worker hosting the tool, here if one is, and otherwise on a
-// node whose worker does.
+// node whose worker does. If a local worker disconnects before taking the call, or a peer
+// node no longer has a connected worker, it immediately tries another peer hosting the tool.
 func (w *Workers) RunHosted(ctx context.Context, customerID, agentID string, call dispatch.ToolCall) ([]llm.ContentPart, error) {
 	local, _ := w.pool.HostedTools(customerID, agentID)
-	if slices.ContainsFunc(local, func(tool dispatch.Tool) bool { return tool.Name == call.Name }) {
-		return w.pool.RunHosted(ctx, customerID, agentID, call)
+	if slices.ContainsFunc(local, func(tool dispatch.Tool) bool { return tool.Name == call.Name }) && w.here(ctx, customerID) {
+		parts, err := w.pool.RunHosted(ctx, customerID, agentID, call)
+		var noWorker dispatch.NoWorkerError
+		if err == nil || !errors.As(err, &noWorker) {
+			return parts, err
+		}
 	}
 
 	var hosts []string
 	var timeout time.Duration
-	for address, offer := range w.elsewhere(customerID, agentID) {
+	for address, offer := range w.elsewhere(ctx, customerID, agentID) {
 		index := slices.IndexFunc(offer.Tools, func(tool dispatch.Tool) bool { return tool.Name == call.Name })
 		if index < 0 {
 			continue
@@ -210,19 +270,31 @@ func (w *Workers) RunHosted(ctx context.Context, customerID, agentID string, cal
 		}
 	}
 	if len(hosts) == 0 {
-		return nil, fmt.Errorf("dispatch: no worker is running %s now", call.Name)
+		return nil, dispatch.NoWorkerError{Tool: call.Name}
 	}
 
-	reply, err := w.ask(ctx, hosts[rand.IntN(len(hosts))], workRequest{
-		Kind: toolKind, CustomerID: customerID, AgentID: agentID, Call: &call,
-	}, timeout+replyMargin, call.Progress)
-	if err != nil {
-		return nil, fmt.Errorf("dispatch: %s: %w", call.Name, err)
+	rand.Shuffle(len(hosts), func(i, j int) { hosts[i], hosts[j] = hosts[j], hosts[i] })
+	for _, host := range hosts {
+		reply, err := w.ask(ctx, host, workRequest{
+			Kind: toolKind, CustomerID: customerID, AgentID: agentID, Call: &call,
+		}, timeout+replyMargin, call.Progress)
+		var noWorker dispatch.NoWorkerError
+		if errors.As(err, &noWorker) {
+			continue
+		}
+		if errors.Is(err, harness.ErrCorrectable) {
+			// As a worker here answers: in its own words, for the model to correct the call.
+			return nil, err
+		}
+		if err != nil {
+			return nil, fmt.Errorf("dispatch: %s: %w", call.Name, err)
+		}
+		if len(reply.Parts) == 0 {
+			return llm.TextParts(reply.Output), nil
+		}
+		return reply.Parts, nil
 	}
-	if len(reply.Parts) == 0 {
-		return llm.TextParts(reply.Output), nil
-	}
-	return reply.Parts, nil
+	return nil, dispatch.NoWorkerError{Tool: call.Name}
 }
 
 // AssignMessage gives a message to one of the customer's workers, here if one connected here
@@ -230,11 +302,15 @@ func (w *Workers) RunHosted(ctx context.Context, customerID, agentID string, cal
 // went to. A worker here that only hosts tools is passed over, and with nobody elsewhere the
 // pool here says why it could not take the message.
 func (w *Workers) AssignMessage(ctx context.Context, customerID string, message dispatch.Message) (string, error) {
-	addresses, err := w.waitingFor(ctx, customerID, dispatch.Messages)
+	here := w.here(ctx, customerID)
+	addresses, err := w.waitingFor(ctx, customerID, dispatch.Messages, here)
 	if err != nil {
 		return "", err
 	}
 	if len(addresses) == 0 {
+		if !here {
+			return "", dispatch.ErrNoWorkers
+		}
 		worker, err := w.pool.AssignMessage(customerID, message)
 		if err != nil {
 			return "", err
@@ -250,12 +326,28 @@ func (w *Workers) AssignMessage(ctx context.Context, customerID string, message 
 	return reply.WorkerID, nil
 }
 
-// waitingFor is the other nodes to carry work of a kind to: none when a worker here takes it.
-func (w *Workers) waitingFor(ctx context.Context, customerID string, kind dispatch.Kind) ([]string, error) {
-	if w.pool.Takes(customerID, kind) {
+// waitingFor is the other nodes to carry work of a kind to: none when a worker here takes it and
+// here may.
+func (w *Workers) waitingFor(ctx context.Context, customerID string, kind dispatch.Kind, here bool) ([]string, error) {
+	if here && w.pool.Takes(customerID, kind) {
 		return nil, nil
 	}
 	return w.directory.Waiting(ctx, customerID)
+}
+
+// here reports whether a worker on this node may take a customer's work (Directory.TakesHere).
+// One that cannot be told is not: the work may not be allowed to leave the shards it is kept in.
+func (w *Workers) here(ctx context.Context, customerID string) bool {
+	if w.directory.within == nil {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(ctx, lookupTimeout)
+	defer cancel()
+	here, err := w.directory.TakesHere(ctx, customerID)
+	if err != nil {
+		w.logger.Warn("could not tell whether a worker here may take a customer's work", "app_id", customerID, "error", err)
+	}
+	return here
 }
 
 // ask carries a request to another node and waits for what came of it. A hosted call's
@@ -290,7 +382,14 @@ func (w *Workers) ask(ctx context.Context, address string, request workRequest, 
 	select {
 	case reply := <-answer:
 		if reply.Failure != "" {
-			return workReply{}, errors.New(reply.Failure)
+			if reply.NoWorker && request.Call != nil {
+				return workReply{}, dispatch.NoWorkerError{Tool: request.Call.Name}
+			}
+			failure := errors.New(reply.Failure)
+			if reply.Correctable {
+				failure = harness.Correctable(failure)
+			}
+			return workReply{}, failure
 		}
 		return reply, nil
 	case <-deadline.Done():
@@ -306,8 +405,8 @@ func (w *Workers) ask(ctx context.Context, address string, request workRequest, 
 }
 
 // elsewhere is what the other nodes' workers host for an agent.
-func (w *Workers) elsewhere(customerID, agentID string) map[string]toolOffer {
-	ctx, cancel := context.WithTimeout(context.Background(), lookupTimeout)
+func (w *Workers) elsewhere(ctx context.Context, customerID, agentID string) map[string]toolOffer {
+	ctx, cancel := context.WithTimeout(ctx, lookupTimeout)
 	defer cancel()
 	raw, err := w.directory.Offers(ctx, customerID, agentID)
 	if err != nil {
@@ -373,6 +472,9 @@ func (w *Workers) take(ctx context.Context, payload []byte) {
 	}
 	if err != nil {
 		reply.Failure = err.Error()
+		reply.Correctable = errors.Is(err, harness.ErrCorrectable)
+		var noWorker dispatch.NoWorkerError
+		reply.NoWorker = errors.As(err, &noWorker)
 	}
 	if err := w.bus.Publish(context.WithoutCancel(ctx), request.ReplyTo, reply); err != nil {
 		w.logger.Error("could not send back what work carried here came to", "kind", request.Kind, "error", err)
@@ -410,7 +512,7 @@ func (w *Workers) heard(news workReply) {
 	w.mu.Unlock()
 	if news.Update != nil {
 		if found {
-			carried.progress.ToolUpdate(carried.id, news.Update.Text, news.Update.Verbatim)
+			carried.progress.ToolUpdate(carried.id, news.Update.Text, news.Update.Verbatim, news.Update.Custom)
 		}
 		return
 	}
@@ -428,8 +530,8 @@ type carriedProgress struct {
 	replyTo string
 }
 
-func (p *carriedProgress) ToolUpdate(_, text string, verbatim bool) {
-	news := workReply{ID: p.request, Update: &callUpdate{Text: text, Verbatim: verbatim}}
+func (p *carriedProgress) ToolUpdate(_, text string, verbatim bool, custom map[string]any) {
+	news := workReply{ID: p.request, Update: &callUpdate{Text: text, Verbatim: verbatim, Custom: custom}}
 	if err := p.workers.bus.Publish(context.Background(), p.replyTo, news); err != nil {
 		p.workers.logger.Warn("could not carry a hosted call's update back", "error", err)
 	}

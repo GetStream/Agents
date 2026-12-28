@@ -17,7 +17,9 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox/daytona/daytonatest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -36,9 +38,15 @@ type ChildAgentsSuite struct {
 	gathering *gathering
 	// parked is where a parked child's request says it was cancelled.
 	parked chan struct{}
+	// parking is where a parked child says its request reached the model.
+	parking chan struct{}
 	// offeredMu guards offered, the tools each request of offering was offered, by name.
 	offeredMu sync.Mutex
 	offered   [][]string
+	// logged is what the router logs, for the tests about what a refused delegation logs.
+	logged *lockedLog
+	// retire deletes the parent that retiring's first reply comes from.
+	retire func()
 }
 
 func TestChildAgentsSuite(t *testing.T) {
@@ -48,13 +56,19 @@ func TestChildAgentsSuite(t *testing.T) {
 func (s *ChildAgentsSuite) SetupSuite() {
 	// One, so a parent that runs while its children run proves they take no slot of the app's.
 	s.runsPerApp = 1
-	s.parked = make(chan struct{}, 16)
+	s.sessionSearch = true
+	s.parked, s.parking = make(chan struct{}, 16), make(chan struct{}, 16)
 	s.llmInstances = []routing.ProviderConfig{
 		{Provider: "fanning", Model: "fanning-model", Languages: []string{"la"}, Price: countedPrice},
 		{Provider: "gathered", Model: "gathered-model", Languages: []string{"la"}, Price: countedPrice},
 		{Provider: "parked", Model: "parked-model", Languages: []string{"la"}},
 		{Provider: "offering", Model: "offering-model", Languages: []string{"la"}},
-		{Provider: "chaining", Model: "chaining-model", Languages: []string{"la"}},
+		{Provider: "chaining", Model: "chaining-model", Languages: []string{"la"}, Price: countedPrice},
+		{Provider: "chaining-orders", Model: "chaining-model", Languages: []string{"la"}},
+		{Provider: "chaining-searches", Model: "chaining-model", Languages: []string{"la"}},
+		{Provider: "calling", Model: "calling-model", Languages: []string{"la"}, Price: countedPrice},
+		{Provider: "retiring", Model: "retiring-model", Languages: []string{"la"}, Region: pricing.RegionEU},
+		{Provider: "answering", Model: "answering-model", Languages: []string{"la"}, Region: pricing.RegionEU},
 	}
 	s.llmFactories = func(registry *llmrouter.Registry) {
 		// Calls all three tools in its first reply, then recites what came back.
@@ -69,7 +83,7 @@ func (s *ChildAgentsSuite) SetupSuite() {
 			return &gatheredLLM{gathering: s.gathering}, nil
 		})
 		registry.Register("parked", func(routing.Spec) (llmrouter.Provider, error) {
-			return &parkedLLM{cancelled: s.parked}, nil
+			return &parkedLLM{started: s.parking, cancelled: s.parked}, nil
 		})
 		// Loads the skill called policy, as checking does, and keeps the tools it was offered.
 		registry.Register("offering", func(routing.Spec) (llmrouter.Provider, error) {
@@ -77,11 +91,40 @@ func (s *ChildAgentsSuite) SetupSuite() {
 				ID: store.NewID(), Name: harness.LoadSkillTool, Arguments: `{"name":"policy"}`,
 			}}}, offered: s.offer}, nil
 		})
+		// Calls one tool, ask, after the test has deleted the config it runs under.
+		registry.Register("retiring", func(routing.Spec) (llmrouter.Provider, error) {
+			return &retiringLLM{retire: s.retire, scriptedLLM: scriptedLLM{recites: true, calls: []llm.ToolCall{{
+				ID: store.NewID(), Name: "ask", Arguments: `{"input":"review"}`,
+			}}}}, nil
+		}, routing.OverrideRegion)
+		registry.Register("answering", func(routing.Spec) (llmrouter.Provider, error) {
+			return &scriptedLLM{reply: "answered in the eu"}, nil
+		}, routing.OverrideRegion)
 		registry.Register("chaining", func(routing.Spec) (llmrouter.Provider, error) {
-			return &chainingLLM{}, nil
+			return &chainingLLM{call: llm.ToolCall{Name: harness.LoadSkillTool, Arguments: `{"name":"policy"}`}}, nil
+		})
+		registry.Register("chaining-orders", func(routing.Spec) (llmrouter.Provider, error) {
+			return &chainingLLM{call: llm.ToolCall{Name: lookupOrder, Arguments: `{"order":"#"}`}}, nil
+		})
+		registry.Register("chaining-searches", func(routing.Spec) (llmrouter.Provider, error) {
+			return &chainingLLM{call: llm.ToolCall{Name: "search", Arguments: `{"query":"delivery #"}`}}, nil
+		})
+		// Reaches for the parent's lookup_order in its first reply, under an id every session of it
+		// uses, then recites what came back.
+		registry.Register("calling", func(routing.Spec) (llmrouter.Provider, error) {
+			return &scriptedLLM{recites: true, usage: spent, calls: []llm.ToolCall{{
+				ID: "call-0", Name: lookupOrder, Arguments: `{"order":"12"}`,
+			}}}, nil
 		})
 	}
+	s.logged = &lockedLog{}
+	s.logs = s.logged
+	s.daytona = daytonatest.Start(s.T())
 	s.RouterSuite.SetupSuite()
+	// Sessions offer what the app's workers host, as cmd/router has them.
+	s.manager.HostTools(s.dispatch)
+	// The catalog, for the children that bind its connectors (child_agents_sensitive_test.go).
+	s.seedConnectors()
 }
 
 func (s *ChildAgentsSuite) SetupTest() {
@@ -127,13 +170,15 @@ func (s *ChildAgentsSuite) TestAChildThatFailsOrRunsOutOfTimeIsAFailedToolCallAn
 
 	s.Less(time.Since(started), 30*time.Second, "the stuck child was given up on at its own timeout")
 	s.Contains(run.FinalText, "be brief", "the child that answered is read")
-	s.Contains(run.FinalText, "tool: That did not work: failing: the provider is down", "the failed child is a failed tool call")
-	s.Contains(run.FinalText, "tool: That did not work: ask_c did not finish in the time it had", "so is the one that ran out of time")
+	s.Equal(2, strings.Count(run.FinalText, "tool: That did not work: the tool failed"),
+		"the failed child is a failed tool call, and so is the one that ran out of time")
+	s.NotContains(run.FinalText, "the provider is down", "what failed inside is the log's")
 }
 
 func (s *ChildAgentsSuite) TestTheParentsDeadlineCutsItsChildrenShort() {
 	parked := s.text("parked/parked-model")
-	parent := s.parentOf(map[string]string{"ask_a": parked, "ask_b": parked, "ask_c": parked}, nil)
+	parent := s.parentWith([]ChildAgent{{Config: parked, Tool: "ask_a"},
+		inline("ask_b", "parked/parked-model"), inline("ask_c", "parked/parked-model")})
 
 	started := time.Now()
 	status, failure := s.runFails(CreateRunRequest{ConfigId: parent, Input: "review this", TimeoutMs: pointerTo(4000)})
@@ -151,6 +196,23 @@ func (s *ChildAgentsSuite) TestTheParentsDeadlineCutsItsChildrenShort() {
 	}
 }
 
+func (s *ChildAgentsSuite) TestAStopOrACloseOfTheParentEndsItsChildren() {
+	parent := s.parentWith([]ChildAgent{
+		{Config: s.textNamed("parked/parked-model"), Tool: "ask_a"},
+		inline("ask_b", "parked/parked-model"), inline("ask_c", "parked/parked-model"),
+	})
+	for _, ends := range []string{"interrupt", "close"} {
+		opened := s.serverClient.createSession(CreateSessionRequest{ConfigId: &parent})
+		events := s.serverClient.opens("/v1/agents/sessions/" + opened.Id + "/events")
+		s.Require().NoError(events.WriteJSON(map[string]any{"type": "respond", "text": "review this"}))
+		s.eachChild(s.parking, "a child never reached its model")
+
+		s.Require().NoError(events.WriteJSON(map[string]any{"type": ends}))
+
+		s.eachChild(s.parked, "a child was still running after the parent's "+ends)
+	}
+}
+
 func (s *ChildAgentsSuite) TestAChildThatChangedSinceItsParentWasSavedIsAFailedToolCall() {
 	voiced, gained, deleted := s.textConfig("echo/echo-model"), s.textConfig("echo/echo-model"), s.textConfig("echo/echo-model")
 	parent := s.parentOf(map[string]string{"ask_a": voiced.Id, "ask_b": gained.Id, "ask_c": deleted.Id}, nil)
@@ -160,13 +222,14 @@ func (s *ChildAgentsSuite) TestAChildThatChangedSinceItsParentWasSavedIsAFailedT
 	s.change(gained.Id, func(config *store.AgentConfig) {
 		config.Agents = []store.ChildAgent{{Config: voiced.Name, Tool: "deeper"}}
 	})
-	s.Require().NoError(s.configs.DeleteAgentConfig(ctx, s.customerID(), deleted.Id))
+	s.Require().NoError(s.store.AgentConfigs.Delete(ctx, s.customerID(), deleted.Id))
 
 	run := s.run(CreateRunRequest{ConfigId: parent, Input: "review this"})
 
-	s.Contains(run.FinalText, "tool: That did not work: the agent "+strconv.Quote(voiced.Name)+" behind ask_a is no text agent")
-	s.Contains(run.FinalText, "tool: That did not work: the agent "+strconv.Quote(gained.Name)+" behind ask_b calls agents of its own")
-	s.Contains(run.FinalText, "tool: That did not work: the agent "+strconv.Quote(deleted.Name)+" behind ask_c no longer exists")
+	s.Equal(3, strings.Count(run.FinalText, "tool: That did not work: the tool failed"))
+	for _, name := range []string{voiced.Name, gained.Name, deleted.Name} {
+		s.NotContains(run.FinalText, name, "the end user reads no agent config of the app")
+	}
 }
 
 func (s *ChildAgentsSuite) TestAChildsMaxToolRoundsDecidesHowLongItIsOfferedTools() {
@@ -281,7 +344,7 @@ func (s *ChildAgentsSuite) TestAnotherAppsAgentIsNoChild() {
 	theirs := s.text("echo/echo-model")
 	s.useApp(s.data.createApp())
 
-	s.refused([]ChildAgent{{Config: theirs, Tool: "ask"}}, "the app has no agent config")
+	s.refused([]ChildAgent{{Config: theirs, Tool: "ask"}}, "in agents[0] does not exist")
 }
 
 func (s *ChildAgentsSuite) TestAVoiceAgentIsNoChild() {
@@ -289,7 +352,7 @@ func (s *ChildAgentsSuite) TestAVoiceAgentIsNoChild() {
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs",
 		map[string]any{"name": "voice-" + s.utils.uuid(), "llm": "echo/echo-model"}, &voice))
 
-	s.refused([]ChildAgent{{Config: voice.Name, Tool: "ask"}}, "is not a text agent")
+	s.refused([]ChildAgent{{Config: voice.Name, Tool: "ask"}}, "must be a text agent")
 }
 
 func (s *ChildAgentsSuite) TestAVoiceAgentHasNoChildren() {
@@ -297,13 +360,13 @@ func (s *ChildAgentsSuite) TestAVoiceAgentHasNoChildren() {
 		"agents": []ChildAgent{{Config: s.textNamed("echo/echo-model"), Tool: "ask"}}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure.Message, "only for text agents")
+	s.Contains(failure.Message, "only a text agent can have agents")
 }
 
 func (s *ChildAgentsSuite) TestAChildWithChildrenOfItsOwnIsRefused() {
 	middle := s.saveParent(http.StatusCreated, []ChildAgent{{Config: s.textNamed("echo/echo-model"), Tool: "ask"}})
 
-	s.refused([]ChildAgent{{Config: middle.Name, Tool: "ask"}}, "agents are one level deep")
+	s.refused([]ChildAgent{{Config: middle.Name, Tool: "ask"}}, "a child agent cannot have agents")
 }
 
 func (s *ChildAgentsSuite) TestAChildCannotHandWorkBackToItsParent() {
@@ -317,7 +380,7 @@ func (s *ChildAgentsSuite) TestAChildCannotHandWorkBackToItsParent() {
 		map[string]any{"agents": []ChildAgent{{Config: parent.Name, Tool: "back"}}})
 
 	s.Equal(http.StatusBadRequest, status, string(payload))
-	s.Contains(string(payload), "one level deep")
+	s.Contains(string(payload), "a child agent cannot have agents")
 }
 
 func (s *ChildAgentsSuite) TestAnAgentCannotHandWorkToItself() {
@@ -327,7 +390,7 @@ func (s *ChildAgentsSuite) TestAnAgentCannotHandWorkToItself() {
 		map[string]any{"agents": []ChildAgent{{Config: created.Name, Tool: "me"}}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(string(payload), "cannot hand work to itself")
+	s.Contains(string(payload), "must not be this agent config")
 }
 
 func (s *ChildAgentsSuite) TestAChildStaysATextAgent() {
@@ -340,7 +403,7 @@ func (s *ChildAgentsSuite) TestAChildStaysATextAgent() {
 	status, payload := s.serverClient.call(http.MethodPatch, "/v1/agents/configs/"+found[0].Id, map[string]any{"mode": "voice"})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(string(payload), "stays a text agent")
+	s.Contains(string(payload), "a child agent must be a text agent")
 }
 
 func (s *ChildAgentsSuite) TestAChildKeepsItsNameWhileAParentCallsIt() {
@@ -350,7 +413,7 @@ func (s *ChildAgentsSuite) TestAChildKeepsItsNameWhileAParentCallsIt() {
 	status, payload := s.serverClient.call(http.MethodPatch, "/v1/agents/configs/"+child.Id, map[string]any{"name": "renamed-" + s.utils.uuid()})
 
 	s.Equal(http.StatusBadRequest, status, "a parent names its child by name, and another config could take the old one")
-	s.Contains(string(payload), "keeps it")
+	s.Contains(string(payload), "remove it from agents first, then change the name")
 }
 
 func (s *ChildAgentsSuite) TestAChildIsNotDeletedWhileAParentCallsIt() {
@@ -366,16 +429,16 @@ func (s *ChildAgentsSuite) TestAChildIsNotDeletedWhileAParentCallsIt() {
 func (s *ChildAgentsSuite) TestTwoChildrenCannotShareATool() {
 	child := s.textNamed("echo/echo-model")
 
-	s.refused([]ChildAgent{{Config: child, Tool: "ask"}, {Config: child, Tool: "ask"}}, `two called "ask"`)
+	s.refused([]ChildAgent{{Config: child, Tool: "ask"}, {Config: child, Tool: "ask"}}, `the tool names in agents must be unique: "ask" occurs more than once`)
 }
 
 // change writes a change to a config through the config store, past the API.
 func (s *ChildAgentsSuite) change(id string, edit func(*store.AgentConfig)) {
 	ctx := s.T().Context()
-	config, err := s.configs.AgentConfig(ctx, s.customerID(), id)
+	config, err := s.store.AgentConfigs.Get(ctx, s.customerID(), id)
 	s.Require().NoError(err)
 	edit(&config)
-	s.Require().NoError(s.configs.UpdateAgentConfig(ctx, &config))
+	s.Require().NoError(s.store.AgentConfigs.Update(ctx, &config))
 }
 
 // text is the id of a text agent config of the app answered by model.
@@ -454,6 +517,18 @@ func (s *ChildAgentsSuite) saveParent(status int, agents []ChildAgent) AgentConf
 		"name": "lead-" + s.utils.uuid(), "mode": "text", "llm": "echo/echo-model", "agents": agents,
 	}, &created))
 	return created
+}
+
+// eachChild waits for every fanned child to say something on said. A session that closes first
+// gives its reply 5 seconds to finish (session.finishWithin).
+func (s *ChildAgentsSuite) eachChild(said <-chan struct{}, complaint string) {
+	for range fanned {
+		select {
+		case <-said:
+		case <-time.After(5*time.Second + settleFor):
+			s.FailNow(complaint)
+		}
+	}
 }
 
 func (s *ChildAgentsSuite) saveConfig(request map[string]any) (int, ErrorDetail) {
@@ -546,13 +621,16 @@ func (g *gatheredLLM) Create(ctx context.Context, params llm.ResponseParams) (*l
 	return answer.Create(ctx, params)
 }
 
-// parkedLLM never answers, and says so on cancelled once its request is given up.
+// parkedLLM never answers. It says on started that it was asked, and on cancelled that its
+// request was given up.
 type parkedLLM struct {
 	scriptedLLM
+	started   chan<- struct{}
 	cancelled chan<- struct{}
 }
 
 func (p *parkedLLM) Create(ctx context.Context, _ llm.ResponseParams) (*llm.Stream, error) {
+	p.started <- struct{}{}
 	<-ctx.Done()
 	p.cancelled <- struct{}{}
 	return nil, ctx.Err()
@@ -569,32 +647,55 @@ func (o *offeringLLM) Create(ctx context.Context, params llm.ResponseParams) (*l
 	return o.scriptedLLM.Create(ctx, params)
 }
 
+// retiringLLM is scriptedLLM that has the test delete the config it runs under before it first
+// answers.
+type retiringLLM struct {
+	scriptedLLM
+	retire func()
+	once   sync.Once
+}
+
+func (r *retiringLLM) Create(ctx context.Context, params llm.ResponseParams) (*llm.Stream, error) {
+	r.once.Do(r.retire)
+	return r.scriptedLLM.Create(ctx, params)
+}
+
 // chainedRounds is how many tool results chainingLLM reads before it answers of its own accord.
 const chainedRounds = 12
 
-// chainingLLM loads the policy skill again for as long as it is offered tools, up to
-// chainedRounds tool results, and then says how many it read and whether tools were offered.
-type chainingLLM struct{ scriptedLLM }
+// chainingLLM makes call again for as long as it is offered tools, up to chainedRounds tool
+// results, and then says how many it read, whether tools were offered and how many were refused
+// a round.
+type chainingLLM struct {
+	scriptedLLM
+	// call is made with each # of its arguments replaced by the number of results read, since a
+	// call made before is answered from its result.
+	call llm.ToolCall
+}
 
 func (c *chainingLLM) Create(ctx context.Context, params llm.ResponseParams) (*llm.Stream, error) {
-	results := 0
+	results, refused := 0, 0
 	for _, message := range params.Input {
 		if message.Role == llm.ToolResult {
 			results++
+			if strings.Contains(message.Content, "no tool rounds are left") {
+				refused++
+			}
 		}
 	}
 	// The agent withdraws tools by tool choice, keeping them in the prompt for the cache.
 	offeredTools := len(params.Tools) > 0 && params.ToolChoice != "none"
 	if offeredTools && results < chainedRounds {
-		next := &scriptedLLM{calls: []llm.ToolCall{{
-			ID: store.NewID(), Name: harness.LoadSkillTool, Arguments: `{"name":"policy"}`,
-		}}}
+		call := c.call
+		call.ID = store.NewID()
+		call.Arguments = strings.ReplaceAll(call.Arguments, "#", strconv.Itoa(results))
+		next := &scriptedLLM{usage: spent, takes: 20 * time.Millisecond, calls: []llm.ToolCall{call}}
 		return next.Create(ctx, params)
 	}
 	offered := "offered no tools"
 	if offeredTools {
 		offered = "still offered tools"
 	}
-	answer := &scriptedLLM{reply: fmt.Sprintf("%s after %d tool results", offered, results)}
+	answer := &scriptedLLM{reply: fmt.Sprintf("%s after %d tool results, %d refused", offered, results, refused)}
 	return answer.Create(ctx, params)
 }

@@ -47,7 +47,7 @@ func (s *KeeperSuite) SetupSuite() {
 		s.T().Skip("ROUTER_POSTGRES_DSN not set")
 	}
 	s.ctx = context.Background()
-	opened, err := store.Open(testenv.Database(dsn, "phone_outcome"))
+	opened, err := store.Open(testenv.Database(dsn, "phone_outcome_keeper"))
 	s.Require().NoError(err)
 	s.Require().NoError(opened.Migrate(s.ctx))
 	s.store = opened
@@ -59,7 +59,7 @@ func (s *KeeperSuite) SetupTest() {
 	s.logs = &bytes.Buffer{}
 	s.keeper = NewKeeper(s.store, func() time.Time { return s.now }, []string{s.vendor}, slog.New(slog.NewTextHandler(s.logs, nil)))
 	s.before = map[[2]string]float64{}
-	for _, direction := range []string{inbound, outbound} {
+	for _, direction := range []string{inbound, outbound, transfer} {
 		for _, label := range allLabels {
 			s.before[[2]string{direction, label}] = testutil.ToFloat64(callOutcomes.WithLabelValues(s.vendor, direction, label))
 		}
@@ -123,10 +123,10 @@ func (s *KeeperSuite) ended(at time.Time) {
 
 // sessionClosed keeps the router's session of the suite's call, closed at at for reason.
 func (s *KeeperSuite) sessionClosed(at time.Time, reason string) {
-	s.Require().NoError(s.store.SaveSession(s.ctx, &store.AgentSession{
-		ID: s.call.CallID, CustomerID: s.call.CustomerID, CallType: s.call.CallType, CallID: s.call.CallID,
+	s.Require().NoError(s.store.Sessions.Upsert(s.ctx, &store.AgentSession{
+		ID: s.call.CallID, CustomerID: s.call.CustomerID,
 	}))
-	s.Require().NoError(s.store.CloseSession(s.ctx, s.call.CallID, at, reason))
+	s.Require().NoError(s.store.Sessions.Close(s.ctx, s.call.CustomerID, s.call.CallID, at, at, reason))
 }
 
 func (s *KeeperSuite) placed() string {
@@ -167,6 +167,18 @@ func (s *KeeperSuite) TestADialTheVendorRefusedIsCountedRefusedAndLeavesNothing(
 	_, err := s.keeper.Read(s.ctx, s.call.CustomerID, s.call.CallID)
 	s.ErrorIs(err, ErrUnknownCall)
 	s.countedOnce(outbound, refused)
+}
+
+// TestADialThatFailedWithNoRefusalIsCountedFailedAndLeavesNothing catches a dial the vendor never
+// answered counted refused, or left uncounted.
+func (s *KeeperSuite) TestADialThatFailedWithNoRefusalIsCountedFailedAndLeavesNothing() {
+	token := s.placed()
+
+	s.Require().NoError(s.keeper.DialFailed(s.ctx, token, s.vendor))
+
+	_, err := s.keeper.Read(s.ctx, s.call.CustomerID, s.call.CallID)
+	s.ErrorIs(err, ErrUnknownCall)
+	s.countedOnce(outbound, string(Failed))
 }
 
 func (s *KeeperSuite) TestAReportOnAnUnknownTokenIsUnknown() {
@@ -371,19 +383,74 @@ func (s *KeeperSuite) total() float64 {
 	return total
 }
 
-func (s *KeeperSuite) TestATransfersLegIsNotCounted() {
+// shortOf is the short calls of the test's vendor under direction.
+func (s *KeeperSuite) shortOf(direction string) float64 {
+	return testutil.ToFloat64(shortCalls.WithLabelValues(s.vendor, direction))
+}
+
+// TestATransfersLegIsCountedCompletedUnderTransfer catches a transfer's leg, an outbound leg
+// with no row, left uncounted or counted under outbound, where it would change the share of
+// placed calls that fail. It ends 4 s after the join, so it is short too.
+func (s *KeeperSuite) TestATransfersLegIsCountedCompletedUnderTransfer() {
 	before := s.total()
+	short := s.shortOf(transfer)
 	s.answered(s.at(1))
 
-	s.ended(s.at(5))
+	s.Require().NoError(s.keeper.Ended(s.ctx, s.call.Key, s.at(5), Leg{Vendor: s.vendor, AnsweredAt: new(s.at(1))}))
 
-	s.Zero(s.total() - before)
+	s.countedOnce(transfer, string(Completed))
+	s.Equal(1.0, s.total()-before)
+	s.Equal(1.0, s.shortOf(transfer)-short)
+}
+
+// TestATransfersLegNobodyAnsweredIsCountedUnknown catches an unanswered transfer's leg counted
+// completed, or under an outcome of the vendor's, such as failed, which no report said.
+func (s *KeeperSuite) TestATransfersLegNobodyAnsweredIsCountedUnknown() {
+	short := s.shortOf(transfer)
+
+	s.ended(s.at(30))
+
+	s.countedOnce(transfer, string(Unknown))
+	s.Zero(s.shortOf(transfer)-short, "an unanswered leg is no short call")
+}
+
+// TestATransfersLongLegIsNotShort catches a transfer's leg counted short whatever it lasted.
+func (s *KeeperSuite) TestATransfersLongLegIsNotShort() {
+	short := s.shortOf(transfer)
+
+	s.Require().NoError(s.keeper.Ended(s.ctx, s.call.Key, s.at(7), Leg{Vendor: s.vendor, AnsweredAt: new(s.at(1))}))
+
+	s.countedOnce(transfer, string(Completed))
+	s.Zero(s.shortOf(transfer) - short)
+}
+
+// TestATransfersLegIsNeverDropped catches a transfer's leg run through the dropped check: the
+// agent's session closed, for a reason that counts a placed call dropped, before the person the
+// call was handed to hung up.
+func (s *KeeperSuite) TestATransfersLegIsNeverDropped() {
+	s.sessionClosed(s.at(2), "closed")
+
+	s.Require().NoError(s.keeper.Ended(s.ctx, s.call.Key, s.at(60), Leg{Vendor: s.vendor, AnsweredAt: new(s.at(1))}))
+
+	s.countedOnce(transfer, string(Completed))
+}
+
+// TestATransfersLegOfAVendorTheKeeperDoesNotNameIsCountedAsOther catches a transfer's leg
+// counted under a raw vendor name, a series nothing set to 0.
+func (s *KeeperSuite) TestATransfersLegOfAVendorTheKeeperDoesNotNameIsCountedAsOther() {
+	raw := "raw-" + rand.Text()
+	before := testutil.ToFloat64(callOutcomes.WithLabelValues(otherVendor, transfer, string(Unknown)))
+
+	s.Require().NoError(s.keeper.Ended(s.ctx, s.call.Key, s.at(30), Leg{Vendor: raw}))
+
+	s.Equal(1.0, testutil.ToFloat64(callOutcomes.WithLabelValues(otherVendor, transfer, string(Unknown)))-before)
+	s.Zero(testutil.ToFloat64(callOutcomes.WithLabelValues(raw, transfer, string(Unknown))))
 }
 
 // TestAStoreThatFailsFailsTheEndAndCountsNothing catches an end on a failing store counted and
 // answered nil, for a placed, an arriving and a refused arriving call alike.
 func (s *KeeperSuite) TestAStoreThatFailsFailsTheEndAndCountsNothing() {
-	broken, err := store.Open(testenv.Database(os.Getenv("ROUTER_POSTGRES_DSN"), "phone_outcome"))
+	broken, err := store.Open(testenv.Database(os.Getenv("ROUTER_POSTGRES_DSN"), "phone_outcome_keeper"))
 	s.Require().NoError(err)
 	s.Require().NoError(broken.Close())
 	keeper := NewKeeper(broken, func() time.Time { return s.now }, []string{s.vendor}, slog.New(slog.DiscardHandler))
@@ -398,7 +465,7 @@ func (s *KeeperSuite) TestAStoreThatFailsFailsTheEndAndCountsNothing() {
 		err = keeper.Ended(s.ctx, s.call.Key, s.at(1), leg)
 
 		s.Error(err, name)
-		s.NotErrorIs(err, store.ErrNoPhoneCall, name)
+		s.NotErrorIs(err, store.ErrNoPlacedCall, name)
 		s.Zero(s.total()-before, name)
 	}
 }
@@ -477,6 +544,8 @@ func (s *KeeperSuite) TestAVendorTheKeeperDoesNotNameIsCountedAsOtherInEveryCarr
 	refusedBefore := testutil.ToFloat64(callOutcomes.WithLabelValues(otherVendor, outbound, refused))
 	refusedToken := s.placedAnew()
 	s.Require().NoError(s.keeper.Refused(s.ctx, refusedToken, raw))
+	failedBefore := testutil.ToFloat64(callOutcomes.WithLabelValues(otherVendor, outbound, string(Failed)))
+	s.Require().NoError(s.keeper.DialFailed(s.ctx, s.placedAnew(), raw))
 	token := s.placedAnew()
 
 	s.report(token, Report{Word: "ringing", Ringing: true})
@@ -488,6 +557,8 @@ func (s *KeeperSuite) TestAVendorTheKeeperDoesNotNameIsCountedAsOtherInEveryCarr
 	s.Equal(1.0, after["delays"]-before["delays"])
 	s.Empty(s.carrierOf(raw), "the vendor's own name makes no series")
 	s.Zero(testutil.ToFloat64(callOutcomes.WithLabelValues(raw, outbound, refused)))
+	s.Equal(1.0, testutil.ToFloat64(callOutcomes.WithLabelValues(otherVendor, outbound, string(Failed)))-failedBefore)
+	s.Zero(testutil.ToFloat64(callOutcomes.WithLabelValues(raw, outbound, string(Failed))))
 }
 
 func (s *KeeperSuite) TestAFinalReportsSIPCodeIsCountedOnce() {
@@ -545,6 +616,23 @@ func (s *KeeperSuite) TestTheFirstRingingReportTimesThePostDialDelayFromTheDial(
 	s.report(token, Report{Word: "ringing", Ringing: true})
 
 	s.Equal(map[string]float64{"delays": 1, "delay seconds": 3}, s.carrier())
+}
+
+// Twilio sends a SIP code only with a final status, so its ringing report has none. A ringing
+// report that did carry one would still be no final response: the call's end says which it was.
+func (s *KeeperSuite) TestARingingReportCountsNoSIPCodeAndDecidesNoOutcome() {
+	token, placedAt := s.placed(), s.now
+	s.now = placedAt.Add(2 * time.Second)
+
+	call, err := s.keeper.Reported(s.ctx, token, Report{Word: "ringing", Ringing: true, SIPCode: 486})
+	s.Require().NoError(err)
+
+	s.Equal(map[string]float64{"delays": 1, "delay seconds": 2}, s.carrier())
+	s.Empty(call.Outcome)
+	s.Equal("ringing", call.VendorStatus)
+
+	s.report(token, Report{Outcome: Busy, Word: "busy", SIPCode: 486})
+	s.Equal(map[string]float64{"delays": 1, "delay seconds": 2, "sip 486": 1}, s.carrier())
 }
 
 func (s *KeeperSuite) TestARingingReportAfterTheFinalOneTimesNothing() {
@@ -615,4 +703,139 @@ func (s *KeeperSuite) TestARefusedInboundCallIsNotShort() {
 	s.Require().NoError(s.keeper.Ended(s.ctx, s.call.Key, s.at(2), leg))
 
 	s.Empty(s.carrier())
+}
+
+// newVendor is a vendor no test uses. Its keeper names it, so it has its start series at 0, but
+// placedElsewhere does not, so a call placed through placedElsewhere seeds nothing more of it, like a
+// call placed on another node.
+func (s *KeeperSuite) newVendor() (string, *Keeper) {
+	vendor := "seeded-" + rand.Text()
+	keeper := NewKeeper(s.store, func() time.Time { return s.now }, []string{vendor}, slog.New(slog.DiscardHandler))
+	s.Require().Equal(startSet(), seriesOf(s.T(), vendor))
+	s.call.Vendor = vendor
+	return vendor, keeper
+}
+
+// placedElsewhere places the suite's call with a keeper that does not name its vendor, and returns
+// its token.
+func (s *KeeperSuite) placedElsewhere() string {
+	token, err := NewKeeper(s.store, func() time.Time { return s.now }, nil, slog.New(slog.DiscardHandler)).Placed(s.ctx, s.call)
+	s.Require().NoError(err)
+	return token
+}
+
+// TestAPlacedCallSeedsItsVendor catches a placed call that seeds its vendor only when it ends.
+// Those series would then start at 1.
+func (s *KeeperSuite) TestAPlacedCallSeedsItsVendor() {
+	vendor, keeper := s.newVendor()
+
+	_, err := keeper.Placed(s.ctx, s.call)
+
+	s.Require().NoError(err)
+	s.Equal(zeroSet(), seriesOf(s.T(), vendor))
+}
+
+// TestACallPlacedUnderACapSeedsItsVendor catches a seed made only for a call placed with no cap.
+func (s *KeeperSuite) TestACallPlacedUnderACapSeedsItsVendor() {
+	vendor, keeper := s.newVendor()
+
+	_, err := keeper.PlacedWithin(s.ctx, s.call, s.call.CustomerID, callsAtOnce, nil)
+
+	s.Require().NoError(err)
+	s.Equal(zeroSet(), seriesOf(s.T(), vendor))
+}
+
+// TestACallPlacedOnANamedCallSeedsItsVendor catches a seed made only for a call whose id the router chose.
+func (s *KeeperSuite) TestACallPlacedOnANamedCallSeedsItsVendor() {
+	vendor, keeper := s.newVendor()
+
+	_, err := keeper.PlacedWithin(s.ctx, s.call, "", nil, s.namedCall())
+
+	s.Require().NoError(err)
+	s.Equal(zeroSet(), seriesOf(s.T(), vendor))
+}
+
+// TestACallPlacedOnANamedCallUnderACapSeedsItsVendor catches a seed left out when a call is both.
+func (s *KeeperSuite) TestACallPlacedOnANamedCallUnderACapSeedsItsVendor() {
+	vendor, keeper := s.newVendor()
+
+	_, err := keeper.PlacedWithin(s.ctx, s.call, s.call.CustomerID, callsAtOnce, s.namedCall())
+
+	s.Require().NoError(err)
+	s.Equal(zeroSet(), seriesOf(s.T(), vendor))
+}
+
+// callsAtOnce is a cap with room for the suite's call.
+var callsAtOnce = &store.CallsAtOnce{Limit: 5, Ringing: time.Minute}
+
+// namedCall is the suite's call, as a call whose id somebody chose in its app.
+func (s *KeeperSuite) namedCall() *store.NamedCall {
+	return &store.NamedCall{Scope: store.AppScope{App: s.call.StreamAppPK, Unpinned: s.call.StreamAppPK == 0}}
+}
+
+// TestACallThatCouldNotBeKeptSeedsNothing catches a seed made for a call whose row was never
+// written, so was never dialled.
+func (s *KeeperSuite) TestACallThatCouldNotBeKeptSeedsNothing() {
+	broken, err := store.Open(testenv.Database(os.Getenv("ROUTER_POSTGRES_DSN"), "phone_outcome_keeper"))
+	s.Require().NoError(err)
+	s.Require().NoError(broken.Close())
+	vendor, _ := s.newVendor()
+	keeper := NewKeeper(broken, func() time.Time { return s.now }, []string{vendor}, slog.New(slog.DiscardHandler))
+
+	_, err = keeper.Placed(s.ctx, s.call)
+
+	s.Require().Error(err)
+	s.Equal(startSet(), seriesOf(s.T(), vendor))
+}
+
+func (s *KeeperSuite) TestADialTheVendorRefusedSeedsItsVendorBeforeItIsCounted() {
+	vendor, keeper := s.newVendor()
+
+	s.Require().NoError(keeper.Refused(s.ctx, s.placedElsewhere(), vendor))
+
+	s.Equal(zeroSetAnd(outbound, refused), seriesOf(s.T(), vendor))
+}
+
+func (s *KeeperSuite) TestADialThatFailedSeedsItsVendorBeforeItIsCounted() {
+	vendor, keeper := s.newVendor()
+
+	s.Require().NoError(keeper.DialFailed(s.ctx, s.placedElsewhere(), vendor))
+
+	s.Equal(zeroSetAnd(outbound, string(Failed)), seriesOf(s.T(), vendor))
+}
+
+// TestAVendorsFirstReportOnACallPlacedElsewhereSeedsItsVendor catches a report that seeds nothing
+// until it counts: the vendor's ringing or progress reports come before its final one.
+func (s *KeeperSuite) TestAVendorsFirstReportOnACallPlacedElsewhereSeedsItsVendor() {
+	vendor, keeper := s.newVendor()
+
+	_, err := keeper.Reported(s.ctx, s.placedElsewhere(), Report{Word: "initiated"})
+
+	s.Require().NoError(err)
+	s.Equal(zeroSet(), seriesOf(s.T(), vendor))
+}
+
+func (s *KeeperSuite) TestTheEndOfACallPlacedElsewhereSeedsItsVendorAndCountsIt() {
+	vendor, keeper := s.newVendor()
+	s.placedElsewhere()
+
+	s.Require().NoError(keeper.Ended(s.ctx, s.call.Key, s.at(30), Leg{Vendor: vendor}))
+
+	s.Equal(zeroSetAnd(outbound, string(NoAnswer)), seriesOf(s.T(), vendor))
+}
+
+func (s *KeeperSuite) TestTheEndOfAnInboundCallSeedsItsVendorAndCountsIt() {
+	vendor, keeper := s.newVendor()
+
+	s.Require().NoError(keeper.Ended(s.ctx, s.call.Key, s.at(30), Leg{Vendor: vendor, Inbound: true}))
+
+	s.Equal(zeroSetAnd(inbound, string(Completed)), seriesOf(s.T(), vendor))
+}
+
+func (s *KeeperSuite) TestTheEndOfATransfersLegSeedsItsVendorAndCountsIt() {
+	vendor, keeper := s.newVendor()
+
+	s.Require().NoError(keeper.Ended(s.ctx, s.call.Key, s.at(30), Leg{Vendor: vendor}))
+
+	s.Equal(zeroSetAnd(transfer, string(Unknown)), seriesOf(s.T(), vendor))
 }

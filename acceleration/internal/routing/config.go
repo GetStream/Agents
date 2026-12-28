@@ -15,6 +15,8 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
+	// quotes is internal/quote, which cuts values. The name quote is the function of this package that prices a request.
+	quotes "github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -193,11 +195,11 @@ type Usage struct {
 	Requests int64
 }
 
-// tagLimit caps how many labels one request may carry, and tagValueLimit how long each
+// TagLimit caps how many labels one request may carry, and tagValueLimit how long each
 // one may be. Every label becomes a row in the tag rollups, so an unbounded map would
 // turn the aggregates back into one row per request.
 const (
-	tagLimit      = 16
+	TagLimit      = 16
 	tagValueLimit = 256
 )
 
@@ -214,19 +216,32 @@ type Tags map[string]string
 
 // Validate reports the first label the rollups could not carry.
 func (t Tags) Validate() error {
-	if len(t) > tagLimit {
-		return stack.Wrap(fmt.Errorf("routing: at most %d tags are allowed, got %d", tagLimit, len(t)))
+	if len(t) > TagLimit {
+		return stack.Wrap(fmt.Errorf("the number of tags must be %d or fewer", TagLimit))
 	}
 	// Sorted so a request with two bad labels always reports the same one.
 	for _, key := range slices.Sorted(maps.Keys(t)) {
 		if !tagKeyPattern.MatchString(key) {
-			return stack.Wrap(fmt.Errorf("routing: tag key %q must match %s", key, tagKeyPattern))
+			return stack.Wrap(fmt.Errorf(`the tag key %q must have 1 to 64 characters from A-Z, a-z, 0-9, "_", "." and "-"`,
+				quotes.Value(key)))
 		}
 		if len(t[key]) > tagValueLimit {
-			return stack.Wrap(fmt.Errorf("routing: tag %q is longer than %d characters", key, tagValueLimit))
+			return stack.Wrap(fmt.Errorf("the value of the tag %q must have %d bytes or fewer", quotes.Value(key), tagValueLimit))
+		}
+		if strings.ContainsRune(t[key], 0) {
+			return stack.Wrap(fmt.Errorf("the value of the tag %q cannot contain a NUL character", quotes.Value(key)))
 		}
 	}
 	return nil
+}
+
+// ModelVoice is a built-in voice a native speech model accepts by ID.
+type ModelVoice struct {
+	ID          string `yaml:"id"`
+	Name        string `yaml:"name"`
+	Description string `yaml:"description"`
+	Gender      string `yaml:"gender"`
+	Default     bool   `yaml:"default"`
 }
 
 // ProviderConfig declares what one provider and model combination can do.
@@ -242,6 +257,9 @@ type ProviderConfig struct {
 	Description string `yaml:"description"`
 	// Languages are the ISO codes the model handles.
 	Languages []string `yaml:"languages"`
+	// Voices are the built-in voices a native speech model accepts by ID. Empty for
+	// modalities whose voices come from a voice library or that do not speak.
+	Voices []ModelVoice `yaml:"voices"`
 	// Realtime is false for models that only make sense off the live path.
 	Realtime bool `yaml:"realtime"`
 	// Tier is what the model optimises for. It defaults to low-latency, since a model
@@ -268,6 +286,10 @@ type ProviderConfig struct {
 	// InputModalities are extra input kinds this model accepts, e.g. "image". Empty
 	// means text only, and a request carrying anything else is not routed here.
 	InputModalities []string `yaml:"input_modalities"`
+	// SeesOnlyWhenNamed keeps InputModalities to a caller who names the model: reached as a
+	// member of a shortcut, a vendor's name or a failover, it is text-only, so adding vision
+	// to a model changes no shortcut's candidates.
+	SeesOnlyWhenNamed bool `yaml:"sees_only_when_named"`
 	// IgnoresTools is a model that takes the tools it is offered and never calls one. A
 	// shortcut that requires tools leaves it out, and a response offering tools is failed
 	// over and hedged around it.
@@ -278,6 +300,10 @@ type ProviderConfig struct {
 	// Local is a model this deployment runs itself. With no price it is free rather than
 	// unpriced.
 	Local bool `yaml:"local"`
+	// ExplicitOnly keeps a model out of capability shortcuts unless an alias names it
+	// outright in Only, so it can declare its real languages and appear in the provider
+	// list while still being reached only by name.
+	ExplicitOnly bool `yaml:"explicit_only"`
 	// Region is where this instance runs its work, such as pricing.RegionUS, which picks the
 	// entries it is priced by. A parsed config always names one: parsing sets
 	// pricing.DefaultRegion where router.yaml leaves it out. Empty, in a config built in code,
@@ -289,8 +315,8 @@ type ProviderConfig struct {
 	// itself (OverrideRegion). Only a factory that honors OverrideBaseURL takes one.
 	Endpoint string `yaml:"endpoint"`
 	// APIKeyEnv names the environment variable holding this instance's key, in place of the
-	// vendor's own variable. It is read once, when the router starts, which fails when it is
-	// unset or empty. Only a factory that honors OverrideAPIKey takes one.
+	// vendor's own variable. It is read once, when the router starts, which fails when neither
+	// it nor NAME_1, NAME_2 and on holds a key. Only a factory that honors OverrideAPIKey takes one.
 	APIKeyEnv string `yaml:"api_key_env"`
 	// BYOK is an instance built with the customer's own key, whose vendor bills the customer:
 	// its work is priced by the BYOK entries. It is never read from a file.
@@ -397,9 +423,21 @@ type Alias struct {
 	Prefer string `yaml:"prefer"`
 }
 
+// unnamed is the model as a shortcut or a vendor's name reaches it.
+func (p ProviderConfig) unnamed() ProviderConfig {
+	if p.SeesOnlyWhenNamed {
+		p.InputModalities = nil
+	}
+	return p
+}
+
 // matches reports whether a provider satisfies the alias.
 func (a Alias) matches(provider ProviderConfig) bool {
-	if len(a.Only) > 0 && !slices.Contains(a.Only, provider.Name()) {
+	if len(a.Only) > 0 {
+		if !slices.Contains(a.Only, provider.Name()) {
+			return false
+		}
+	} else if provider.ExplicitOnly {
 		return false
 	}
 	if a.RequireRealtime && !provider.Realtime {
@@ -515,7 +553,9 @@ func (c ModalityConfig) Declares(vendor string) bool {
 }
 
 // Names reports whether this is something a priority list may hold: a vendor, one of
-// their models, or a capability shortcut.
+// their models, or a capability shortcut. A vendor alone names only its models that are not
+// reached by name alone, as resolveEntry routes it, so a vendor whose every model is
+// explicit_only is refused rather than saved as a list that can never route.
 func (c ModalityConfig) Names(target string) bool {
 	if _, ok := c.Aliases[target]; ok {
 		return true
@@ -523,7 +563,9 @@ func (c ModalityConfig) Names(target string) bool {
 	if _, ok := c.Provider(target); ok {
 		return true
 	}
-	return c.Declares(target)
+	return slices.ContainsFunc(c.Providers, func(provider ProviderConfig) bool {
+		return provider.Provider == target && !provider.ExplicitOnly
+	})
 }
 
 // Spoken reports whether any of the languages is not English: the one question that decides
@@ -543,7 +585,7 @@ func Spoken(languages []string) bool {
 func (c ModalityConfig) Recorded(target string, hints []string) (string, error) {
 	if provider, ok := c.Provider(target); ok {
 		if provider.Realtime {
-			return "", stack.Wrap(fmt.Errorf("routing: %s is a model for live calls; %s", target, c.recordedAdvice()))
+			return "", Refused(stack.Wrap(fmt.Errorf("the model %q is for live calls: %s", target, c.recordedAdvice())))
 		}
 		return target, nil
 	}
@@ -564,7 +606,7 @@ func (c ModalityConfig) Recorded(target string, hints []string) (string, error) 
 			return name, nil
 		}
 	}
-	return "", stack.Wrap(fmt.Errorf("routing: %s is a shortcut for live calls; %s", target, c.recordedAdvice()))
+	return "", Refused(stack.Wrap(fmt.Errorf("the shortcut %q is for live calls: %s", target, c.recordedAdvice())))
 }
 
 // recordedAdvice tells a caller whose recording was refused where one goes.
@@ -572,32 +614,64 @@ func (c ModalityConfig) recordedAdvice() string {
 	var recorded []string
 	for _, name := range slices.Sorted(maps.Keys(c.Aliases)) {
 		if c.Aliases[name].RequireRecorded {
-			recorded = append(recorded, name)
+			recorded = append(recorded, fmt.Sprintf("%q", name))
 		}
 	}
 	if len(recorded) == 0 {
-		return "name a batch model for a recording"
+		return "for a recording, use a batch model"
 	}
-	return "send a recording to " + strings.Join(recorded, " or ") + ", or name a batch model"
+	return "for a recording, use " + strings.Join(recorded, " or ") + " or a batch model"
+}
+
+// UnknownTargetError is a target that names no model or shortcut of this deployment. Instead is
+// the target that replaced it when it was retired, and empty otherwise.
+type UnknownTargetError struct {
+	Target, Instead string
+}
+
+func (e *UnknownTargetError) Error() string {
+	if e.Instead != "" {
+		return fmt.Sprintf("the target %q is retired: use %q", e.Target, e.Instead)
+	}
+	return fmt.Sprintf("the target %q does not exist", quotes.Value(e.Target))
+}
+
+// CheckTarget refuses a target that is neither a provider/model nor a shortcut of this
+// deployment, with an UnknownTargetError. An empty target passes, because the router picks one.
+// A vendor's name alone is refused: only a priority list may hold one.
+func (c ModalityConfig) CheckTarget(target string) error {
+	if target == "" || len(c.Instances(target)) > 0 {
+		return nil
+	}
+	return c.checkShortcut(target)
+}
+
+// checkShortcut refuses a target that is no shortcut, for a caller that found no instances of it.
+func (c ModalityConfig) checkShortcut(target string) error {
+	if _, ok := c.Aliases[target]; ok {
+		return nil
+	}
+	return Refused(stack.Wrap(&UnknownTargetError{Target: target, Instead: c.Retired[target]}))
 }
 
 // Live refuses a live session pinned to a batch-only model, or to a shortcut every
 // candidate of which is one, which the vendor's streaming endpoint would turn away only
-// once dialled. It names the live models and shortcuts to use instead. A vendor, and a
-// shortcut with a live candidate, pass: routing keeps them to their live models.
+// once dialled. It names the live models and shortcuts to use instead. A shortcut with a live
+// candidate passes. A vendor in a priority list passes too, because routing keeps it to its live
+// models. A target that does not exist passes here: CheckTarget refuses it.
 func (c ModalityConfig) Live(target string) error {
 	if alias, ok := c.Aliases[target]; ok {
 		if !c.batchOnly(alias) {
 			return nil
 		}
-		return Refused(stack.Wrap(fmt.Errorf("routing: %s is a shortcut for recordings, not live calls; for a live call %s",
+		return Refused(stack.Wrap(fmt.Errorf("the shortcut %q is for recordings: for a live call, %s",
 			target, c.liveAdvice(""))))
 	}
 	provider, ok := c.Provider(target)
 	if !ok || provider.Realtime {
 		return nil
 	}
-	return Refused(stack.Wrap(fmt.Errorf("routing: %s is a batch model for recordings, not live calls; for a live call %s",
+	return Refused(stack.Wrap(fmt.Errorf("the model %q is a batch model for recordings: for a live call, %s",
 		target, c.liveAdvice(provider.Provider))))
 }
 
@@ -616,18 +690,20 @@ func (c ModalityConfig) liveAdvice(vendor string) string {
 	var live []string
 	for _, candidate := range c.Providers {
 		if candidate.Provider == vendor && candidate.Realtime {
-			live = append(live, candidate.Name())
+			if name := fmt.Sprintf("%q", candidate.Name()); !slices.Contains(live, name) {
+				live = append(live, name)
+			}
 		}
 	}
 	for _, name := range c.Offered() {
 		if c.Aliases[name].RequireRealtime {
-			live = append(live, name)
+			live = append(live, fmt.Sprintf("%q", name))
 		}
 	}
 	if len(live) == 0 {
-		return "name a live model"
+		return "use a live model"
 	}
-	return "name " + strings.Join(live, " or ")
+	return "use " + strings.Join(live, " or ")
 }
 
 // Meets reports whether any model here could serve a request asking for that data policy,
@@ -700,6 +776,23 @@ func (c ModalityConfig) validate() error {
 		if provider.APIKeyEnv != "" && !envName.MatchString(provider.APIKeyEnv) {
 			return fmt.Errorf("%s declares api_key_env %q: it names an environment variable, such as ANTHROPIC_EU_API_KEY",
 				instanceOf(provider), provider.APIKeyEnv)
+		}
+		voices := make(map[string]struct{}, len(provider.Voices))
+		defaults := 0
+		for _, voice := range provider.Voices {
+			if voice.ID == "" || voice.Name == "" {
+				return fmt.Errorf("%s declares a voice without both id and name", provider.Name())
+			}
+			if _, duplicate := voices[voice.ID]; duplicate {
+				return fmt.Errorf("%s declares voice %q twice", provider.Name(), voice.ID)
+			}
+			voices[voice.ID] = struct{}{}
+			if voice.Default {
+				defaults++
+			}
+		}
+		if defaults > 1 {
+			return fmt.Errorf("%s declares %d default voices, at most one is allowed", provider.Name(), defaults)
 		}
 		if _, duplicate := seen[instanceOf(provider)]; duplicate {
 			return fmt.Errorf("%s is declared twice", instanceOf(provider))

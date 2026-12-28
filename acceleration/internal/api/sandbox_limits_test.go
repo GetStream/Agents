@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
 
@@ -42,7 +43,7 @@ func (s *AdmissionSuite) TestAnAgentConfigAskingForMoreSandboxThanItsOrganizatio
 		s.Require().Equal(http.StatusBadRequest, status, name)
 		var answered ErrorResponse
 		s.Require().NoError(json.Unmarshal(payload, &answered))
-		s.Contains(answered.Error.Message, "the organization's own sandbox limits", name)
+		s.Contains(answered.Error.Message, "the sandbox limits of the organization allow", name)
 	}
 	var created AgentConfig
 	s.Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", s.sandboxed(SandboxOptions{Cpu: pointerTo(1)}), &created),
@@ -64,6 +65,25 @@ func (s *AdmissionSuite) TestAConfigStoredBeforeItsSandboxLimitsStaysEditable() 
 	status, _ = s.serverClient.call(http.MethodPatch, "/v1/agents/configs/"+stored.Id,
 		AgentConfigPatch{SandboxOptions: &SandboxOptions{Network: pointerTo(true), Cpu: pointerTo(2)}})
 	s.Equal(http.StatusBadRequest, status, "one that changes it")
+}
+
+// The dashboard tests unsaved changes on a test copy that has the stored values of the agent,
+// so the copy keeps a sandbox that the limits let the stored config keep.
+func (s *AdmissionSuite) TestATestCopyKeepsTheSandboxOfTheConfigItCopies() {
+	var stored AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs",
+		s.sandboxed(SandboxOptions{Network: pointerTo(true)}), &stored))
+	s.limitSandboxes()
+
+	copied := s.sandboxed(SandboxOptions{Network: pointerTo(true)})
+	copied.Tags = &map[string]string{store.DraftOfTag: stored.Id}
+	status, _ := s.serverClient.call(http.MethodPost, "/v1/agents/configs", copied)
+	s.Equal(http.StatusCreated, status, "a copy with the sandbox of the stored config")
+
+	bigger := s.sandboxed(SandboxOptions{Network: pointerTo(true), Cpu: pointerTo(2)})
+	bigger.Tags = &map[string]string{store.DraftOfTag: stored.Id}
+	status, _ = s.serverClient.call(http.MethodPost, "/v1/agents/configs", bigger)
+	s.Equal(http.StatusBadRequest, status, "a copy that changes the sandbox")
 }
 
 func (s *ShadowAdmissionSuite) TestAConfigBeyondItsSandboxLimitsIsSavedAndLoggedAsWouldRefuse() {
@@ -94,6 +114,7 @@ func (s *AdmissionSuite) TestAConfigOverItsSandboxLimitsIsATierLimitReachedNamin
 		s.Require().NoError(json.Unmarshal(payload, &answered))
 		s.Equal(ErrorTypeInvalidRequest, answered.Error.Type, limit)
 		s.Equal("tier_limit_reached", answered.Error.Code, limit)
-		s.Equal(limit, answered.Error.Limit)
+		s.Require().NotNil(answered.Error.Context, limit)
+		s.Equal(limit, answered.Error.Context.Limit)
 	}
 }

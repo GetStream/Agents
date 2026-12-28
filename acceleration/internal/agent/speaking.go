@@ -9,6 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/ttsrouter"
 )
@@ -35,18 +36,28 @@ type utterance struct {
 	turnID      string
 	synthesisID string
 	// text is what the voice has been sent for it, and message where that is in the
-	// reply's message. Agent.mu guards both.
+	// reply's message. Agent.mu guards both, and timings when the voice reports word alignment.
 	text    string
 	message MessageSpan
+	timings []tts.WordTiming
 	// closed is set once a streaming voice was told the utterance is over. Agent.mu guards it.
 	closed bool
+	// cutAt records when the utterance was interrupted, so a native reply completing later
+	// measures what was heard at the cut rather than when the completion drained. Agent.mu guards it.
+	cutAt time.Time
 	// published is set once any of its audio went to the edge.
 	published atomic.Bool
+	// abandoned is set once its turn is abandoned, checked lock-free under the edge queue lock
+	// so chunks already in flight across DropSpeech cannot enqueue after an interruption.
+	abandoned atomic.Bool
 	// publishedUs is how much of its audio went to the edge, in microseconds.
 	publishedUs atomic.Int64
 	// pulledAt is when the track took its first audible frame, in Unix nanoseconds, zero
-	// until it has. The edge may report that more than once.
-	pulledAt atomic.Int64
+	// until it has. The edge may report that more than once. pausedAtStart snapshots the
+	// agent's cumulative soft-pause duration when pulledAt is set so earlier pauses are not
+	// subtracted from later sentences.
+	pulledAt      atomic.Int64
+	pausedAtStart time.Duration
 	// mu is held while Speaking is sent, so the Spoke after it cannot overtake it.
 	mu        sync.Mutex
 	announced bool
@@ -57,9 +68,22 @@ func (u *utterance) FirstFrameQueued(time.Time) {}
 // FirstAudiblePulled runs on the track's goroutine, or the voice's for an edge that cannot
 // say, and neither may wait on a consumer, so Speaking is sent from a goroutine of its own.
 func (u *utterance) FirstAudiblePulled(at time.Time) {
-	if u.pulledAt.CompareAndSwap(0, at.UnixNano()) {
-		go u.agent.announce(u, at, 0)
+	if u.pulledAt.Load() != 0 {
+		return
 	}
+	if u.agent == nil {
+		u.pulledAt.CompareAndSwap(0, at.UnixNano())
+		return
+	}
+	u.agent.mu.Lock()
+	if u.pulledAt.Load() != 0 {
+		u.agent.mu.Unlock()
+		return
+	}
+	u.pausedAtStart = u.agent.pausedTotalAtLocked(at)
+	u.pulledAt.Store(at.UnixNano())
+	u.agent.mu.Unlock()
+	goroutine.Go(u.agent.ctx, func() { u.agent.announce(u, at, 0) })
 }
 
 // marks is what the edge is told to report the utterance's first frames to, nil once the
@@ -82,8 +106,8 @@ func (u *utterance) sent(durationMs float64) (first bool) {
 }
 
 // heardBy is how much of it had been heard by now, in milliseconds: from when the track
-// took its first audible frame, but never more than was published. False for one the track
-// has not started on.
+// took its first audible frame, excluding any muted pause intervals, and never more than was
+// published. False for one the track has not started on. Agent.mu must be held.
 func (u *utterance) heardBy(now time.Time) (float64, bool) {
 	if u == nil {
 		return 0, false
@@ -92,7 +116,11 @@ func (u *utterance) heardBy(now time.Time) (float64, bool) {
 	if pulled == 0 {
 		return 0, false
 	}
-	heard := float64(now.UnixNano()-pulled) / 1e6
+	elapsed := now.Sub(time.Unix(0, pulled))
+	if u.agent != nil {
+		elapsed -= u.agent.pausedSinceLocked(u.pausedAtStart, now)
+	}
+	heard := float64(elapsed) / 1e6
 	return max(0, min(heard, float64(u.publishedUs.Load())/1000)), true
 }
 
@@ -137,8 +165,12 @@ func (a *Agent) announce(heard *utterance, at time.Time, delayMs float64) {
 		at, delayMs = time.Unix(0, pulled), 0
 	}
 	a.mu.Lock()
+	_, abandoned := a.abandoned[heard.turnID]
 	text, message := heard.text, heard.message
 	a.mu.Unlock()
+	if abandoned {
+		return
+	}
 	a.emitter.Send(Speaking{TurnID: heard.turnID, SynthesisID: heard.synthesisID, Text: text, Message: &message, At: at, DelayMs: delayMs})
 }
 
@@ -154,14 +186,30 @@ func (u *utterance) span() *MessageSpan {
 // synthesize sends a request to the voice, keeping what each utterance is sent and where
 // that is in the reply's message. It is kept first, since a voice may send audio back
 // before Synthesize returns. A request the voice refuses leaves nothing more of the
-// utterance to be heard, so it is let go of.
+// utterance to be heard, so it is let go of. One refused for money leaves what was sent
+// before it, which is still spoken.
 func (a *Agent) synthesize(voice *ttsrouter.Session, turnID string, request tts.Request, message MessageSpan) error {
-	a.sending(turnID, request.ID, request.Text, message)
+	a.mu.Lock()
+	before, end := "", 0
+	if heard := a.heard[request.ID]; heard != nil {
+		before, end = heard.text, heard.message.End
+	}
+	a.sendingLocked(turnID, request.ID, request.Text, message)
+	a.mu.Unlock()
 	a.turns.voiced(turnID)
 	err := voice.Synthesize(request)
-	if err != nil {
-		a.takeUtterance(request.ID)
+	if err == nil {
+		return nil
 	}
+	if before != "" && refusedMoney(err) {
+		a.mu.Lock()
+		if heard := a.heard[request.ID]; heard != nil {
+			heard.text, heard.message.End = before, end
+		}
+		a.mu.Unlock()
+		return err
+	}
+	a.takeUtterance(request.ID)
 	return err
 }
 
@@ -183,10 +231,30 @@ func (a *Agent) sendingLocked(turnID, synthesisID, text string, message MessageS
 			return
 		}
 		heard = &utterance{agent: a, turnID: turnID, synthesisID: synthesisID, message: message}
+		if _, gone := a.abandoned[turnID]; gone {
+			heard.abandoned.Store(true)
+		}
 		a.heard[synthesisID] = heard
 	}
 	heard.text += text
 	heard.message.End = max(heard.message.End, message.End)
+}
+
+// markAbandonedLocked records turnID as abandoned and flips the lock-free flag on every open
+// utterance belonging to it so the edge drops in-flight chunks without acquiring Agent.mu.
+// Agent.mu must be held.
+func (a *Agent) markAbandonedLocked(turnID string) {
+	a.abandoned[turnID] = struct{}{}
+	for _, heard := range a.heard {
+		if heard.turnID == turnID {
+			heard.abandoned.Store(true)
+		}
+	}
+	for _, heard := range a.tailHeard {
+		if heard.turnID == turnID {
+			heard.abandoned.Store(true)
+		}
+	}
 }
 
 // utteranceLocked is the utterance a synthesis is, nil for one the agent has no record of.
@@ -201,6 +269,15 @@ func (a *Agent) takeUtterance(synthesisID string) *utterance {
 	defer a.mu.Unlock()
 	heard := a.heard[synthesisID]
 	delete(a.heard, synthesisID)
+	// Keep finished utterances of the current turn until the turn ends or is abandoned so
+	// interruptions during edge playout tail still report accurate SynthesisID, HeardMs and
+	// replyHeardLocked progress.
+	if heard != nil && heard.published.Load() && heard.turnID == a.speakingTurn && !heard.abandoned.Load() {
+		if a.tailHeard == nil {
+			a.tailHeard = map[string]*utterance{}
+		}
+		a.tailHeard[synthesisID] = heard
+	}
 	if _, done := a.finished[synthesisID]; !done {
 		a.finished[synthesisID] = struct{}{}
 		a.finishedOrder = append(a.finishedOrder, synthesisID)
@@ -212,11 +289,19 @@ func (a *Agent) takeUtterance(synthesisID string) *utterance {
 	return heard
 }
 
+// clearTailHeardLocked forgets utterances retained for playout-tail measurement once the
+// turn they belonged to is replaced or abandoned. Agent.mu must be held.
+func (a *Agent) clearTailHeardLocked() {
+	clear(a.tailHeard)
+	a.cutByVoice = false
+}
+
 // forgetUtterancesLocked lets go of every utterance and of what finished, once what was
 // saying them is gone: a voice lost, a speech-to-speech session ended, the agent closed. A
 // voice that replaces a lost one may say the same synthesis again. Agent.mu must be held.
 func (a *Agent) forgetUtterancesLocked() {
 	clear(a.heard)
+	clear(a.tailHeard)
 	clear(a.finished)
 	a.finishedOrder = a.finishedOrder[:0]
 }
@@ -322,11 +407,19 @@ func (cut cutShort) cut(interrupted Interrupted) Interrupted {
 func (a *Agent) cutShortLocked(turnID string, now time.Time) cutShort {
 	var cut *utterance
 	var latest int64
-	for _, heard := range a.heard {
-		if pulled := heard.pulledAt.Load(); heard.turnID == turnID && pulled > latest {
-			cut, latest = heard, pulled
+	scan := func(utterances map[string]*utterance) {
+		for _, heard := range utterances {
+			if heard.turnID != turnID {
+				continue
+			}
+			pulled := heard.pulledAt.Load()
+			if pulled > latest || (pulled > 0 && pulled == latest && (cut == nil || heard.message.End > cut.message.End)) {
+				cut, latest = heard, pulled
+			}
 		}
 	}
+	scan(a.heard)
+	scan(a.tailHeard)
 	if cut == nil {
 		return cutShort{}
 	}
@@ -336,7 +429,8 @@ func (a *Agent) cutShortLocked(turnID string, now time.Time) cutShort {
 }
 
 // replyHeardLocked is reply, the message of the turn the agent is saying, as far as the caller
-// has heard it by now, and whether the agent could tell. The router has no word timing: an
+// has heard it by now, and whether the agent could tell. When the voice reports word timings
+// for the utterance being played, those exact played words are used directly; otherwise an
 // utterance is heard from when the edge's track took its first audible frame, never more than
 // was published (heardBy), and what the voice says in that time is told by its speaking rate on
 // this call, from the syntheses it finished whole; before one has finished the agent can't
@@ -347,25 +441,36 @@ func (a *Agent) cutShortLocked(turnID string, now time.Time) cutShort {
 // Agent.mu must be held.
 func (a *Agent) replyHeardLocked(reply string, now time.Time) (string, bool) {
 	turnID := a.speakingTurn
-	if turnID == "" || a.voicedMs == 0 || a.ratedVoice != a.tts {
+	if turnID == "" {
+		return "", false
+	}
+	rated := a.voicedMs > 0 && a.ratedVoice == a.tts
+	var playing *utterance
+	var playingFromTail bool
+	var latest int64
+	start := -1
+	scan := func(utterances map[string]*utterance, tail bool) {
+		for _, heard := range utterances {
+			if heard.turnID != turnID {
+				continue
+			}
+			if start < 0 || heard.message.Start < start {
+				start = heard.message.Start
+			}
+			pulled := heard.pulledAt.Load()
+			if pulled > latest || (pulled > 0 && pulled == latest && (playing == nil || heard.message.End > playing.message.End)) {
+				playing, playingFromTail, latest = heard, tail, pulled
+			}
+		}
+	}
+	scan(a.heard, false)
+	scan(a.tailHeard, true)
+	hasTimings := playing != nil && len(playing.timings) > 0
+	if !rated && !hasTimings {
 		return "", false
 	}
 	if a.voiced != turnID {
 		return "", true
-	}
-	var playing *utterance
-	var latest int64
-	start := -1
-	for _, heard := range a.heard {
-		if heard.turnID != turnID {
-			continue
-		}
-		if start < 0 || heard.message.Start < start {
-			start = heard.message.Start
-		}
-		if pulled := heard.pulledAt.Load(); pulled > latest {
-			playing, latest = heard, pulled
-		}
 	}
 	runes := []rune(reply)
 	end := len(runes)
@@ -373,6 +478,16 @@ func (a *Agent) replyHeardLocked(reply string, now time.Time) (string, bool) {
 	case start < 0:
 	case playing == nil:
 		end = start
+	case playingFromTail && playing.publishedUs.Load() > 0 && func() bool {
+		heardMs, _ := playing.heardBy(now)
+		return heardMs >= float64(playing.publishedUs.Load())/1000
+	}():
+		end = playing.message.End
+	case hasTimings:
+		heardMs, _ := playing.heardBy(now)
+		prefix := strings.TrimSpace(string(runes[:max(0, min(playing.message.Start, len(runes)))]))
+		played := playedWords(playing.timings, heardMs)
+		return strings.TrimSpace(prefix + " " + played), true
 	default:
 		heardMs, _ := playing.heardBy(now)
 		share := 1.0
@@ -382,6 +497,17 @@ func (a *Agent) replyHeardLocked(reply string, now time.Time) (string, bool) {
 		end = playing.message.Start + int(share*float64(playing.message.End-playing.message.Start))
 	}
 	return wholeWords(runes, max(0, min(end, len(runes)))), true
+}
+
+// playedWords is the words in timings whose speech finished by heardMs, joined by spaces.
+func playedWords(timings []tts.WordTiming, heardMs float64) string {
+	var words []string
+	for _, w := range timings {
+		if w.EndMs <= heardMs && w.Word != "" {
+			words = append(words, w.Word)
+		}
+	}
+	return strings.Join(words, " ")
 }
 
 // wholeWords is text up to end, without the word end falls part way through.
@@ -430,9 +556,10 @@ func (a *Agent) messageText(plain string) string {
 }
 
 // sentencesOf gives the chunker more of the reply, keeping it for a voice that acts
-// directions so that its sentences can be found in the message.
-func (a *Agent) sentencesOf(text string) []sentence {
-	if a.performs {
+// directions so that its sentences can be found in the message. performs is whether the voice
+// acts directions.
+func (a *Agent) sentencesOf(performs bool, text string) []sentence {
+	if performs {
 		a.performed = append(a.performed, []rune(text)...)
 	}
 	return a.chunk.Add(text)
@@ -442,8 +569,8 @@ func (a *Agent) sentencesOf(text string) []sentence {
 // not act directions is given the message's own text, so it is where the chunker found it.
 // One that does is given the reply with its directions, and a position in that is how much
 // of the message the text before it makes once they are taken out.
-func (a *Agent) inMessage(cut sentence) MessageSpan {
-	if !a.performs {
+func (a *Agent) inMessage(performs bool, cut sentence) MessageSpan {
+	if !performs {
 		return MessageSpan{Start: cut.start, End: cut.end}
 	}
 	return MessageSpan{Start: a.plainBefore(cut.start), End: a.plainBefore(cut.end)}

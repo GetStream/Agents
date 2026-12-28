@@ -1,6 +1,10 @@
 package agent
 
-import "context"
+import (
+	"context"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+)
 
 // Requester is the person a tool call was made for: whoever spoke the turn the model was
 // answering on a call, or sent the command it was answering in writing.
@@ -22,10 +26,44 @@ func RequesterFrom(ctx context.Context) (Requester, bool) {
 	return requester, ok
 }
 
+type senderKey struct{}
+
+// WithSender says who sent the typed turn that the tool call ctx runs answers. A turn that was
+// heard on a call has no sender.
+func WithSender(ctx context.Context, sender routing.Caller) context.Context {
+	return context.WithValue(ctx, senderKey{}, sender)
+}
+
+// SenderFrom is who sent the typed turn that the tool call ctx runs answers, if one did.
+func SenderFrom(ctx context.Context) (routing.Caller, bool) {
+	sender, ok := ctx.Value(senderKey{}).(routing.Caller)
+	return sender, ok
+}
+
+type scheduledCallKey struct{}
+
+// WithScheduledCall marks ctx as a tool call asked for in a turn a scheduled task fired, which
+// nobody asked for just now. It is not routing.WithScheduledTurn: that one makes spend the
+// customer's, and what the tool does after is still charged as it was.
+func WithScheduledCall(ctx context.Context) context.Context {
+	return context.WithValue(ctx, scheduledCallKey{}, true)
+}
+
+// ScheduledCall reports whether the tool call ctx runs was asked for in a turn a scheduled task
+// fired.
+func ScheduledCall(ctx context.Context) bool {
+	scheduled, _ := ctx.Value(scheduledCallKey{}).(bool)
+	return scheduled
+}
+
 // requesterLocked is who the turn being answered came from. A participant heard on a call
-// names their user; a typed command names its sender. The caller holds a.mu.
+// names their user; a message written in a channel of a type an agent config answers in names
+// its writer (WithWriter); a typed command names its sender. The caller holds a.mu.
 func (a *Agent) requesterLocked() Requester {
 	requester := Requester{UserID: a.lastParticipant.UserID, Name: a.lastParticipant.Name}
+	if requester.UserID == "" {
+		requester = Requester{UserID: a.lastWriter.id, Name: a.lastWriter.name}
+	}
 	if requester.UserID == "" {
 		requester.UserID = a.sender.UserID
 	}

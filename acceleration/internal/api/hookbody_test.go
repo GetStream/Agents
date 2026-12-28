@@ -42,7 +42,8 @@ func TestHookBodySuite(t *testing.T) {
 func (s *HookBodySuite) SetupTest() {
 	s.asked.Store(0)
 	server, err := NewServer(Options{
-		Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		Permissions: testPermissions,
+		Routers:     map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
 		Auth: auth.Func(func(context.Context, *http.Request) (auth.Principal, error) {
 			s.asked.Add(1)
 			return auth.Principal{AppID: "globex", OrganizationID: "org-1", Kind: auth.KindServer, ServerSide: true}, nil
@@ -103,6 +104,8 @@ func (s *HookBodySuite) TestAHookRequestNamingACustomerIsIgnored() {
 	s.post(phone.CallHookPath, []byte(`{"type":"call.session_ended"}`), "")
 	s.post(chat.MessageHookPath, []byte(`{"type":"message.read"}`), "")
 	s.post(chatInboundPath, []byte(`{"type":"message.read"}`), "")
+	s.post(telnyxEventsHookPath, []byte(`{"data":{"event_type":"portout.status_changed"}}`), "")
+	s.post(twilioEventsHookPath, []byte(`Sid=NO1&Payload={}`), "")
 
 	s.Zero(s.asked.Load())
 }

@@ -171,8 +171,8 @@ func (s *ChunkerSuite) TestEachSentenceSaysWhereItCameFromAndEndsWhereTheNextSta
 
 	s.Equal([]sentence{
 		{text: "Hello there.", start: 0, end: 12},
-		{text: "How are you today?", start: 12, end: 31},
-		{text: "Fine", start: 31, end: 37},
+		{text: "How are you today?", spaced: true, start: 12, end: 31},
+		{text: "Fine", spaced: true, start: 31, end: 37},
 	}, got)
 }
 
@@ -182,7 +182,7 @@ func (s *ChunkerSuite) TestASentenceEndingInAnIntegerEndsAtItsPeriod() {
 	got := chunker.Add("The total is 12.")
 	got = append(got, chunker.Add(" Next one follows.")...)
 
-	s.Equal([]sentence{{text: "The total is 12.", start: 0, end: 16}, {text: "Next one follows.", start: 16, end: 34}}, got,
+	s.Equal([]sentence{{text: "The total is 12.", start: 0, end: 16}, {text: "Next one follows.", spaced: true, start: 16, end: 34}}, got,
 		"the rune that showed the period ended it starts the next sentence")
 }
 
@@ -193,7 +193,7 @@ func (s *ChunkerSuite) TestWhereASentenceCameFromIsCountedInCharactersNotBytes()
 
 	s.Equal([]sentence{
 		{text: "Café au lait, s'il vous plaît.", start: 0, end: 30},
-		{text: "Merci beaucoup.", start: 30, end: 46},
+		{text: "Merci beaucoup.", spaced: true, start: 30, end: 46},
 	}, got)
 }
 

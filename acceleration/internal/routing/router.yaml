@@ -40,12 +40,9 @@ stt:
     # request", and show as opted out in their own usage logs, so this is auditable
     # rather than taken on trust.
     #
-    # Neither Flux model declares profanity_filter or verbatim, and the reason is our own
-    # code rather than the vendor's. Deepgram's pages disagree three ways about whether
-    # Flux accepts profanity_filter and filler_words, but the question does not arise:
-    # FluxTranscriptionOptions in the Go SDK has neither field and there is no escape
-    # hatch for an extra query parameter, so this package cannot send them. supports is a
-    # promise about what the provider package really transmits, so it stays quiet.
+    # Neither Flux model declares profanity_filter or verbatim: deepgram.go does not send
+    # profanity_filter or filler_words yet, and supports is a promise about what the
+    # provider package really transmits, so it stays quiet.
     - provider: deepgram
       model: flux-general-en
       description: "Deepgram's live transcriber with built-in turn detection, the one the others are measured against. English only."
@@ -53,6 +50,24 @@ stt:
       languages: [en]
       realtime: true
       tier: low-latency
+      supports: [keyterms, endpointing]
+      data_policy:
+        trains_on_data: "no"
+        retention: none
+
+    # Flux 1.5 versioned English model, launched 2026-12-17 at the same $0.462/hr regular
+    # PAYG rate as flux-general-en (deepgram.com/pricing also lists an open-ended $0.39/hr
+    # promo; we keep the regular rate so we never under-bill when the promo ends).
+    # Unversioned aliases still serve v1.0; kept explicit_only so pinning -v1.5 opts into
+    # Flux 1.5 on the US endpoint without altering unpinned shortcuts or stacking duplicate
+    # Deepgram candidates in failover chains.
+    - provider: deepgram
+      model: flux-general-en-v1.5
+      description: "Deepgram Flux 1.5 English pinned release: improved turn prediction and accuracy on the Flux socket."
+      languages: [en]
+      realtime: true
+      tier: low-latency
+      explicit_only: true
       supports: [keyterms, endpointing]
       data_policy:
         trains_on_data: "no"
@@ -69,12 +84,143 @@ stt:
         trains_on_data: "no"
         retention: none
 
-    # Gemini 3.5 Transcribe over the Live API. It detects the language itself and claims
-    # 85+ of them; the list here is the ones this deployment routes on. Google bills it per
-    # token: $3.50/1M audio in at 25 tokens a second ($0.005 a minute), plus $21.00/1M text
-    # out at the 175 tokens a minute Google estimates ($0.004). The Live API reports no
-    # usage for it, on a turn or as the session closes, so it is billed by the audio the
-    # router streams to it, at Google's own blended estimate of $0.009 an audio minute.
+    # Flux 1.5 versioned multilingual model, launched 2026-12-17 at the same $0.468/hr rate
+    # as flux-general-multi (developers.deepgram.com/docs/flux/versions, read 2026-12-21).
+    # Expands coverage from 12 to 55 languages (54 base ISO codes here because nl and nl-BE
+    # share nl, zh-HK maps to yue, zh-CN to zh, tl to fil; deepgram.go translates zh/yue/fil
+    # back to zh-CN/zh-HK/tl on the wire) and emits per-word language tags on code-switched
+    # turns. Kept explicit_only so callers opt in by pinning -v1.5.
+    - provider: deepgram
+      model: flux-general-multi-v1.5
+      description: "Deepgram Flux 1.5 multilingual pinned release: 55 languages, improved turn prediction, and per-word language detection."
+      languages:
+        [
+          af, ar, be, bg, bn, bs, ca, cs, da, de, el, en, es, et, fa, fi, fil, fr, gl, gu,
+          he, hi, hr, hu, id, it, ja, kn, ko, lt, lv, mk, mr, ms, nl, no, pl, pt, ro, ru,
+          sk, sl, sr, sv, ta, te, th, tr, uk, vi, xh, yue, zh, zu,
+        ]
+      realtime: true
+      tier: low-latency
+      explicit_only: true
+      supports: [keyterms, endpointing]
+      data_policy:
+        trains_on_data: "no"
+        retention: none
+
+    # Gemini Transcribe Live 1, launched 2026-12-10 as the successor to
+    # gemini-3.5-transcribe-live on the same Live API socket and schema. Handles 8 kHz
+    # telephony and 16 kHz PCM across 88 languages (77 base ISO codes in Google's published
+    # table), custom vocabulary up to 1,000 terms, and VERBATIM/SMART modes. Artificial
+    # Analysis streaming WER is 2.6% (blog.google, read 2026-12-10); no AA latency figure
+    # yet.
+    #
+    # Google bills it per token: $2.50/1M audio in at 25 tokens/sec ($0.0038/min), plus
+    # $15.00/1M text out at 175 tokens/min ($0.0026/min). The Live API reports no usage for
+    # it, on a turn or as the session closes (probed 2026-12-10), so it is billed by the
+    # audio the router streams to it, at Google's blended estimate of $0.0064/min ($0.384/hr)
+    # (ai.google.dev/gemini-api/docs/pricing, read 2026-12-10).
+    - provider: gemini
+      model: gemini-transcribe-live-1
+      description: "Google's live transcriber in 88 languages: handles noisy telephony, detects the language itself and can tidy the transcript as it writes it."
+      benchmark: { word_error_rate: 0.026 }
+      languages:
+        [
+          af,
+          am,
+          ar,
+          as,
+          az,
+          be,
+          bg,
+          bn,
+          bs,
+          ca,
+          ceb,
+          cs,
+          da,
+          de,
+          el,
+          en,
+          es,
+          et,
+          fa,
+          fi,
+          fil,
+          fr,
+          gl,
+          gu,
+          ha,
+          he,
+          hi,
+          hr,
+          hu,
+          hy,
+          id,
+          is,
+          it,
+          ja,
+          jv,
+          ka,
+          kea,
+          kk,
+          km,
+          kn,
+          ko,
+          ky,
+          ln,
+          lt,
+          lv,
+          mk,
+          ml,
+          mn,
+          mr,
+          ms,
+          mt,
+          my,
+          nb,
+          ne,
+          nl,
+          or,
+          pa,
+          pl,
+          pt,
+          ro,
+          ru,
+          rup,
+          sd,
+          sk,
+          sl,
+          sr,
+          sv,
+          sw,
+          te,
+          tg,
+          th,
+          tr,
+          uk,
+          uz,
+          vi,
+          yue,
+          zh,
+        ]
+      realtime: true
+      tier: low-latency
+      # Supports customVocabulary, VERBATIM (default) and SMART modes. Speaker diarization
+      # and word-level timestamps are not supported on the Live API (use gemini-transcribe-1).
+      supports: [keyterms, verbatim, smart]
+      # Paid tier on the Gemini Developer API: same policy as gemini-3.5-transcribe-live below.
+      data_policy:
+        trains_on_data: "no"
+        retention: unspecified
+
+    # Gemini 3.5 Transcribe over the Live API (previous generation; Google recommend
+    # upgrading to gemini-transcribe-live-1 above). Kept declared for callers naming it.
+    # It detects the language itself and claims 85+ of them; the list here is the ones this
+    # deployment routes on. Google bills it per token: $3.50/1M audio in at 25 tokens a
+    # second ($0.005 a minute), plus $21.00/1M text out at the 175 tokens a minute Google
+    # estimates ($0.004). The Live API reports no usage for it, on a turn or as the session
+    # closes, so it is billed by the audio the router streams to it, at Google's own blended
+    # estimate of $0.009 an audio minute.
     - provider: gemini
       model: gemini-3.5-transcribe-live
       description: "Detects the language itself and can tidy the transcript as it writes it. About $0.009 an audio minute."
@@ -502,8 +648,8 @@ stt:
     # reason Nemotron's third tier is: a language the vendor's own figures say it
     # transcribes badly is not one to route a call to.
     #
-    # $0.39 an audio hour at the standard rate, before the $0.05 an hour keyterm prompting
-    # adds; an annual Business plan brings the base to $0.28.
+    # $0.22 an audio hour on every plan (repriced 2026-11-17, the same as Scribe v3 Live),
+    # before the $0.08 an hour keyterm prompting adds.
     - provider: elevenlabs
       model: scribe_v2_realtime
       description: "ElevenLabs' live Scribe, built for the 150 ms a live call needs."
@@ -585,6 +731,96 @@ stt:
         trains_on_data: "yes"
         retention: unspecified
 
+    # Scribe v3 Live, launched 2026-11-10 as the successor to Scribe v2 Realtime above: the
+    # same socket and frames, opened with model_id=scribe_v3_live, and ElevenLabs' migration
+    # note says an integration behaves the same until it asks for turn_prediction. They
+    # report a 44% lower WER than v2 across 73 FLEURS languages; Artificial Analysis'
+    # streaming board, read 2026-11-19, has it at 2.9% and 81 ms to the final transcript
+    # against v2's 3.6% and 141 ms.
+    #
+    # The languages are v2's list. ElevenLabs have not yet published per-language error
+    # rates for v3, only the average across 73, so nothing yet says which further languages
+    # it can be trusted with.
+    #
+    # $0.22 an audio hour, the rate ElevenLabs now publish for every plan
+    # (https://elevenlabs.io/pricing/api, read 2026-11-19), before the $0.08 an hour
+    # keyterm prompting adds, which nothing here meters yet.
+    - provider: elevenlabs
+      model: scribe_v3_live
+      description: "ElevenLabs' Scribe v3 Live: v2 Realtime's successor, more accurate and faster to the final word."
+      benchmark: { word_error_rate: 0.029, latency_ms: 81 }
+      languages:
+        [
+          az,
+          be,
+          bg,
+          bn,
+          bs,
+          ca,
+          cs,
+          da,
+          de,
+          el,
+          en,
+          es,
+          et,
+          fa,
+          fi,
+          fil,
+          fr,
+          gl,
+          gu,
+          hi,
+          hr,
+          hu,
+          hy,
+          id,
+          is,
+          it,
+          ja,
+          ka,
+          kk,
+          kn,
+          lt,
+          lv,
+          mk,
+          ml,
+          mr,
+          ms,
+          mt,
+          ne,
+          nl,
+          no,
+          or,
+          pl,
+          pt,
+          ro,
+          ru,
+          sk,
+          sl,
+          sr,
+          sv,
+          sw,
+          ta,
+          te,
+          tr,
+          uk,
+          vi,
+          yue,
+          zh,
+        ]
+      realtime: true
+      tier: low-latency
+      # Supports keyterms, endpointing, and semantic turn_prediction (with eager_end_of_turn
+      # via the shared eager_end_of_turn option or end_of_turn_threshold /
+      # eager_end_of_turn_threshold overwrites). multilang_mode, the 10,000-term keyterm
+      # library and realtime diarize are not yet wired here.
+      supports: [keyterms, endpointing]
+      # ElevenLabs' account, the same answer as v2 above.
+      data_policy:
+        trains_on_data: "yes"
+        retention: unspecified
+
     # AssemblyAI's Universal-3.6 Pro Realtime, launched 2026-09-29 for voice agents. It
     # switches between its 32 languages mid-sentence and decides where a turn ended from
     # the words rather than from a silence alone. No benchmark line: Artificial Analysis
@@ -652,9 +888,135 @@ stt:
         trains_on_data: "yes"
         retention: unspecified
 
-    # Fish Audio's transcribe-stream-1, their realtime transcriber for voice agents. It
-    # ends a turn when the words read as finished rather than on a silence alone, and
-    # tells the caller's turns from noise and other voices, which are never reported. No
+    # AssemblyAI-STT-3.7-Realtime-Agent, launched 2026-11-17 to replace Universal-3.6 Pro
+    # for voice agents, which stays above because AssemblyAI still fully support it. The
+    # same socket, protocol and parameters, so only speech_model differs; the same 32
+    # languages (assemblyai.com/llms/models.md, read 2026-11-19). Artificial Analysis
+    # measured 3.2% WER and 101 ms to the final transcript (read 2026-11-19), against
+    # 3.6% and 192 ms for Universal-3.6 Pro on its min_latency preset.
+    #
+    # $0.45 an hour, the same as Universal-3.6 Pro, billed by how long the socket is open,
+    # with keyterms included (assemblyai.com/pricing, read 2026-11-19). Speaker labels,
+    # Voice Focus, prompting and Medical Mode are add-ons this package never sends.
+    - provider: assemblyai
+      model: assemblyai-stt-3-7-realtime-agent
+      description: "AssemblyAI's STT 3.7 for voice agents: switches between 32 languages mid-sentence and finds the turn's end from the words."
+      benchmark: { word_error_rate: 0.032, latency_ms: 101 }
+      languages:
+        [
+          af,
+          ar,
+          ca,
+          da,
+          de,
+          en,
+          es,
+          et,
+          fa,
+          fi,
+          fr,
+          gl,
+          he,
+          hi,
+          it,
+          ja,
+          ko,
+          mr,
+          nl,
+          nn,
+          no,
+          pt,
+          ro,
+          ru,
+          sv,
+          tr,
+          ur,
+          vi,
+          xh,
+          yue,
+          zh,
+          zu,
+        ]
+      realtime: true
+      tier: low-latency
+      # What universal-3-6-pro declares, for the same reason: keyterms_prompt and
+      # max_turn_silence are all this package sends of what the model can do.
+      supports: [keyterms, endpointing]
+      # The same account and the same model improvement program as universal-3-6-pro.
+      data_policy:
+        trains_on_data: "yes"
+        retention: unspecified
+
+    # Fish Audio's transcribe-stream-2, launched 2026-12-02 to follow transcribe-stream-1 on
+    # the same socket, messages and limits; only the model header differs, and the
+    # provider refuses a session the server opened on another model, since it opens an
+    # unknown header on transcribe-stream-1. Fish's own benchmarks give it 401 ms to first
+    # text against 730 ms for stream-1 (docs.fish.audio, Transcribe 2, read 2026-12-02).
+    # No benchmark line: Artificial Analysis have not measured it. No shortcut names either
+    # Fish model; a request naming the provider fish ranks the two by health, and being
+    # declared first only breaks a tie.
+    #
+    # The languages are the 29 it labels a transcript with, the same as stream-1's. Its
+    # language_hints take at most one code and a code it does not know closes the session,
+    # so a request's hints are not sent; text_format and primary_speaker are not sent
+    # either, since no router option asks for them.
+    #
+    # $0.26 an hour from 2027-01-01 08:00 UTC, billed per second of session time, the
+    # connection open or the audio sent if longer. Until then Fish charge a launch price of
+    # $0.12; vendor.json holds $0.26, since a deployment's price is seeded once and never
+    # moved, and a seeded $0.12 would bill below cost from January. A hosted environment
+    # passes the launch price on with two price changes: $0.12 now and $0.26 on that date.
+    - provider: fish
+      model: transcribe-stream-2
+      description: "Fish Audio's newer live transcriber: finds the turn's end from the words and ignores sounds that are not the caller."
+      languages:
+        [
+          ar,
+          cs,
+          da,
+          de,
+          el,
+          en,
+          es,
+          fa,
+          fi,
+          fr,
+          hi,
+          hu,
+          id,
+          it,
+          ja,
+          ko,
+          mk,
+          ms,
+          nl,
+          pl,
+          pt,
+          ro,
+          ru,
+          sv,
+          th,
+          tl,
+          tr,
+          vi,
+          zh,
+        ]
+      realtime: true
+      tier: low-latency
+      # What transcribe-stream-1 declares, for the same reason: the same context.terms and
+      # silence_timeout_ms are all this package sends of what the model can do.
+      supports: [keyterms, endpointing]
+      # The same account and terms as transcribe-stream-1 (fish.audio/terms and
+      # fish.audio/privacy, read 2026-12-02).
+      data_policy:
+        trains_on_data: "yes"
+        retention: unspecified
+
+    # Fish Audio's transcribe-stream-1, their realtime transcriber for voice agents, which
+    # transcribe-stream-2 above follows. It stays declared for callers who name it; Fish
+    # list it as legacy with no end date. It ends a turn when the words read as finished
+    # rather than on a silence alone, and tells the caller's turns from noise and other
+    # voices, which are never reported. No
     # benchmark line: Artificial Analysis have not measured it yet. On the shared fixture
     # it settled about a second after the last word and got every word.
     #
@@ -802,6 +1164,220 @@ stt:
         trains_on_data: "no"
         retention: unspecified
 
+    # Gemini Transcribe 1, launched 2026-12-10, on the Interactions API
+    # (/v1beta/interactions). Batch/recorded path only (realtime: false); live calls use
+    # gemini-transcribe-live-1 above. Reads GOOGLE_API_KEY.
+    #
+    # Handles recordings up to 8 hours with word-level timestamps, 8-speaker diarization
+    # (on recordings up to 15 minutes), 1,000-term custom vocabulary, and SMART transcription
+    # across up to 93 languages (77 base ISO codes in Google's published table). Artificial
+    # Analysis non-streaming WER is 2.2% (blog.google, read 2026-12-10).
+    #
+    # Google bills it per token: $1.25/1M audio in at 25 tokens/sec ($0.0019/min), plus
+    # $7.50/1M text out at 175 tokens/min ($0.0013/min), for Google's blended estimate of
+    # $0.0032/min ($0.192/hr) (ai.google.dev/gemini-api/docs/pricing, read 2026-12-10).
+    - provider: gemini
+      model: gemini-transcribe-1
+      description: "Google's Gemini Transcribe 1 batch model for recordings up to 8 hours in 93 languages, with diarization, word timings, custom vocabulary and smart formatting."
+      benchmark: { word_error_rate: 0.022 }
+      languages:
+        [
+          af,
+          am,
+          ar,
+          as,
+          az,
+          be,
+          bg,
+          bn,
+          bs,
+          ca,
+          ceb,
+          cs,
+          da,
+          de,
+          el,
+          en,
+          es,
+          et,
+          fa,
+          fi,
+          fil,
+          fr,
+          gl,
+          gu,
+          ha,
+          he,
+          hi,
+          hr,
+          hu,
+          hy,
+          id,
+          is,
+          it,
+          ja,
+          jv,
+          ka,
+          kea,
+          kk,
+          km,
+          kn,
+          ko,
+          ky,
+          ln,
+          lt,
+          lv,
+          mk,
+          ml,
+          mn,
+          mr,
+          ms,
+          mt,
+          my,
+          nb,
+          ne,
+          nl,
+          or,
+          pa,
+          pl,
+          pt,
+          ro,
+          ru,
+          rup,
+          sd,
+          sk,
+          sl,
+          sr,
+          sv,
+          sw,
+          te,
+          tg,
+          th,
+          tr,
+          uk,
+          uz,
+          vi,
+          yue,
+          zh,
+        ]
+      realtime: false
+      tier: high-quality
+      supports:
+        [
+          detect_language,
+          diarize,
+          words,
+          keyterms,
+          verbatim,
+          smart,
+        ]
+      # Paid tier on the Gemini Developer API: same policy as gemini-transcribe-live-1 above.
+      data_policy:
+        trains_on_data: "no"
+        retention: unspecified
+
+    # Microsoft's MAI-Transcribe-2.5, launched 2026-12-03, on Azure Speech's Fast
+    # Transcription endpoint (/speechtotext/transcriptions:transcribe?api-version=2025-10-15).
+    # Batch/recorded path only (realtime: false); live calls continue to use
+    # MAI-Transcribe-2-Streaming above. Reads AZURE_MAI_API_KEY and AZURE_MAI_SPEECH_ENDPOINT
+    # (falling back to AZURE_MAI_ENDPOINT).
+    #
+    # Artificial Analysis non-streaming board (read 2026-12-03): 1.95% AA-WER (#2 overall),
+    # 425.7x real-time speed factor, 65 languages (the 60 of MAI-Transcribe-2 plus cy, hr, jv,
+    # my and sr). $0.10 an audio hour (microsoft.ai/news/mai-transcribe-2-5/ and
+    # microsoft.ai/pdf/MAI-Transcribe-2.5-Model-Card-Memo.pdf, read 2026-12-03).
+    #
+    # Azure Speech Fast Transcription follows Microsoft's no-data-trace policy for every model
+    # it calls, MAI-Transcribe models included: neither audio input nor transcription output is
+    # stored after the response returns, and customer audio is not used to train models
+    # (learn.microsoft.com/en-us/legal/cognitive-services/speech-service/speech-to-text/data-privacy-security,
+    # read 2026-12-03).
+    - provider: microsoft
+      model: MAI-Transcribe-2.5
+      description: "Microsoft's MAI-Transcribe-2.5 batch model for recordings in 65 languages, with diarization, word timings and keyword biasing."
+      benchmark: { word_error_rate: 0.0195 }
+      languages:
+        [
+          af,
+          ar,
+          as,
+          az,
+          bg,
+          bn,
+          bs,
+          ca,
+          cs,
+          cy,
+          da,
+          de,
+          el,
+          en,
+          es,
+          et,
+          fa,
+          fi,
+          fil,
+          fr,
+          gl,
+          gu,
+          he,
+          hi,
+          hr,
+          hu,
+          hy,
+          id,
+          is,
+          it,
+          ja,
+          jv,
+          kk,
+          kn,
+          ko,
+          lt,
+          lv,
+          mk,
+          ml,
+          mr,
+          ms,
+          my,
+          nb,
+          ne,
+          nl,
+          or,
+          pa,
+          pl,
+          pt,
+          ro,
+          ru,
+          sk,
+          sl,
+          sr,
+          sv,
+          sw,
+          ta,
+          te,
+          th,
+          tr,
+          uk,
+          ur,
+          vi,
+          yue,
+          zh,
+        ]
+      realtime: false
+      tier: high-quality
+      supports:
+        [
+          detect_language,
+          diarize,
+          words,
+          keyterms,
+          verbatim,
+        ]
+      data_policy:
+        trains_on_data: "no"
+        retention: none
+
     # Nova-3 on the batch listen endpoint, which is the recording path rather than the
     # live one. It is not a Flux model: Flux exists to decide where a turn ended while
     # somebody is still talking, and a recording has the whole file in front of it, which
@@ -837,20 +1413,6 @@ stt:
         trains_on_data: "no"
         retention: none
 
-    # A chorus-asr server this deployment runs (internal/audiofloor), built only where
-    # ROUTER_CHORUS_ASR_URL names one. Its words come at each pause and the flow controller
-    # says whether the caller has finished, which a shortcut's caller would not expect, so
-    # it declares zxx as the mock below does and is reached only by naming it outright.
-    - provider: stream
-      model: chorus-asr
-      description: "The chorus-asr model writing what was said, on the server that rules on the floor."
-      local: true
-      languages: [zxx]
-      realtime: true
-      data_policy:
-        trains_on_data: "no"
-        retention: none
-
     # The load benchmark's stand-in, built only where mock_providers is on. Everything
     # about this entry is chosen to keep it out of the way of real traffic: zxx is the ISO
     # code for "no linguistic content", so no shortcut asking for a language reaches it,
@@ -869,6 +1431,78 @@ stt:
         trains_on_data: "no"
         retention: none
 
+    # EU regional STT instances (Deepgram EU, ElevenLabs EU).
+    - provider: deepgram
+      model: flux-general-en
+      region: eu
+      endpoint: https://api.eu.deepgram.com
+      description: "Deepgram's live transcriber with built-in turn detection, the one the others are measured against. English only."
+      benchmark: { word_error_rate: 0.074, latency_ms: 21 }
+      languages: [en]
+      realtime: true
+      tier: low-latency
+      supports: [keyterms, endpointing]
+      data_policy:
+        trains_on_data: "no"
+        retention: none
+
+    - provider: deepgram
+      model: flux-general-multi
+      region: eu
+      endpoint: https://api.eu.deepgram.com
+      description: "The multilingual Flux: the same turn detection in 12 languages."
+      languages: [en, es, fr, de, hi, it, ja, ko, nl, pt, ru, zh]
+      realtime: true
+      tier: low-latency
+      supports: [keyterms, endpointing]
+      data_policy:
+        trains_on_data: "no"
+        retention: none
+
+    - provider: elevenlabs
+      model: scribe_v2_realtime
+      region: eu
+      endpoint: https://api.eu.residency.elevenlabs.io
+      api_key_env: ELEVENLABS_EU_API_KEY
+      description: "ElevenLabs' live Scribe, built for the 150 ms a live call needs."
+      benchmark: { word_error_rate: 0.036, latency_ms: 141 }
+      languages: [az, be, bg, bn, bs, ca, cs, da, de, el, en, es, et, fa, fi, fil, fr, gl, gu, hi, hr, hu, hy, id, is, it, ja, ka, kk, kn, lt, lv, mk, ml, mr, ms, mt, ne, nl, no, or, pl, pt, ro, ru, sk, sl, sr, sv, sw, ta, te, tr, uk, vi, yue, zh]
+      realtime: true
+      tier: low-latency
+      supports: [keyterms, endpointing]
+      data_policy:
+        trains_on_data: "yes"
+        retention: unspecified
+
+    - provider: elevenlabs
+      model: scribe_v3_live
+      region: eu
+      endpoint: https://api.eu.residency.elevenlabs.io
+      api_key_env: ELEVENLABS_EU_API_KEY
+      description: "ElevenLabs' Scribe v3 Live: v2 Realtime's successor, more accurate and faster to the final word."
+      benchmark: { word_error_rate: 0.029, latency_ms: 81 }
+      languages: [az, be, bg, bn, bs, ca, cs, da, de, el, en, es, et, fa, fi, fil, fr, gl, gu, hi, hr, hu, hy, id, is, it, ja, ka, kk, kn, lt, lv, mk, ml, mr, ms, mt, ne, nl, no, or, pl, pt, ro, ru, sk, sl, sr, sv, sw, ta, te, tr, uk, vi, yue, zh]
+      realtime: true
+      tier: low-latency
+      supports: [keyterms, endpointing]
+      data_policy:
+        trains_on_data: "yes"
+        retention: unspecified
+
+    - provider: deepgram
+      model: nova-3
+      region: eu
+      endpoint: https://api.eu.deepgram.com/v1/listen
+      description: "Deepgram's batch model for recordings. Cheaper and more accurate, but not for live calls."
+      benchmark: { word_error_rate: 0.066, latency_ms: 66 }
+      languages: [de, en, es, fr, hi, it, ja, nl, pt, ru]
+      realtime: false
+      tier: high-quality
+      supports: [detect_language, diarize, words, format, redact, summary, entities, keyterms, channels, profanity_filter]
+      data_policy:
+        trains_on_data: "no"
+        retention: none
+
   aliases:
     # The two groups Vision Agents maintains so that a config does not have to, and the
     # only ones offered as a choice. A customer who wants the models we would pick for a
@@ -879,44 +1513,51 @@ stt:
     # documentation warns about: a name here is a judgement about which models are wanted
     # rather than a fact about what they can do, so it goes stale in the way a requirement
     # does not. That is what these are for, and the cost of it is that the lists have to be
-    # re-read rather than trusted. Last reviewed 2026-09.
+    # re-read rather than trusted. Last reviewed 2026-11.
 
     # Fast: answering before the caller wonders whether the line dropped. Flux is pinned
-    # because Deepgram's turn detector is the one the other three are measured against,
-    # with the multilingual Flux beside it so a caller who is not speaking English still
-    # lands on Deepgram; then Ink 2, whose migration guide is written from that exact
-    # model, then Inworld, then Nemotron on Together, the cheapest of them by a factor of
-    # six. Health orders the four behind the pin, which is what naming a group means.
+    # because Deepgram's turn detector is the one the others are measured against, with the
+    # multilingual Flux beside it so a caller who is not speaking English still lands on
+    # Deepgram; then AssemblyAI's 3.7 Realtime-Agent, built for voice agents and more
+    # accurate than Flux on the Artificial Analysis streaming board (3.2% against 5.9% word
+    # error rate, 101 ms to a final transcript); then Ink 2, whose migration guide is written
+    # from that exact model, then Inworld, then Nemotron on Together, the cheapest of them by
+    # a factor of six. Health orders the members behind the pin, which is what naming a
+    # group means.
     stt-fast:
       title: Speed
-      description: "Stream's pick for a live call: Deepgram Flux first, then Ink 2, Inworld and Nemotron as failover."
+      description: "Stream's pick for a live call: Deepgram Flux first, then AssemblyAI 3.7, Ink 2, Inworld and Nemotron as failover."
       require_realtime: true
       tier: low-latency
       prefer: deepgram/flux-general-en
       only:
         - deepgram/flux-general-en
         - deepgram/flux-general-multi
+        - assemblyai/assemblyai-stt-3-7-realtime-agent
         - cartesia/ink-2
         - inworld/inworld-stt-1
         - together-nemotron/nvidia/nemotron-3-asr-streaming-0.6b
 
     # Accurate: the same live path, ordered by how well it hears rather than how quickly.
-    # Muse is pinned because it is the one of the four that names the voice as well, so a
-    # config that goes on to ask for diarize: true narrows to the model this group already
-    # starts with rather than to a different one.
+    # Scribe v3 Live is pinned because it is the most accurate of these on the Artificial
+    # Analysis streaming board that is also quick (2.9% word error rate, 81 ms to a final
+    # transcript). MAI-Transcribe-2 hears better still (2.5%, 128 ms) and stands right
+    # behind it. Muse is the one that names the voice as well, so a config that goes on to
+    # ask for diarize: true narrows to Muse, since neither Scribe nor MAI declares it here.
     #
     # No tier requirement, for the reason en-high-accuracy gives: accuracy is worth waiting
-    # for, so a slower live model belongs here. All four happen to be low-latency today, and
-    # declaring that would turn replacing one of them with a better, slower model into a
+    # for, so a slower live model belongs here. All of them happen to be low-latency today,
+    # and declaring that would turn replacing one of them with a better, slower model into a
     # config that refuses to load.
     stt-accurate:
       title: Accuracy
-      description: "Stream's pick for hearing every word: Muse first, which also labels speakers, then Scribe, Ink 2 and Nemotron."
+      description: "Stream's pick for hearing every word: Scribe v3 Live first, then MAI-Transcribe-2, Muse (which also labels speakers), Ink 2 and Nemotron."
       require_realtime: true
-      prefer: muse/muse-voice-transcribe-1.0
+      prefer: elevenlabs/scribe_v3_live
       only:
+        - elevenlabs/scribe_v3_live
+        - microsoft/MAI-Transcribe-2-Streaming
         - muse/muse-voice-transcribe-1.0
-        - elevenlabs/scribe_v2_realtime
         - cartesia/ink-2
         - together-nemotron/nvidia/nemotron-3-asr-streaming-0.6b
 
@@ -924,7 +1565,7 @@ stt:
     # and low-latency and speaks English, so nothing any of them declares tells these
     # apart from the rest and the names have to be given outright. Gemini, the two
     # Parakeets, Ink 2, Inworld and Scribe stay reachable through the shortcuts below and
-    # by naming a provider and model. Grok is the one of these four that names the voice
+    # by naming a provider and model. Grok is the one of these five that names the voice
     # without being asked, and so the one that can tell a bystander at the caller's
     # microphone from the caller.
     en-low-latency:
@@ -934,6 +1575,7 @@ stt:
       only:
         - deepgram/flux-general-en
         - deepgram/flux-general-multi
+        - assemblyai/assemblyai-stt-3-7-realtime-agent
         - grok/grok-stt
         - muse/muse-voice-transcribe-1.0
 
@@ -1206,6 +1848,27 @@ tts:
       # published about how long the text or the audio is kept.
       data_policy:
         trains_on_data: "no"
+        retention: unspecified
+
+    # Voxtral Mini TTS 3.1, Mistral's voice, at $13 per 1M characters
+    # (https://docs.mistral.ai/inference/pricing, read 2026-12-24). A whole sentence goes up
+    # per request to /v1/audio/speech and float32 PCM at 24 kHz streams back as server-sent
+    # events (https://docs.mistral.ai/studio-api/audio/text_to_speech/speech, read
+    # 2026-12-24): 0.46-0.82 s to first audio over six runs (2026-12-24). The model card
+    # claims 39 languages without naming them, so these are the languages of the 43 preset
+    # voices the voice listing marks compatible with this model. The model card lists it as
+    # a public preview, and Mistral's commercial terms (4.3) let it train on what a preview
+    # model is sent, whatever the opt-out, so it is reached only by name, as the preview
+    # Mistral LLMs are.
+    - provider: mistral
+      model: voxtral-mini-tts-3-1
+      description: "Mistral's Voxtral Mini TTS 3.1, in preview. A whole sentence per request. Mistral may train on what it is sent."
+      languages: [ar, ca, de, en, es, fr, hi, hu, it, ja, ko, nl, "no", pl, pt, ro, ru, tr, uk, vi, yue, zh]
+      realtime: true
+      tier: low-latency
+      explicit_only: true
+      data_policy:
+        trains_on_data: "yes"
         retention: unspecified
 
     # Flash is the low-latency model; the WebSocket streams audio as it is generated.
@@ -1797,6 +2460,41 @@ tts:
         trains_on_data: "yes"
         retention: unspecified
 
+    # Fish's hosted S3 Pro (2026-12-02), which Fish now recommend over S2.1 Pro, at the same
+    # price. 68 languages, fewer than S2.1 Pro's 83; every one listed here is among them.
+    # The same terms as S2 Pro above.
+    - provider: fish
+      model: s3-pro
+      description: "Fish's hosted S3 Pro, S2.1 Pro's successor, in 68 languages."
+      languages:
+        [
+          ar,
+          de,
+          en,
+          es,
+          fi,
+          fr,
+          hi,
+          id,
+          it,
+          ja,
+          ko,
+          nl,
+          pl,
+          pt,
+          ru,
+          sv,
+          th,
+          tr,
+          vi,
+          zh,
+        ]
+      realtime: true
+      tier: high-quality
+      data_policy:
+        trains_on_data: "yes"
+        retention: unspecified
+
     # The same weights on our own Baseten deployment, where the price is the GPU.
     - provider: s2pro
       model: s2-pro
@@ -2066,6 +2764,96 @@ tts:
         trains_on_data: "no"
         retention: none
 
+    # EU regional TTS instances (ElevenLabs EU).
+    - provider: elevenlabs
+      model: eleven_flash_v2_5
+      region: eu
+      endpoint: https://api.eu.residency.elevenlabs.io
+      api_key_env: ELEVENLABS_EU_API_KEY
+      description: "ElevenLabs' low-latency voice, streamed as it is generated."
+      benchmark: { elo: 1074, characters_per_second: 518 }
+      languages: [ar, bg, cs, da, de, el, en, es, fi, fil, fr, hi, hr, hu, id, it, ja, ko, ms, nl, no, pl, pt, ro, ru, sk, sv, ta, tr, uk, vi, zh]
+      realtime: true
+      tier: low-latency
+      supports: [speed, stability, similarity]
+      data_policy:
+        trains_on_data: "yes"
+        retention: unspecified
+
+    - provider: elevenlabs
+      model: eleven_v4_turbo
+      region: eu
+      endpoint: https://api.eu.residency.elevenlabs.io
+      api_key_env: ELEVENLABS_EU_API_KEY
+      description: "ElevenLabs v4 tuned for real time. Performs audio tags such as [laughs]."
+      languages: [ar, bg, cs, da, de, el, en, es, fi, fil, fr, hi, hr, hu, id, it, ja, ko, ms, nl, no, pl, pt, ro, ru, sk, sv, ta, tr, uk, vi, zh]
+      realtime: true
+      tier: low-latency
+      supports: [stability]
+      data_policy:
+        trains_on_data: "yes"
+        retention: unspecified
+
+    - provider: elevenlabs
+      model: eleven_multilingual_v2
+      region: eu
+      endpoint: https://api.eu.residency.elevenlabs.io
+      api_key_env: ELEVENLABS_EU_API_KEY
+      description: "ElevenLabs' quality voice. Better prosody, slower to first audio."
+      benchmark: { elo: 1093, characters_per_second: 96 }
+      languages: [ar, bg, cs, da, de, el, en, es, fi, fil, fr, hi, hr, hu, id, it, ja, ko, ms, nl, no, pl, pt, ro, ru, sk, sv, ta, tr, uk, vi, zh]
+      realtime: true
+      tier: high-quality
+      supports: [speed, stability, similarity]
+      data_policy:
+        trains_on_data: "yes"
+        retention: unspecified
+
+    - provider: elevenlabs
+      model: eleven_v3_conversational
+      region: eu
+      endpoint: https://api.eu.residency.elevenlabs.io
+      api_key_env: ELEVENLABS_EU_API_KEY
+      description: "Performs audio tags such as [laughs] instead of reading them out. Slower to first audio."
+      benchmark: { elo: 1196, characters_per_second: 65 }
+      languages: [ar, bg, cs, da, de, el, en, es, fi, fil, fr, hi, hr, hu, id, it, ja, ko, ms, nl, no, pl, pt, ro, ru, sk, sv, ta, tr, uk, vi, zh]
+      realtime: true
+      tier: high-quality
+      supports: [stability]
+      data_policy:
+        trains_on_data: "yes"
+        retention: unspecified
+
+    - provider: elevenlabs
+      model: eleven_v4
+      region: eu
+      endpoint: https://api.eu.residency.elevenlabs.io
+      api_key_env: ELEVENLABS_EU_API_KEY
+      description: "ElevenLabs' best voice. Performs audio tags such as [laughs]."
+      benchmark: { elo: 1319 }
+      languages: [ar, bg, cs, da, de, el, en, es, fi, fil, fr, hi, hr, hu, id, it, ja, ko, ms, nl, no, pl, pt, ro, ru, sk, sv, ta, tr, uk, vi, zh]
+      realtime: true
+      tier: high-quality
+      supports: [stability]
+      data_policy:
+        trains_on_data: "yes"
+        retention: unspecified
+
+    - provider: elevenlabs
+      model: eleven_v3
+      region: eu
+      endpoint: https://api.eu.residency.elevenlabs.io/v1/text-to-speech
+      api_key_env: ELEVENLABS_EU_API_KEY
+      description: "ElevenLabs v3 as a whole file, for recordings rather than live calls."
+      benchmark: { elo: 1169, characters_per_second: 44 }
+      languages: [ar, bg, cs, da, de, el, en, es, fi, fil, fr, hi, hr, hu, id, it, ja, ko, ms, nl, no, pl, pt, ro, ru, sk, sv, ta, tr, uk, vi, zh]
+      realtime: false
+      tier: high-quality
+      supports: [stability, similarity, format]
+      data_policy:
+        trains_on_data: "yes"
+        retention: unspecified
+
   aliases:
     # Fast: the whole live tier, with Sonic pinned because it is the quickest of them to
     # first audio. Health orders the rest behind it.
@@ -2146,8 +2934,8 @@ tts:
 sts:
   providers:
     # Gemini 3.8 Live, generally available since September 2026 and what Google now point
-    # a voice agent at, so it is what sts-fast prefers. Artificial Analysis time it at
-    # 1.18s to first audio against 0.96s for 3.1 Flash Live on minimal thinking, and put
+    # a voice agent at, and what sts-fast preferred until Gemini 4 Live. Artificial
+    # Analysis time it at 1.18s to first audio against 0.96s for 3.1 Flash Live on minimal thinking, and put
     # it twelve points higher on quality; timed from the caller's last word against the
     # live API from here, VAD wait included, it came in a tenth of a second quicker.
     # Tools are non-blocking by default: the model closes its turn when it calls one, so a
@@ -2165,6 +2953,37 @@ sts:
       model: gemini-3.8-live
       description: "Google's default live voice, and what Fast conversational prefers. About a second to first audio, sees images, and a slow tool no longer holds the conversation."
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      voices:
+        - { id: Zephyr, name: Zephyr, description: "Bright", gender: female }
+        - { id: Puck, name: Puck, description: "Upbeat", gender: male }
+        - { id: Charon, name: Charon, description: "Informative", gender: male }
+        - { id: Kore, name: Kore, description: "Firm", gender: female }
+        - { id: Fenrir, name: Fenrir, description: "Excitable", gender: male }
+        - { id: Leda, name: Leda, description: "Youthful", gender: female }
+        - { id: Orus, name: Orus, description: "Firm", gender: male }
+        - { id: Aoede, name: Aoede, description: "Breezy", gender: female }
+        - { id: Callirrhoe, name: Callirrhoe, description: "Easy-going", gender: female }
+        - { id: Autonoe, name: Autonoe, description: "Bright", gender: female }
+        - { id: Enceladus, name: Enceladus, description: "Breathy", gender: male }
+        - { id: Iapetus, name: Iapetus, description: "Clear", gender: male }
+        - { id: Umbriel, name: Umbriel, description: "Easy-going", gender: male }
+        - { id: Algieba, name: Algieba, description: "Smooth", gender: male }
+        - { id: Despina, name: Despina, description: "Smooth", gender: female }
+        - { id: Erinome, name: Erinome, description: "Clear", gender: female }
+        - { id: Algenib, name: Algenib, description: "Gravelly", gender: male }
+        - { id: Rasalgethi, name: Rasalgethi, description: "Informative", gender: male }
+        - { id: Laomedeia, name: Laomedeia, description: "Upbeat", gender: female }
+        - { id: Achernar, name: Achernar, description: "Soft", gender: female }
+        - { id: Alnilam, name: Alnilam, description: "Firm", gender: male }
+        - { id: Schedar, name: Schedar, description: "Even", gender: male }
+        - { id: Gacrux, name: Gacrux, description: "Mature", gender: female }
+        - { id: Pulcherrima, name: Pulcherrima, description: "Forward", gender: female }
+        - { id: Achird, name: Achird, description: "Friendly", gender: male }
+        - { id: Zubenelgenubi, name: Zubenelgenubi, description: "Casual", gender: male }
+        - { id: Vindemiatrix, name: Vindemiatrix, description: "Gentle", gender: female }
+        - { id: Sadachbia, name: Sadachbia, description: "Lively", gender: male }
+        - { id: Sadaltager, name: Sadaltager, description: "Knowledgeable", gender: male }
+        - { id: Sulafat, name: Sulafat, description: "Warm", gender: female, default: true }
       realtime: true
       tier: low-latency
       supports: [endpointing, tools, text, input_transcript, output_transcript]
@@ -2185,6 +3004,37 @@ sts:
       model: gemini-3.8-live-extended-thinking
       description: "Near the top of the Artificial Analysis speech-to-speech board. Thinks in the background and talks while a tool runs. Sees images."
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      voices:
+        - { id: Zephyr, name: Zephyr, description: "Bright", gender: female }
+        - { id: Puck, name: Puck, description: "Upbeat", gender: male }
+        - { id: Charon, name: Charon, description: "Informative", gender: male }
+        - { id: Kore, name: Kore, description: "Firm", gender: female }
+        - { id: Fenrir, name: Fenrir, description: "Excitable", gender: male }
+        - { id: Leda, name: Leda, description: "Youthful", gender: female }
+        - { id: Orus, name: Orus, description: "Firm", gender: male }
+        - { id: Aoede, name: Aoede, description: "Breezy", gender: female }
+        - { id: Callirrhoe, name: Callirrhoe, description: "Easy-going", gender: female }
+        - { id: Autonoe, name: Autonoe, description: "Bright", gender: female }
+        - { id: Enceladus, name: Enceladus, description: "Breathy", gender: male }
+        - { id: Iapetus, name: Iapetus, description: "Clear", gender: male }
+        - { id: Umbriel, name: Umbriel, description: "Easy-going", gender: male }
+        - { id: Algieba, name: Algieba, description: "Smooth", gender: male }
+        - { id: Despina, name: Despina, description: "Smooth", gender: female }
+        - { id: Erinome, name: Erinome, description: "Clear", gender: female }
+        - { id: Algenib, name: Algenib, description: "Gravelly", gender: male }
+        - { id: Rasalgethi, name: Rasalgethi, description: "Informative", gender: male }
+        - { id: Laomedeia, name: Laomedeia, description: "Upbeat", gender: female }
+        - { id: Achernar, name: Achernar, description: "Soft", gender: female }
+        - { id: Alnilam, name: Alnilam, description: "Firm", gender: male }
+        - { id: Schedar, name: Schedar, description: "Even", gender: male }
+        - { id: Gacrux, name: Gacrux, description: "Mature", gender: female }
+        - { id: Pulcherrima, name: Pulcherrima, description: "Forward", gender: female }
+        - { id: Achird, name: Achird, description: "Friendly", gender: male }
+        - { id: Zubenelgenubi, name: Zubenelgenubi, description: "Casual", gender: male }
+        - { id: Vindemiatrix, name: Vindemiatrix, description: "Gentle", gender: female }
+        - { id: Sadachbia, name: Sadachbia, description: "Lively", gender: male }
+        - { id: Sadaltager, name: Sadaltager, description: "Knowledgeable", gender: male }
+        - { id: Sulafat, name: Sulafat, description: "Warm", gender: female, default: true }
       realtime: true
       tier: high-quality
       supports: [endpointing, tools, text, input_transcript, output_transcript]
@@ -2204,10 +3054,198 @@ sts:
       model: gemini-3.1-flash-live-preview
       description: "The previous Gemini live voice, now a legacy preview. Under a second to first audio. Tools run synchronously, so a slow tool holds the conversation."
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      voices:
+        - { id: Zephyr, name: Zephyr, description: "Bright", gender: female }
+        - { id: Puck, name: Puck, description: "Upbeat", gender: male }
+        - { id: Charon, name: Charon, description: "Informative", gender: male }
+        - { id: Kore, name: Kore, description: "Firm", gender: female }
+        - { id: Fenrir, name: Fenrir, description: "Excitable", gender: male }
+        - { id: Leda, name: Leda, description: "Youthful", gender: female }
+        - { id: Orus, name: Orus, description: "Firm", gender: male }
+        - { id: Aoede, name: Aoede, description: "Breezy", gender: female }
+        - { id: Callirrhoe, name: Callirrhoe, description: "Easy-going", gender: female }
+        - { id: Autonoe, name: Autonoe, description: "Bright", gender: female }
+        - { id: Enceladus, name: Enceladus, description: "Breathy", gender: male }
+        - { id: Iapetus, name: Iapetus, description: "Clear", gender: male }
+        - { id: Umbriel, name: Umbriel, description: "Easy-going", gender: male }
+        - { id: Algieba, name: Algieba, description: "Smooth", gender: male }
+        - { id: Despina, name: Despina, description: "Smooth", gender: female }
+        - { id: Erinome, name: Erinome, description: "Clear", gender: female }
+        - { id: Algenib, name: Algenib, description: "Gravelly", gender: male }
+        - { id: Rasalgethi, name: Rasalgethi, description: "Informative", gender: male }
+        - { id: Laomedeia, name: Laomedeia, description: "Upbeat", gender: female }
+        - { id: Achernar, name: Achernar, description: "Soft", gender: female }
+        - { id: Alnilam, name: Alnilam, description: "Firm", gender: male }
+        - { id: Schedar, name: Schedar, description: "Even", gender: male }
+        - { id: Gacrux, name: Gacrux, description: "Mature", gender: female }
+        - { id: Pulcherrima, name: Pulcherrima, description: "Forward", gender: female }
+        - { id: Achird, name: Achird, description: "Friendly", gender: male }
+        - { id: Zubenelgenubi, name: Zubenelgenubi, description: "Casual", gender: male }
+        - { id: Vindemiatrix, name: Vindemiatrix, description: "Gentle", gender: female }
+        - { id: Sadachbia, name: Sadachbia, description: "Lively", gender: male }
+        - { id: Sadaltager, name: Sadaltager, description: "Knowledgeable", gender: male }
+        - { id: Sulafat, name: Sulafat, description: "Warm", gender: female, default: true }
       realtime: true
       tier: low-latency
       supports: [endpointing, tools, text, input_transcript, output_transcript]
       input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: unspecified
+
+    # Gemini 4 Live, released 2 December 2026 and what Google now name as the replacement
+    # for all three entries above, none of which has a shutdown date. One id covers both
+    # 3.8 models: left without a thinking level it answers the way 3.8 Live does, with
+    # non-blocking tools, and overwrites of thinking_level LOW, MEDIUM or HIGH make it think
+    # the way 3.8 Live Extended Thinking does, a filler first and its tools run in the
+    # background. Artificial Analysis put it at 83.4 on their speech-to-speech index and
+    # 0.39s to first audio, at high thinking. Timed from here over five runs of one clip
+    # without thinking, it began a median 1.0s after the caller's last word against 1.1s
+    # for 3.8 Live, and the first reply cost a third less: it counts about half the audio
+    # tokens for the same speech. Same rates as 3.8 Live, per million tokens:
+    # text in at $0.75, images and video at $1, audio at $3; text out at $4.50, thinking
+    # included, and audio at $12, with no cached rate since it has no context caching
+    # (aistudio.google.com/docs/pricing, read 2026-12-02). Same data terms. Its library
+    # has over 2,000 voices; these are the 3.8 ones, which it keeps.
+    - provider: gemini
+      model: gemini-4-live
+      description: "Google's newest live voice: answers like 3.8 Live by default, and thinks like 3.8 Extended Thinking when asked to. Sees images."
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      voices:
+        - { id: Zephyr, name: Zephyr, description: "Bright", gender: female }
+        - { id: Puck, name: Puck, description: "Upbeat", gender: male }
+        - { id: Charon, name: Charon, description: "Informative", gender: male }
+        - { id: Kore, name: Kore, description: "Firm", gender: female }
+        - { id: Fenrir, name: Fenrir, description: "Excitable", gender: male }
+        - { id: Leda, name: Leda, description: "Youthful", gender: female }
+        - { id: Orus, name: Orus, description: "Firm", gender: male }
+        - { id: Aoede, name: Aoede, description: "Breezy", gender: female }
+        - { id: Callirrhoe, name: Callirrhoe, description: "Easy-going", gender: female }
+        - { id: Autonoe, name: Autonoe, description: "Bright", gender: female }
+        - { id: Enceladus, name: Enceladus, description: "Breathy", gender: male }
+        - { id: Iapetus, name: Iapetus, description: "Clear", gender: male }
+        - { id: Umbriel, name: Umbriel, description: "Easy-going", gender: male }
+        - { id: Algieba, name: Algieba, description: "Smooth", gender: male }
+        - { id: Despina, name: Despina, description: "Smooth", gender: female }
+        - { id: Erinome, name: Erinome, description: "Clear", gender: female }
+        - { id: Algenib, name: Algenib, description: "Gravelly", gender: male }
+        - { id: Rasalgethi, name: Rasalgethi, description: "Informative", gender: male }
+        - { id: Laomedeia, name: Laomedeia, description: "Upbeat", gender: female }
+        - { id: Achernar, name: Achernar, description: "Soft", gender: female }
+        - { id: Alnilam, name: Alnilam, description: "Firm", gender: male }
+        - { id: Schedar, name: Schedar, description: "Even", gender: male }
+        - { id: Gacrux, name: Gacrux, description: "Mature", gender: female }
+        - { id: Pulcherrima, name: Pulcherrima, description: "Forward", gender: female }
+        - { id: Achird, name: Achird, description: "Friendly", gender: male }
+        - { id: Zubenelgenubi, name: Zubenelgenubi, description: "Casual", gender: male }
+        - { id: Vindemiatrix, name: Vindemiatrix, description: "Gentle", gender: female }
+        - { id: Sadachbia, name: Sadachbia, description: "Lively", gender: male }
+        - { id: Sadaltager, name: Sadaltager, description: "Knowledgeable", gender: male }
+        - { id: Sulafat, name: Sulafat, description: "Warm", gender: female, default: true }
+      realtime: true
+      tier: low-latency
+      supports: [endpointing, tools, text, input_transcript, output_transcript]
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: unspecified
+
+    # Gemini Live 1 speaks the BidiGenerateContent protocol on v1beta with the same voice
+    # set, vision support, and NON_BLOCKING default tool behaviour as Gemini 4 Live. Per
+    # million tokens: input text $0.75, audio $3.00 (~$0.005/min), image/video $1.00
+    # (~$0.015/min at 1 FPS); output (incl. thinking) text $4.50, audio $12.00 (~$0.018/min);
+    # implicit caching 95% off at $0.0375 text, $0.15 audio, $0.05 image/video (Google launch
+    # pricing, read 2026-12-16).
+    - provider: gemini
+      model: gemini-live-1
+      description: "Google's Gemini Live 1 voice model over BidiGenerateContent. Sees images and supports optional thinking."
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      voices:
+        - { id: Zephyr, name: Zephyr, description: "Bright", gender: female }
+        - { id: Puck, name: Puck, description: "Upbeat", gender: male }
+        - { id: Charon, name: Charon, description: "Informative", gender: male }
+        - { id: Kore, name: Kore, description: "Firm", gender: female }
+        - { id: Fenrir, name: Fenrir, description: "Excitable", gender: male }
+        - { id: Leda, name: Leda, description: "Youthful", gender: female }
+        - { id: Orus, name: Orus, description: "Firm", gender: male }
+        - { id: Aoede, name: Aoede, description: "Breezy", gender: female }
+        - { id: Callirrhoe, name: Callirrhoe, description: "Easy-going", gender: female }
+        - { id: Autonoe, name: Autonoe, description: "Bright", gender: female }
+        - { id: Enceladus, name: Enceladus, description: "Breathy", gender: male }
+        - { id: Iapetus, name: Iapetus, description: "Clear", gender: male }
+        - { id: Umbriel, name: Umbriel, description: "Easy-going", gender: male }
+        - { id: Algieba, name: Algieba, description: "Smooth", gender: male }
+        - { id: Despina, name: Despina, description: "Smooth", gender: female }
+        - { id: Erinome, name: Erinome, description: "Clear", gender: female }
+        - { id: Algenib, name: Algenib, description: "Gravelly", gender: male }
+        - { id: Rasalgethi, name: Rasalgethi, description: "Informative", gender: male }
+        - { id: Laomedeia, name: Laomedeia, description: "Upbeat", gender: female }
+        - { id: Achernar, name: Achernar, description: "Soft", gender: female }
+        - { id: Alnilam, name: Alnilam, description: "Firm", gender: male }
+        - { id: Schedar, name: Schedar, description: "Even", gender: male }
+        - { id: Gacrux, name: Gacrux, description: "Mature", gender: female }
+        - { id: Pulcherrima, name: Pulcherrima, description: "Forward", gender: female }
+        - { id: Achird, name: Achird, description: "Friendly", gender: male }
+        - { id: Zubenelgenubi, name: Zubenelgenubi, description: "Casual", gender: male }
+        - { id: Vindemiatrix, name: Vindemiatrix, description: "Gentle", gender: female }
+        - { id: Sadachbia, name: Sadachbia, description: "Lively", gender: male }
+        - { id: Sadaltager, name: Sadaltager, description: "Knowledgeable", gender: male }
+        - { id: Sulafat, name: Sulafat, description: "Warm", gender: female, default: true }
+      realtime: true
+      tier: low-latency
+      supports: [endpointing, tools, text, input_transcript, output_transcript]
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: unspecified
+
+    # Gemini Live Duplex 1 (Experimental) speaks Google's Live Interactions API over
+    # /v1beta/interactions/live. It listens and speaks at once, sees video frames, calls
+    # tools, and rejects text turns and mid-session prompt updates. Billed per second of
+    # active session time at $0.09/min audio or $0.105/min audio + video (1 FPS), plus
+    # thinking tokens at $1.50/1M input, $0.075/1M implicit cached (95% off), and $7.50/1M
+    # output incl. thoughts and function calls (Google launch pricing, read 2026-12-16).
+    - provider: gemini
+      model: gemini-live-duplex-1
+      description: "Google's experimental full-duplex Gemini Live model over the Live Interactions API. Listens while speaking, sees images, and calls tools."
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      voices:
+        - { id: Fola, name: Fola, description: "Clear, friendly", gender: female, default: true }
+        - { id: Zephyr, name: Zephyr, description: "Bright", gender: female }
+        - { id: Puck, name: Puck, description: "Upbeat", gender: male }
+        - { id: Charon, name: Charon, description: "Informative", gender: male }
+        - { id: Kore, name: Kore, description: "Firm", gender: female }
+        - { id: Fenrir, name: Fenrir, description: "Excitable", gender: male }
+        - { id: Leda, name: Leda, description: "Youthful", gender: female }
+        - { id: Orus, name: Orus, description: "Firm", gender: male }
+        - { id: Aoede, name: Aoede, description: "Breezy", gender: female }
+        - { id: Callirrhoe, name: Callirrhoe, description: "Easy-going", gender: female }
+        - { id: Autonoe, name: Autonoe, description: "Bright", gender: female }
+        - { id: Enceladus, name: Enceladus, description: "Breathy", gender: male }
+        - { id: Iapetus, name: Iapetus, description: "Clear", gender: male }
+        - { id: Umbriel, name: Umbriel, description: "Easy-going", gender: male }
+        - { id: Algieba, name: Algieba, description: "Smooth", gender: male }
+        - { id: Despina, name: Despina, description: "Smooth", gender: female }
+        - { id: Erinome, name: Erinome, description: "Clear", gender: female }
+        - { id: Algenib, name: Algenib, description: "Gravelly", gender: male }
+        - { id: Rasalgethi, name: Rasalgethi, description: "Informative", gender: male }
+        - { id: Laomedeia, name: Laomedeia, description: "Upbeat", gender: female }
+        - { id: Achernar, name: Achernar, description: "Soft", gender: female }
+        - { id: Alnilam, name: Alnilam, description: "Firm", gender: male }
+        - { id: Schedar, name: Schedar, description: "Even", gender: male }
+        - { id: Gacrux, name: Gacrux, description: "Mature", gender: female }
+        - { id: Pulcherrima, name: Pulcherrima, description: "Forward", gender: female }
+        - { id: Achird, name: Achird, description: "Friendly", gender: male }
+        - { id: Zubenelgenubi, name: Zubenelgenubi, description: "Casual", gender: male }
+        - { id: Vindemiatrix, name: Vindemiatrix, description: "Gentle", gender: female }
+        - { id: Sadachbia, name: Sadachbia, description: "Lively", gender: male }
+        - { id: Sadaltager, name: Sadaltager, description: "Knowledgeable", gender: male }
+        - { id: Sulafat, name: Sulafat, description: "Warm", gender: female }
+      realtime: true
+      tier: low-latency
+      supports: [full_duplex, tools, input_transcript, output_transcript]
+      input_modalities: [image]
+      explicit_only: true
       data_policy:
         trains_on_data: "no"
         retention: unspecified
@@ -2226,6 +3264,17 @@ sts:
       model: gpt-realtime-2.1
       description: "OpenAI's realtime voice, and what Vision prefers. Semantic turn detection, sees images. Among the dearest."
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      voices:
+        - { id: marin, name: Marin, description: "Warm, natural" }
+        - { id: cedar, name: Cedar, description: "Clear, steady" }
+        - { id: alloy, name: Alloy, description: "Neutral, balanced", default: true }
+        - { id: ash, name: Ash, description: "Clear, precise" }
+        - { id: ballad, name: Ballad, description: "Melodic, smooth" }
+        - { id: coral, name: Coral, description: "Warm, friendly" }
+        - { id: echo, name: Echo, description: "Resonant, deep" }
+        - { id: sage, name: Sage, description: "Calm, thoughtful" }
+        - { id: shimmer, name: Shimmer, description: "Bright, energetic" }
+        - { id: verse, name: Verse, description: "Versatile, expressive" }
       realtime: true
       tier: high-quality
       supports: [semantic_turns, endpointing, tools, text, input_transcript, output_transcript]
@@ -2241,6 +3290,17 @@ sts:
       model: gpt-realtime-2
       description: "OpenAI's previous realtime voice. Semantic turn detection, sees images. GPT-Realtime-2.1 is better at the same price."
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      voices:
+        - { id: marin, name: Marin, description: "Warm, natural" }
+        - { id: cedar, name: Cedar, description: "Clear, steady" }
+        - { id: alloy, name: Alloy, description: "Neutral, balanced", default: true }
+        - { id: ash, name: Ash, description: "Clear, precise" }
+        - { id: ballad, name: Ballad, description: "Melodic, smooth" }
+        - { id: coral, name: Coral, description: "Warm, friendly" }
+        - { id: echo, name: Echo, description: "Resonant, deep" }
+        - { id: sage, name: Sage, description: "Calm, thoughtful" }
+        - { id: shimmer, name: Shimmer, description: "Bright, energetic" }
+        - { id: verse, name: Verse, description: "Versatile, expressive" }
       realtime: true
       tier: high-quality
       supports: [semantic_turns, endpointing, tools, text, input_transcript, output_transcript]
@@ -2249,7 +3309,81 @@ sts:
         trains_on_data: "no"
         retention: 30d
 
-    # GPT-Live-1 is not a Realtime model: it is served by the Live API at /v1/live/sessions,
+    # GPT-Live-1.2, released 18 December 2026 as the GA replacement for deprecated GPT-Live-1
+    # (sunset 2027-06-01). Served by the Live API over WebSockets at /v1/live/sessions, where
+    # it listens and speaks at once and hands reasoning and tools to a Responses backend
+    # (gpt-5.6-terra unless overwrites name another in backend_model). Overwrites also accept
+    # speech_eagerness (low, medium, high) and include_input_audio (bool). Live video input
+    # and standby are WebRTC-only on OpenAI's side, so this WebSocket entry does not claim
+    # image input. Active audio is $0.05 a minute of session, billed per second as the session
+    # reports them, with backend Responses tokens billed separately on top
+    # (developers.openai.com/api/docs/pricing, read 2026-12-18). OpenAI publish no language
+    # list, so these are the languages its 48 built-in voices are named for: Arabic, German,
+    # English, Spanish, French, Hindi, Japanese, Korean, Portuguese, Turkish and Mandarin.
+    # OpenAI do not train on API traffic; Live API retention is unknown.
+    - provider: openai
+      model: gpt-live-1.2
+      description: "OpenAI's full-duplex Live voice model, replacing GPT-Live-1 at the same active audio rate. Keeps talking while a tool runs; WebSocket sessions are audio-only and backend tokens are billed on top."
+      languages: [ar, de, en, es, fr, hi, ja, ko, pt, tr, zh]
+      voices:
+        - { id: marin, name: Marin, description: "Warm, natural", default: true }
+        - { id: gleam, name: Gleam, description: "North American English", gender: female }
+        - { id: meridian, name: Meridian, description: "North American English", gender: male }
+        - { id: halo, name: Halo, description: "British English", gender: female }
+        - { id: vesper, name: Vesper, description: "British English", gender: male }
+        - { id: pearl, name: Pearl, description: "Australian English", gender: female }
+        - { id: quartz, name: Quartz, description: "Australian English", gender: female }
+        - { id: ripple, name: Ripple, description: "Australian English", gender: male }
+        - { id: willow, name: Willow, description: "Irish English", gender: female }
+        - { id: stone, name: Stone, description: "Irish English", gender: male }
+        - { id: delta, name: Delta, description: "Southern U.S. English", gender: female }
+        - { id: cinder, name: Cinder, description: "Southern U.S. English", gender: male }
+        - { id: beacon, name: Beacon, description: "Filipino English", gender: male }
+        - { id: aabha, name: Aabha, description: "Indian English", gender: female }
+        - { id: yomna, name: Yomna, description: "Egyptian Arabic", gender: female }
+        - { id: nader, name: Nader, description: "Egyptian Arabic", gender: male }
+        - { id: calandria, name: Calandria, description: "Argentine Spanish", gender: female }
+        - { id: compas, name: Compás, description: "Argentine Spanish", gender: male }
+        - { id: hornero, name: Hornero, description: "Argentine Spanish", gender: male }
+        - { id: luciernaga, name: Luciérnaga, description: "Mexican Spanish", gender: female }
+        - { id: destello, name: Destello, description: "Mexican Spanish", gender: male }
+        - { id: senda, name: Senda, description: "Spanish (Spain)", gender: female }
+        - { id: lino, name: Lino, description: "Spanish (Spain)", gender: male }
+        - { id: bossa, name: Bossa, description: "Brazilian Portuguese", gender: female }
+        - { id: tempo, name: Tempo, description: "Brazilian Portuguese", gender: male }
+        - { id: nuri, name: Nuri, description: "German", gender: female }
+        - { id: juni, name: Juni, description: "German", gender: female }
+        - { id: flitz, name: Flitz, description: "German", gender: male }
+        - { id: brise, name: Brise, description: "French", gender: female }
+        - { id: sillage, name: Sillage, description: "French", gender: male }
+        - { id: nira, name: Nira, description: "Hindi", gender: female }
+        - { id: harema, name: Harema, description: "Japanese", gender: female }
+        - { id: shida, name: Shida, description: "Japanese", gender: male }
+        - { id: noeul, name: Noeul, description: "Korean", gender: female }
+        - { id: sandeul, name: Sandeul, description: "Korean", gender: male }
+        - { id: bailin, name: Bailin, description: "Mandarin Chinese", gender: female }
+        - { id: tanyang, name: Tanyang, description: "Mandarin Chinese", gender: male }
+        - { id: yaz, name: Yaz, description: "Turkish", gender: female }
+        - { id: orkun, name: Orkun, description: "Turkish", gender: male }
+        - { id: cedar, name: Cedar, description: "Clear, steady" }
+        - { id: alloy, name: Alloy, description: "Neutral, balanced" }
+        - { id: ash, name: Ash, description: "Clear, precise" }
+        - { id: ballad, name: Ballad, description: "Melodic, smooth" }
+        - { id: coral, name: Coral, description: "Warm, friendly" }
+        - { id: echo, name: Echo, description: "Resonant, deep" }
+        - { id: sage, name: Sage, description: "Calm, thoughtful" }
+        - { id: shimmer, name: Shimmer, description: "Bright, energetic" }
+        - { id: verse, name: Verse, description: "Versatile, expressive" }
+      realtime: true
+      tier: high-quality
+      supports: [full_duplex, tools, text, input_transcript, output_transcript]
+      data_policy:
+        trains_on_data: "no"
+        retention: unknown
+
+    # GPT-Live-1, now deprecated (sunset 2027-06-01) and replaced by GPT-Live-1.2 above at
+    # the same $0.05/min active audio price. It stays declared so configs naming it outright
+    # do not fail before OpenAI retire it. Served by the Live API at /v1/live/sessions,
     # which is its own package. It listens and speaks at once, has no turn detector to tune,
     # does not see, and hands reasoning and tools to a Responses backend, gpt-5.6-terra
     # unless overwrites name another in backend_model. Tools therefore run while the model
@@ -2263,8 +3397,40 @@ sts:
     # from their per-endpoint table, and what the backend calls it makes keep is not said.
     - provider: openai
       model: gpt-live-1
-      description: "Second on the Artificial Analysis board and keeps talking while a tool runs, but is slower to first audio and cannot see. Backend tokens are billed on top."
+      description: "OpenAI's previous full-duplex Live voice, now deprecated (sunset 2027-06-01). Replaced by GPT-Live-1.2 at the same price; backend tokens are billed on top."
       languages: [de, en, fr, hi, ja, ko, pt]
+      voices:
+        - { id: marin, name: Marin, description: "Warm, natural", default: true }
+        - { id: gleam, name: Gleam, description: "North American English", gender: female }
+        - { id: meridian, name: Meridian, description: "North American English", gender: male }
+        - { id: vesper, name: Vesper, description: "British English", gender: male }
+        - { id: quartz, name: Quartz, description: "Australian English", gender: female }
+        - { id: ripple, name: Ripple, description: "Australian English", gender: male }
+        - { id: willow, name: Willow, description: "Irish English", gender: female }
+        - { id: stone, name: Stone, description: "Irish English", gender: male }
+        - { id: delta, name: Delta, description: "Southern U.S. English", gender: female }
+        - { id: cinder, name: Cinder, description: "Southern U.S. English", gender: male }
+        - { id: beacon, name: Beacon, description: "Filipino English", gender: male }
+        - { id: bossa, name: Bossa, description: "Brazilian Portuguese", gender: female }
+        - { id: tempo, name: Tempo, description: "Brazilian Portuguese", gender: male }
+        - { id: nuri, name: Nuri, description: "German", gender: female }
+        - { id: juni, name: Juni, description: "German", gender: female }
+        - { id: flitz, name: Flitz, description: "German", gender: male }
+        - { id: brise, name: Brise, description: "French", gender: female }
+        - { id: sillage, name: Sillage, description: "French", gender: male }
+        - { id: nira, name: Nira, description: "Hindi", gender: female }
+        - { id: harema, name: Harema, description: "Japanese", gender: female }
+        - { id: shida, name: Shida, description: "Japanese", gender: male }
+        - { id: noeul, name: Noeul, description: "Korean", gender: female }
+        - { id: cedar, name: Cedar, description: "Clear, steady" }
+        - { id: alloy, name: Alloy, description: "Neutral, balanced" }
+        - { id: ash, name: Ash, description: "Clear, precise" }
+        - { id: ballad, name: Ballad, description: "Melodic, smooth" }
+        - { id: coral, name: Coral, description: "Warm, friendly" }
+        - { id: echo, name: Echo, description: "Resonant, deep" }
+        - { id: sage, name: Sage, description: "Calm, thoughtful" }
+        - { id: shimmer, name: Shimmer, description: "Bright, energetic" }
+        - { id: verse, name: Verse, description: "Versatile, expressive" }
       realtime: true
       tier: high-quality
       supports: [full_duplex, tools, text, input_transcript, output_transcript]
@@ -2282,6 +3448,12 @@ sts:
       model: grok-voice-3.0
       description: "xAI's Grok Voice 3.0, top of the Artificial Analysis speech-to-speech board and under a second to first audio. Cannot see."
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      voices:
+        - { id: eve, name: Eve, description: "Energetic, upbeat", gender: female, default: true }
+        - { id: ara, name: Ara, description: "Warm, friendly", gender: female }
+        - { id: rex, name: Rex, description: "Confident, clear", gender: male }
+        - { id: sal, name: Sal, description: "Smooth, balanced", gender: neutral }
+        - { id: leo, name: Leo, description: "Authoritative, strong", gender: male }
       realtime: true
       tier: low-latency
       supports: [endpointing, tools, text, input_transcript, output_transcript]
@@ -2297,6 +3469,12 @@ sts:
       model: grok-voice-think-fast-2.0
       description: "xAI's previous Grok Voice, now deprecated. Fast, cannot see, and priced by the minute of audio xAI bills."
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      voices:
+        - { id: eve, name: Eve, description: "Energetic, upbeat", gender: female, default: true }
+        - { id: ara, name: Ara, description: "Warm, friendly", gender: female }
+        - { id: rex, name: Rex, description: "Confident, clear", gender: male }
+        - { id: sal, name: Sal, description: "Smooth, balanced", gender: neutral }
+        - { id: leo, name: Leo, description: "Authoritative, strong", gender: male }
       realtime: true
       tier: low-latency
       supports: [endpointing, tools, text, input_transcript, output_transcript]
@@ -2312,6 +3490,39 @@ sts:
       model: qwen3.5-omni-plus-realtime
       description: "Top of the Artificial Analysis quality board and the cheapest, but it takes no tools and has published no data policy."
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      voices:
+        - { id: Tina, name: Tina, description: "Warm, conversational", gender: female, default: true }
+        - { id: Ethan, name: Ethan, description: "Bright, upbeat", gender: male }
+        - { id: Harvey, name: Harvey, description: "Calm, composed", gender: male }
+        - { id: Serena, name: Serena, description: "Gentle, soothing", gender: female }
+        - { id: Maia, name: Maia, description: "Clear, approachable", gender: female }
+        - { id: Ryan, name: Ryan, description: "Expressive, rhythmic", gender: male }
+        - { id: Katerina, name: Katerina, description: "Rich, poised", gender: female }
+        - { id: Jennifer, name: Jennifer, description: "Smooth, natural", gender: female }
+        - { id: Aiden, name: Aiden, description: "Warm, relaxed", gender: male }
+        - { id: Mione, name: Mione, description: "Soft, natural", gender: female }
+        - { id: Mia, name: Mia, description: "Gentle, attentive", gender: female }
+        - { id: Evan, name: Evan, description: "Clear, neutral", gender: male }
+        - { id: Raymond, name: Raymond, description: "Steady, measured", gender: male }
+        - { id: "Theo Calm", name: "Theo Calm", description: "Calm, even", gender: male }
+        - { id: "Liora Mira", name: "Liora Mira", description: "Expressive, bright", gender: female }
+        - { id: Andre, name: Andre, description: "Deep, steady", gender: male }
+        - { id: Emilien, name: Emilien, description: "French, warm", gender: male }
+        - { id: Sonrisa, name: Sonrisa, description: "Spanish, upbeat", gender: female }
+        - { id: Bodega, name: Bodega, description: "Spanish, warm", gender: male }
+        - { id: Dolce, name: Dolce, description: "Italian, smooth", gender: male }
+        - { id: Lenn, name: Lenn, description: "German, clear", gender: male }
+        - { id: Sohee, name: Sohee, description: "Korean, warm", gender: female }
+        - { id: "Ono Anna", name: "Ono Anna", description: "Japanese, lively", gender: female }
+        - { id: Alek, name: Alek, description: "Russian, steady", gender: male }
+        - { id: Griet, name: Griet, description: "Dutch, clear", gender: female }
+        - { id: Siiri, name: Siiri, description: "Finnish, calm", gender: female }
+        - { id: Ingrid, name: Ingrid, description: "Norwegian, clear", gender: female }
+        - { id: Cindy, name: Cindy, description: "Friendly, clear", gender: female }
+        - { id: Sunny, name: Sunny, description: "Bright, cheerful", gender: female }
+        - { id: Dylan, name: Dylan, description: "Casual, natural", gender: male }
+        - { id: Kiki, name: Kiki, description: "Cantonese, upbeat", gender: female }
+        - { id: Rocky, name: Rocky, description: "Cantonese, lively", gender: male }
       realtime: true
       tier: low-latency
       supports: [endpointing, input_transcript, output_transcript]
@@ -2332,9 +3543,105 @@ sts:
       model: qwen-audio-3.1-realtime-plus
       description: "Alibaba's Qwen-Audio. Calls tools, takes typed turns and has a semantic turn detector, but cannot see."
       languages: [de, en, es, fr, id, it, ja, ko, pt, ru, zh]
+      voices:
+        - { id: longanqian_v3.1, name: "Longanqian v3.1", description: "Warm, natural", gender: female, default: true }
+        - { id: longanhuan_v3.1, name: "Longanhuan v3.1", description: "Bright, lively", gender: female }
+        - { id: longanlingxin_v3.1, name: "Longanlingxin v3.1", description: "Clear, gentle", gender: female }
+        - { id: longanfengyue_v3.1, name: "Longanfengyue v3.1", description: "Warm, calm", gender: male }
+        - { id: xunanchuan_v3.1, name: "Xunanchuan v3.1", description: "Steady, expressive", gender: male }
+        - { id: beth_v3.1, name: "Beth v3.1", description: "English, friendly", gender: female }
+        - { id: betty_v3.1, name: "Betty v3.1", description: "English, warm", gender: female }
+        - { id: cally_v3.1, name: "Cally v3.1", description: "English, clear", gender: female }
+        - { id: longanqian, name: Longanqian, description: "Warm, conversational", gender: female }
+        - { id: longanlingxin, name: Longanlingxin, description: "Gentle, steady", gender: female }
+        - { id: longanlingxi, name: Longanlingxi, description: "Soft, natural", gender: female }
+        - { id: longanxiaoxin, name: Longanxiaoxin, description: "Youthful, bright", gender: female }
+        - { id: longanlufeng, name: Longanlufeng, description: "Clear, resonant", gender: male }
       realtime: true
       tier: high-quality
       supports: [semantic_turns, endpointing, tools, text, input_transcript, output_transcript]
+      data_policy:
+        trains_on_data: "no"
+        retention: unspecified
+
+    # Fish Audio's Realtime1-Mini (2026-12-14), on a socket that speaks OpenAI's Realtime
+    # events. Fifth on the Artificial Analysis speech-to-speech index at 85, with 1.45s to
+    # first audio there. It ends a turn by the words alone, ignores a silence timer's
+    # settings, stops its reply when the caller speaks, and does not see. A voice is the id of one in
+    # Fish's Voice Library; Reese is the one a session gets by default. Fish have evaluated
+    # it on English calls only. It is $1.20 an hour of open session, silence included,
+    # billed per second from the session's opening to the socket's close on this side's
+    # clock, since Fish report no count (docs.fish.audio, Realtime1-Mini, read 2026-12-14).
+    # The same account and terms as the Fish voices and transcribers.
+    - provider: fish
+      model: realtime-1-mini
+      description: "Fish Audio's Realtime1-Mini: ends a turn by the caller's words and is billed by the hour the session is open. English only, and cannot see."
+      languages: [en]
+      voices:
+        - { id: 2321552f1b0d4120b89e59a108bfa9d7, name: Reese, description: "American English", gender: female, default: true }
+      realtime: true
+      tier: high-quality
+      supports: [semantic_turns, tools, text, input_transcript, output_transcript]
+      data_policy:
+        trains_on_data: "yes"
+        retention: unspecified
+
+    # Meta's Muse Realtime Voice (dev.meta.ai/docs/muse-realtime-voice, read 2026-12-21),
+    # named muse like Meta's transcriber: the same voice API on the same key. It takes turns
+    # rather than listening while it speaks, stops a reply itself when the caller talks over
+    # it, and does not see. Its instructions, voice and tools are fixed when the session
+    # opens. It has no function tools of its own: it hands a request that needs one to a
+    # Muse text model on Meta's side, muse-spark-1.3 unless overwrites name another in
+    # backend_model, which calls the functions; each step of that model is billed on top as
+    # an LLM row of the meta model, from the tokens Meta reports on it. Not declared: text,
+    # since Meta refuses a caller message and takes only instructions to the model, and
+    # endpointing, since the endpointing delay Meta documents could not be seen to take
+    # effect: 200 and 1000 ms ended the same clip at the same time, and session.created does
+    # not echo it (probed 2026-12-21). Meta states no latency. In one probed turn it said
+    # the caller stopped about 1.4s after the speech ended, and its first audio came about
+    # 1.9s after the speech ended, so it is not in the fast tier. It speaks 11 languages;
+    # Meta lists over 200 voices, of which these are a few per language. It is $0.02 a minute of
+    # connected session, silence included, metered per second from the handshake to the
+    # socket's close, billed on this side's clock since Meta reports no count. On the Model
+    # API, Standard mode is the only mode, and its content is not used to train Meta's
+    # models; Meta names no retention window (dev.meta.ai/docs/pricing-rate-limits, read
+    # 2026-12-21).
+    - provider: muse
+      model: muse-realtime-voice-1.0
+      description: "Meta's Muse Realtime Voice: takes turns, hands tool calls to a Muse text model billed on top, and is billed by the minute the session is open. Cannot see."
+      languages: [de, en, es, fr, hi, it, ja, ko, ms, pt, zh]
+      voices:
+        - { id: jade, name: Jade, description: "American English, rounded, smooth", gender: female, default: true }
+        - { id: rain, name: Rain, description: "American English, mid-range, light", gender: female }
+        - { id: anchor, name: Anchor, description: "American English, deep, resolute", gender: male }
+        - { id: copper, name: Copper, description: "American English, velvety, warm", gender: male }
+        - { id: chamomile, name: Chamomile, description: "Chinese, low, gentle", gender: female }
+        - { id: bonfire, name: Bonfire, description: "Chinese, gentle, gravelly", gender: male }
+        - { id: cove, name: Cove, description: "French, deep, reassuring", gender: female }
+        - { id: cedar, name: Cedar, description: "French, gentle, warm", gender: male }
+        - { id: canary, name: Canary, description: "German, high, friendly", gender: female }
+        - { id: bedrock, name: Bedrock, description: "German, deep, calm", gender: male }
+        - { id: lighthouse, name: Lighthouse, description: "Hindi, deep, reassuring", gender: female }
+        - { id: atlas, name: Atlas, description: "Hindi, mid-low, businesslike", gender: male }
+        - { id: moonlight, name: Moonlight, description: "Italian, mid-low, composed", gender: female }
+        - { id: boulder, name: Boulder, description: "Italian, mid-low, composed", gender: male }
+        - { id: lamp, name: Lamp, description: "Japanese, mid-range, bright", gender: female }
+        - { id: andes, name: Andes, description: "Japanese, low, resonant", gender: male }
+        - { id: cocoon, name: Cocoon, description: "Korean, deep, reassuring", gender: female }
+        - { id: bison, name: Bison, description: "Korean, deep, composed", gender: male }
+        - { id: sunlight, name: Sunlight, description: "Malay, mid-range, friendly", gender: female }
+        - { id: bolt, name: Bolt, description: "Malay, mid-range, friendly", gender: male }
+        - { id: aquamarine, name: Aquamarine, description: "Brazilian Portuguese, mid-low, composed", gender: female }
+        - { id: alloy, name: Alloy, description: "Brazilian Portuguese, mid-low, businesslike", gender: male }
+        - { id: clover, name: Clover, description: "European Portuguese, gentle, husky", gender: female }
+        - { id: fieldstone, name: Fieldstone, description: "European Portuguese, gentle, gravelly", gender: male }
+        - { id: cirrus, name: Cirrus, description: "Spanish (Spain), mid-low, composed", gender: female }
+        - { id: cornerstone, name: Cornerstone, description: "Spanish (Spain), mid-low, businesslike", gender: male }
+        - { id: dove, name: Dove, description: "Mexican Spanish, gentle, husky", gender: female }
+        - { id: monument, name: Monument, description: "Mexican Spanish, deep, calm", gender: male }
+      realtime: true
+      tier: high-quality
+      supports: [tools, input_transcript, output_transcript]
       data_policy:
         trains_on_data: "no"
         retention: unspecified
@@ -2343,20 +3650,21 @@ sts:
   # the one a conversation gets by default comes first.
   aliases:
     # The shorthand a conversation gets when nobody said which model they wanted: the one
-    # quickest to answer, pinned to Gemini 3.8 Live for as long as it is up, with the rest
-    # of the tier behind it.
+    # quickest to answer, pinned to Gemini 4 Live for as long as it is up, with the rest of
+    # the tier behind it.
     sts-fast:
       title: Fast conversational
-      description: "The quickest realtime voice. Prefers Gemini 3.8 Live and fails over to the rest of the fast tier."
+      description: "The quickest realtime voice. Prefers Gemini 4 Live and fails over to the rest of the fast tier."
       require_realtime: true
       tier: low-latency
-      prefer: gemini/gemini-3.8-live
+      prefer: gemini/gemini-4-live
 
     sts-duplex:
       title: Full duplex
       description: "A native voice model that listens while it speaks."
       require_terms: [full_duplex]
       require_realtime: true
+      prefer: openai/gpt-live-1.2
 
     # A conversation the model can watch as well as hear. Pinned to GPT-Realtime-2.1.
     sts-vision:
@@ -2407,10 +3715,12 @@ llm:
     # times input; a prompt over 272k tokens costs twice the input, cached and write rates
     # and 1.5 times the output for the whole request; and the tier OpenAI answer that they
     # served a request at multiplies every rate: flex and batch half, fast twice, and
-    # ultrafast, which only GPT-6 Astra and GPT-6.1 Sol offer, six times. Fast was called
+    # ultrafast, which only GPT-6 Astra, GPT-6.1 Sol and GPT-6.2 Sol and Astra offer, six
+    # times. GPT-6.2's ultrafast is three times until 2027-03-01, when it goes to six, and
+    # GPT-6.2 and GPT-6.3 offer no flex; GPT-6.3 also offers no ultrafast. Fast was called
     # priority until July 2026, and GPT-5.6 and earlier still answer priority for a fast
-    # request, so priority is priced as fast. A tier not named here is priced at the
-    # default rates and logged.
+    # request, so priority is priced as fast. A tier not named here is priced at the default
+    # rates and logged.
     - provider: openai
       model: gpt-5.6-luna
       description: "OpenAI's small, fast model. Reads images, and costs little."
@@ -2428,11 +3738,11 @@ llm:
     # the first thing that arrives.
     #
     # OpenAI do not train on API traffic unless the organisation opts in, so that half is a
-    # no. Retention is the gap. Abuse-monitoring logs are kept for up to 30 days, but a
-    # response sent without store: false - which is how this provider sends one unless asked
-    # to store it - is kept as application state for "at least 30 days", a floor with no
-    # ceiling, so it is unspecified. Zero Data Retention would bring it to none, and it is an
-    # approval OpenAI grant per organisation rather than a flag sent with a request.
+    # no. The provider sends every response with store: false, so none is kept as application
+    # state, which OpenAI would otherwise do for "at least 30 days", a floor with no ceiling.
+    # What is left is abuse-monitoring logs, kept for up to 30 days. Zero Data Retention would
+    # bring it to none, and it is an approval OpenAI grant per organisation rather than a flag
+    # sent with a request.
     - provider: openai
       model: gpt-6-luna
       description: "OpenAI's most efficient model, and what Vision prefers. Reads images, and the cheapest OpenAI model here."
@@ -2444,17 +3754,34 @@ llm:
       input_modalities: [image]
       data_policy:
         trains_on_data: "no"
-        retention: unspecified
+        retention: 30d
 
-    # What llm-fast prefers, so this is the model a conversation gets unless it is down. It
-    # is the dearest of this tier by some way and its thinking is billed as output, which is
+    # It is the dearest of this tier by some way and its thinking is billed as output, which is
     # why the provider asks for the low thinking level rather than the medium it defaults to.
     # These are Google's introductory rates and double on 1 January 2027. The data terms are
     # the paid Developer API's, as for Argon below.
     - provider: gemini
       model: gemini-3.8-flash
-      description: "Quick and strong, and what llm-fast prefers. Reads images. The dearest of the fast tier."
+      description: "Quick and strong. Reads images. The dearest of the fast tier."
       benchmark: { intelligence_index: 33, output_tokens_per_second: 330 }
+      context_window: 1000000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: low-latency
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: unspecified
+
+    # llm-fast prefers this model, so a conversation uses this model when it is available.
+    # It uses the minimal thinking level, the lowest level of the models older than 3.8 Flash.
+    # It starts to respond sooner than 3.8 Flash. The rates are from
+    # Google's price page of 23 December 2026. The data terms are the terms of the paid
+    # Developer API. 3.8 Flash has the same terms. Artificial Analysis scores this model only
+    # at the high thinking level, so this model has no benchmark here.
+    - provider: gemini
+      model: gemini-3.5-flash-lite
+      description: "A quick and cheap model. llm-fast prefers it. It accepts images."
       context_window: 1000000
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
       realtime: true
@@ -2534,7 +3861,7 @@ llm:
       input_modalities: [image]
       data_policy:
         trains_on_data: "no"
-        retention: unspecified
+        retention: 30d
 
     # GPT-5.6 Sol, which GPT-6 Sol below replaces as what llm-thinking prefers. It stays
     # declared because callers name it outright as their subagent, and a name that is no
@@ -2555,7 +3882,7 @@ llm:
     # Index at 58 - at max effort. The provider sends no effort, so it thinks at the medium
     # effort it defaults to, where that index puts it at 51. Thinking is adaptive and cannot
     # be switched off, and it counts against max_output_tokens. Forced tool use is a 400 on
-    # this model, so a request with tool_choice required fails if it is routed here.
+    # this model, so the provider refuses tool_choice required before it goes out.
     #
     # Cache reads are 5% of input rather than the usual 10%, and five-minute cache writes
     # 125% (https://platform.claude.com/docs/en/about-claude/pricing).
@@ -2576,11 +3903,65 @@ llm:
         trains_on_data: "no"
         retention: 30d
 
+    # Claude Opus 5.6, released 21 December 2026: Anthropic's pick for most work, at Opus
+    # 5.5's price. It has no Artificial Analysis numbers here yet. The provider sends no
+    # effort, so it thinks at the medium effort it defaults to. Thinking is adaptive and
+    # cannot be switched off, and it counts against max_output_tokens. Forced tool use is a
+    # 400 on this model, so the provider refuses tool_choice required before it goes out.
+    #
+    # Cache reads are 5% of input, and five-minute cache writes 125%, flat across the 1M
+    # context (https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-22).
+    - provider: anthropic
+      model: claude-opus-5-6
+      description: "Anthropic's Opus 5.6, their pick for most work, at Opus 5.5's price. Reads images."
+      context_window: 1000000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      # Anthropic's Commercial Terms say they "may not train models on Customer Content",
+      # and API inputs and outputs are deleted "within 30 days of receipt or generation".
+      # Opus 5.6 requires 30-day retention unless the organization is eligible for zero data
+      # retention with it; nothing in this deployment says we are.
+      data_policy:
+        trains_on_data: "no"
+        retention: 30d
+
+    # Claude Fable 5.2, released 9 November 2026: Anthropic's tier above Opus, for long
+    # agentic work and the hardest reasoning, and first on the Artificial Analysis
+    # Intelligence Index at 65 - at max effort, where its first answer token takes over three
+    # and a half minutes. The provider sends no effort, so it thinks at the high effort it
+    # defaults to, where that index puts it at 62 and the first answer token at 23 s; low is
+    # 54 and 7 s. Too slow for a live turn and twice Opus 5.5's price, so no shortcut prefers
+    # it: it is reached by name or as failover in the quality tier. Thinking is adaptive and
+    # cannot be switched off, and it counts against max_output_tokens. Forced tool use is a
+    # 400 on this model, so the provider refuses tool_choice required before it goes out.
+    #
+    # Cache reads are 2.5% of input, and five-minute cache writes 125%, flat across the 1M
+    # context (https://platform.claude.com/docs/en/about-claude/pricing, read 2026-11-19).
+    # Fast mode ($16/$80) and US-only inference (1.1x) are never asked for from here.
+    - provider: anthropic
+      model: claude-fable-5-2
+      description: "Anthropic's Fable 5.2, top of the Artificial Analysis Intelligence Index. Reads images. Twice Opus 5.5's price, and slow to start."
+      benchmark: { intelligence_index: 62, output_tokens_per_second: 108 }
+      context_window: 1000000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      # Anthropic's Commercial Terms say they "may not train models on Customer Content",
+      # and API inputs and outputs are deleted "within 30 days of receipt or generation".
+      # Fable 5.2 requires 30-day retention and is not offered under zero data retention
+      # unless Anthropic expressly authorises it, so this is 30d whatever agreement we hold.
+      data_policy:
+        trains_on_data: "no"
+        retention: 30d
+
     # Anthropic's middle model, second on the Artificial Analysis Intelligence Index at 56 -
     # at max effort. The provider sends no effort, so it thinks at the high effort it
     # defaults to, where that index puts it at 47. Thinking is adaptive and counts against max_output_tokens.
-    # Forced tool use is a 400 on this model, so a request with tool_choice required fails
-    # if it is routed here.
+    # Forced tool use is a 400 on this model, so the provider refuses tool_choice required
+    # before it goes out.
     #
     # Cache reads are 5% of input since Anthropic halved them on 7 October 2026, and
     # five-minute cache writes 125%.
@@ -2597,6 +3978,28 @@ llm:
       # and API inputs and outputs are deleted "within 30 days of receipt or generation".
       # Sonnet 5.5 is not one of the Covered Models that require 30-day retention, so a zero
       # retention agreement would make this none; nothing in this deployment says we have one.
+      data_policy:
+        trains_on_data: "no"
+        retention: 30d
+
+    # Claude Sonnet 5.6, released 21 December 2026, at Sonnet 5.5's price. It has no
+    # Artificial Analysis numbers here yet. The provider sends no effort, so it thinks at the
+    # medium effort it defaults to, one level below Sonnet 5.5's high. Thinking is adaptive
+    # and cannot be switched off, and it counts against max_output_tokens. Forced tool use is
+    # a 400 on this model, so the provider refuses tool_choice required before it goes out.
+    #
+    # Cache reads are 5% of input, and five-minute cache writes 125%, flat across the 1M
+    # context (https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-22).
+    - provider: anthropic
+      model: claude-sonnet-5-6
+      description: "Anthropic's Sonnet 5.6, faster than Opus 5.6 at half the price. Reads images."
+      context_window: 1000000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      # Anthropic's Commercial Terms say they "may not train models on Customer Content",
+      # and API inputs and outputs are deleted "within 30 days of receipt or generation".
       data_policy:
         trains_on_data: "no"
         retention: 30d
@@ -2664,12 +4067,12 @@ llm:
         trains_on_data: "no"
         retention: 30d
 
-    # GPT-6 Sol, which GPT-6.1 Sol below replaces as what llm-thinking prefers. It stays
-    # declared because callers name it outright, and because it is the Sol that can still be
-    # told not to think. Artificial Analysis score it 48 at roughly half the cost per task of
-    # GPT-5.6 Sol. OpenAI default it to medium reasoning effort; the provider asks for none
-    # unless a request names one. OpenAI's account, so the same data policy as GPT-6 Luna
-    # above.
+    # GPT-6 Sol, which GPT-6.1 Sol and then GPT-6.2 Sol below replaced as what llm-thinking
+    # prefers. It stays declared because callers name it outright, and because it is the Sol
+    # that can still be told not to think. Artificial Analysis score it 48 at roughly half
+    # the cost per task of GPT-5.6 Sol. OpenAI default it to medium reasoning effort; the
+    # provider asks for none unless a request names one. OpenAI's account, so the same data
+    # policy as GPT-6 Luna above.
     - provider: openai
       model: gpt-6-sol
       description: "OpenAI's previous model for coding and agentic work. Reads images, and can answer without thinking first."
@@ -2681,10 +4084,11 @@ llm:
       input_modalities: [image]
       data_policy:
         trains_on_data: "no"
-        retention: unspecified
+        retention: 30d
 
-    # GPT-6.1 Sol is GPT-6 Sol's direct upgrade at the same input and output price, and what
-    # llm-thinking prefers, so this is the model the skills run on unless it is down.
+    # GPT-6.1 Sol is GPT-6 Sol's direct upgrade at the same input and output price. GPT-6.2
+    # Sol below replaces it as what llm-thinking prefers; it stays declared because callers
+    # name it outright.
     # Artificial Analysis score it 51 at xhigh, 1 below GPT-6 Astra at xhigh, at a fifth of
     # the price. Its efforts run from low to xhigh: none and max are a 400, so the provider
     # asks for low when a request names no effort. Cache writes are $2.50 per million, and a prompt over 272k
@@ -2692,7 +4096,7 @@ llm:
     # the whole request. The same data policy as GPT-6 Luna above.
     - provider: openai
       model: gpt-6.1-sol
-      description: "OpenAI's model for coding and agentic work, and what llm-thinking prefers. Reads images, and always thinks first."
+      description: "OpenAI's previous model for coding and agentic work. Reads images, and always thinks first."
       benchmark: { intelligence_index: 42, output_tokens_per_second: 60 }
       context_window: 1050000
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
@@ -2701,7 +4105,29 @@ llm:
       input_modalities: [image]
       data_policy:
         trains_on_data: "no"
-        retention: unspecified
+        retention: 30d
+
+    # GPT-6.2 Sol (2026-11-17) is GPT-6.1 Sol's direct upgrade at the same price, and what
+    # llm-thinking prefers, so this is the model the skills run on unless it is down. Artificial
+    # Analysis score it 57 at max effort, at 75 output tokens a second; they have no row at
+    # low, the effort the provider sends, so there is no index here. Its
+    # efforts run from low to max: none and minimal are a 400, so the provider asks for low when
+    # a request names no effort. $2 in, $0.10 cached, $2.50 a 30-minute cache write and $10 out
+    # per million; over 272k input tokens the input and cache rates double and output is 1.5
+    # times, for the whole request (developers.openai.com/api/docs/pricing, read 2026-11-19).
+    # The same data policy as GPT-6 Luna above.
+    - provider: openai
+      model: gpt-6.2-sol
+      description: "OpenAI's model for coding and agentic work, and what llm-thinking prefers. Reads images, and always thinks first."
+      benchmark: { output_tokens_per_second: 75 }
+      context_window: 1050000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: 30d
 
     # GPT-6 Astra is OpenAI's most capable model, for the hardest end-to-end work, and 53 on
     # the Artificial Analysis Intelligence Index, the top of the non-Anthropic field. It
@@ -2710,7 +4136,7 @@ llm:
     # as failover in the quality tier. The same data policy as GPT-6 Luna above.
     - provider: openai
       model: gpt-6-astra
-      description: "OpenAI's most capable model, for the hardest reasoning. Always thinks first. The dearest here."
+      description: "OpenAI's previous most capable model, for the hardest reasoning. Always thinks first. The dearest here."
       benchmark: { intelligence_index: 46, output_tokens_per_second: 53 }
       context_window: 1000000
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
@@ -2719,7 +4145,49 @@ llm:
       input_modalities: [image]
       data_policy:
         trains_on_data: "no"
-        retention: unspecified
+        retention: 30d
+
+    # GPT-6.2 Astra (2026-11-17) is GPT-6 Astra's direct upgrade, and cheaper: $8 in, $0.40
+    # cached, $10 a 30-minute cache write and $40 out per million, against $10, $1, $12.50 and
+    # $50; over 272k input tokens the input and cache rates double and output is 1.5 times, for
+    # the whole request (developers.openai.com/api/docs/pricing, read 2026-11-19). Artificial
+    # Analysis score it 62 at max effort, third of the field, at 50 output tokens a second; they
+    # have no row at low, the effort the provider sends, so there is no index here. Its efforts
+    # run from low to max: none and minimal are a 400. Still four times Sol's price, so nothing
+    # prefers it; it is reached by name or as failover in the quality tier. The same data
+    # policy as GPT-6 Luna above.
+    - provider: openai
+      model: gpt-6.2-astra
+      description: "OpenAI's previous most capable model, for the hardest reasoning. Always thinks first."
+      benchmark: { output_tokens_per_second: 50 }
+      context_window: 1050000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: 30d
+
+    # GPT-6.3 Astra (2026-12-11) is GPT-6.2 Astra's direct upgrade at the same price: $8 in,
+    # $0.40 cached, $10 a 30-minute cache write and $40 out per million; over 272k input tokens
+    # the input and cache rates double and output is 1.5 times, for the whole request; EU
+    # regional processing adds 10% (developers.openai.com/api/docs/pricing, read 2026-12-11).
+    # Supports Batch (0.5x) and Fast/Priority (2x), with no Flex and no Ultrafast. Its efforts
+    # run from low to max: none and minimal are a 400, so the provider asks for low when a
+    # request names no effort. Artificial Analysis has no row for it yet, so there is no
+    # benchmark line here. The same data policy as GPT-6 Luna above.
+    - provider: openai
+      model: gpt-6.3-astra
+      description: "OpenAI's most capable model, for the hardest reasoning. Always thinks first."
+      context_window: 1050000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: 30d
 
     # Meta's Muse Spark 1.3 on their hosted Model API, 48 on the Artificial Analysis
     # Intelligence Index at max effort and 45 at xhigh, and at around 230-250 output tokens
@@ -2759,6 +4227,50 @@ llm:
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
       realtime: true
       tier: high-quality
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: unspecified
+
+    # Meta's Muse Ember, the smallest Muse: $0.10/1M in and $0.50/1M out up to 200k tokens
+    # of prompt, three times that above (dev.meta.ai/models/muse-ember, read 2026-11-19).
+    # Artificial Analysis put it at about 470 output tokens a second. It takes Spark's
+    # requests unchanged: none is a 400, so the provider asks for low, and tool_choice takes
+    # auto and nothing else. Unlike Spark it is quick enough for the fast tier: streamed, the
+    # first answer token came 1.0-2.3 s after the request at minimal and low effort, against
+    # 1.5-4.7 s for Spark. Nothing prefers it; it is reached by name or as failover in the
+    # fast tier. The Standard terms are Spark's: no training, no retention window named.
+    - provider: meta
+      model: muse-ember-1.0
+      description: "Meta's smallest Muse, fast and cheap. Reads images and always thinks first."
+      benchmark: { output_tokens_per_second: 468 }
+      context_window: 1000000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: low-latency
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: unspecified
+
+    # Meta's Muse Ember 1.1, the next Ember: $0.07/1M in, $0.002 cached and $0.35/1M out at
+    # any prompt length, with no long-context rate (dev.meta.ai/models/muse-ember and
+    # dev.meta.ai/docs/muse-ember, read 2026-12-21), so it costs less than 1.0 everywhere.
+    # It takes 1.0's requests unchanged: a live probe found none a 400 naming minimal to max,
+    # so the provider asks for low, and tool_choice auto the only choice accepted; the docs
+    # state neither. Streamed, the first answer token came 0.7-1.3 s after the request at
+    # minimal effort and 1.1-1.8 s at low, against 0.9-1.1 s and 0.7-1.3 s for 1.0 in the same
+    # three runs each: a small sample, but within a second or two, as the fast tier is. 1.0
+    # stays routable beside it, since Meta has not retired it. Nothing prefers it; it is
+    # reached by name or as failover in the fast tier. The Standard terms are Spark's: no
+    # training, no retention window named.
+    - provider: meta
+      model: muse-ember-1.1
+      description: "Meta's Muse Ember 1.1, cheaper than 1.0 at any prompt length. Reads images and always thinks first."
+      context_window: 1048576
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: low-latency
       input_modalities: [image]
       data_policy:
         trains_on_data: "no"
@@ -2815,6 +4327,8 @@ llm:
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
       realtime: true
       tier: low-latency
+      input_modalities: [image]
+      sees_only_when_named: true
 
     - provider: together
       model: deepseek-ai/DeepSeek-V4.1-Flash
@@ -2842,6 +4356,30 @@ llm:
       data_policy:
         trains_on_data: "no"
         retention: none
+
+    # The same 1017 weights on Baseten, through the deepseek provider like V4.1 Flash, at
+    # V4.1 Flash's price.
+    - provider: deepseek
+      model: DeepSeek-V4.1-Flash-1017
+      description: "DeepSeek V4.1 Flash 1017 on Baseten, the October update with shorter answers and stronger agent benchmarks."
+      context_window: 1048576
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: low-latency
+      input_modalities: [image]
+      sees_only_when_named: true
+
+    # DeepSeek V4.1 Flash 1214, the December update, on Baseten the same way and at the same
+    # price as 1017.
+    - provider: deepseek
+      model: DeepSeek-V4.1-Flash-1214
+      description: "DeepSeek V4.1 Flash 1214 on Baseten, the December update."
+      context_window: 1048576
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: low-latency
+      input_modalities: [image]
+      sees_only_when_named: true
 
     # The two models the fast tier already runs on, somewhere else. Baseten serves both
     # through the deepseek provider above, so this is the failover for that host being
@@ -2885,6 +4423,26 @@ llm:
         trains_on_data: "no"
         retention: unspecified
 
+    # Qwen4-Max, Alibaba's closed 2.4T mixture-of-experts with 71B active, on QwenCloud's
+    # Singapore endpoint, where the key lives: a QwenCloud key works only in its own region.
+    # It thinks by default, at high effort; thinking is off here so the answer comes first.
+    # Singapore prices it at $1.50 per million input, $4.50 output (thinking included) and
+    # $0.075 for a cache hit, with no input-length tiers; an explicit five-minute cache
+    # write is $1.875 (docs.qwencloud.com/developer-guides/getting-started/pricing, read
+    # 2026-11-22). Only implicit caching is used here, so nothing is billed as a write.
+    # QwenCloud keep chat completions in memory only and never train on them.
+    - provider: qwen
+      model: qwen4-max
+      description: "Alibaba's Qwen4-Max, a 2.4T mixture-of-experts with 71B active. Reads images; thinking is off."
+      benchmark: { intelligence_index: 43 }
+      context_window: 1000000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      data_policy:
+        trains_on_data: "no"
+        retention: none
+
     # NVIDIA's Nemotron 3.5 Super VL, 120B with 12B active and the strongest US open-weight
     # model, 26 on the Artificial Analysis Intelligence Index. It reads images, so it is
     # also somewhere for vlm to fall over to. Together serve NVFP4 weights, which Artificial
@@ -2923,6 +4481,16 @@ llm:
       data_policy:
         trains_on_data: "no"
         retention: unspecified
+
+    # GLM 5.4 is the frontier release after 5.3, at 5.3's input and output price; cache
+    # reads cost a little more.
+    - provider: baseten
+      model: zai-org/GLM-5.4
+      description: "Z.ai's newest frontier GLM, at 5.3's input and output price."
+      context_window: 1048576
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
 
     # GLM 5.2 is the previous frontier release and costs exactly what 5.3 does, so it is
     # here for a caller that named it rather than as a cheaper alternative.
@@ -2979,6 +4547,30 @@ llm:
         trains_on_data: "no"
         retention: unspecified
 
+    # Kimi K3.1 Pro, post-trained from K3, at $2 in, $0.20 cached and $10 out on both hosts
+    # (baseten.co/library/kimi-k31-pro and together.ai/pricing, read 2026-11-22), with no
+    # cache-write rate. Moonshot's API always reasons, but the open weights take the Kimi
+    # template's thinking switch, so these answer without it. No intelligence index: AA's 46
+    # is at effort max on Moonshot's API, not what these entries send.
+    - provider: baseten
+      model: moonshotai/Kimi-K3.1-Pro
+      description: "Moonshot's Kimi K3.1 Pro, K3 post-trained further with a 1M context, for less than K3."
+      context_window: 1048576
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+
+    - provider: together
+      model: moonshotai/Kimi-K3.1-Pro
+      description: "Kimi K3.1 Pro on Together, at the same price as the same weights on Baseten."
+      context_window: 1048576
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      data_policy:
+        trains_on_data: "no"
+        retention: unspecified
+
     - provider: together
       model: Qwen/Qwen3.8-2.4T-A95B
       description: "Alibaba's largest open Qwen, 2.4T parameters with 95B active."
@@ -3008,14 +4600,106 @@ llm:
     # prefers it. The million-token context is shared between input and output, and the
     # API reports 32,768 output tokens a response, half the 65,536 Google's docs give.
     #
-    # Caching is implicit only. These are Google's introductory rates, and they double on
-    # 1 December 2026 to $4 in, $0.20 cached and $20 out, thinking billed as output. Google
-    # do not use paid-tier traffic to improve their products and log it "for a limited
+    # Caching is implicit only. $4 in, $0.20 cached and $20 out per 1M tokens, flat across
+    # the context, thinking billed as output, since Google's introductory rates of $2, $0.10
+    # and $10 ended on 30 November 2026 (aistudio.google.com/docs/pricing, read 2026-12-02).
+    # Google do not use paid-tier traffic to improve their products and log it "for a limited
     # period of time" with no figure, with no zero-retention path on the Developer API.
     - provider: gemini
       model: gemini-4-argon
       description: "Google's flagship reasoning model. Reads images, and thinks hard before it answers."
       benchmark: { intelligence_index: 53 }
+      context_window: 1048576
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: unspecified
+
+    # Gemini 4 Hydrogen, Google's cheaper Gemini 4 for coding and agent work. It takes low,
+    # medium, high and xhigh, where Argon stops at high, and defaults to high as Google do.
+    # Artificial Analysis score it 27, 41, 51 and 54 across those, so high is one above
+    # Argon, and on our own runs it started answering in a sixth of Argon's time. xhigh
+    # spent two and a half times the output of high for 3 points. The same unified
+    # 1M-token context as Argon. $1.50 in, $0.075 cached and $7.50 out per
+    # 1M tokens, flat across the context, thinking billed as output, implicit caching only
+    # (ai.google.dev/gemini-api/docs/pricing, read 2026-11-13). The data terms are the paid
+    # Developer API's, as for Argon above.
+    - provider: gemini
+      model: gemini-4-hydrogen
+      description: "Google's cheaper Gemini 4, quick at agent and tool work. Reads images, and can be asked to think from low to xhigh."
+      benchmark: { intelligence_index: 51 }
+      context_window: 1048576
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: unspecified
+
+    # Gemini 4 Neon, between Hydrogen and Carbon, generally available on the paid tier only.
+    # It takes low, medium, high and xhigh, as Hydrogen does, and the provider asks for high.
+    # Artificial Analysis score it 44, 55, 60 and 61 across those. At low it took a median
+    # 3.9 s to its first answer token on our runs, against 2.2 s for Hydrogen and 1.6 s for
+    # 3.8 Flash, so it is no live-path model. The same unified 1M-token context as Argon.
+    # $3 in, $0.15 cached and $15 out per 1M tokens, flat across the context, thinking
+    # billed as output, implicit caching only (aistudio.google.com/docs/pricing, read
+    # 2026-11-19). The data terms are the paid Developer API's, as for Argon above.
+    - provider: gemini
+      model: gemini-4-neon
+      description: "Google's stronger Gemini 4 for hard work, above Hydrogen and dearer. Reads images, and can be asked to think from low to xhigh."
+      benchmark: { intelligence_index: 60 }
+      context_window: 1048576
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: unspecified
+
+    # Gemini 4 Carbon, Google's strongest reasoning model, paid tier only. It takes Argon's
+    # low, medium and high (minimal and xhigh are a 400), and the provider asks for high as
+    # it does for Argon, though Google default to medium. Artificial Analysis score it 54,
+    # 58 and 60 across those, with a time to first answer token of 7 s, 33 s and 69 s, so it
+    # is for work nobody waits on. The same unified 1M-token context as Argon, and the API
+    # reports 32,768 output tokens a response.
+    #
+    # Caching is implicit only. $4 in, $0.20 cached and $20 out per 1M tokens, flat across
+    # the context, thinking billed as output, since Google's introductory rates of $2, $0.10
+    # and $10 ended on 30 November 2026 (aistudio.google.com/docs/pricing, read 2026-12-02).
+    # The data terms are the paid Developer API's, as for Argon above.
+    - provider: gemini
+      model: gemini-4-carbon
+      description: "Google's strongest Gemini 4, for the hardest reasoning. Reads images, thinks longest and is slow to answer."
+      benchmark: { intelligence_index: 60 }
+      context_window: 1048576
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: unspecified
+
+    # Gemini Helium, Google's successor to Gemini 4 Hydrogen for high-volume coding, document
+    # work and parallel subagents. It takes all five levels (minimal, low, medium, high and
+    # xhigh), reintroducing minimal alongside xhigh, and defaults to high as Google do.
+    # Artificial Analysis Intelligence Index v5.1 scores it 21, 25, 40, 50 and 55 across
+    # those, with 254 output tokens/s at high. The same unified 1M-token context as Hydrogen,
+    # with 65,536 default max output (up to 1M with long decodes). $1.50 in, $0.075 cached
+    # and $7.50 out per 1M tokens, flat across the context, thinking billed as output,
+    # implicit caching only (aistudio.google.com/docs/pricing, read 2026-12-18). The data
+    # terms are the paid Developer API's, as for Argon above. No EU entry yet because Google
+    # Cloud serves gemini-helium on global and us endpoints only, not europe-west4 or the eu
+    # multi-region.
+    - provider: gemini
+      model: gemini-helium
+      description: "Google's successor to Gemini 4 Hydrogen, fast and strong at coding and agent work. Reads images, and can be asked to think from minimal to xhigh."
+      benchmark: { intelligence_index: 50, output_tokens_per_second: 254 }
       context_window: 1048576
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
       realtime: true
@@ -3042,45 +4726,391 @@ llm:
         trains_on_data: "no"
         retention: none
 
+    # EU regional LLM instances (OpenAI EU, Vertex AI europe-west4 for Gemini, xAI EU, Mistral EU).
+    - provider: openai
+      model: gpt-5.6-luna
+      region: eu
+      endpoint: https://eu.api.openai.com/v1
+      api_key_env: OPENAI_EU_API_KEY
+      description: "OpenAI's small, fast model. Reads images, and costs little."
+      benchmark: { intelligence_index: 16, output_tokens_per_second: 120 }
+      context_window: 1000000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: low-latency
+      input_modalities: [image]
+
+    - provider: openai
+      model: gpt-6-luna
+      region: eu
+      endpoint: https://eu.api.openai.com/v1
+      api_key_env: OPENAI_EU_API_KEY
+      description: "OpenAI's most efficient model, and what Vision prefers. Reads images, and the cheapest OpenAI model here."
+      benchmark: { intelligence_index: 18, output_tokens_per_second: 124 }
+      context_window: 1000000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: low-latency
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: 30d
+
+    - provider: gemini
+      model: gemini-3.8-flash
+      region: eu
+      endpoint: https://europe-west4-aiplatform.googleapis.com
+      description: "Quick and strong. Reads images. The dearest of the fast tier."
+      benchmark: { intelligence_index: 33, output_tokens_per_second: 330 }
+      context_window: 1000000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: low-latency
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: unspecified
+
+    - provider: openai
+      model: gpt-5.6-terra
+      region: eu
+      endpoint: https://eu.api.openai.com/v1
+      api_key_env: OPENAI_EU_API_KEY
+      description: "OpenAI's previous middle tier. GPT-6.1 Terra is stronger and half the price."
+      benchmark: { intelligence_index: 21, output_tokens_per_second: 85 }
+      context_window: 1000000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+
+    - provider: openai
+      model: gpt-6.1-terra
+      region: eu
+      endpoint: https://eu.api.openai.com/v1
+      api_key_env: OPENAI_EU_API_KEY
+      description: "OpenAI's middle tier, for visual reasoning and writing. Reads images, and can answer without thinking first."
+      benchmark: { intelligence_index: 33, output_tokens_per_second: 91 }
+      context_window: 1050000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: 30d
+
+    - provider: openai
+      model: gpt-5.6-sol
+      region: eu
+      endpoint: https://eu.api.openai.com/v1
+      api_key_env: OPENAI_EU_API_KEY
+      description: "OpenAI's previous frontier model, and still what llm-smart prefers. GPT-6 Sol is stronger and cheaper."
+      benchmark: { intelligence_index: 28, output_tokens_per_second: 69 }
+      context_window: 1000000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+
+    - provider: xai
+      model: grok-4.7
+      region: eu
+      endpoint: https://eu-west-1.api.x.ai/v1
+      description: "xAI's Grok 4.7, with a 500k context. Reads images, and always thinks first."
+      benchmark: { output_tokens_per_second: 58 }
+      context_window: 500000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: 30d
+
+    - provider: openai
+      model: gpt-6-sol
+      region: eu
+      endpoint: https://eu.api.openai.com/v1
+      api_key_env: OPENAI_EU_API_KEY
+      description: "OpenAI's previous model for coding and agentic work. Reads images, and can answer without thinking first."
+      benchmark: { intelligence_index: 28, output_tokens_per_second: 86 }
+      context_window: 872000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: 30d
+
+    - provider: openai
+      model: gpt-6.1-sol
+      region: eu
+      endpoint: https://eu.api.openai.com/v1
+      api_key_env: OPENAI_EU_API_KEY
+      description: "OpenAI's previous model for coding and agentic work. Reads images, and always thinks first."
+      benchmark: { intelligence_index: 42, output_tokens_per_second: 60 }
+      context_window: 1050000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: 30d
+
+    - provider: openai
+      model: gpt-6.2-sol
+      region: eu
+      endpoint: https://eu.api.openai.com/v1
+      api_key_env: OPENAI_EU_API_KEY
+      description: "OpenAI's model for coding and agentic work, and what llm-thinking prefers. Reads images, and always thinks first."
+      benchmark: { output_tokens_per_second: 75 }
+      context_window: 1050000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: 30d
+
+    - provider: openai
+      model: gpt-6-astra
+      region: eu
+      endpoint: https://eu.api.openai.com/v1
+      api_key_env: OPENAI_EU_API_KEY
+      description: "OpenAI's previous most capable model, for the hardest reasoning. Always thinks first. The dearest here."
+      benchmark: { intelligence_index: 46, output_tokens_per_second: 53 }
+      context_window: 1000000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: 30d
+
+    - provider: openai
+      model: gpt-6.2-astra
+      region: eu
+      endpoint: https://eu.api.openai.com/v1
+      api_key_env: OPENAI_EU_API_KEY
+      description: "OpenAI's previous most capable model, for the hardest reasoning. Always thinks first."
+      benchmark: { output_tokens_per_second: 50 }
+      context_window: 1050000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: 30d
+
+    - provider: openai
+      model: gpt-6.3-astra
+      region: eu
+      endpoint: https://eu.api.openai.com/v1
+      api_key_env: OPENAI_EU_API_KEY
+      description: "OpenAI's most capable model, for the hardest reasoning. Always thinks first."
+      context_window: 1050000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: 30d
+
+    - provider: gemini
+      model: gemini-4-argon
+      region: eu
+      endpoint: https://europe-west4-aiplatform.googleapis.com
+      description: "Google's flagship reasoning model. Reads images, and thinks hard before it answers."
+      benchmark: { intelligence_index: 53 }
+      context_window: 1048576
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: unspecified
+
+    - provider: gemini
+      model: gemini-4-hydrogen
+      region: eu
+      endpoint: https://europe-west4-aiplatform.googleapis.com
+      description: "Google's cheaper Gemini 4, quick at agent and tool work. Reads images, and can be asked to think from low to xhigh."
+      benchmark: { intelligence_index: 51 }
+      context_window: 1048576
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: unspecified
+
+    - provider: gemini
+      model: gemini-4-neon
+      region: eu
+      endpoint: https://europe-west4-aiplatform.googleapis.com
+      description: "Google's stronger Gemini 4 for hard work, above Hydrogen and dearer. Reads images, and can be asked to think from low to xhigh."
+      benchmark: { intelligence_index: 60 }
+      context_window: 1048576
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: unspecified
+
+    - provider: gemini
+      model: gemini-4-carbon
+      region: eu
+      endpoint: https://europe-west4-aiplatform.googleapis.com
+      description: "Google's strongest Gemini 4, for the hardest reasoning. Reads images, thinks longest and is slow to answer."
+      benchmark: { intelligence_index: 60 }
+      context_window: 1048576
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: unspecified
+
+    # Mistral Large 4 and Small 4, which the -latest names stand for. Both are served from
+    # api.eu.mistral.ai, Mistral's EU endpoint, since the global api.mistral.ai commits to no
+    # inference location. It costs 10% more than the list prices per 1M tokens: $0.70 in,
+    # $0.07 cached and $2.10 out for Large, $0.15 in and $0.60 out for Small, which lists no
+    # cached rate (docs.mistral.ai/inference/pricing and
+    # docs.mistral.ai/inference/regional-inference, read 2026-12-23).
+    - provider: mistral
+      model: mistral-large-latest
+      region: eu
+      endpoint: https://api.eu.mistral.ai/v1
+      description: "Mistral's flagship EU-hosted model. Reads images, and keeps inference in the EU."
+      context_window: 1048576
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: 30d
+
+    - provider: mistral
+      model: mistral-small-latest
+      region: eu
+      endpoint: https://api.eu.mistral.ai/v1
+      description: "Mistral's fast EU-hosted model for low-latency turns. Reads images."
+      context_window: 262144
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: low-latency
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: 30d
+
+    # Mistral 5 Flash, open weights with about 24B of 422B parameters active, in public
+    # preview. It always thinks (reasoning_effort low, high or max; none is a 400), and the
+    # provider sends low unless asked: about a second to the first word of the answer in
+    # our probes, against half a second for mistral-small-latest. It is served from
+    # api.eu.mistral.ai, Mistral's EU endpoint: the global api.mistral.ai commits to no
+    # inference location. The EU endpoint costs 10% more than the list price of $0.21 in,
+    # $0.025 cached and $0.60 out per 1M tokens (docs.mistral.ai/inference/pricing and
+    # docs.mistral.ai/inference/regional-inference, read 2026-12-21).
+    # A public preview is priced as a released model, but Mistral may update it silently
+    # and retire it on a month's notice (docs.mistral.ai/inference/model-lifecycle), so
+    # check it again before relying on it. Mistral's terms (4.3) let it train on
+    # what a preview model is sent, whatever the opt-out, so it is reached only by name.
+    - provider: mistral
+      model: mistral-5-flash
+      region: eu
+      endpoint: https://api.eu.mistral.ai/v1
+      description: "Mistral 5 Flash, in preview: fast and cheap, reads images and always thinks first. Mistral may train on what it is sent."
+      context_window: 1048576
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: low-latency
+      explicit_only: true
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "yes"
+        retention: unspecified
+
+    # Mistral 5 Nano, the smaller of the same preview: open weights with about 7B of 95B
+    # parameters active. It thinks as Flash does and comes on Flash's terms, so it is served
+    # from the EU endpoint and reached only by name too. The EU endpoint costs 10% more than
+    # the list price of $0.105 in, $0.0125 cached and $0.30 out per 1M tokens
+    # (docs.mistral.ai/inference/pricing, read 2026-12-23).
+    - provider: mistral
+      model: mistral-5-nano
+      region: eu
+      endpoint: https://api.eu.mistral.ai/v1
+      description: "Mistral 5 Nano, in preview: the cheapest Mistral model here, reads images and always thinks first. Mistral may train on what it is sent."
+      context_window: 1048576
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: low-latency
+      explicit_only: true
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "yes"
+        retention: unspecified
+
   # A title offers a shortcut to someone picking a model, in the order written here, so
   # the one a conversation gets by default comes first.
 
   aliases:
     # Small talk, as cheaply and quickly as it can be had: the smallest models here, for
     # an agent whose turns are short and whose instructions are simple. Gemma 4 26B, with
-    # 4B active per token, is preferred; GPT-5.6 Luna catches it being down. Like the STT
-    # groups this names its members, since being small is not something a model declares.
+    # 4B active per token, is preferred; Muse Ember and GPT-5.6 Luna catch it being down.
+    # Ember thinks before it answers, about a second at low effort against Gemma's 130 ms,
+    # but costs half of Luna ($0.10 and $0.50 per million tokens) and calls tools. Like the
+    # STT groups this names its members, since being small is not something a model declares.
     llm-conversational:
       title: Conversational
-      description: "Super lightweight models for simple, short turns. Prefers Gemma 4 26B-A4B, then GPT-5.6 Luna."
+      description: "Super lightweight models for simple, short turns. Prefers Gemma 4 26B-A4B, then Muse Ember and GPT-5.6 Luna."
       require_realtime: true
       tier: low-latency
       prefer: gemma/gemma-4-26B-A4B-it
       only:
         - gemma/gemma-4-26B-A4B-it
+        - meta/muse-ember-1.0
         - openai/gpt-5.6-luna
 
     # A fast answer, in whatever language. The shorthand a caller reaches for when the only
     # thing that matters is that the answer starts arriving.
     #
-    # Gemini 3.8 Flash is preferred outright rather than left to the ranking, so the model a
-    # conversation gets is the one this deployment chose. The rest of the tier is still here
-    # to catch it being down.
+    # Gemini 3.5 Flash-Lite is preferred outright rather than left to the ranking, so the model
+    # a conversation gets is the one this deployment chose. The rest of the tier is still here
+    # to catch it being down. Gemini 3.5 Flash-Lite has no EU entry. In the EU, the router
+    # selects a model by the ranking of the tier.
     llm-fast:
       title: Fast
-      description: "The quickest strong answer in any language, for a live conversation. Prefers Gemini 3.8 Flash and fails over to the rest of the fast tier."
+      description: "The quickest strong answer in any language, for a live conversation. Prefers Gemini 3.5 Flash-Lite and fails over to the rest of the fast tier."
       require_realtime: true
       require_tools: true
       tier: low-latency
-      prefer: gemini/gemini-3.8-flash
+      prefer: gemini/gemini-3.5-flash-lite
 
-    # The best answers a conversation can have, at the cost of waiting for them. GPT-5.6
-    # Sol is preferred, with the rest of the quality tier as failover.
+    # The best answers a conversation can have, at the cost of waiting for them. GPT-6.2
+    # Astra, OpenAI's newest and strongest (62 on the Artificial Analysis Intelligence Index
+    # at max effort, against GPT-5.6 Sol's 28 here), is preferred, with the rest of the
+    # quality tier as failover. It costs twice what Sol did, $8 and $40 per million tokens,
+    # and writes at about 50 tokens a second. Claude Fable 5.2 scores as high but takes about
+    # 23 s to its first answer token at its default effort, too long for a conversation.
     llm-smart:
       title: Smart
-      description: "The strongest models, for agents that must get hard questions right. Slower to answer. Prefers GPT-5.6 Sol."
+      description: "The strongest models, for agents that must get hard questions right. Slower to answer. Prefers GPT-6.2 Astra."
       tier: high-quality
-      prefer: openai/gpt-5.6-sol
+      prefer: openai/gpt-6.2-astra
 
     en-low-latency:
       languages: [en]
@@ -3126,17 +5156,17 @@ llm:
     # answer itself. The conversation carries on while it thinks, so this is the shorthand
     # for quality over speed, and nothing here is chosen for how soon it starts.
     #
-    # GPT-6.1 Sol is preferred outright rather than left to the ranking, for the same reason
+    # GPT-6.2 Sol is preferred outright rather than left to the ranking, for the same reason
     # llm-fast pins its own: the model that does the thinking is the one this deployment
     # chose. The rest of the tier is still here to catch it being down.
     llm-thinking:
       tier: high-quality
-      prefer: openai/gpt-6.1-sol
+      prefer: openai/gpt-6.2-sol
 
     # What the agent moderator (Nora) reviews flagged content on. GPT-5.6 Luna is preferred
     # for now. Gemma on our own GPUs, which was preferred before, stands behind it: a review
     # is a short ruling against labels, and the app's moderation volume is billed by the GPU
-    # minute there rather than by the token. GPT-6.1 Sol, what llm-thinking prefers, catches
+    # minute there rather than by the token. GPT-6.2 Sol, what llm-thinking prefers, catches
     # both being down, or OpenAI failing Luna while GEMMA_BASE_URL is unset. Named outright
     # with only because the three share no tier. It has no title: the moderator page offers
     # no model picker, so it is the template's default rather than a choice.
@@ -3145,7 +5175,7 @@ llm:
       only:
         - openai/gpt-5.6-luna
         - gemma/gemma-4-26B-A4B-it
-        - openai/gpt-6.1-sol
+        - openai/gpt-6.2-sol
 
     # What product data is analysed on: the model that reads a week of calls, tickets and
     # threads and writes what customers are asking for. That is a different intent from
@@ -3173,7 +5203,7 @@ llm:
     llm-scenario-runner:
       require_realtime: true
       tier: low-latency
-      prefer: gemini/gemini-3.8-flash
+      prefer: gemini/gemini-3.5-flash-lite
 
 # What is true today, which neither a model nor a handbook can answer. These providers all
 # read the same web, so what separates them is whether a model writes the answer before it
@@ -3344,13 +5374,6 @@ decision_model:
       tier: low-latency
 
     - provider: openrouter
-      model: respan/span-01-lite
-      description: "Respan's light decision model, free on OpenRouter."
-      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
-      realtime: true
-      tier: low-latency
-
-    - provider: openrouter
       model: liquid/d1
       description: "Liquid AI's decision model."
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
@@ -3411,24 +5434,63 @@ decision_model:
       realtime: true
       tier: low-latency
 
-    # Gemini Decision 1 on Google's own Decisions API (GOOGLE_API_KEY), at $0.10/1M input
-    # tokens of any modality and no output (ai.google.dev/gemini-api/docs/pricing, read
-    # 2026-11-12). It is the only model that endpoint serves, and it reads images, audio,
-    # video and PDFs as well as text, though only text reaches it from here. On 2026-11-12
-    # it answered a 128-case guardrail, injection, routing and severity set as well as Jev
-    # and the Deciders, at Jev's latency, for the highest rate here: about $0.18 per 1,000
-    # twelve-question guardrail calls, against $0.08 for Jev and $0.03 for the Deciders.
-    # Google do not use paid-tier traffic to improve their products and log it for an
-    # unstated period, with no zero-retention path on the Developer API.
+    # Gemini Decision 2 on Google's Decisions API (GOOGLE_API_KEY), launched December 2026
+    # at $0.10/1M input tokens of any modality and no output
+    # (ai.google.dev/gemini-api/docs/pricing, read 2026-12-21). Accepts raw audio blocks
+    # (inline base64 or URI) in addition to text, so voice guardrails and routing can judge
+    # audio directly without waiting for a transcript.
+    - provider: gemini
+      model: gemini-decision-2
+      description: "Google's Gemini Decision 2 multimodal decision model. Accepts raw audio and text directly on Google's Decisions API."
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: low-latency
+      input_modalities: [audio]
+      data_policy:
+        trains_on_data: "no"
+        retention: unspecified
+
+    # Gemini Decision 1 on Google's own Decisions API (GOOGLE_API_KEY), kept for
+    # thresholds tuned against it. Gemini Decision 2 above is its successor at the same
+    # $0.10/1M input token rate (ai.google.dev/gemini-api/docs/pricing, read 2026-11-12).
     - provider: gemini
       model: gemini-decision-1
-      description: "Google's multimodal decision model. As quick as Jev and as accurate, at the highest rate of any decision model here."
+      description: "Google's first multimodal decision model, kept for thresholds tuned against it. Gemini Decision 2 is its successor."
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
       realtime: true
       tier: low-latency
       data_policy:
         trains_on_data: "no"
         retention: unspecified
+
+    # OpenAI's own Decisions API (POST /v1/decisions, OPENAI_API_KEY) serving GPT-6 Luna
+    # directly without OpenRouter in the middle, at $0.10/1M uncached input, $0.01/1M cached
+    # input, $0.125/1M cache write, 2x above 272K tokens, and $0 output
+    # (developers.openai.com/api/docs/guides/decisions, read 2026-12-22).
+    - provider: openai
+      model: gpt-6-luna
+      description: "GPT-6 Luna on OpenAI's own Decisions API. Direct path with OpenAI's data policy and a million-token context."
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: low-latency
+      data_policy:
+        trains_on_data: "no"
+        retention: 30d
+
+    # NVIDIA Nemotron 3.5 Decision 8B on NVIDIA's hosted System One preview endpoint
+    # (integrate.api.nvidia.com/v1/systemone, NVIDIA_API_KEY) or a self-hosted llama-server,
+    # vLLM, or SGLang server via NVIDIA_BASE_URL. NVIDIA's hosted endpoint is a $0 Free
+    # Endpoint preview capped at 40 RPM on developer credits
+    # (build.nvidia.com/nvidia/nemotron-3.5-decision-8b, read 2026-12-22), so it is marked
+    # realtime: false, explicit_only: true, and free: true in vendor.json to keep live
+    # routes off the rate-limited preview pool.
+    - provider: nvidia
+      model: nvidia/nemotron-3.5-decision-8b
+      description: "NVIDIA's open-weights Nemotron 3.5 Decision 8B on NVIDIA's System One preview API or self-hosted via NVIDIA_BASE_URL."
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: false
+      tier: low-latency
+      explicit_only: true
 
   aliases:
     en-low-latency:
@@ -3568,16 +5630,10 @@ detection:
       tier: high-quality
       supports: [confidence, embeddings]
 
-    # The caller's own Roboflow Workflow, named in overwrites.roboflow by workspace and
-    # workflow_id or sent whole as a specification. Its price is whatever its blocks cost,
-    # so this is the detector's rate as a floor.
-    - provider: roboflow
-      model: workflow
-      description: "Your own Roboflow Workflow, named in overwrites. It must output predictions, and may output embeddings."
-      languages: [en]
-      realtime: true
-      tier: high-quality
-      supports: [confidence, embeddings]
+  retired:
+    # A caller's own Roboflow Workflow ran on the deployment's Roboflow account, where it
+    # could run any block Roboflow has at a price no image rate covers.
+    roboflow/workflow: roboflow/faces
 
   aliases:
     # The default: COCO's classes, quickest first.
@@ -3648,7 +5704,7 @@ ocr:
       input_modalities: [image]
       data_policy:
         trains_on_data: "no"
-        retention: unspecified
+        retention: 30d
 
     # Claude Haiku 5.5 at Luna's rates, a fallback that sees for the pages and pictures read
     # with their figures summarised. It thinks before it answers, so a page takes more

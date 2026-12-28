@@ -104,7 +104,7 @@ func (s *HedgeRecordingSuite) rows(router *Router, want int) map[string]store.Re
 	var rows []store.Request
 	s.Require().Eventually(func() bool {
 		rows = nil
-		s.Require().NoError(s.store.DB().NewSelect().Model(&rows).Where("customer_id = ?", s.customer).Scan(s.ctx))
+		s.Require().NoError(s.store.GlobalDB().NewSelect().Model(&rows).Where("customer_id = ?", s.customer).Scan(s.ctx))
 		return len(rows) == want
 	}, 5*time.Second, 10*time.Millisecond, "every attempt is recorded")
 	router.Close()
@@ -128,7 +128,7 @@ func (s *HedgeRecordingSuite) TestEveryHedgeAttemptIsTagged() {
 
 	rows := s.rows(router, 2)
 	loser, winner := rows["alpha"], rows["beta"]
-	s.Equal(map[string]string{routing.AttributeHedge: "turn-1", routing.AttributeKept: "false"},
+	s.Equal(map[string]string{routing.AttributeHedge: "turn-1", routing.AttributeKept: "false", routing.AttributeHedgeLost: "true"},
 		withoutEstimate(loser.Attributes), "the original was thrown away the moment the hedge spoke")
 	s.Equal(map[string]string{routing.AttributeHedge: "turn-1", routing.AttributeKept: "true"},
 		withoutEstimate(winner.Attributes))
@@ -154,6 +154,7 @@ func (s *HedgeRecordingSuite) TestAnOriginalThatStillWinsIsKept() {
 	s.Equal("true", rows["alpha"].Attributes[routing.AttributeKept])
 	s.Equal("false", rows["beta"].Attributes[routing.AttributeKept])
 	s.Equal("turn-1", rows["beta"].Attributes[routing.AttributeHedge])
+	s.NotContains(rows["beta"].Attributes, routing.AttributeHedgeLost, "the hedge was cancelled, not outrun in silence")
 }
 
 func (s *HedgeRecordingSuite) TestARequestThatWasNeverHedgedIsNotTagged() {

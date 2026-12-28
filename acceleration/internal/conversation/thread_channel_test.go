@@ -2,6 +2,8 @@ package conversation_test
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"slices"
 	"sync"
 	"testing"
@@ -85,6 +87,25 @@ func (s *ThreadChannelSuite) TestThePeoplesMessagesAreHistoryOnceAnswered() {
 	s.Equal([]llm.Message{
 		// AI-2014: the author goes with the turn, as their Stream user, and their name, which
 		// the bridge sets to the provider's id for them, goes nowhere.
+		{Role: llm.User, Content: "is the build green?", Author: "U1"},
+		{Role: llm.Assistant, Content: "It is."},
+	}, history)
+}
+
+// A customer's app may put its own "source" field on a person's message. Only a value the
+// router writes there marks a message as the router's, so this one is the person's.
+func (s *ThreadChannelSuite) TestAPersonsMessageWithTheirOwnSourceIsHistoryOnceAnswered() {
+	text, user := "is the build green?", "U1"
+	_, err := s.chat.Client.Chat().SendMessage(context.Background(), "agent", s.channel, &getstream.SendMessageRequest{
+		Message: getstream.MessageRequest{Text: &text, UserID: &user, Custom: map[string]any{conversation.LegacySourceField: chattest.CustomersSource}},
+	})
+	s.Require().NoError(err)
+	s.reopenedAfter(text, "It is.")
+
+	_, history, _, err := s.service.Open(s.routerOpens(), "customer", "", s.cid)
+
+	s.Require().NoError(err)
+	s.Equal([]llm.Message{
 		{Role: llm.User, Content: "is the build green?", Author: "U1"},
 		{Role: llm.Assistant, Content: "It is."},
 	}, history)
@@ -204,7 +225,7 @@ func (s *ThreadChannelSuite) TestAFinishedReplyIsHandedOverWithoutItsUI() {
 	s.person("U1", "plan a weekend in Ohrid")
 	c, _, _, err := s.service.Open(s.routerOpens(), "customer", "", s.cid)
 	s.Require().NoError(err)
-	_, err = c.BeginFollowUp("follow-up-"+uuid.NewString(), "plan a weekend in Ohrid")
+	_, err = c.BeginFollowUp("follow-up-"+uuid.NewString(), "plan a weekend in Ohrid", "")
 	s.Require().NoError(err)
 
 	c.Observe(agent.ResponseDelta{Text: "A weekend in Ohrid.\n```openui-lang\nroot = Card([])\n```"})
@@ -221,7 +242,7 @@ func (s *ThreadChannelSuite) TestAFinishedReplyIsHandedOverWithItsFiles() {
 	c, _, _, err := s.service.Open(s.routerOpens(), "customer", "", s.cid)
 	s.Require().NoError(err)
 	graph := sandbox.Attachment{Name: "graph.png", MIME: "image/png", URL: "https://cdn.fake/image/graph.png", Size: 3}
-	_, err = c.BeginFollowUp("follow-up-"+uuid.NewString(), "draw the build graph")
+	_, err = c.BeginFollowUp("follow-up-"+uuid.NewString(), "draw the build graph", "")
 	s.Require().NoError(err)
 
 	c.Observe(agent.Delegated{TaskID: "task-1", Skill: "render"})
@@ -241,7 +262,7 @@ func (s *ThreadChannelSuite) TestAReplyThatIsOnlyFilesIsHandedOver() {
 	c, _, _, err := s.service.Open(s.routerOpens(), "customer", "", s.cid)
 	s.Require().NoError(err)
 	graph := sandbox.Attachment{Name: "graph.png", MIME: "image/png", URL: "https://cdn.fake/image/graph.png", Size: 3}
-	_, err = c.BeginFollowUp("follow-up-"+uuid.NewString(), "draw the build graph")
+	_, err = c.BeginFollowUp("follow-up-"+uuid.NewString(), "draw the build graph", "")
 	s.Require().NoError(err)
 
 	c.Observe(agent.Delegated{TaskID: "task-1", Skill: "render"})
@@ -265,15 +286,6 @@ func (s *ThreadChannelSuite) TestAFinishedReplyAfterTheHookIsClearedIsHandedToNo
 	s.Never(func() bool { return len(s.handedOver()) > 0 }, 200*time.Millisecond, 20*time.Millisecond)
 }
 
-// The Router's bar is for the one thread channel it names (BarThread).
-func (s *ThreadChannelSuite) TestABarIsForTheOneChannelItNames() {
-	barred := conversation.BarThread(context.Background(), s.cid)
-
-	s.True(conversation.Barred(barred, s.cid))
-	s.False(conversation.Barred(barred, "agent:"+conversation.ThreadChannelPrefix+uuid.NewString()))
-	s.False(conversation.Barred(context.Background(), s.cid))
-}
-
 // A conversation in a session command channel has no external thread to hand a reply to.
 func (s *ThreadChannelSuite) TestAReplyInASupportChannelIsNotHandedOver() {
 	c, _, _, err := s.service.Open(context.Background(), "customer", "agent", "")
@@ -288,14 +300,14 @@ func (s *ThreadChannelSuite) TestAReplyInASupportChannelIsNotHandedOver() {
 }
 
 // A conversation id a request names opens no thread channel, as at baseline 646c7ad4, where
-// only support- channels opened: the same "invalid conversation channel".
+// only support- channels opened: the same "the conversation channel is not valid".
 func (s *ThreadChannelSuite) TestAThreadChannelARequestNamesDoesNotOpen() {
 	s.person("U1", "is the build green?")
 
 	_, _, _, err := s.service.Open(context.Background(), "customer", "", s.cid)
 
 	s.Require().Error(err)
-	s.Contains(err.Error(), "invalid conversation channel")
+	s.Contains(err.Error(), "the conversation channel is not valid")
 }
 
 // A session may be named thread-...: its own channel carries the session command trigger,
@@ -322,7 +334,7 @@ func (s *ThreadChannelSuite) TestTheRoutersWordForAnotherThreadChannelDoesNotOpe
 	_, _, _, err := s.service.Open(other, "customer", "", s.cid)
 
 	s.Require().Error(err)
-	s.Contains(err.Error(), "invalid conversation channel")
+	s.Contains(err.Error(), "the conversation channel is not valid")
 }
 
 // Reading a thread channel's history by a conversation id a request names is refused as
@@ -334,9 +346,41 @@ func (s *ThreadChannelSuite) TestAThreadChannelARequestNamesHasNoHistoryToRead()
 	_, _, contextErr := s.service.ContextForCaller(context.Background(), "customer", "", s.cid, "")
 
 	s.Require().Error(historyErr)
-	s.Contains(historyErr.Error(), "invalid conversation channel")
+	s.Contains(historyErr.Error(), "the conversation channel is not valid")
 	s.Require().Error(contextErr)
-	s.Contains(contextErr.Error(), "invalid conversation channel")
+	s.Contains(contextErr.Error(), "the conversation channel is not valid")
+}
+
+// A channel Chat does not have is refused as a thread channel is, so a request learns
+// nothing from telling the two apart, and nothing of Chat's words reaches it.
+func (s *ThreadChannelSuite) TestAChannelChatDoesNotHaveIsRefusedAsAThreadChannelIs() {
+	unknown := "agent:" + conversation.ThreadChannelPrefix + uuid.NewString()
+
+	_, threadErr := s.service.HistoryForCaller(context.Background(), "customer", "", s.cid, "", "")
+	_, unknownErr := s.service.HistoryForCaller(context.Background(), "customer", "", unknown, "", "")
+	_, commandErr := s.service.CommandForCaller(context.Background(), "customer", "", unknown, "", "command-1")
+
+	thread, ok := errors.AsType[conversation.RefusedRead](threadErr)
+	s.Require().True(ok, threadErr)
+	refused, ok := errors.AsType[conversation.RefusedRead](unknownErr)
+	s.Require().True(ok, unknownErr)
+	s.Equal(thread, refused)
+	s.ErrorIs(commandErr, conversation.ErrCommandNotFound)
+}
+
+// Chat failing the read is no refusal: the caller is not told the conversation is not theirs,
+// nor that a command of theirs does not exist.
+func (s *ThreadChannelSuite) TestChatFailingAReadIsNoRefusal() {
+	s.chat.Fail(http.MethodPost, "/query")
+
+	_, historyErr := s.service.HistoryForCaller(context.Background(), "customer", "", s.cid, "", "")
+	_, commandErr := s.service.CommandForCaller(context.Background(), "customer", "", s.cid, "", "command-1")
+
+	s.Require().Error(historyErr)
+	_, refused := errors.AsType[conversation.RefusedRead](historyErr)
+	s.False(refused, historyErr)
+	s.Require().Error(commandErr)
+	s.NotErrorIs(commandErr, conversation.ErrCommandNotFound)
 }
 
 // A command in a thread channel is no command a request can look up, as at baseline.
@@ -469,7 +513,7 @@ func ptr[T any](value T) *T { return &value }
 // returns the follow-up's id.
 func (s *ThreadChannelSuite) answer(c *conversation.Conversation, told, reply string) string {
 	id := "follow-up-" + uuid.NewString()
-	_, err := c.BeginFollowUp(id, told)
+	_, err := c.BeginFollowUp(id, told, "")
 	s.Require().NoError(err)
 	c.Observe(agent.ResponseDelta{Text: reply})
 	c.Observe(agent.Responded{})

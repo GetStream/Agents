@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -106,7 +107,7 @@ func (s *AuditSuite) TestDeletingAnAgentLeavesItsDeletionOnRecord() {
 // A change whose caller hung up once it was made is still on record (AI-2163): the row is
 // written after the change, and nothing writes it later.
 func (s *AuditSuite) TestAChangeWhoseCallerHungUpIsStillOnRecord() {
-	gone, hangUp := context.WithCancel(context.WithValue(context.Background(), customerContextKey{}, s.customerID()))
+	gone, hangUp := context.WithCancel(reqctx.WithCustomer(context.Background(), s.customerID()))
 	hangUp()
 	id := "cfg_" + s.utils.uuid()
 
@@ -142,6 +143,14 @@ func (s *AuditSuite) TestARouterConfigIsRecordedUnderNoAgent() {
 	s.Equal(created.Id, entry.ResourceID)
 	s.Equal("fast", entry.ResourceName)
 	s.Empty(entry.AgentID, "a router belongs to no agent")
+}
+
+// Defect: a change made with an SDK that names its release recorded as the API's.
+func (s *AuditSuite) TestAChangeFromAnSDKNamingItsReleaseIsRecordedAsTheSDK() {
+	config := s.createConfigAs(s.serverClient.from("stream-agents-go-v1.2.3", "", ""),
+		map[string]any{"name": "from-the-sdk"})
+
+	s.Equal(AuditSource("sdk"), s.latest(AuditFilter{AgentID: &config.Id}).Source)
 }
 
 func (s *AuditSuite) TestACallerThatNamesNoClientIsRecordedAsTheApi() {

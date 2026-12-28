@@ -187,7 +187,7 @@ func (p Policy) point(wait int) (*FrontierPoint, bool) {
 // maxWait. A tie goes to the shorter wait, then to fewer dictation pauses cut.
 func (p Policy) within(maxWait int) (Ending, error) {
 	if len(p.Frontier) == 0 {
-		return Ending{}, stack.Wrap(errors.New("floor_control.max_wait_ms: the model was measured at no waits to choose from; leave it out for the server's default"))
+		return Ending{}, stack.Wrap(errors.New("floor_control.max_wait_ms cannot be set now: remove it to use the default wait"))
 	}
 	var best *FrontierPoint
 	quickest := p.Frontier[0].Measured.AnswerMsP90
@@ -202,7 +202,7 @@ func (p Policy) within(maxWait int) (Ending, error) {
 		}
 	}
 	if best == nil {
-		return Ending{}, stack.Wrap(fmt.Errorf("floor_control.max_wait_ms is %d, under every wait the model was measured at: the quickest has a caller wait %d ms at p90", maxWait, quickest))
+		return Ending{}, stack.Wrap(fmt.Errorf("floor_control.max_wait_ms \"%d\" is too low: set %d or higher", maxWait, quickest))
 	}
 	return best.ending("max_wait_ms:" + strconv.Itoa(best.MaxWaitMs)), nil
 }
@@ -244,12 +244,29 @@ func (p Policy) presetNames() string {
 }
 
 // Bar is what p_eot must reach, by bars, at a check paused into the pause: the last of the
-// bars to have begun by then, raised on the turn's first pause.
+// bars to have begun by then (or smoothly interpolated in log-odds space when p.Interpolate
+// is set), raised on the turn's first pause.
 func (p Policy) Bar(bars []PolicyBar, paused time.Duration, firstPause bool) float64 {
 	var bar float64
-	for _, b := range bars {
-		if paused >= time.Duration(b.FromMs)*time.Millisecond {
-			bar = b.Bar
+	if p.Interpolate && len(bars) > 0 {
+		bar = bars[0].Bar
+		for i := 0; i < len(bars); i++ {
+			from := time.Duration(bars[i].FromMs) * time.Millisecond
+			if paused < from {
+				if i > 0 {
+					prevFrom := time.Duration(bars[i-1].FromMs) * time.Millisecond
+					t := float64(paused-prevFrom) / float64(from-prevFrom)
+					bar = interpolateBar(bars[i-1].Bar, bars[i].Bar, t)
+				}
+				break
+			}
+			bar = bars[i].Bar
+		}
+	} else {
+		for _, b := range bars {
+			if paused >= time.Duration(b.FromMs)*time.Millisecond {
+				bar = b.Bar
+			}
 		}
 	}
 	if firstPause {

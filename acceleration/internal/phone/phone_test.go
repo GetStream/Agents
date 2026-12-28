@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
@@ -27,6 +29,12 @@ type PhoneSuite struct {
 func TestPhone(t *testing.T) { suite.Run(t, new(PhoneSuite)) }
 
 func (s *PhoneSuite) SetupTest() { s.ctx = context.Background() }
+
+func (s *PhoneSuite) TestALegToASipAddressIsRecordedUnderSIPNotACountry() {
+	s.Equal("SIP", Country("sips:queue@pbx.example.com"))
+	s.Equal("SIP", Country("SIP:queue@pbx.example.com"))
+	s.Equal("US", Country("+15125550123"))
+}
 
 func (s *PhoneSuite) TestTheBuiltInVendorListDeclaresEveryVendorProperly() {
 	config, err := DefaultConfig()
@@ -174,7 +182,7 @@ func (s *PhoneSuite) TestAnUnknownVendorCannotBeOpened() {
 
 	_, err := registry.Open("carrier-pigeon")
 
-	s.ErrorContains(err, "not a known vendor")
+	s.EqualError(err, `the vendor "carrier-pigeon" does not exist`)
 	s.ErrorIs(err, ErrInvalid)
 }
 
@@ -206,12 +214,12 @@ func (s *PhoneSuite) TestOnlyWhatAKeypadHasCanBePressed() {
 	s.NoError(ValidateDigits("1W2"), "the longer pause is spelt with a capital everywhere")
 	s.NoError(ValidateDigits("ABCD"), "no handset has the fourth column but every vendor's api takes it")
 
-	s.ErrorContains(ValidateDigits(""), "digits to press")
+	s.EqualError(ValidateDigits(""), "digits must not be empty")
 	s.ErrorIs(ValidateDigits(""), ErrInvalid)
-	s.ErrorContains(ValidateDigits("one"), "keypad can press")
+	s.ErrorContains(ValidateDigits("one"), `the digits contain the incorrect key "o"`)
 	s.ErrorIs(ValidateDigits("one"), ErrInvalid)
-	s.ErrorContains(ValidateDigits("press 1"), "keypad can press")
-	s.ErrorContains(ValidateDigits("1E2"), "keypad can press", "the fourth column stops at D")
+	s.ErrorContains(ValidateDigits("press 1"), `the digits contain the incorrect key "p"`)
+	s.ErrorContains(ValidateDigits("1E2"), `the digits contain the incorrect key "E"`, "the fourth column stops at D")
 }
 
 func (s *PhoneSuite) TestACallNamesOnlyTheTermsItWasActuallyPlacedOn() {
@@ -251,7 +259,7 @@ func (s *PhoneSuite) TestACallThatCannotBePlacedAsDescribedIsRefused() {
 
 	missing := valid
 	missing.To = ""
-	s.ErrorContains(missing.Validate(), "from and a to")
+	s.ErrorContains(missing.Validate(), "from and to must not be empty")
 	s.ErrorIs(missing.Validate(), ErrInvalid)
 
 	unbridged := valid
@@ -261,19 +269,19 @@ func (s *PhoneSuite) TestACallThatCannotBePlacedAsDescribedIsRefused() {
 
 	backwards := valid
 	backwards.RingTimeout = -time.Second
-	s.ErrorContains(backwards.Validate(), "less than no time")
+	s.ErrorContains(backwards.Validate(), "ring_timeout_seconds must be 0 or higher")
 	s.ErrorIs(backwards.Validate(), ErrInvalid)
 
 	words := valid
 	words.InitialDigits = "extension four"
-	s.ErrorContains(words.Validate(), "keypad can press")
+	s.ErrorContains(words.Validate(), "the digits contain the incorrect key")
 	s.ErrorIs(words.Validate(), ErrInvalid)
 
 	// Twilio stops at 32, so more than that is a call that would be placed with the
 	// digits silently truncated at whichever vendor happened to answer.
 	long := valid
 	long.InitialDigits = strings.Repeat("1", maxInitialDigits+1)
-	s.ErrorContains(long.Validate(), "than the 32")
+	s.ErrorContains(long.Validate(), "initial_digits must have 32 characters or fewer")
 	s.ErrorIs(long.Validate(), ErrInvalid)
 }
 
@@ -294,9 +302,18 @@ func (s *PhoneSuite) TestALineThatWasNotPlacedFromHereCannotPressAnything() {
 	service, err := NewService(ServiceOptions{Registry: NewRegistry(s.config())})
 	s.Require().NoError(err)
 
-	line := service.Line(LineOptions{From: "+15125551234", CallID: "support-line"})
+	line := service.Line(s.ctx, LineOptions{From: "+15125551234", CallID: "support-line"})
 
 	s.ErrorContains(line.SendDigits(s.ctx, "1"), "not placed from here")
+}
+
+func (s *PhoneSuite) TestALineWithNoStoreHasNothingToPressOn() {
+	service, err := NewService(ServiceOptions{Registry: NewRegistry(s.config())})
+	s.Require().NoError(err)
+
+	line := service.Line(s.ctx, LineOptions{From: "+15125551234", CallID: "support-line", VendorCallID: "v3:abc"})
+
+	s.False(line.Placed())
 }
 
 func (s *PhoneSuite) TestACallSaysWhatItIsMissing() {
@@ -325,11 +342,61 @@ func (s *PhoneSuite) TestAVendorThatCannotSendAPasswordWillNotDialWithoutAnAllow
 	_, err = trunkAllowlist(Vendor{Vendor: "bandwidth", TrunkAuth: TrunkAllowlist})
 	s.ErrorContains(err, "none are declared")
 
-	// A vendor that can send the password needs no allowlist, and gets none: adding one
-	// would refuse its calls from anywhere the list did not happen to mention.
-	allowed, err = trunkAllowlist(Vendor{Vendor: "twilio", TrunkAuth: TrunkPassword})
+	// A vendor that can send the password needs no allowlist, and gets none unless it declares
+	// its addresses, which it then gets as well as the password.
+	allowed, err = trunkAllowlist(Vendor{Vendor: "plivo", TrunkAuth: TrunkPassword})
 	s.Require().NoError(err)
 	s.Empty(allowed)
+	allowed, err = trunkAllowlist(Vendor{Vendor: "twilio", TrunkAuth: TrunkPassword, Signalling: []string{"192.0.2.0/30"}})
+	s.Require().NoError(err)
+	s.Equal([]string{"192.0.2.0/30"}, allowed)
+}
+
+// Twilio is declared with the signalling ranges it publishes, and still sends a password. The
+// count and one range are pinned so an edit to the list shows here; Telnyx and Plivo declare none.
+func (s *PhoneSuite) TestTwilioIsDeclaredWithItsPublishedSignallingRanges() {
+	config, err := DefaultConfig()
+	s.Require().NoError(err)
+	twilio, ok := config.Lookup("twilio")
+	s.Require().True(ok)
+
+	s.Equal(TrunkPassword, twilio.Authenticates())
+	s.Len(twilio.Signalling, 8)
+	s.Contains(twilio.Signalling, "54.172.60.0/30", "North America Virginia, the edge <Sip> sends from by default")
+	for _, signalling := range twilio.Signalling {
+		prefix, err := netip.ParsePrefix(signalling)
+		s.Require().NoError(err, signalling)
+		s.Equal(prefix.Masked(), prefix, "%s names a network, not an address in one", signalling)
+	}
+	for _, name := range []string{"telnyx", "plivo"} {
+		declared, ok := config.Lookup(name)
+		s.Require().True(ok)
+		s.Empty(declared.Signalling, name)
+	}
+}
+
+func (s *PhoneSuite) TestALoggedBridgeLeavesOutItsPassword() {
+	var logged strings.Builder
+	logger := slog.New(slog.NewTextHandler(&logged, nil))
+	password := uuid.NewString()
+
+	logger.Info("attached", "bridge", Bridge{URI: "sip:+15550100@sip.example.test", Username: "trunk-user", Password: password})
+
+	s.NotContains(logged.String(), password)
+	s.Contains(logged.String(), "trunk-user")
+}
+
+func (s *PhoneSuite) TestALoggedAttachmentOrLineLeavesOutTheBridgePasswordAndHeader() {
+	var logged strings.Builder
+	logger := slog.New(slog.NewTextHandler(&logged, nil))
+	password, header := uuid.NewString(), "X-Line-"+uuid.NewString()
+	bridge := Bridge{URI: "sip:+15550100@sip.example.test", Username: "trunk-user", Password: password, CallIDHeader: header}
+
+	logger.Info("attached", "attached", Attached{TrunkID: "trunk-1", Bridge: bridge}, "line", TrunkLine{TrunkID: "trunk-1", Bridge: bridge})
+
+	s.NotContains(logged.String(), password)
+	s.NotContains(logged.String(), header, "the header name lets a sender name the line's calls")
+	s.Contains(logged.String(), "trunk-1")
 }
 
 func (s *PhoneSuite) TestAttachDerivesItsAllowlistFromTheVendorDeclaration() {
@@ -597,14 +664,18 @@ type stub struct {
 	offers      []Available
 	err         error
 	unsupported []Filter
+	// onHangUp, if set, runs while this vendor hangs up a call.
+	onHangUp func(context.Context)
 	// undialable are the call features this vendor cannot express.
 	undialable []CallFeature
 	// searched counts the times this vendor was actually asked, so a skip can be told
 	// apart from an empty answer.
 	searched int
 	// dialed is the last call this vendor was asked to place, so a test can see what the
-	// service passed on rather than only that it passed something.
+	// service passed on rather than only that it passed something, and called the id it
+	// gave that call, a new one each dial as a vendor's is.
 	dialed Outbound
+	called string
 	// inbound is the last number this vendor was told to send to a bridge, so a test can see
 	// the address the service passed on.
 	inbound Inbound
@@ -613,11 +684,14 @@ type stub struct {
 	monthly  int64
 	vendorID string
 	// ordered counts the numbers this vendor was asked to sell, and released the numbers it
-	// was told to take back.
+	// was told to take back. holds is the numbers it sold and still holds.
 	ordered  int
 	released []string
-	// releaseErr is what a release answers, the vendor's other answers left to err.
-	releaseErr error
+	holds    map[string]bool
+	// releaseErr is what a release answers, the vendor's other answers left to err. doneErr is
+	// what a purchase or a release answers once the vendor has done it, as an answer lost to a
+	// timeout is.
+	releaseErr, doneErr error
 	// stopped are the numbers this vendor was told to stop sending callers to the trunk.
 	stopped []string
 	// leg is how this vendor's leg reaches Stream: per call unless a test says otherwise.
@@ -648,12 +722,30 @@ func (s *stub) BuyNumber(_ context.Context, order Order) (Number, error) {
 	if s.err != nil {
 		return Number{}, s.err
 	}
+	if s.holds == nil {
+		s.holds = map[string]bool{}
+	}
+	s.holds[order.E164] = true
+	if s.doneErr != nil {
+		return Number{}, s.doneErr
+	}
 	return Number{E164: order.E164, Vendor: s.vendor, VendorID: s.vendorID, Country: "US", MonthlyCostMicros: s.monthly}, nil
 }
 
 func (s *stub) ReleaseNumber(_ context.Context, e164 string) error {
 	s.released = append(s.released, e164)
-	return cmp.Or(s.releaseErr, s.err)
+	if err := cmp.Or(s.releaseErr, s.err); err != nil {
+		return err
+	}
+	delete(s.holds, e164)
+	return s.doneErr
+}
+
+func (s *stub) HoldsNumber(_ context.Context, e164 string) (string, bool, error) {
+	if s.err != nil {
+		return "", false, s.err
+	}
+	return s.vendorID, s.holds[e164], nil
 }
 
 func (s *stub) ConfigureInbound(_ context.Context, inbound Inbound) error {
@@ -666,7 +758,8 @@ func (s *stub) Dial(_ context.Context, outbound Outbound) (Dialed, error) {
 	if s.err != nil {
 		return Dialed{}, s.err
 	}
-	return Dialed{VendorCallID: s.vendor + "-call", Status: "dialing"}, nil
+	s.called = s.vendor + "-call-" + uuid.NewString()
+	return Dialed{VendorCallID: s.called, Status: "dialing"}, nil
 }
 
 func (s *stub) SendDigits(_ context.Context, vendorCallID, digits string) error {
@@ -704,8 +797,11 @@ func (s *stub) ReadMachine(_ string, body []byte) (MachineReport, error) {
 	return MachineReport{Machine: Machine(form.Get("machine")), Word: form.Get("machine")}, nil
 }
 
-func (s *stub) HangUp(_ context.Context, vendorCallID string) error {
+func (s *stub) HangUp(ctx context.Context, vendorCallID string) error {
 	s.hungUp = append(s.hungUp, vendorCallID)
+	if s.onHangUp != nil {
+		s.onHangUp(ctx)
+	}
 	return s.err
 }
 
@@ -803,6 +899,6 @@ func (s *PhoneSuite) TestANumberThatCannotBeDialedIsErrNotDialable() {
 func (s *PhoneSuite) TestAPremiumNumberIsStillRefusedAsADestination() {
 	err := Dialable("+19005550123")
 	s.ErrorIs(err, ErrDestinationRefused)
-	s.Contains(err.Error(), "premium-rate")
+	s.EqualError(err, "to must not be a premium-rate number")
 	s.NotContains(err.Error(), ErrNotDialable.Error())
 }

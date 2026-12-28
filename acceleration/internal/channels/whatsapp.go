@@ -33,7 +33,7 @@ func (p *whatsAppProvider) Kind() Kind { return WhatsApp }
 // message having been answered already rather than by its age.
 func (p *whatsAppProvider) Verify(account Account, header http.Header, body []byte, _ time.Time) error {
 	if account.Signing == "" {
-		return fmt.Errorf("%w: this line has no app secret to check it against", ErrUnsigned)
+		return fmt.Errorf("%w: the line has no app secret", ErrUnsigned)
 	}
 	mac := hmac.New(sha256.New, []byte(account.Signing))
 	mac.Write(body)
@@ -91,7 +91,7 @@ type whatsAppDelivery struct {
 func (p *whatsAppProvider) Parse(body []byte) ([]Message, error) {
 	var delivered whatsAppDelivery
 	if err := json.Unmarshal(body, &delivered); err != nil {
-		return nil, fmt.Errorf("channels: that is not a WhatsApp delivery: %w", err)
+		return nil, fmt.Errorf("the body is not a valid WhatsApp delivery")
 	}
 	var messages []Message
 	for _, entry := range delivered.Entry {
@@ -132,8 +132,14 @@ func (p *whatsAppProvider) Parse(body []byte) ([]Message, error) {
 	return messages, nil
 }
 
-// Send writes the reply back, one request per part: the text, then each file, then the
-// button for a login. Meta takes one thing per message.
+// Send writes the reply as one request per part, since Meta takes one thing per message: the
+// text, then each file, then a button that opens the connector login if there is one.
+//
+// The text message has no preview_url on purpose. Meta documents it as the switch that asks
+// the client to render a link preview, and says a client "renders a clickable link instead if
+// you omit preview_url"
+// (https://developers.facebook.com/documentation/business-messaging/whatsapp/messages/text-messages.md,
+// opened November 29, 2026).
 func (p *whatsAppProvider) Send(ctx context.Context, account Account, thread string, reply Reply) (Sent, error) {
 	var bodies []map[string]any
 	if reply.Text != "" {

@@ -5,7 +5,6 @@ package api
 import (
 	"context"
 	"net/http"
-	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -31,7 +30,7 @@ func (s *ConnectionToolsSuite) TestOnlyTheAppsBackendMayApproveTools() {
 // for a bearer connection, which no consent ever moves to a new grant.
 func (s *ConnectionToolsSuite) TestApprovingAChangedToolPinsItAndValidateAnswersConnected() {
 	id := s.connected(bearer.Name)
-	s.pin(id, map[string]string{"echo": "pinned-before-it-changed"})
+	s.pin(id, map[string]string{"echo": pinnedBefore})
 	s.Require().Equal(validationNeedsReapproval, string(s.validate(id).Status))
 	listed := s.listedDigests(id)
 
@@ -40,7 +39,7 @@ func (s *ConnectionToolsSuite) TestApprovingAChangedToolPinsItAndValidateAnswers
 		s.approval(id, "echo"), &approved))
 
 	s.Equal(ApprovedConnectionTools{ConnectionID: id, Tools: []ApprovedConnectionTool{
-		{Name: "echo", SchemaDigest: listed["echo"], PreviousSchemaDigest: "pinned-before-it-changed"}}}, approved)
+		{Name: "echo", SchemaDigest: listed["echo"], PreviousSchemaDigest: pinnedBefore}}}, approved)
 	s.Equal(map[string]string{"echo": listed["echo"]}, s.pins(id))
 	validation := s.validate(id)
 	s.Equal(validationConnected, string(validation.Status))
@@ -62,7 +61,7 @@ func (s *ConnectionToolsSuite) TestApprovingAChangedToolPinsItAndValidateAnswers
 // fail's is not, so neither moves.
 func (s *ConnectionToolsSuite) TestADigestOtherThanTheListedOneIsAConflictAndNothingIsApproved() {
 	id := s.connected(bearer.Name)
-	before := map[string]string{"echo": "pinned-before-it-changed", "fail": "pinned-before-it-changed"}
+	before := map[string]string{"echo": pinnedBefore, "fail": pinnedBefore}
 	s.pin(id, before)
 	s.validate(id)
 	approval := s.approval(id, "echo", "fail")
@@ -71,7 +70,7 @@ func (s *ConnectionToolsSuite) TestADigestOtherThanTheListedOneIsAConflictAndNot
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/connections/"+id+"/tools/approve", approval)
 
 	s.Equal(http.StatusConflict, status)
-	s.Contains(failure, "the connection lists fail at another schema_digest")
+	s.Contains(failure, `the schema_digest is not current for the tools "fail"`)
 	s.NotContains(failure, "echo")
 	s.Equal(before, s.pins(id))
 	s.Equal(validationNeedsReapproval, string(s.validate(id).Status))
@@ -79,7 +78,7 @@ func (s *ConnectionToolsSuite) TestADigestOtherThanTheListedOneIsAConflictAndNot
 
 func (s *ConnectionToolsSuite) TestAToolTheConnectionDoesNotListIsRefusedAndNothingIsApproved() {
 	id := s.connected(bearer.Name)
-	before := map[string]string{"echo": "pinned-before-it-changed"}
+	before := map[string]string{"echo": pinnedBefore}
 	s.pin(id, before)
 	s.validate(id)
 	approval := s.approval(id, "echo")
@@ -89,7 +88,7 @@ func (s *ConnectionToolsSuite) TestAToolTheConnectionDoesNotListIsRefusedAndNoth
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/connections/"+id+"/tools/approve", approval)
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `the connection lists no tool named "delete_workspace"`)
+	s.Contains(failure, `the connection has no tool with the name "delete_workspace"`)
 	s.Equal(before, s.pins(id))
 }
 
@@ -101,7 +100,7 @@ func (s *ConnectionToolsSuite) TestAToolNamedTwiceIsRefused() {
 		s.approval(id, "echo", "echo"))
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `tool "echo" is named twice`)
+	s.Contains(failure, `the tool "echo" is in tools more than once`)
 	s.Empty(s.pins(id))
 }
 
@@ -118,7 +117,7 @@ func (s *ConnectionToolsSuite) approval(id string, tools ...string) map[string]a
 
 // pins are the digests the connection's tools are pinned at for its current grant.
 func (s *ConnectionToolsSuite) pins(id string) map[string]string {
-	pins, err := s.store.ConnectorToolPins(context.Background(), id, s.connectedAt(id))
+	pins, err := s.store.ConnectorToolPins.Select(context.Background(), id, s.connectedAt(id))
 	s.Require().NoError(err)
 	return pins
 }
@@ -131,10 +130,11 @@ func (s *SessionConnectorsSuite) TestAToolApprovedAgainIsOfferedToTheNextSession
 	connector := s.connector()
 	mine, echo := s.connection(s.client, connector)
 	config := s.config(s.binding("crm", connector, "session", "", map[string]any{"name": "echo"}))
-	connection, err := s.store.ConnectorConnection(context.Background(), s.customerID(), mine)
+	connection, err := s.store.ConnectorConnections.Get(context.Background(), s.customerID(), mine)
 	s.Require().NoError(err)
-	_, err = s.store.PinConnectorTools(context.Background(), mine, connection.ConnectedAt,
-		map[string]string{"echo": "pinned-before-it-changed"})
+	_, err = s.store.ConnectorToolPins.Pin(context.Background(), mine, connection.ConnectedAt,
+		atDigests(map[string]string{"echo": pinnedBefore}))
+
 	s.Require().NoError(err)
 	backend := s.serverClient.actingFor(s.client)
 	validate := func() ConnectionValidation {
@@ -163,7 +163,7 @@ func (s *SessionConnectorsSuite) TestAToolApprovedAgainIsOfferedToTheNextSession
 func (s *ConnectionToolsSuite) racedApprove(id string, change string, args ...any) (int, string) {
 	approval := s.approval(id, "echo")
 	ctx := context.Background()
-	tx, err := s.store.DB().BeginTx(ctx, nil)
+	tx, err := s.store.GlobalDB().BeginTx(ctx, nil)
 	s.Require().NoError(err)
 	defer func() { _ = tx.Rollback() }()
 	_, err = tx.ExecContext(ctx, "SELECT 1 FROM connector_connections WHERE id = ? FOR UPDATE", id)
@@ -177,12 +177,7 @@ func (s *ConnectionToolsSuite) racedApprove(id string, change string, args ...an
 		status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/connections/"+id+"/tools/approve", approval)
 		done <- answer{status, failure}
 	}()
-	s.Require().Eventually(func() bool {
-		var waiting int
-		_ = s.store.DB().QueryRowContext(ctx, "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "+
-			"AND wait_event_type = 'Lock' AND query LIKE '%FOR SHARE%'").Scan(&waiting)
-		return waiting > 0
-	}, 10*time.Second, 10*time.Millisecond)
+	s.awaitLockWait("FOR SHARE", id)
 	_, err = tx.ExecContext(ctx, change, args...)
 	s.Require().NoError(err)
 	s.Require().NoError(tx.Commit())
@@ -192,20 +187,20 @@ func (s *ConnectionToolsSuite) racedApprove(id string, change string, args ...an
 
 func (s *ConnectionToolsSuite) TestAPinMovedDuringTheApproveIsAConflict() {
 	id := s.connected(bearer.Name)
-	s.pin(id, map[string]string{"echo": "pinned-before-it-changed"})
+	s.pin(id, map[string]string{"echo": pinnedBefore})
 	s.validate(id)
 
 	status, failure := s.racedApprove(id, "UPDATE connector_tool_pins SET schema_digest = 'another-approve-came-first' "+
 		"WHERE connection_id = ? AND tool_name = 'echo'", id)
 
 	s.Equal(http.StatusConflict, status)
-	s.Contains(failure, "nothing was approved")
+	s.Contains(failure, "a pin or the grant of the connection changed during the approval")
 	s.Equal(map[string]string{"echo": "another-approve-came-first"}, s.pins(id))
 }
 
 func (s *ConnectionToolsSuite) TestAConnectionDeletedDuringTheApproveIsNotFound() {
 	id := s.connected(bearer.Name)
-	s.pin(id, map[string]string{"echo": "pinned-before-it-changed"})
+	s.pin(id, map[string]string{"echo": pinnedBefore})
 	s.validate(id)
 
 	status, _ := s.racedApprove(id, "UPDATE connector_connections SET deleted_at = now() WHERE id = ?", id)
@@ -218,10 +213,11 @@ func (s *ConnectionToolsSuite) TestAConnectionDeletedDuringTheApproveIsNotFound(
 func (s *SessionConnectorsSuite) TestOnlyTheOwnersBackendApprovesTheirTools() {
 	connector := s.connector()
 	mine, echo := s.connection(s.client, connector)
-	connection, err := s.store.ConnectorConnection(context.Background(), s.customerID(), mine)
+	connection, err := s.store.ConnectorConnections.Get(context.Background(), s.customerID(), mine)
 	s.Require().NoError(err)
-	_, err = s.store.PinConnectorTools(context.Background(), mine, connection.ConnectedAt,
-		map[string]string{"echo": "pinned-before-it-changed"})
+	_, err = s.store.ConnectorToolPins.Pin(context.Background(), mine, connection.ConnectedAt,
+		atDigests(map[string]string{"echo": pinnedBefore}))
+
 	s.Require().NoError(err)
 	body := map[string]any{"tools": []map[string]any{echo}}
 
@@ -229,9 +225,9 @@ func (s *SessionConnectorsSuite) TestOnlyTheOwnersBackendApprovesTheirTools() {
 		"/v1/agents/connections/"+mine+"/tools/approve", body, nil))
 	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodPost, "/v1/agents/connections/"+mine+"/tools/approve", body, nil))
 
-	pins, err := s.store.ConnectorToolPins(context.Background(), mine, connection.ConnectedAt)
+	pins, err := s.store.ConnectorToolPins.Select(context.Background(), mine, connection.ConnectedAt)
 	s.Require().NoError(err)
-	s.Equal(map[string]string{"echo": "pinned-before-it-changed"}, pins)
+	s.Equal(map[string]string{"echo": pinnedBefore}, pins)
 	s.Equal(http.StatusOK, s.serverClient.actingFor(s.client).do(http.MethodPost,
 		"/v1/agents/connections/"+mine+"/tools/approve", body, nil))
 }

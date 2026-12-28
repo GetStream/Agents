@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -30,6 +31,9 @@ var documentedEnds = map[EndReason][3]string{
 	"agent_hangup":           {"false", "none", "conversation"},
 	"transferred":            {"false", "none", "conversation"},
 	"hangup":                 {"false", "caller", "conversation"},
+	"alone":                  {"false", "caller", "conversation"},
+	"max_duration":           {"false", "none", "conversation"},
+	"idle":                   {"false", "caller", "conversation"},
 	"start":                  {"true", "carrier", "ringing"},
 	"unanswered":             {"false", "caller", "ringing"},
 	"voicemail":              {"false", "none", "ringing"},
@@ -135,7 +139,7 @@ func (s *SessionSuite) TestASessionClosedByItsCallerIsActiveUntilThenAndEndsOnce
 	s.manages()
 	active, before := s.active(), s.allEnds()
 
-	created := s.joins(Spec{})
+	created := s.joins(Spec{Origin: OriginBackend})
 	s.Equal(active+1, s.active(), "a held session is not counted")
 
 	closed, err := s.manager.Close(created.ID(), backend("acme"))
@@ -177,7 +181,7 @@ func (s *SessionSuite) TestASessionItsAgentHungUpEndsAsTheAgentsHangup() {
 	s.hangingUp()
 	active, before := s.active(), s.allEnds()
 
-	created := s.joins(Spec{ID: "session-1", CallID: "their-call", ConfigID: "cfg-1", Calls: endsCalls()})
+	created := s.joins(Spec{Origin: OriginBackend, ID: "session-1", CallID: "their-call", ConfigID: "cfg-1", Calls: endsCalls()})
 	s.hangsUp(created)
 
 	s.eventually(func() bool { return s.active() == active }, "a hung up session is still counted")
@@ -216,8 +220,8 @@ func (s *SessionSuite) TestTheSessionAnAgentLeftBehindEndsAsClosedAndItsSuccesso
 	s.manages()
 	active, before := s.active(), s.allEnds()
 
-	left := s.joins(Spec{CallID: "call-1"})
-	s.joins(Spec{CallID: "call-1"})
+	left := s.joins(Spec{Origin: OriginBackend, CallID: "call-1"})
+	s.joins(Spec{Origin: OriginBackend, CallID: "call-1"})
 
 	s.Equal(Ended, left.State())
 	s.Equal(active+1, s.active(), "both sessions are counted, or neither")
@@ -227,8 +231,8 @@ func (s *SessionSuite) TestTheSessionAnAgentLeftBehindEndsAsClosedAndItsSuccesso
 func (s *SessionSuite) TestShutdownEndsEverySessionAsShutdown() {
 	s.manages()
 	active, before := s.active(), s.allEnds()
-	first := s.joins(Spec{CallID: "call-1"})
-	s.joins(Spec{CallID: "call-2", CustomerID: "other"})
+	first := s.joins(Spec{Origin: OriginBackend, CallID: "call-1"})
+	s.joins(Spec{Origin: OriginBackend, CallID: "call-2", CustomerID: "other"})
 
 	s.Require().NoError(s.manager.Shutdown())
 
@@ -244,7 +248,8 @@ func (s *SessionSuite) TestASessionWhoseCallRefusedTheAgentEndsOnceAsAFailedCrea
 	s.manages()
 	active, before := s.active(), s.allEnds()
 
-	_, err := s.manager.Create(s.ctx, Spec{
+	_, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend,
+
 		CallID: "call-1", CustomerID: "acme", Edge: refusedEdge{newQuietEdge()},
 		LLMTarget: "en-low-latency", STTTarget: "en-low-latency", TTSTarget: "en-low-latency",
 	})
@@ -260,7 +265,8 @@ func (s *SessionSuite) TestASessionWhoseCallRefusedTheAgentForNoVideoEndsAsACrea
 	s.manages()
 	active, before := s.active(), s.allEnds()
 
-	_, err := s.manager.Create(s.ctx, Spec{
+	_, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend,
+
 		CallID: "call-1", CustomerID: "acme", Edge: noVideoEdge{newQuietEdge()},
 		LLMTarget: "en-low-latency", STTTarget: "en-low-latency", TTSTarget: "en-low-latency",
 	})
@@ -275,7 +281,7 @@ func (s *SessionSuite) TestARefusedSpecIsNoSessionEnd() {
 	s.manages()
 	before := s.allEnds()
 
-	_, err := s.manager.Create(s.ctx, Spec{CallID: "call-1", CustomerID: "acme", STSTarget: "en-low-latency"})
+	_, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend, CallID: "call-1", CustomerID: "acme", STSTarget: "en-low-latency"})
 	s.Require().Error(err)
 
 	s.Equal(before, s.allEnds())
@@ -286,7 +292,7 @@ func (s *SessionSuite) TestMovingASessionOntoACallAndOffItEndsNothing() {
 	// end, or as the agent dropping out.
 	s.manages()
 	active, before := s.active(), s.allEnds()
-	created := s.writes(Spec{})
+	created := s.writes(Spec{Origin: OriginBackend})
 
 	s.Require().NoError(created.StartVoice(s.ctx, Call{}))
 	s.Require().NoError(created.StopVoice(s.ctx))
@@ -299,26 +305,246 @@ func (s *SessionSuite) TestMovingASessionOntoACallAndOffItEndsNothing() {
 	s.endedOnce(before, "closed")
 }
 
-func (s *SessionSuite) TestASessionWhoseSpeechModelDroppedOutEndsAsAFailedModel() {
-	// Catches a speech-to-speech vendor failing the agent off the call counted as whatever
-	// closed the session after it, or as a failure of the router's own.
+func (s *SessionSuite) TestASessionWhoseSpeechModelDroppedOutEndsAtTheHangupTimeoutAsAFailedModel() {
+	// Catches a session that is not a phone session held open after its agent left the call
+	// by itself, with nothing but its caller to end it, an end sooner than the hangup timeout
+	// that leaves no time to start voice again, a row keeping a reason other than the
+	// failure counted, and an end set by a start timeout in place of the hangup timeout.
 	speech := s.dropsOut()
 	s.manages()
+	// The start timeouts are far past the hangup timeout, so only the hangup timeout can end it.
+	inbound, outbound := inboundStartTimeout, outboundStartTimeout
+	inboundStartTimeout, outboundStartTimeout = time.Hour, time.Hour
+	s.T().Cleanup(func() { inboundStartTimeout, outboundStartTimeout = inbound, outbound })
 	active, before := s.active(), s.allEnds()
-	created := s.joins(Spec{STSTarget: "en-low-latency"})
+	created := s.joins(Spec{Origin: OriginBackend, STSTarget: "en-low-latency"})
 	s.eventually(func() bool { return speech.opened() }, "the speech-to-speech model was never opened")
 
 	speech.fail()
 	s.eventually(func() bool { return s.call().gone() }, "the agent did not leave the call")
-	s.Equal(Live, created.State(), "the session ended with its agent")
-	s.Equal(active+1, s.active())
+
+	never(s.T(), func() bool { return created.State() == Ended }, hangupTimeout/2, 5*time.Millisecond,
+		"the session ended with its agent, leaving no time to start voice again")
+	s.timedOut(created)
+	s.Equal(active, s.active())
+	s.endsAs(created, before, EndModelFailed)
+}
+
+func (s *SessionSuite) TestRestartingVoiceAfterTheAgentLeftKeepsTheSession() {
+	// Catches the timeout an agent that left by itself set still ending the session after
+	// voice was stopped and started again on it, with another agent on the call.
+	speech := s.dropsOut()
+	s.manages()
+	before := s.allEnds()
+	created := s.joins(Spec{Origin: OriginBackend, STSTarget: "en-low-latency"})
+	s.eventually(func() bool { return speech.opened() }, "the speech-to-speech model was never opened")
+	speech.fail()
+	s.eventually(func() bool { return s.call().gone() }, "the agent did not leave the call")
+
+	speech.gone.Store(false)
+	s.Require().NoError(created.StopVoice(s.ctx))
+	s.Require().NoError(created.StartVoice(s.ctx, Call{}))
+	s.Require().Len(s.edges, 2, "voice did not start on a new agent")
+	s.False(s.call().gone(), "the new agent left the call")
+
+	s.outlivesPhoneTimeouts(created)
+	closed, err := s.manager.Close(created.ID(), backend("acme"))
+	s.Require().NoError(err)
+	s.Require().True(closed)
+	s.endsAs(created, before, EndModelFailed)
+}
+
+func (s *SessionSuite) TestASessionWhoseSpeechModelClosedBeforeAnybodyJoinedEndsAsAlone() {
+	// Catches two defects. The router counts a session whose caller never came as a router failure.
+	// The session ends sooner than the hangup timeout, so there is no time to start voice again.
+	speech := s.dropsOut()
+	s.manages()
+	before := s.allEnds()
+	created := s.joins(Spec{Origin: OriginBackend, STSTarget: "en-low-latency"})
+	s.eventually(func() bool { return speech.opened() }, "the speech-to-speech model was never opened")
+	s.settles(created)
+
+	speech.finish()
+	s.eventually(func() bool { return s.call().gone() }, "the agent did not leave the call")
+
+	never(s.T(), func() bool { return created.State() == Ended }, hangupTimeout/2, 5*time.Millisecond,
+		"the session ended with its agent, so there was no time to start voice again")
+	s.timedOut(created)
+	s.endsAs(created, before, TimeoutAlone)
+}
+
+func (s *SessionSuite) TestASessionWhoseSpeechModelClosedAfterAVisitorLeftEndsAsAFailedAgent() {
+	// Catches a defect: the router judges a session by who is in the call when its agent leaves.
+	// The router must judge it by whether anybody ever came.
+	speech := s.dropsOut()
+	s.manages()
+	before := s.allEnds()
+	created := s.rings(Spec{Origin: OriginBackend, STSTarget: "en-low-latency"}, visitor)
+	events := s.watches(created)
+	s.eventually(func() bool { return speech.opened() }, "the speech-to-speech model was never opened")
+	s.settles(created)
+	s.call().leaves(visitor)
+	s.saw(events, visitor, false)
+
+	speech.finish()
+
+	s.timedOut(created)
+	s.endsAs(created, before, EndAgentFailed)
+}
+
+func (s *SessionSuite) TestTheIdleTimerOfAnEmptyCallDoesNotEndAsAloneASessionWhoseAgentFailed() {
+	// Catches a defect: the idle timer expires during the agent hangup timeout, so the session
+	// ends as alone and the failure is not counted.
+	speech := s.dropsOut()
+	s.manages()
+	before := s.allEnds()
+	created := s.rings(Spec{Origin: OriginBackend, STSTarget: "en-low-latency"}, visitor)
+	events := s.watches(created)
+	s.eventually(func() bool { return speech.opened() }, "the speech-to-speech model was never opened")
+	s.settles(created)
+	s.call().leaves(visitor)
+	s.saw(events, visitor, false)
+
+	speech.finish()
+	// agentLeft is set after consume stops the idle timer, so the short timeout below cannot
+	// expire before the stop.
+	s.eventually(func() bool { return created.agentLeft.Load() }, "the session did not see the agent leave")
+	setTestIdleTimeout(created, testTimeout)
+
+	s.timedOut(created)
+	s.Equal(EndAgentFailed, created.kept(), "the end reason in the row must be EndAgentFailed")
+	s.eventually(func() bool { return s.ends(EndAgentFailed) == before[EndAgentFailed]+1 },
+		"the end was not counted under "+string(EndAgentFailed))
+	s.Equal(before[TimeoutAlone], s.ends(TimeoutAlone), "the end was counted under alone")
+}
+
+func (s *SessionSuite) TestASessionAVisitorLeftBeforeVoiceRestartedEndsAsAFailedAgent() {
+	// Catches a defect: the router judges a session only by the voice run that is on when its
+	// agent leaves. A visitor who was in the call in an earlier run must count.
+	speech := s.dropsOut()
+	s.manages()
+	before := s.allEnds()
+	created := s.rings(Spec{Origin: OriginBackend, STSTarget: "en-low-latency"}, visitor)
+	events := s.watches(created)
+	s.eventually(func() bool { return speech.opened() }, "the speech-to-speech model was never opened")
+	s.settles(created)
+	s.call().leaves(visitor)
+	s.saw(events, visitor, false)
+	speech.mu.Lock()
+	first := speech.current
+	speech.mu.Unlock()
+
+	s.present = nil
+	s.Require().NoError(created.StopVoice(s.ctx))
+	s.Require().NoError(created.StartVoice(s.ctx, Call{}))
+	s.Require().Len(s.edges, 2, "voice did not start on a new agent")
+	s.eventually(func() bool {
+		speech.mu.Lock()
+		defer speech.mu.Unlock()
+		return speech.current != first
+	}, "voice did not open a new speech-to-speech model")
+	s.settles(created)
+	speech.finish()
+
+	s.timedOut(created)
+	s.endsAs(created, before, EndAgentFailed)
+}
+
+func (s *SessionSuite) TestAPhoneSessionWhoseSpeechModelClosedBeforeAnybodyJoinedEndsAsAFailedAgent() {
+	// Catches a defect: the router counts a phone session as a session whose caller never came.
+	// The caller of a phone session can still ring.
+	speech := s.dropsOut()
+	s.manages()
+	inbound, outbound := inboundStartTimeout, outboundStartTimeout
+	inboundStartTimeout, outboundStartTimeout = time.Hour, time.Hour
+	s.T().Cleanup(func() { inboundStartTimeout, outboundStartTimeout = inbound, outbound })
+	before := s.allEnds()
+	created := s.rings(Spec{Origin: OriginBackend, Phone: &PhoneSpec{}, STSTarget: "en-low-latency"})
+	s.eventually(func() bool { return speech.opened() }, "the speech-to-speech model was never opened")
+	s.settles(created)
+
+	speech.finish()
+
+	s.timedOut(created)
+	s.endsAs(created, before, EndAgentFailed)
+}
+
+func (s *SessionSuite) TestASessionOnACallWithNoReportOfWhoCameEndsAsAFailedAgentWhenItsSpeechModelCloses() {
+	// Catches a defect: the router counts a call with no report of who came as a call that nobody
+	// came to. The router must end the session as a failed agent.
+	speech := s.dropsOut()
+	s.unattended = true
+	s.manages()
+	before := s.allEnds()
+	created := s.joins(Spec{Origin: OriginBackend, STSTarget: "en-low-latency"})
+	s.eventually(func() bool { return speech.opened() }, "the speech-to-speech model was never opened")
+
+	speech.finish()
+
+	s.timedOut(created)
+	s.endsAs(created, before, EndAgentFailed)
+}
+
+func (s *SessionSuite) TestRestartingVoiceAfterAnAgentNobodyJoinedStoppedKeepsTheSession() {
+	// Catches a defect: the alone timeout of an agent that left a call nobody came to ends the
+	// session. This happens after voice was stopped and started again on the session.
+	speech := s.dropsOut()
+	s.manages()
+	before := s.allEnds()
+	created := s.joins(Spec{Origin: OriginBackend, STSTarget: "en-low-latency"})
+	s.eventually(func() bool { return speech.opened() }, "the speech-to-speech model was never opened")
+	s.settles(created)
+	speech.finish()
+	s.eventually(func() bool { return s.call().gone() }, "the agent did not leave the call")
+
+	speech.gone.Store(false)
+	s.Require().NoError(created.StopVoice(s.ctx))
+	s.Require().NoError(created.StartVoice(s.ctx, Call{}))
+	s.Require().Len(s.edges, 2, "voice did not start on a new agent")
+	s.False(s.call().gone(), "the new agent left the call")
+
+	s.outlivesPhoneTimeouts(created)
+	closed, err := s.manager.Close(created.ID(), backend("acme"))
+	s.Require().NoError(err)
+	s.Require().True(closed)
+	s.endsAs(created, before, EndClosed)
+}
+
+func (s *SessionSuite) TestARestartedAgentThatAnsweredEndsItsSessionAsClosedNotAsTheDropBefore() {
+	// Catches a session still counted as a failed agent at its end because an agent left it by
+	// itself before voice was started again, after the new agent answered.
+	speech := s.dropsOut()
+	s.manages()
+	before := s.allEnds()
+	created := s.joins(Spec{Origin: OriginBackend, STSTarget: "en-low-latency"})
+	s.eventually(func() bool { return speech.opened() }, "the speech-to-speech model was never opened")
+	speech.fail()
+	s.eventually(func() bool { return s.call().gone() }, "the agent did not leave the call")
+
+	speech.gone.Store(false)
+	s.Require().NoError(created.StopVoice(s.ctx))
+	s.Require().NoError(created.StartVoice(s.ctx, Call{}))
+	s.Require().Len(s.edges, 2, "voice did not start on a new agent")
+	created.replied.Store(true)
 
 	closed, err := s.manager.Close(created.ID(), backend("acme"))
 	s.Require().NoError(err)
 	s.Require().True(closed)
+	s.endedOnce(before, "closed")
+}
 
-	s.Equal(active, s.active())
-	s.endsAs(created, before, EndModelFailed)
+func (s *SessionSuite) TestStoppingVoiceKeepsATimeoutSetOnTheSession() {
+	// Catches a timeout set on the session dropped once voice moves to another agent: only
+	// the one an agent that left by itself set is over then.
+	s.manages()
+	created := s.joins(Spec{Origin: OriginBackend})
+
+	set := time.Now()
+	created.SetTimeout(2*hangupTimeout, TimeoutHangup)
+	s.Require().NoError(created.StopVoice(s.ctx))
+
+	s.timedOut(created)
+	s.GreaterOrEqual(time.Since(set), 2*hangupTimeout, "the timeout set on the session was moved")
 }
 
 func (s *SessionSuite) TestASessionWhoseSpeechModelDroppedOutBeforeItTimedOutEndsAsAFailedModel() {
@@ -327,10 +553,16 @@ func (s *SessionSuite) TestASessionWhoseSpeechModelDroppedOutBeforeItTimedOutEnd
 	speech := s.dropsOut()
 	s.manages()
 	before := s.allEnds()
-	created := s.joins(Spec{STSTarget: "en-low-latency"})
+	created := s.joins(Spec{Origin: OriginBackend, STSTarget: "en-low-latency"})
 	s.eventually(func() bool { return speech.opened() }, "the speech-to-speech model was never opened")
 	speech.fail()
 	s.eventually(func() bool { return s.call().gone() }, "the agent did not leave the call")
+	// The timeout set below replaces the one the agent leaving sets, not the other way round.
+	s.eventually(func() bool {
+		created.mu.Lock()
+		defer created.mu.Unlock()
+		return created.timeout != nil
+	}, "the agent leaving set no timeout")
 
 	created.SetTimeout(testTimeout, TimeoutHangup)
 	s.timedOut(created)
@@ -344,7 +576,7 @@ func (s *SessionSuite) TestASessionWhoseModelRefusedEveryTurnEndsAsAFailedModel(
 	// with nothing said, counted as a normal close.
 	s.manages()
 	active, before := s.active(), s.allEnds()
-	created := s.joins(Spec{})
+	created := s.joins(Spec{Origin: OriginBackend})
 	s.model.mu.Lock()
 	s.model.refuses = errors.New("401 Unauthorized: invalid api key")
 	s.model.mu.Unlock()
@@ -369,7 +601,7 @@ func (s *SessionSuite) TestASessionWhoseFlowControllerAnsweredAfterEveryReplyFai
 	s.speculates = true
 	s.manages()
 	before := s.allEnds()
-	created := s.joins(Spec{})
+	created := s.joins(Spec{Origin: OriginBackend})
 	s.model.mu.Lock()
 	s.model.refuses = errors.New("401 Unauthorized: invalid api key")
 	s.model.mu.Unlock()
@@ -406,7 +638,7 @@ func (s *SessionSuite) TestASessionThatLostOneTurnAfterAnsweringEndsAsClosed() {
 	// Catches a long call counted as failed over one turn its model lost.
 	s.manages()
 	before := s.allEnds()
-	created := s.joins(Spec{})
+	created := s.joins(Spec{Origin: OriginBackend})
 	s.hears(created)
 	s.model.mu.Lock()
 	s.model.refuses = errors.New("the provider is down")
@@ -479,23 +711,33 @@ func (s *SessionSuite) TestACreateTurnedAwayIsNoFailedCreate() {
 	before := s.allEnds()
 
 	first := newJoiningEdge()
-	lost := make(chan error, 1)
+	opened := make(chan *Session, 1)
 	go func() {
-		_, err := s.manager.Create(s.ctx, Spec{
+		created, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend,
+
 			ID: "session-dup", CallID: "call-1", CustomerID: "acme", Edge: first,
 			LLMTarget: "en-low-latency", STTTarget: "en-low-latency", TTSTarget: "en-low-latency",
 		})
-		lost <- err
+		s.NoError(err)
+		opened <- created
 	}()
 	<-first.entered
-	s.joins(Spec{ID: "session-dup", CallID: "call-2"})
+	_, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend,
+
+		ID: "session-dup", CallID: "call-2", CustomerID: "acme",
+		LLMTarget: "en-low-latency", STTTarget: "en-low-latency", TTSTarget: "en-low-latency",
+	})
+	s.Require().ErrorIs(err, ErrSessionExists)
 	close(first.allowed)
-	s.Require().ErrorIs(<-lost, ErrSessionExists)
+	held := <-opened
+	s.Require().NotNil(held)
 	s.Equal(before, s.allEnds(), "the create that lost the race was counted")
 
+	lost := make(chan error, 1)
 	late := newJoiningEdge()
 	go func() {
-		_, err := s.manager.Create(s.ctx, Spec{
+		_, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend,
+
 			CallID: "call-3", CustomerID: "acme", Edge: late,
 			LLMTarget: "en-low-latency", STTTarget: "en-low-latency", TTSTarget: "en-low-latency",
 		})
@@ -524,7 +766,8 @@ func (s *SessionSuite) TestACreateTurnedAwayIsNotCountedSilent() {
 	late.attended = true
 	lost := make(chan error, 1)
 	go func() {
-		_, err := s.manager.Create(s.ctx, Spec{
+		_, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend,
+
 			CallID: "call-3", CustomerID: "acme", Edge: late,
 			LLMTarget: "en-low-latency", STTTarget: "en-low-latency", TTSTarget: "en-low-latency",
 		})
@@ -542,7 +785,7 @@ func (s *SessionSuite) TestEveryEndSeriesIsADocumentedReason() {
 	// Catches a reason outside the documented set, or one whose failed value moved, which a
 	// dashboard or an alert would miss.
 	s.manages()
-	s.joins(Spec{CallID: "call-1"})
+	s.joins(Spec{Origin: OriginBackend, CallID: "call-1"})
 	s.Require().NoError(s.manager.Shutdown())
 
 	families, err := prometheus.DefaultGatherer.Gather()
@@ -570,7 +813,7 @@ func (s *SessionSuite) TestASpeechModelNoVendorWouldStartEndsAsAVendorFailedCrea
 	s.manages()
 	before := s.allEnds()
 
-	_, err := s.manager.Create(s.ctx, Spec{CallID: "call-1", CustomerID: "acme", STSTarget: "en-low-latency"})
+	_, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend, CallID: "call-1", CustomerID: "acme", STSTarget: "en-low-latency"})
 	s.Require().ErrorContains(err, "503 Service Unavailable")
 
 	s.endedOnce(before, EndCreateVendorFailed)
@@ -582,7 +825,7 @@ func (s *SessionSuite) TestASettingTheSpeechModelRefusedEndsAsARefusedCreate() {
 	s.manages()
 	before := s.allEnds()
 
-	_, err := s.manager.Create(s.ctx, Spec{CallID: "call-1", CustomerID: "acme", STSTarget: "en-low-latency"})
+	_, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend, CallID: "call-1", CustomerID: "acme", STSTarget: "en-low-latency"})
 	s.Require().ErrorIs(err, routing.ErrRequest)
 
 	s.endedOnce(before, EndCreateConfigRefused)
@@ -595,7 +838,7 @@ func (s *SessionSuite) TestASessionItsCustomerCannotPayForEndsAsACreateWithNoCre
 	s.manages()
 	before := s.allEnds()
 
-	_, err := s.manager.Create(s.ctx, Spec{CallID: "call-1", CustomerID: "acme", STSTarget: "en-low-latency"})
+	_, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend, CallID: "call-1", CustomerID: "acme", STSTarget: "en-low-latency"})
 	s.Require().ErrorIs(err, policy.ErrNoCredits)
 
 	s.endedOnce(before, EndCreateNoCredit)
@@ -891,6 +1134,15 @@ func (d *droppingSpeech) fail() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.current.Send(sts.Error{Provider: "stub", Model: "stub-sts", Err: errors.New("the model went away"), Fatal: true})
+}
+
+// finish closes the session of the model with no error. A vendor closes a session in this way
+// when it ends the session. The session cannot be opened again.
+func (d *droppingSpeech) finish() {
+	d.gone.Store(true)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.current.Send(sts.Disconnected{Provider: "stub", Model: "stub-sts", Reason: "finished", Clean: true})
 }
 
 // openSpeech is one session of a droppingSpeech: it hears and says nothing.

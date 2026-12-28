@@ -222,6 +222,20 @@ func (s *ServerSuite) TestEveryChangeIsRecordedAgainstTheActor() {
 	s.Equal([]string{"staff-1", "Ada"}, []string{entries[0].Actor, entries[0].ActorName})
 }
 
+func (s *ServerSuite) TestAnActorNameIsCutAtACharacter() {
+	for name, want := range map[string]string{
+		strings.Repeat("a", 300):       strings.Repeat("a", 200),
+		strings.Repeat("a", 199) + "Ł": strings.Repeat("a", 199),
+		strings.Repeat("Ł", 150):       strings.Repeat("Ł", 100),
+		strings.Repeat("a", 200):       strings.Repeat("a", 200),
+	} {
+		s.ok(http.StatusOK, nil, http.MethodPut, "/v1/manage/tiers/tier-a", server.TierSettings{FailMode: usage.FailOpen},
+			"X-Stream-Actor-Name", url.PathEscape(name))
+		audits := s.audits()
+		s.Equal(want, audits[len(audits)-1].ActorName, "name of %d bytes", len(name))
+	}
+}
+
 func (s *ServerSuite) TestAStandingAnswersTheTierItWasAskedAbout() {
 	file := s.seedDevTiers()
 
@@ -306,9 +320,42 @@ func (s *ServerSuite) TestGetTierAnswersTheFallbackForAnUnknownName() {
 
 	s.Equal(server.TierAnswer{Tier: file.Tiers[1]}, known)
 	s.Equal(server.TierAnswer{Tier: file.Tiers[0], FallbackTier: true}, unknown)
-	var list server.TierList
+	var list usage.TierList
 	s.ok(http.StatusOK, &list, http.MethodGet, "/v1/manage/tiers", nil)
 	s.Equal(file.Tiers, list.Tiers)
+}
+
+func (s *ServerSuite) TestARouterListsTheTiersWithTheIngestToken() {
+	file := s.seedDevTiers()
+
+	tiers, err := s.service.Client.Tiers(s.ctx)
+
+	s.Require().NoError(err)
+	s.Equal(file.Tiers, tiers)
+}
+
+// The tier list takes the ingest token only. The manage key does not open it.
+func (s *ServerSuite) TestTheTierListTakesNoOtherCredential() {
+	s.seedDevTiers()
+	for name, header := range map[string][2]string{
+		"no credential":    {},
+		"a wrong token":    {"Authorization", "Bearer " + s.service.Token + "x"},
+		"the manage key":   {"X-Manage-Key", s.service.ManageKey},
+		"the key as token": {"Authorization", "Bearer " + s.service.ManageKey},
+	} {
+		request, err := http.NewRequestWithContext(s.ctx, http.MethodGet, s.service.URL+usage.PathTiers, nil)
+		s.Require().NoError(err)
+		if header[0] != "" {
+			request.Header.Set(header[0], header[1])
+		}
+		response, err := http.DefaultClient.Do(request)
+		s.Require().NoError(err)
+		answer, err := io.ReadAll(response.Body)
+		s.Require().NoError(err)
+		s.Require().NoError(response.Body.Close())
+		s.Equal(http.StatusUnauthorized, response.StatusCode, "%s: %s", name, answer)
+		s.NotContains(string(answer), "tier-a", name)
+	}
 }
 
 func (s *ServerSuite) TestDeletingTheDefaultTierIsAConflict() {

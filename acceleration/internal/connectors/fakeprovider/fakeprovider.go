@@ -10,6 +10,7 @@ package fakeprovider
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -157,6 +159,9 @@ const (
 	// values are synthetic; token_type "user" and a refresh answering the same keys are
 	// unverified. Only Slack has this shape, so it is named for Slack. Its MCP endpoint names
 	// the user who consented in every tool's description, as Slack's does (describedFor).
+	// With CommaScopes, PathRevoke revokes a live access token and returns HTTP 200
+	// {"ok":true}. Refresh, unknown, and revoked tokens return HTTP 200
+	// {"ok":false,"error":"invalid_auth"} (docs.slack.dev/reference/methods/auth.revoke).
 	SlackUserToken Personality = "slack_user_token"
 	// CallbackRealmID adds realmId to the callback, as QuickBooks does: Intuit's SDK reads it
 	// from the redirect (oauth-jsclient src/OAuthClient.js createToken, params.realmId).
@@ -199,11 +204,8 @@ const (
 	// (core/testdata/recorded/salesforce.token.json). That the client credentials response
 	// carries it too is unverified.
 	IdentityURL Personality = "identity_url"
-	// OpenID adds an id_token to a code exchange whose consent asked for the openid scope, as
-	// Nessy does (origin/main at 7e238ffa, docs/mcp.md:115-123): HS256, 10 minutes, with iss
-	// the server, sub the user who consented, aud the client, exp, iat and email, their
-	// address (Email). Never on a refresh. Signed with a key of the fake's own, which a client
-	// that took the token from the token endpoint does not check (OIDC Core 3.1.3.7, item 6).
+	// OpenID adds an id_token with the user's email to a code exchange whose consent asked for openid.
+	// A refresh gets none. The token is signed with the fake's own key, which a client does not check.
 	OpenID Personality = "openid"
 	// SlackChannel plays Slack as an inbound channel (channel.go): Deliver posts an Events API
 	// event signed as Slack signs it (docs.slack.dev/authentication/verifying-requests-from-slack),
@@ -246,6 +248,8 @@ type Server struct {
 	RealmID     string
 	Shop        string
 	IdentityURL string
+	// APIKey is the key the HTTP API (PathAPI) takes in APIKeyHeader. Synthetic.
+	APIKey string
 
 	t      testing.TB
 	server *httptest.Server
@@ -270,6 +274,12 @@ type Server struct {
 	refreshScopeSent bool
 	// lostOnce is set when LostResponseOnce has dropped its one answer.
 	lostOnce bool
+	// refreshRefusal and refreshRefusalCode are what every refresh grant is answered with
+	// (RefuseRefreshes). With a zero status, refreshes are answered as usual.
+	refreshRefusal     int
+	refreshRefusalCode string
+	// beforeRevoke runs before each revoke is answered (BeforeRevoke).
+	beforeRevoke func()
 	// metadataClient fetches client metadata documents under ClientMetadataDocuments.
 	metadataClient *http.Client
 	// posts are the messages chat.postMessage took under SlackChannel.
@@ -288,9 +298,13 @@ type Server struct {
 	mcpStatus int
 	// mcpInstructions are what the MCP endpoint says about using its tools (InstructMCP).
 	mcpInstructions string
+	// scopedTool is a tool that tools/list lists only for a token with toolScope (ListOnlyWithScope).
+	scopedTool, toolScope string
 	// mcpHeaders are the headers of every request that reached the MCP endpoint, in order
 	// (MCPHeader).
 	mcpHeaders []http.Header
+	// apiRequests are the requests that reached the HTTP API, in order (APIRequests).
+	apiRequests []APIRequest
 
 	// The fake Slack (slack.go): configuration tokens by token, refresh tokens with whether
 	// they were spent, successful rotations, and apps by id in the order they were made.
@@ -368,6 +382,7 @@ func New(t testing.TB, personalities ...Personality) *Server {
 		// Nothing dials it; a manifest only captures it.
 		IdentityURL: "https://login.salesforce.com/id/00D" + strings.ToUpper(synthetic("org")[4:19]) +
 			"/005" + strings.ToUpper(synthetic("user")[5:20]),
+		APIKey:        synthetic("key"),
 		t:             t,
 		personalities: map[Personality]bool{},
 		clients:       map[string]*client{},
@@ -414,6 +429,17 @@ func (s *Server) Use(personalities ...Personality) {
 	s.lostOnce = false
 }
 
+// RefuseRefreshes makes every later refresh grant fail with status and {"error": code}, before the
+// client is authenticated, as a provider that dropped the client does with 401 invalid_client.
+// With RateLimited on, its 429 comes first. With CommaScopes the answer is 200 and
+// {"ok": false, "error": code}, whatever the status.
+// RefuseRefreshes(0, "") restores the normal answers.
+func (s *Server) RefuseRefreshes(status int, code string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refreshRefusal, s.refreshRefusalCode = status, code
+}
+
 // Client trusts the server's certificate. Hand it to the code under test in place of an
 // egress client, which refuses loopback.
 func (s *Server) Client() *http.Client {
@@ -439,6 +465,23 @@ func (s *Server) FetchClientMetadataWith(c *http.Client) {
 	// CIMD §5: «MUST NOT automatically follow HTTP redirects».
 	fetch.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	s.metadataClient = &fetch
+}
+
+// ServeClientMetadata starts a TLS server that serves the JSON document returns at a
+// client_id URL, points FetchClientMetadataWith at it, and returns that URL with a count of
+// the fetches the server answered. document gets the URL, so it can name itself.
+func (s *Server) ServeClientMetadata(document func(clientID string) any) (string, *atomic.Int32) {
+	var clientID string
+	fetches := new(atomic.Int32)
+	host := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fetches.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(document(clientID))
+	}))
+	s.t.Cleanup(host.Close)
+	clientID = host.URL + "/client"
+	s.FetchClientMetadataWith(host.Client())
+	return clientID, fetches
 }
 
 // SwitchAccount makes every later consent be by another user of the same workspace, as a
@@ -476,6 +519,14 @@ func (s *Server) Hits(path string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.hits[path]
+}
+
+// BeforeRevoke runs fn before each later revoke is answered, outside the server's lock, so a
+// test can act while a revoke is in flight, such as cancel the request that sent it. nil stops it.
+func (s *Server) BeforeRevoke(fn func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.beforeRevoke = fn
 }
 
 // Revoked is the kind of token each request to PathRevoke named, in order: "refresh_token",
@@ -552,6 +603,7 @@ func (s *Server) routes() http.Handler {
 	// Streamable HTTP Revisions»).
 	mux.HandleFunc("POST "+PathMCP, s.mcp)
 	mux.HandleFunc("POST "+PathChatPostMessage, s.chatPostMessage)
+	mux.HandleFunc(PathAPI+"/", s.api)
 	s.slackRoutes(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()

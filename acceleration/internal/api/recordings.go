@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -14,9 +15,14 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sttrouter"
@@ -25,16 +31,33 @@ import (
 
 // errNoRecordings is what the recording paths say on a deployment that does not run them.
 // They are jobs, so they need somewhere to keep one as well as something to route it to.
-var errNoRecordings = notConfigured("this deployment does not run recordings")
+var errNoRecordings = notConfigured("recordings", "this deployment does not run recordings")
 
 // errNoRecordingStore is what they say without a database. A job whose result nobody could
 // come back for is worse than a refusal.
-var errNoRecordingStore = notConfigured("recordings are not available: no database configured")
+var errNoRecordingStore = notConfigured("recordings", "this deployment cannot store recording jobs")
 
-// errTopLevelModel refuses a model named beside the options rather than in them. The body
-// takes unknown fields, so without it the request would be served, and billed, by the
-// default model the caller never asked for.
-var errTopLevelModel = invalidRequest("a request takes no top-level model: name it in options.target")
+func transcriptionNotFound(id string) APIError {
+	return notFound(fmt.Sprintf("the transcription with ID %q does not exist", quote.Value(id)))
+}
+
+func speechJobNotFound(id string) APIError {
+	return notFound(fmt.Sprintf("the speech job with ID %q does not exist", quote.Value(id)))
+}
+
+// Resolve refuses what a transcription request may not hold, before it is queued.
+func (r *TranscriptionRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	return problems(topLevelModelProblem(prefix, r.Model), tagsProblem(prefix, r.Tags))
+}
+
+// Resolve refuses what a speech request may not hold, before it is queued.
+func (r *SpeechRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	var text *huma.ErrorDetail
+	if strings.TrimSpace(r.Text) == "" {
+		text = invalid(prefix, "text", "must not be empty", nil)
+	}
+	return problems(topLevelModelProblem(prefix, r.Model), text, tagsProblem(prefix, r.Tags))
+}
 
 // recordingDeadline bounds one job. Transcription runs far faster than real time, but a
 // feature-length recording is still minutes of work, and a job that hangs is a row that
@@ -65,48 +88,47 @@ func (s *Server) transcribeRecording(ctx context.Context, request *transcribeRec
 	if s.streams == nil || s.streams.Transcriptions == nil {
 		return nil, errNoRecordings
 	}
-	if s.store == nil && (request.Body == nil || !truthy(request.Body.Inline)) {
+	if s.store == nil && !truthy(request.Body.Inline) {
 		return nil, errNoRecordingStore
-	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-	if request.Body.Model != nil {
-		return nil, errTopLevelModel
 	}
 
 	config, err := s.routerOptions(ctx, customerID, value(request.Body.ConfigId))
 	if err != nil {
 		return nil, err
 	}
-	held := config.STT.Merge(sttOptionsOf(request.Body.Options))
+	held := config.STT.Merge(toSTTOptions(request.Body.Options))
 	if err := held.Validate(); err != nil {
 		return nil, invalidRequest(err.Error())
 	}
-	held, source := recordingOf(held, value(request.Body.Source.Url), value(request.Body.Source.Audio))
+	if err := routing.CheckPriorityList(held.Providers); err != nil {
+		return nil, invalidRequest(err.Error())
+	}
+	held, source := buildRecording(held, value(request.Body.Source.Url), value(request.Body.Source.Audio))
 	if err := source.Validate(); err != nil {
 		return nil, invalidRequest(err.Error())
 	}
 	if _, err := stt.Subtitles(stt.Transcription{}, held.Output); err != nil {
 		return nil, invalidRequest(err.Error())
 	}
+	if err := s.streams.Transcriptions.Check(sttrouter.Recording{Options: held}); err != nil {
+		if errors.Is(err, routing.ErrRequest) {
+			return nil, invalidRequest(err.Error())
+		}
+		return nil, err
+	}
 
 	tags := tagsSent(request.Body.Tags)
-	if err := tags.Validate(); err != nil {
-		return nil, invalidRequest(err.Error())
-	}
 
 	job := store.Recording{
 		CustomerID: customerID,
 		Modality:   string(Stt),
-		Source:     source.URL,
 		STT:        held,
 		Callback:   value(request.Body.Callback),
 		Tags:       tags,
 	}
 	if truthy(request.Body.Inline) {
 		if job.Callback != "" || len(source.Audio) > maxInlineAudio || source.URL != "" {
-			return nil, invalidRequest("inline transcription requires at most 8 MiB of audio and no URL or callback")
+			return nil, invalidRequest("an inline transcription takes only source.audio of 8 MiB or smaller: remove source.url and callback")
 		}
 		ctx, cancel := context.WithTimeout(ctx, inlineDeadline)
 		defer cancel()
@@ -118,31 +140,32 @@ func (s *Server) transcribeRecording(ctx context.Context, request *transcribeRec
 		if failure == nil {
 			failure = subErr
 		}
-		raw, _ := json.Marshal(transcriptResult{Text: transcript.Text, Language: transcript.Language, Words: wordsOf(transcript.Words), Speakers: transcript.Speakers, Subtitles: subtitles, Summary: transcript.Summary, Entities: entitiesOf(transcript.Entities), AudioDurationMs: transcript.AudioDurationMs})
-		return &transcribeRecordingResponse{Body: transcriptionOf(inlineResult(job, provider.Provider, provider.Model, raw, failure))}, nil
+		// Plain fields always encode.
+		raw, _ := json.Marshal(transcriptResult{Text: transcript.Text, Language: transcript.Language, Words: toTranscriptWords(transcript.Words), Speakers: transcript.Speakers, Subtitles: subtitles, Summary: transcript.Summary, Entities: toTranscriptEntities(transcript.Entities), AudioDurationMs: transcript.AudioDurationMs})
+		return &transcribeRecordingResponse{Body: toTranscription(inlineResult(ctx, job, provider.Provider, provider.Model, raw, failure))}, nil
 	}
 	if err := callbackComplaint(ctx, job.Callback); err != nil {
 		return nil, err
 	}
-	if err := s.store.CreateRecording(ctx, &job); err != nil {
+	if err := s.store.Recordings.Insert(ctx, &job); err != nil {
 		return nil, err
 	}
 
 	// The job outlives the request that asked for it, so it runs under a context of its
 	// own: a caller that has been handed an id and hung up is still owed a transcript.
-	go s.transcribe(routing.AttributionFrom(ctx), job, sttrouter.Recording{
+	go s.transcribe(context.WithoutCancel(ctx), job, sttrouter.Recording{
 		CustomerID: customerID,
 		Tags:       tags,
 		Options:    held,
 		Source:     source,
 	})
 
-	return &transcribeRecordingResponse{Body: transcriptionOf(job)}, nil
+	return &transcribeRecordingResponse{Body: toTranscription(job)}, nil
 }
 
-// recordingOf is a recording as held asks for it to be transcribed, from url or audio, and
+// buildRecording is a recording as held asks for it to be transcribed, from url or audio, and
 // held with its target defaulted to the batch model for its languages.
-func recordingOf(held options.STT, url string, audio []byte) (options.STT, stt.Recording) {
+func buildRecording(held options.STT, url string, audio []byte) (options.STT, stt.Recording) {
 	if held.Target == "" {
 		held.Target = recordedTarget(held.Languages)
 	}
@@ -162,6 +185,7 @@ func recordingOf(held options.STT, url string, audio []byte) (options.STT, stt.R
 
 		ProfanityFilter: truthy(held.ProfanityFilter),
 		FillerWords:     held.Mode == options.ModeVerbatim,
+		Smart:           held.Mode == options.ModeSmart,
 	}
 }
 
@@ -175,11 +199,14 @@ func (s *Server) getTranscription(ctx context.Context, request *getTranscription
 		return nil, errNoRecordingStore
 	}
 
-	job, err := s.store.Recording(ctx, customerID, request.Id)
-	if err != nil || job.Modality != string(Stt) {
-		return nil, notFound("no such transcription")
+	job, err := s.store.Recordings.Get(ctx, customerID, request.Id)
+	if err != nil {
+		return nil, unknownOr(err, store.ErrNoRecording, transcriptionNotFound(request.Id))
 	}
-	return &getTranscriptionResponse{Body: transcriptionOf(job)}, nil
+	if job.Modality != string(Stt) {
+		return nil, transcriptionNotFound(request.Id)
+	}
+	return &getTranscriptionResponse{Body: toTranscription(job)}, nil
 }
 
 // recordSpeech accepts a text and speaks the whole of it into one file.
@@ -191,32 +218,20 @@ func (s *Server) recordSpeech(ctx context.Context, request *recordSpeechRequest)
 	if s.streams == nil || s.streams.Speech == nil {
 		return nil, errNoRecordings
 	}
-	if s.store == nil && (request.Body == nil || !truthy(request.Body.Inline)) {
+	if s.store == nil && !truthy(request.Body.Inline) {
 		return nil, errNoRecordingStore
-	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-	if request.Body.Model != nil {
-		return nil, errTopLevelModel
-	}
-	if strings.TrimSpace(request.Body.Text) == "" {
-		return nil, invalidRequest("there is nothing to say")
 	}
 
 	config, err := s.routerOptions(ctx, customerID, value(request.Body.ConfigId))
 	if err != nil {
 		return nil, err
 	}
-	held := config.TTS.Merge(ttsOptionsOf(request.Body.Options))
+	held := config.TTS.Merge(toTTSOptions(request.Body.Options))
 	if held.Target == "" {
 		held.Target = recordedTarget(held.Languages)
 	}
 
 	tags := tagsSent(request.Body.Tags)
-	if err := tags.Validate(); err != nil {
-		return nil, invalidRequest(err.Error())
-	}
 
 	recording := ttsrouter.Recording{CustomerID: customerID, Tags: tags, Options: held, Text: request.Body.Text}
 	// A model that only streams is the caller's to change, so it is refused now rather
@@ -232,13 +247,12 @@ func (s *Server) recordSpeech(ctx context.Context, request *recordSpeechRequest)
 		CustomerID: customerID,
 		Modality:   string(Tts),
 		Text:       request.Body.Text,
-		TTS:        held,
 		Callback:   value(request.Body.Callback),
 		Tags:       tags,
 	}
 	if truthy(request.Body.Inline) {
 		if job.Callback != "" || utf8.RuneCountInString(job.Text) > 16000 {
-			return nil, invalidRequest("inline speech requires at most 16000 characters and no callback")
+			return nil, invalidRequest("an inline speech job takes only text of 16000 characters or fewer: remove callback")
 		}
 		ctx, cancel := context.WithTimeout(ctx, inlineDeadline)
 		defer cancel()
@@ -246,19 +260,20 @@ func (s *Server) recordSpeech(ctx context.Context, request *recordSpeechRequest)
 		if answer, refused := moneyError(failure); refused {
 			return nil, answer
 		}
+		// Plain fields always encode.
 		raw, _ := json.Marshal(speechResult{Audio: audio.Audio, Format: audio.Format, Characters: audio.Characters, AudioDurationMs: audio.AudioDurationMs, Voice: audio.Voice})
-		return &recordSpeechResponse{Body: speechOf(inlineResult(job, provider.Provider, provider.Model, raw, failure))}, nil
+		return &recordSpeechResponse{Body: toSpeech(inlineResult(ctx, job, provider.Provider, provider.Model, raw, failure))}, nil
 	}
 	if err := callbackComplaint(ctx, job.Callback); err != nil {
 		return nil, err
 	}
-	if err := s.store.CreateRecording(ctx, &job); err != nil {
+	if err := s.store.Recordings.Insert(ctx, &job); err != nil {
 		return nil, err
 	}
 
-	go s.record(routing.AttributionFrom(ctx), job, recording)
+	go s.record(context.WithoutCancel(ctx), job, recording)
 
-	return &recordSpeechResponse{Body: speechOf(job)}, nil
+	return &recordSpeechResponse{Body: toSpeech(job)}, nil
 }
 
 // getSpeech returns one speech job, and its audio once it has some.
@@ -271,16 +286,19 @@ func (s *Server) getSpeech(ctx context.Context, request *getSpeechRequest) (*get
 		return nil, errNoRecordingStore
 	}
 
-	job, err := s.store.Recording(ctx, customerID, request.Id)
-	if err != nil || job.Modality != string(Tts) {
-		return nil, notFound("no such speech job")
+	job, err := s.store.Recordings.Get(ctx, customerID, request.Id)
+	if err != nil {
+		return nil, unknownOr(err, store.ErrNoRecording, speechJobNotFound(request.Id))
 	}
-	return &getSpeechResponse{Body: speechOf(job)}, nil
+	if job.Modality != string(Tts) {
+		return nil, speechJobNotFound(request.Id)
+	}
+	return &getSpeechResponse{Body: toSpeech(job)}, nil
 }
 
 // transcribe runs one transcription job to its end and writes down what happened.
-func (s *Server) transcribe(attribution routing.Attribution, job store.Recording, recording sttrouter.Recording) {
-	ctx, cancel := context.WithTimeout(routing.WithAttribution(context.Background(), attribution), recordingDeadline)
+func (s *Server) transcribe(ctx context.Context, job store.Recording, recording sttrouter.Recording) {
+	ctx, cancel := context.WithTimeout(ctx, recordingDeadline)
 	defer cancel()
 
 	transcription, config, err := s.streams.Transcriptions.Transcribe(ctx, recording)
@@ -298,11 +316,11 @@ func (s *Server) transcribe(attribution routing.Attribution, job store.Recording
 	encoded, err := json.Marshal(transcriptResult{
 		Language:        transcription.Language,
 		Text:            transcription.Text,
-		Words:           wordsOf(transcription.Words),
+		Words:           toTranscriptWords(transcription.Words),
 		Speakers:        transcription.Speakers,
 		Subtitles:       subtitles,
 		Summary:         transcription.Summary,
-		Entities:        entitiesOf(transcription.Entities),
+		Entities:        toTranscriptEntities(transcription.Entities),
 		AudioDurationMs: transcription.AudioDurationMs,
 	})
 	if err != nil {
@@ -313,8 +331,8 @@ func (s *Server) transcribe(attribution routing.Attribution, job store.Recording
 }
 
 // record runs one speech job to its end and writes down what happened.
-func (s *Server) record(attribution routing.Attribution, job store.Recording, recording ttsrouter.Recording) {
-	ctx, cancel := context.WithTimeout(routing.WithAttribution(context.Background(), attribution), recordingDeadline)
+func (s *Server) record(ctx context.Context, job store.Recording, recording ttsrouter.Recording) {
+	ctx, cancel := context.WithTimeout(ctx, recordingDeadline)
 	defer cancel()
 
 	recorded, config, err := s.streams.Speech.Record(ctx, recording)
@@ -340,10 +358,12 @@ func (s *Server) record(attribution routing.Attribution, job store.Recording, re
 // finished writes the result down and, if the caller asked to be told rather than to
 // poll, tells them.
 func (s *Server) finished(ctx context.Context, job store.Recording, provider, model string, result json.RawMessage, failure error) {
+	reason, code := "", ""
 	if failure != nil {
 		s.logger.Error("a recording failed", "recording", job.ID, "modality", job.Modality, "error", failure)
+		reason, code = recordingReason(failure)
 	}
-	if err := s.store.FinishRecording(ctx, job.ID, provider, model, result, failure); err != nil {
+	if err := s.store.Recordings.Finish(ctx, job.CustomerID, job.ID, provider, model, result, reason, code); err != nil {
 		s.logger.Error("could not write down a finished recording", "recording", job.ID, "error", err)
 		return
 	}
@@ -351,14 +371,14 @@ func (s *Server) finished(ctx context.Context, job store.Recording, provider, mo
 		return
 	}
 
-	finished, err := s.store.Recording(ctx, job.CustomerID, job.ID)
+	finished, err := s.store.Recordings.Get(ctx, job.CustomerID, job.ID)
 	if err != nil {
 		s.logger.Error("could not read back a finished recording", "recording", job.ID, "error", err)
 		return
 	}
-	var body any = transcriptionOf(finished)
+	var body any = toTranscription(finished)
 	if finished.Modality == string(Tts) {
-		body = speechOf(finished)
+		body = toSpeech(finished)
 	}
 	s.callBack(ctx, job.Callback, body)
 }
@@ -397,6 +417,9 @@ func (s *Server) callBack(ctx context.Context, callback string, body any) {
 
 // withoutURL is err without the URL a failed request names, which carries the query.
 func withoutURL(err error) error {
+	if fetch, ok := errors.AsType[fetchFailedError](err); ok {
+		err = fetch.err
+	}
 	var failed *url.Error
 	if errors.As(err, &failed) {
 		return failed.Err
@@ -417,7 +440,7 @@ func callbackHost(callback string) string {
 // errPrivateCallback refuses a callback the router would never post to. One answer for every
 // refusal, as for a guardrail webhook: a name that does not resolve is not told apart from one
 // that resolves to a private address.
-var errPrivateCallback = invalidRequest("callback must be a public https URL; the router cannot reach a callback on a private network, loopback or link-local address")
+var errPrivateCallback = invalidRequest("callback must be a public https URL")
 
 // callbackComplaint refuses a callback on a private network, loopback or link-local address
 // when the job is asked for, rather than saving one every post to fails (callBack posts
@@ -460,15 +483,16 @@ type speechResult struct {
 	Voice           string `json:"voice,omitempty"`
 }
 
-// transcriptionOf renders a transcription job for the wire, result and all when it has
+// toTranscription renders a transcription job for the wire, result and all when it has
 // one.
-func transcriptionOf(job store.Recording) Transcription {
+func toTranscription(job store.Recording) Transcription {
 	rendered := Transcription{
 		Id:        job.ID,
 		Status:    RecordingStatus(job.Status),
 		Provider:  optional(job.Provider),
 		Model:     optional(job.Model),
 		Error:     optional(job.Error),
+		ErrorCode: optional(job.ErrorCode),
 		CreatedAt: job.CreatedAt,
 		UpdatedAt: job.UpdatedAt,
 	}
@@ -492,14 +516,15 @@ func transcriptionOf(job store.Recording) Transcription {
 	return rendered
 }
 
-// speechOf renders a speech job for the wire, audio and all when it has some.
-func speechOf(job store.Recording) Speech {
+// toSpeech renders a speech job for the wire, audio and all when it has some.
+func toSpeech(job store.Recording) Speech {
 	rendered := Speech{
 		Id:        job.ID,
 		Status:    RecordingStatus(job.Status),
 		Provider:  optional(job.Provider),
 		Model:     optional(job.Model),
 		Error:     optional(job.Error),
+		ErrorCode: optional(job.ErrorCode),
 		CreatedAt: job.CreatedAt,
 		UpdatedAt: job.UpdatedAt,
 	}
@@ -527,7 +552,7 @@ func speechOf(job store.Recording) Speech {
 	return rendered
 }
 
-func wordsOf(words []stt.Word) []TranscriptWord {
+func toTranscriptWords(words []stt.Word) []TranscriptWord {
 	rendered := make([]TranscriptWord, 0, len(words))
 	for _, word := range words {
 		confidence := float32(word.Confidence)
@@ -542,7 +567,7 @@ func wordsOf(words []stt.Word) []TranscriptWord {
 	return rendered
 }
 
-func entitiesOf(entities []stt.Entity) []TranscriptEntity {
+func toTranscriptEntities(entities []stt.Entity) []TranscriptEntity {
 	rendered := make([]TranscriptEntity, 0, len(entities))
 	for _, entity := range entities {
 		start, end := entity.StartMs, entity.EndMs
@@ -573,7 +598,9 @@ func subtitled(output string) bool {
 }
 
 // inlineResult exists only for this HTTP response; no recording, audio or transcript is stored.
-func inlineResult(job store.Recording, provider, model string, result json.RawMessage, failure error) store.Recording {
+// A failure is told as a stored job's is, unless it is the caller's to fix, and is left for
+// the request log.
+func inlineResult(ctx context.Context, job store.Recording, provider, model string, result json.RawMessage, failure error) store.Recording {
 	now := time.Now().UTC()
 	job.ID = uuid.NewString()
 	job.Provider = provider
@@ -584,74 +611,82 @@ func inlineResult(job store.Recording, provider, model string, result json.RawMe
 	job.UpdatedAt = now
 	job.CompletedAt = &now
 	if failure != nil {
+		recordFailure(ctx, failure, stack.Trace(failure))
 		job.Status = "failed"
-		job.Error = store.SafeLogText(failure.Error())
+		job.Error, job.ErrorCode = recordingReason(failure)
 	}
 	return job
 }
 
+// recordingReason returns the text and the code that a failed job gives its caller. It returns
+// the refusal when the caller can correct it (an unknown voice, target or region). Otherwise it
+// returns store.RecordingFailure. The code is the code of the error frame for the same failure.
+// The batch adapters mark the failures of a vendor, so these are model_failed.
+func recordingReason(failure error) (reason, code string) {
+	if errors.Is(failure, routing.ErrRequest) {
+		return store.SafeLogText(failure.Error()), errcode.InvalidRequest
+	}
+	return store.RecordingFailure, session.FailureCode(failure)
+}
+
 // registerRecordings declares the operations served in recordings.go.
-func (s *Server) registerRecordings(api huma.API) {
-	huma.Register(api, huma.Operation{
+func (s *Server) registerRecordings(route *apirouting.Router) {
+	route.Post("/stt/recordings", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:     "transcribeRecording",
-		Method:          http.MethodPost,
-		Path:            "/v1/stt/recordings",
 		MaxBodyBytes:    maxInlineAudioBody,
 		BodyReadTimeout: uploadReadTimeout,
-		Summary:         "Transcribe a recording, off the live path",
-		Description: "The non-realtime half of speech-to-text: a whole recording in, a whole transcript out. " +
-			"It is a job rather than a response because an hour of audio takes minutes to " +
-			"transcribe, so this returns immediately with an id to poll, or calls a callback when it " +
-			"is done.\n" +
-			"Routing works as it does everywhere else, except that the candidates are the providers " +
-			"registered as not realtime - the batch APIs, which are cheaper and more accurate than " +
-			"the same vendor's streaming model.",
+		Summary:         "Transcribe a recording",
+		Description: "Creates a job that transcribes a whole recording with a batch speech-to-text model. The " +
+			"response has the ID of the job. Get the result with getTranscription, or set callback. If inline is " +
+			"true, the response has the result. The router stores nothing. An inline request must have source.audio " +
+			"of 8 MiB or smaller, and must not have source.url or callback. Otherwise, the response is a 400. An " +
+			"inline request has a limit of 90 seconds. If the router refuses an inline request for a billing " +
+			"reason, the response is a 402 or a 403. A client device cannot call it.",
 		DefaultStatus: http.StatusAccepted,
 		Responses: map[string]*huma.Response{
-			"202": {Description: "The job was accepted"},
+			"202": {Description: "The accepted job, or the result if inline is true"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.transcribeRecording)
-	huma.Register(api, huma.Operation{
+	}, s.transcribeRecording))
+	route.Get("/stt/recordings/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getTranscription",
-		Method:      http.MethodGet,
-		Path:        "/v1/stt/recordings/{id}",
-		Summary:     "One transcription job, and its transcript once it has one",
+		Summary:     "Get a transcription",
+		Description: "Returns a transcription job. A completed job has the transcript. A client device cannot call it.",
 		Responses: map[string]*huma.Response{
-			"200": {Description: "The job as it now stands"},
+			"200": {Description: "The job"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getTranscription)
-	huma.Register(api, huma.Operation{
+	}, s.getTranscription))
+	route.Post("/tts/recordings", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "recordSpeech",
-		Method:      http.MethodPost,
-		Path:        "/v1/tts/recordings",
-		Summary:     "Speak a whole text into one audio file, off the live path",
-		Description: "The non-realtime half of text-to-speech: a chapter in, a file out. A job for the same " +
-			"reason transcription is - an audiobook is not a conversation, and nothing is waiting to " +
-			"hear the first chunk. With inline true it is answered at once instead: the 202 body carries the " +
-			"audio and nothing is stored, the cheap way to check that synthesis works on an app (at most 16000 " +
-			"characters, no callback, 90 seconds; see SpeechRequest.inline). Speech.voice says which voice spoke it.",
+		Summary:     "Synthesize a text into an audio file",
+		Description: "Creates a job that converts a whole text into one audio file. The response has the ID of the " +
+			"job. Get the result with getSpeech, or set callback. If inline is true, the response has the audio. " +
+			"The router stores nothing. An inline request must have text of 16000 characters or fewer, and must " +
+			"not have callback. Otherwise, the response is a 400. An inline request has a limit of 90 seconds. If " +
+			"an inline synthesis fails, the response is a 202 with the status failed and the reason in error. If " +
+			"the router refuses an inline request for a billing reason, the response is a 402 or a 403. " +
+			"If the model can only stream, the response is a 400. The voice field of " +
+			"the result has the voice that the router used. A client device cannot call it.",
 		DefaultStatus: http.StatusAccepted,
 		Responses: map[string]*huma.Response{
-			"202": {Description: "The job was accepted"},
+			"202": {Description: "The accepted job, or the result if inline is true"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.recordSpeech)
-	huma.Register(api, huma.Operation{
+	}, s.recordSpeech))
+	route.Get("/tts/recordings/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getSpeech",
-		Method:      http.MethodGet,
-		Path:        "/v1/tts/recordings/{id}",
-		Summary:     "One speech job, and its audio once it has some",
+		Summary:     "Get a speech job",
+		Description: "Returns a speech job. A completed job has the audio. A client device cannot call it.",
 		Responses: map[string]*huma.Response{
-			"200": {Description: "The job as it now stands"},
+			"200": {Description: "The job"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getSpeech)
+	}, s.getSpeech))
 }
 
 type transcribeRecordingRequest struct {
-	Body *TranscriptionRequest `required:"true"`
+	Body TranscriptionRequest
 }
 
 type transcribeRecordingResponse struct {
@@ -659,7 +694,7 @@ type transcribeRecordingResponse struct {
 }
 
 type getTranscriptionRequest struct {
-	Id string `path:"id" doc:"The resource, as returned when it was created."`
+	Id string `path:"id" doc:"The ID of the transcription job."`
 }
 
 type getTranscriptionResponse struct {
@@ -667,7 +702,7 @@ type getTranscriptionResponse struct {
 }
 
 type recordSpeechRequest struct {
-	Body *SpeechRequest `required:"true"`
+	Body SpeechRequest
 }
 
 type recordSpeechResponse struct {
@@ -675,7 +710,7 @@ type recordSpeechResponse struct {
 }
 
 type getSpeechRequest struct {
-	Id string `path:"id" doc:"The resource, as returned when it was created."`
+	Id string `path:"id" doc:"The ID of the speech job."`
 }
 
 type getSpeechResponse struct {
@@ -710,19 +745,20 @@ func (e RecordingStatus) Valid() bool {
 }
 
 func (RecordingStatus) Schema(registry huma.Registry) *huma.Schema {
-	return namedEnum(registry, "RecordingStatus", "Where a job has got to. A failed job carries the reason in `error`, and a completed one carries its result.", "queued", "running", "completed", "failed")
+	return namedEnum(registry, "RecordingStatus", "The status of a job. With queued, the job waits or runs. "+
+		"With completed, the job has its result. With failed, error has the reason.", "queued", "running", "completed", "failed")
 }
 
 // SpeechRequest is the SpeechRequest schema.
 type SpeechRequest struct {
-	Callback *string            `json:"callback,omitempty" doc:"A URL the finished job is POSTed to, so a caller does not have to poll. It must be a public https URL without userinfo: a private, loopback or link-local address is refused with a 400."`
-	ConfigId *string            `json:"config_id,omitempty" doc:"A stored router config to take the options from. Anything named here as well overrides that one field of it."`
-	Inline   *bool              `json:"inline,omitempty" doc:"Speak this short text synchronously and return the audio, base64, in the 202 response, storing neither a job nor the audio: the cheap way to check that synthesis works on an app. At most 16000 characters and no callback, else a 400; deadline 90 seconds, and cancelling the request cancels the work. A model that only streams is refused with a 400, as for a stored job. A synthesis that fails still answers 202, with status failed and the reason in error, unless it was refused for money, which is answered 402 or 403 as any request is. Its ID cannot be retrieved later, and no database is required. Default false keeps the stored, asynchronous job." default:"false"`
+	Callback *string            `json:"callback,omitempty" doc:"The URL for the result. When the job ends, the router sends the Speech object to it in a POST request. It must be a public https URL with no user information."`
+	ConfigId *string            `json:"config_id,omitempty" doc:"The ID of a stored router config to take the options from. An option that you set in options replaces the option of the router config."`
+	Inline   *bool              `json:"inline,omitempty" doc:"If true, the router synthesizes the text during the request and returns the audio, base64 encoded, in the response. The router stores no job and no audio. You cannot get the job later by its ID." default:"false"`
 	Options  *TtsOptions        `json:"options,omitempty"`
 	Tags     *map[string]string `json:"tags,omitempty"`
-	Text     string             `json:"text" doc:"What to say. Whole paragraphs rather than the sentence at a time a socket takes."`
+	Text     string             `json:"text" doc:"The text to synthesize. It can have whole paragraphs."`
 
-	// Model is never accepted: it is read only to refuse it (errTopLevelModel).
+	// Model is never accepted: it is read only to refuse it (topLevelModelProblem).
 	Model any `json:"model,omitempty" hidden:"true"`
 }
 
@@ -735,7 +771,7 @@ type TranscriptEntity struct {
 }
 
 func (*TranscriptEntity) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Description = "Something the recording named, for the providers that pick them out."
+	schema.Description = "An entity that the provider found in the recording, for example a person."
 	return schema
 }
 
@@ -743,40 +779,41 @@ func (*TranscriptEntity) TransformSchema(_ huma.Registry, schema *huma.Schema) *
 type TranscriptWord struct {
 	Confidence *float32 `json:"confidence,omitempty"`
 	EndMs      int64    `json:"end_ms"`
-	Speaker    *string  `json:"speaker,omitempty" doc:"Who said it, when diarization was asked for."`
+	Speaker    *string  `json:"speaker,omitempty" doc:"The speaker of the word, if diarization is on."`
 	StartMs    int64    `json:"start_ms"`
 	Text       string   `json:"text"`
 }
 
 // Transcription is the Transcription schema.
 type Transcription struct {
-	AudioDurationMs *int64              `json:"audio_duration_ms,omitempty" doc:"How long the recording was, which is what it was billed on."`
+	AudioDurationMs *int64              `json:"audio_duration_ms,omitempty" doc:"The duration of the recording, in milliseconds. The router bills by this duration."`
 	CompletedAt     *time.Time          `json:"completed_at,omitempty"`
 	CreatedAt       time.Time           `json:"created_at"`
 	Entities        *[]TranscriptEntity `json:"entities,omitempty"`
-	Error           *string             `json:"error,omitempty" doc:"Why the job failed, if it did."`
+	Error           *string             `json:"error,omitempty" doc:"Why the job failed."`
+	ErrorCode       *string             `json:"error_code,omitempty" doc:"The code of the error. A caller can use it to select an action. It is a code of the error envelope, for example invalid_request, model_failed or insufficient_credits. invalid_request means that the request has an error. The caller can correct the request. The field is absent when error is absent. An older job can have error and no error_code."`
 	Id              string              `json:"id"`
-	Language        *string             `json:"language,omitempty" doc:"What was spoken, whether it was asked for or detected."`
+	Language        *string             `json:"language,omitempty" doc:"The language of the speech, from the request or detected by the provider."`
 	Model           *string             `json:"model,omitempty"`
 	Provider        *string             `json:"provider,omitempty"`
-	Speakers        *[]string           `json:"speakers,omitempty" doc:"The speakers diarization found, in the order they first spoke."`
+	Speakers        *[]string           `json:"speakers,omitempty" doc:"The speakers that diarization found, in the order of their first speech."`
 	Status          RecordingStatus     `json:"status"`
-	Subtitles       *string             `json:"subtitles,omitempty" doc:"The transcript as an SRT or VTT file, when one of those was asked for."`
+	Subtitles       *string             `json:"subtitles,omitempty" doc:"The transcript as an SRT or VTT file, if options.output is srt or vtt."`
 	Summary         *string             `json:"summary,omitempty"`
-	Text            *string             `json:"text,omitempty" doc:"The whole transcript as prose."`
+	Text            *string             `json:"text,omitempty" doc:"The full transcript as plain text."`
 	UpdatedAt       time.Time           `json:"updated_at"`
-	Words           *[]TranscriptWord   `json:"words,omitempty" doc:"Present when word-level timestamps were asked for."`
+	Words           *[]TranscriptWord   `json:"words,omitempty" doc:"The words with their times, if options.words is true or options.output is srt or vtt."`
 }
 
 // TranscriptionRequest is the TranscriptionRequest schema.
 type TranscriptionRequest struct {
-	Callback *string            `json:"callback,omitempty" doc:"A URL the finished job is POSTed to, so a caller does not have to poll. The body is the same Transcription this returns. It must be a public https URL without userinfo: a private, loopback or link-local address is refused with a 400."`
-	ConfigId *string            `json:"config_id,omitempty" doc:"A stored router config to take the options from. Anything named here as well overrides that one field of it."`
-	Inline   *bool              `json:"inline,omitempty" doc:"Complete this short request synchronously without storing a recording job or audio. The 202 response contains the completed or failed result and its ephemeral ID cannot be retrieved later; a request refused for money is answered 402 or 403 instead, as any request is. No database is required. Cancelling the request cancels the work. The audio goes in source.audio, at most 8 MiB, with no source.url and no callback, else a 400; deadline 90 seconds. Default false retains asynchronous stored jobs." default:"false"`
+	Callback *string            `json:"callback,omitempty" doc:"The URL for the result. When the job ends, the router sends the Transcription object to it in a POST request. It must be a public https URL with no user information."`
+	ConfigId *string            `json:"config_id,omitempty" doc:"The ID of a stored router config to take the options from. An option that you set in options replaces the option of the router config."`
+	Inline   *bool              `json:"inline,omitempty" doc:"If true, the router transcribes the audio during the request and returns the result in the response. The router stores no job and no audio. You cannot get the job later by its ID. Set the audio in source.audio." default:"false"`
 	Options  *SttOptions        `json:"options,omitempty"`
 	Source   RecordingSource    `json:"source"`
-	Tags     *map[string]string `json:"tags,omitempty" doc:"Cost labels for this job."`
+	Tags     *map[string]string `json:"tags,omitempty" doc:"Cost labels of the job."`
 
-	// Model is never accepted: it is read only to refuse it (errTopLevelModel).
+	// Model is never accepted: it is read only to refuse it (topLevelModelProblem).
 	Model any `json:"model,omitempty" hidden:"true"`
 }

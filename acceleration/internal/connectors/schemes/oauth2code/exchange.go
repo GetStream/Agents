@@ -95,7 +95,7 @@ func (s *Scheme) exchange(ctx context.Context, m core.ResolvedManifest, a attemp
 	}
 	body, err := decodeObject(raw)
 	if err != nil {
-		return tokenResponse{}, nil, fmt.Errorf("oauth2code: token: HTTP %d: %w", response.StatusCode, err)
+		return tokenResponse{}, nil, withCause(cutBy(ctx, response), fmt.Errorf("oauth2code: token: HTTP %d: %w", response.StatusCode, err))
 	}
 	// RFC 6749 section 5.2: an error member is an error, whatever the status: some
 	// servers answer errors with 200, and a body with error is never a token.
@@ -158,7 +158,9 @@ func (s *Scheme) tokenPost(ctx context.Context, endpoint string, form url.Values
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(httptrace.WroteRequestInfo) { wrote.Store(true) }})
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return nil, nil, err
+		// hostsLogged redacts the endpoint URL because the request error quotes that URL.
+		// errNotSent marks that nothing reached the wire.
+		return nil, nil, &hostsLogged{fmt.Errorf("%w: %w", errNotSent, err)}
 	}
 	if basic {
 		// RFC 6749 section 2.3.1: id and secret are each form-urlencoded (Appendix B) before
@@ -171,15 +173,16 @@ func (s *Scheme) tokenPost(ctx context.Context, endpoint string, form url.Values
 	request.Header.Set("Accept", "application/json")
 	response, err := s.cfg.HTTP.Do(request)
 	if err != nil {
+		// Transport errors can include full endpoint or redirect URLs, so hostsLogged makes core.LoggedError keep only scheme and host.
 		if !wrote.Load() {
-			return nil, nil, fmt.Errorf("%w: %w", errNotSent, err)
+			return nil, nil, &hostsLogged{fmt.Errorf("%w: %w", errNotSent, err)}
 		}
-		return nil, nil, err
+		return nil, nil, &hostsLogged{err}
 	}
 	defer response.Body.Close()
 	raw, err := read(response.Body)
 	if err != nil {
-		return response, nil, err
+		return response, nil, withCause(cutBy(ctx, response), err)
 	}
 	return response, raw, nil
 }
@@ -264,7 +267,7 @@ func checkIDToken(t tokenResponse, issuer, clientID string, now time.Time) error
 		return fmt.Errorf("oauth2code: id_token payload: %w", err)
 	}
 	if iss, _ := claims["iss"].(string); iss != issuer {
-		return fmt.Errorf("oauth2code: id_token iss %q is not the issuer %q", iss, issuer)
+		return fmt.Errorf("oauth2code: id_token iss %q is not the issuer %q", sentValue(iss), sentValue(issuer))
 	}
 	var audience []string
 	switch aud := claims["aud"].(type) {

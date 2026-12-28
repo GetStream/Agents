@@ -54,7 +54,10 @@ func (s *IdleTimeoutSuite) TestEveryServerClosesIdleConnections() {
 		return true
 	})
 
-	s.Equal(map[string]string{"metricsHandler()": "metricsIdleTimeout", "api.Handler()": "idleTimeout"}, idle)
+	s.Equal(map[string]string{
+		"slowclient.UnreadBodies(metricsHandler(), readTimeout)": "metricsIdleTimeout",
+		"slowclient.UnreadBodies(api.Handler(), readTimeout)":    "idleTimeout",
+	}, idle)
 }
 
 func isHTTPServer(expr ast.Expr) bool {

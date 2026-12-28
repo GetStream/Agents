@@ -4,7 +4,9 @@ package resolver_test
 
 import (
 	"context"
+	"log/slog"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,11 +28,12 @@ const blocked = 300 * time.Millisecond
 
 // What LastError says, as the resolver writes it for whoever reconnects.
 const (
-	lostRefresh            = "A credential refresh did not finish durably; reconnect the account"
-	rejectedGrant          = "The provider rejected the grant; reconnect the account"
-	temporarilyUnavailable = "The provider could not renew the credential just now; the next call tries again"
-	revoked                = "The provider says the grant was revoked; reconnect the account"
-	uninstalled            = "The provider says its app was uninstalled from the account; reconnect the account"
+	lostRefresh            = "the router cannot confirm that the credential was renewed: reconnect the account"
+	lostRefreshBefore      = "A credential refresh did not finish durably; reconnect the account"
+	rejectedGrant          = "the provider rejected the grant: reconnect the account"
+	temporarilyUnavailable = "the provider could not renew the credential: try again later"
+	revoked                = "the grant was revoked at the provider: reconnect the account"
+	uninstalled            = "the provider removed its app from the account: reconnect the account"
 )
 
 // ResolverSuite runs the resolver against Postgres and the fake provider, each router with
@@ -69,6 +72,56 @@ func (s *ResolverSuite) TestAConnectedConnectionResolvesToACredentialTheProvider
 	s.False(credential.ExpiresAt.IsZero())
 	s.True(credential.ExpiresAt.Equal(*s.f.stored(ref).ExpiresAt), "the first resolve writes the expiry the consent left unknown")
 	s.Equal(0, s.f.srv.Refreshes())
+}
+
+func (s *ResolverSuite) TestRefreshesStalledAtTheTokenEndpointLeaveTheRouterItsServingConnections() {
+	// More refreshes than the router's serving pool has connections: held locks that took
+	// their connections from it would take all of it. 4 is as many as one customer's locks
+	// hold at once (lockConnsPerCustomer in internal/store).
+	const refreshes, serving = 4, 2
+	refs := make([]core.ConnectionRef, refreshes)
+	for i := range refs {
+		refs[i] = s.f.connected()
+	}
+	s.f.due()
+	var stalled atomic.Int32
+	release := make(chan struct{})
+	unstall := sync.OnceFunc(func() { close(release) })
+	defer unstall()
+	db := s.f.open()
+	db.GlobalDB().SetMaxOpenConns(serving)
+	r := s.f.routerOn(db, s.f.interposed(func() {
+		stalled.Add(1)
+		<-release
+	}), slog.New(slog.NewTextHandler(s.f.logs, nil)))
+	type result struct {
+		credential core.AccessCredential
+		err        error
+	}
+	results := make(chan result, refreshes)
+	resolving, stop := context.WithTimeout(s.f.ctx, 30*time.Second)
+	defer stop()
+	for _, ref := range refs {
+		go func() {
+			credential, err := r.Resolve(resolving, ref, core.CredentialRequest{})
+			results <- result{credential, err}
+		}()
+	}
+	s.Require().Eventually(func() bool { return stalled.Load() == refreshes }, 5*time.Second, 10*time.Millisecond,
+		"every refresh reaches the token endpoint and waits there, under its lock")
+
+	ctx, cancel := context.WithTimeout(s.f.ctx, 2*time.Second)
+	defer cancel()
+	_, err := db.ConnectorConnections.Get(ctx, customer, refs[0].ConnectionID)
+	s.Require().NoError(err, "a query outside the locks gets a serving connection while every refresh is stalled")
+
+	unstall()
+	for range refreshes {
+		got := <-results
+		s.Require().NoError(got.err)
+		s.True(s.f.works(got.credential))
+	}
+	s.Equal(refreshes, s.f.srv.Refreshes())
 }
 
 func (s *ResolverSuite) TestACachedCredentialIsHandedOutWhileAnotherRouterHoldsTheLock() {
@@ -169,7 +222,7 @@ func (s *ResolverSuite) TestADeletedConnectionCannotBeResolvedFromTheCache() {
 	_, err := r.Resolve(s.f.ctx, ref, core.CredentialRequest{})
 	s.Require().NoError(err)
 
-	s.Require().NoError(s.f.db.DeleteConnectorConnection(s.f.ctx, ref.CustomerID, ref.ConnectionID))
+	s.Require().NoError(s.f.db.ConnectorConnections.Delete(s.f.ctx, ref.CustomerID, ref.ConnectionID))
 	_, err = r.Resolve(s.f.ctx, ref, core.CredentialRequest{})
 	s.ErrorIs(err, store.ErrNoConnectorConnection)
 }
@@ -201,7 +254,7 @@ func (s *ResolverSuite) TestAConnectionOnABrokenRevisionGetsNoCredentialAndKeeps
 	_, err = s.f.router(s.f.srv.Client()).Resolve(s.f.ctx, ref, core.CredentialRequest{})
 
 	s.ErrorIs(err, resolver.ErrNotConnected)
-	s.ErrorContains(err, "revision 1 of acme is broken (reads the wrong path)")
+	s.EqualError(err, `revision 1 of the connector "acme" is broken: reconnect the connection`)
 	after := s.f.stored(ref)
 	s.Equal(store.ConnectionConnected, after.Status)
 	s.Equal(before.Revision, after.Revision)
@@ -382,6 +435,41 @@ func (s *ResolverSuite) TestRevokeRefusesAKindThatIsNoSignal() {
 	ref := s.f.connected()
 
 	s.Error(s.f.router(s.f.srv.Client()).Revoke(s.f.ctx, ref, core.SignalKind("paused"), time.Time{}))
+	s.Equal(store.ConnectionConnected, s.f.stored(ref).Status)
+}
+
+func (s *ResolverSuite) TestRevokeOfClientMarksMatchingClientEvenWithNewerConnectedAt() {
+	ref := s.f.connected()
+	s.f.update(ref, func(state *core.CredentialState) {
+		state.ConnectedAt = time.Now().UTC().Add(time.Hour)
+	})
+
+	s.Require().NoError(s.f.router(s.f.srv.Client()).RevokeOfClient(
+		s.f.ctx, ref, core.SignalRevoked, core.ClientOperator, s.f.srv.ClientID))
+
+	stored := s.f.stored(ref)
+	s.Equal(store.ConnectionNeedsReauthorization, stored.Status)
+	s.Equal(revoked, stored.LastError)
+}
+
+func (s *ResolverSuite) TestRevokeOfClientPreservesDifferentRegistrationOrClientID() {
+	otherReg := s.f.connected()
+	s.Require().NoError(s.f.router(s.f.srv.Client()).RevokeOfClient(
+		s.f.ctx, otherReg, core.SignalRevoked, core.ClientCustomer, s.f.srv.ClientID))
+	s.Equal(store.ConnectionConnected, s.f.stored(otherReg).Status)
+
+	otherID := s.f.connected()
+	s.Require().NoError(s.f.router(s.f.srv.Client()).RevokeOfClient(
+		s.f.ctx, otherID, core.SignalRevoked, core.ClientOperator, "other-client-id"))
+	s.Equal(store.ConnectionConnected, s.f.stored(otherID).Status)
+}
+
+func (s *ResolverSuite) TestRevokeOfClientRequiresRegistrationAndClientID() {
+	ref := s.f.connected()
+	r := s.f.router(s.f.srv.Client())
+
+	s.Error(r.RevokeOfClient(s.f.ctx, ref, core.SignalRevoked, "", s.f.srv.ClientID))
+	s.Error(r.RevokeOfClient(s.f.ctx, ref, core.SignalRevoked, core.ClientOperator, ""))
 	s.Equal(store.ConnectionConnected, s.f.stored(ref).Status)
 }
 

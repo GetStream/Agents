@@ -99,7 +99,8 @@ calls back on. Detaching a number that is not attached answers 204. The Go SDK h
 
 Placing a call at Twilio, Telnyx or a customer's `sip_trunk` makes no trunk or rule of its own.
 It dials through the number's line on a shared trunk, with the session id in the
-`x-stream-call-id` header, so the answered leg lands in the call where an agent is waiting. See
+`x-stream-call-id` header (a group of own-trunk numbers with an attached number uses a header
+of its own), so the answered leg lands in the call where an agent is waiting. See
 [shared trunks](shared-trunks.md). The other five vendors still make a trunk and a rule pinned
 to a named call, per call. Either way the response says which call that is, because an agent
 that is not in it hears nothing when the person picks up. In Python that is one
@@ -123,7 +124,9 @@ Getting past the trunk splits the eight two ways, and the split is not about pol
 Twilio, Telnyx and Plivo can name SIP digest credentials in their call plans. Vonage's `sip`
 endpoint, Bird's `transfer` step, Sinch's `connectSip` and Bandwidth's `<SipUri>` have no
 password field anywhere, so those four are recognised by the address they call from, declared
-as `signalling` in `phone.yaml`. Stream reads an empty allowlist as "accept everything"
+as `signalling` in `phone.yaml`. Twilio's published addresses are there too: its trunk
+refuses every other address and still asks for the password. Stream reads an empty allowlist
+as "accept everything"
 rather than "password only" — confirmed by asking its pre-auth endpoint directly — so a
 vendor that authenticates by address refuses to place a call until its addresses are
 declared. A trunk with neither is a way into a customer's calls for anyone who learns its

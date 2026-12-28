@@ -3,7 +3,7 @@
 //
 // The contact map turns how a person is known, a phone number or a Slack user, into their
 // omni-channel: one agent channel for each person and agent. Each episode, one call or one
-// run of messages on one external thread, gets one card there: a message with a source, the
+// run of messages on one external thread, gets one card there: a message with the router's mark, the
 // episode's status, when it started and the channel that holds its raw text. The raw text
 // stays in the thread channel or the call channel. The channel bridge writes a card on a
 // thread's first message, the session manager when a call's session starts, and the message
@@ -25,6 +25,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
@@ -38,8 +39,8 @@ const omniChannelPrefix = "omni-"
 
 // configField is the custom field on an agent channel naming the agent config it belongs to:
 // api.ConfigField, which this package cannot import. On an omni-channel it is what makes a
-// message without a source one the message hook hands to a worker, so the card's source is
-// what keeps a card from starting anything.
+// message without the router's mark one the message hook hands to a worker, so the card's
+// source is what keeps a card from starting anything.
 const configField = "agent_config_id"
 
 // agentField is the channel custom field naming the channel's agent user
@@ -47,7 +48,7 @@ const configField = "agent_config_id"
 // channel's own id, as a thread channel's does (channelbridge).
 const agentField = "support_agent_id"
 
-// The card's custom fields beside chatlog.SourceField (channels.md, «Fields of the card»).
+// The card's custom fields beside conversation.SourceField (channels.md, «Fields of the card»).
 const (
 	statusField        = "status"
 	startedAtField     = "started_at"
@@ -206,13 +207,13 @@ type Opened struct {
 func (c *Cards) Open(ctx context.Context, episode Episode) (Opened, error) {
 	contact := store.ContactMapEntry{
 		CustomerID:     episode.CustomerID,
-		AgentConfigID:  episode.AgentConfigID,
+		ConfigID:       episode.AgentConfigID,
 		Kind:           episode.Person.Kind,
 		Address:        episode.Person.Address,
 		ConversationID: chatlog.ChannelType + ":" + omniChannelPrefix + uuid.NewString(),
 		StreamAppPK:    episode.StreamAppPK,
 	}
-	if _, err := c.store.MapContact(ctx, &contact); err != nil {
+	if _, err := c.store.ContactMapEntries.Map(ctx, &contact); err != nil {
 		return Opened{}, err
 	}
 	row := store.Episode{
@@ -226,7 +227,7 @@ func (c *Cards) Open(ctx context.Context, episode Episode) (Opened, error) {
 		Began:         episode.Began,
 		StreamAppPK:   contact.StreamAppPK,
 	}
-	opened, err := c.store.OpenEpisode(ctx, &row)
+	opened, err := c.store.Episodes.Open(ctx, &row)
 	if err != nil {
 		return Opened{}, err
 	}
@@ -235,8 +236,8 @@ func (c *Cards) Open(ctx context.Context, episode Episode) (Opened, error) {
 
 // Write writes the card of an episode Open opened into the person's omni-channel, making the
 // channel the first time. An episode Open found already open has its card, and nothing is
-// written. The card has a source, so the message hook, which answers only a message without
-// one (api.addressed), starts no session for it.
+// written. The card has the router's mark, so the message hook, which answers only a message
+// without one (api.addressed), starts no session for it.
 func (c *Cards) Write(ctx context.Context, opened Opened) error {
 	if !opened.New {
 		return nil
@@ -258,7 +259,7 @@ func (c *Cards) Write(ctx context.Context, opened Opened) error {
 		Data: &getstream.ChannelInput{
 			CreatedByID: &channelID,
 			Custom: map[string]any{
-				configField:                opened.Contact.AgentConfigID,
+				configField:                opened.Contact.ConfigID,
 				conversation.CustomerField: opened.Contact.CustomerID,
 				agentField:                 channelID,
 			},
@@ -269,12 +270,12 @@ func (c *Cards) Write(ctx context.Context, opened Opened) error {
 	}
 	episode := opened.Episode
 	custom := map[string]any{
-		chatlog.SourceField: episode.Source,
-		statusField:         episode.Status,
-		startedAtField:      episode.StartedAt.UTC().Format(time.RFC3339),
-		threadChannelField:  episode.ThreadChannel,
-		episodeField:        episode.ID,
+		statusField:        episode.Status,
+		startedAtField:     episode.StartedAt.UTC().Format(time.RFC3339),
+		threadChannelField: episode.ThreadChannel,
+		episodeField:       episode.ID,
 	}
+	conversation.SetSource(custom, episode.Source)
 	if episode.CallID != "" {
 		custom[callIDField] = episode.CallID
 	}
@@ -287,4 +288,14 @@ func (c *Cards) Write(ctx context.Context, opened Opened) error {
 		return stack.Wrap(fmt.Errorf("omnichannel: write the card of episode %s: %w", episode.ID, err))
 	}
 	return nil
+}
+
+// WriteAsyncCard implements omnitasks.CardWriter for durable async card writes.
+func (c *Cards) WriteAsyncCard(ctx context.Context, task omnitasks.WriteCard) error {
+	return c.Write(ctx, Opened{
+		Episode:   task.Episode,
+		Contact:   task.Contact,
+		AgentName: task.AgentName,
+		New:       task.New,
+	})
 }

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"net/http"
 	"slices"
@@ -13,7 +14,49 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
+
+// TypeLogCallSites is the async task type that reads Stream SFU stats for an ended phone call.
+const TypeLogCallSites tasks.TaskType = "api:log_call_sites"
+
+// LogCallSitesTask reads where Stream ran an ended phone call and records a call_sites log row.
+type LogCallSitesTask struct {
+	CustomerID    string `json:"customer_id"`
+	AppID         int64  `json:"app_id"`
+	CallType      string `json:"call_type"`
+	CallID        string `json:"call_id"`
+	StreamSession string `json:"stream_session"`
+	SipHost       string `json:"sip_host,omitempty"`
+}
+
+func (LogCallSitesTask) TaskType() tasks.TaskType { return TypeLogCallSites }
+func (LogCallSitesTask) Queue() tasks.Queue       { return tasks.QueueMaintenance }
+func (LogCallSitesTask) Scope() tasks.Scope       { return tasks.ScopeShard }
+func (LogCallSitesTask) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(2 * time.Minute),
+		tasks.WithMaxRetry(1),
+	}
+}
+
+// RegisterCallSiteTasks binds the call_sites lookup task to reg.
+func (s *Server) RegisterCallSiteTasks(reg *tasks.Registry) {
+	if s == nil {
+		return
+	}
+	tasks.RegisterFunc(reg, func(ctx context.Context, task LogCallSitesTask) error {
+		s.runLogCallSites(ctx, endedCall{
+			customer:      task.CustomerID,
+			app:           task.AppID,
+			callType:      task.CallType,
+			callID:        task.CallID,
+			streamSession: task.StreamSession,
+			sipHost:       task.SipHost,
+		}, s.readCallStats, s.callStatsWaits)
+		return nil
+	})
+}
 
 // callSites is which SFU each side of a phone call was on, and how many SFUs Stream used.
 type callSites struct {
@@ -28,10 +71,10 @@ type sideSite struct {
 	SFU, Location, DistanceKm string
 }
 
-// sitesOf reads each side's SFU out of a session's participant stats. The phone caller is
+// extractCallSites reads each side's SFU out of a session's participant stats. The phone caller is
 // told apart by its participant id; anyone else is the agent. A side keeps the first SFU
 // listed for it, as the tool keeps the agent's first joined row.
-func sitesOf(stats *getstream.QueryCallSessionParticipantStatsResponse) callSites {
+func extractCallSites(stats *getstream.QueryCallSessionParticipantStatsResponse) callSites {
 	sites := callSites{SFUsUsed: stats.Counts.SfusUsed}
 	for _, participant := range stats.Participants {
 		side := &sites.Agent
@@ -40,7 +83,7 @@ func sitesOf(stats *getstream.QueryCallSessionParticipantStatsResponse) callSite
 		}
 		for _, session := range participant.Sessions {
 			if side.SFU == "" && hasSFU(session) {
-				*side = siteOf(session)
+				*side = extractCallSite(session)
 			}
 		}
 	}
@@ -56,10 +99,10 @@ func hasSFU(session getstream.CallStatsParticipantSession) bool {
 	return session.CurrentSfu != nil && *session.CurrentSfu != ""
 }
 
-func siteOf(session getstream.CallStatsParticipantSession) sideSite {
+func extractCallSite(session getstream.CallStatsParticipantSession) sideSite {
 	site := sideSite{SFU: *session.CurrentSfu}
 	if place := session.Location; place != nil {
-		site.Location = joinPresent(textOf(place.City), textOf(place.Subdivision), textOf(place.CountryIsoCode))
+		site.Location = joinPresent(derefText(place.City), derefText(place.Subdivision), derefText(place.CountryIsoCode))
 	}
 	if km := session.DistanceToSfuKilometers; km != nil {
 		site.DistanceKm = strconv.FormatFloat(*km, 'f', 0, 64)
@@ -71,7 +114,7 @@ func siteOf(session getstream.CallStatsParticipantSession) sideSite {
 // an SFU, and no session is still without one. Stream fills them in some time after the
 // call ends, and may list one side before the other.
 func statsReady(stats *getstream.QueryCallSessionParticipantStatsResponse) bool {
-	sites := sitesOf(stats)
+	sites := extractCallSites(stats)
 	if sites.Agent.SFU == "" || sites.Caller.SFU == "" {
 		return false
 	}
@@ -103,7 +146,7 @@ func (site sideSite) addTo(details map[string]any, side string) {
 	}
 }
 
-func textOf(text *string) string {
+func derefText(text *string) string {
 	if text == nil {
 		return ""
 	}
@@ -168,7 +211,7 @@ func fetchCallSites(
 	if last == nil {
 		return callSites{}, lastErr
 	}
-	return sitesOf(last), nil
+	return extractCallSites(last), nil
 }
 
 // endedCall is a phone call that has just ended, and whose it was.
@@ -193,13 +236,13 @@ func (s *Server) endedPhoneCall(r *http.Request, origin hookOrigin, event callEv
 	}
 	call := endedCall{callType: callType, callID: callID, streamSession: event.SessionID}
 
-	resources, err := s.store.CallResourcesInApp(r.Context(), origin.scope(), callType, callID)
+	resources, err := s.store.CallResources.Select(r.Context(), origin.scope(), callType, callID)
 	if err != nil {
 		s.logger.Warn("could not read an ended call's resources", "session_id", callID, "error", err)
 	}
 	if len(resources) > 0 {
 		call.customer, call.app = resources[0].CustomerID, resources[0].StreamAppPK
-	} else if rung, ok := customOf(event.Call.Custom)[phone.NumberKey]; ok {
+	} else if rung, ok := extractCustomFields(event.Call.Custom)[phone.NumberKey]; ok {
 		number, err := s.store.NumberRungInApp(r.Context(), origin.scope(), rung)
 		if err != nil {
 			// Not the error itself: it names the number.
@@ -219,29 +262,54 @@ func (s *Server) endedPhoneCall(r *http.Request, origin hookOrigin, event callEv
 }
 
 // logCallSites reads where Stream ran an ended phone call and keeps it as a call_sites row.
-// It runs after the webhook is answered: Stream's stats take a while to fill.
-func (s *Server) logCallSites(call endedCall) {
+// When s.tasks is configured, it enqueues a durable task onto QueueMaintenance so the HTTP
+// pod does not hold a 2-minute sleeping goroutine across restarts.
+func (s *Server) logCallSites(ctx context.Context, call endedCall) {
+	if s.tasks != nil {
+		var opts []tasks.Option
+		if call.callID != "" && call.streamSession != "" {
+			opts = append(opts, tasks.WithTaskID("call-sites:"+call.callID+":"+call.streamSession))
+		}
+		if _, err := s.tasks.Publish(ctx, LogCallSitesTask{
+			CustomerID:    call.customer,
+			AppID:         call.app,
+			CallType:      call.callType,
+			CallID:        call.callID,
+			StreamSession: call.streamSession,
+			SipHost:       call.sipHost,
+		}, opts...); err != nil && !errors.Is(err, tasks.ErrTaskIDConflict) {
+			s.logger.Warn("could not enqueue phone call sites lookup", "session_id", call.callID, "error", err)
+		}
+		return
+	}
 	read, waits := s.readCallStats, s.callStatsWaits
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 		defer cancel()
-
-		sites, err := s.fetchSites(ctx, call, read, waits)
-		details := sites.details()
-		details["stream_session_id"] = call.streamSession
-		if call.sipHost != "" {
-			details["stream_sip_host"] = call.sipHost
-		}
-		logged := append([]any{"session_id", call.callID}, attributesOf(details)...)
-		if err != nil {
-			details["error_message"] = err.Error()
-			s.logger.Warn("could not read a phone call's sites", append(logged, "error", err)...)
-		} else {
-			s.logger.Info("phone call sites", logged...)
-		}
-		s.recordCallSites(ctx, call, details)
+		s.runLogCallSites(ctx, call, read, waits)
 	}()
 }
+
+func (s *Server) runLogCallSites(ctx context.Context, call endedCall, read readCallStats, waits []time.Duration) {
+	sites, err := s.fetchSites(ctx, call, read, waits)
+	details := sites.details()
+	details["stream_session_id"] = call.streamSession
+	if call.sipHost != "" {
+		details["stream_sip_host"] = call.sipHost
+	}
+	logged := append([]any{"session_id", call.callID}, toLogAttributes(details)...)
+	if err != nil {
+		// The row is the customer's to read; the error, naming Stream's hosts, is the log's.
+		details["error_message"] = callSitesUnread
+		s.logger.Warn("could not read a phone call's sites", append(logged, "error", err)...)
+	} else {
+		s.logger.Info("phone call sites", logged...)
+	}
+	s.recordCallSites(ctx, call, details)
+}
+
+// callSitesUnread is why a call_sites row names no SFUs.
+const callSitesUnread = "the call's stats could not be read from Stream"
 
 func (s *Server) fetchSites(ctx context.Context, call endedCall, read readCallStats, waits []time.Duration) (callSites, error) {
 	bound, err := s.streamForApp(ctx, call.customer, call.app, true)
@@ -253,8 +321,8 @@ func (s *Server) fetchSites(ctx context.Context, call endedCall, read readCallSt
 	}, waits)
 }
 
-// attributesOf is details as log attributes, in key order so the line reads the same each time.
-func attributesOf(details map[string]any) []any {
+// toLogAttributes is details as log attributes, in key order so the line reads the same each time.
+func toLogAttributes(details map[string]any) []any {
 	var attributes []any
 	for _, key := range slices.Sorted(maps.Keys(details)) {
 		attributes = append(attributes, key, details[key])
@@ -279,10 +347,10 @@ func (s *Server) recordCallSites(ctx context.Context, call endedCall, details ma
 		Message:    "Call sites",
 		Details:    details,
 	}
-	if session, err := s.store.StoredSession(ctx, call.customer, call.callID); err == nil {
+	if session, err := s.store.Sessions.Get(ctx, call.customer, call.callID); err == nil {
 		entry.ConfigID, entry.AgentID = session.ConfigID, session.AgentID
 	}
-	if err := s.store.RecordAgentLog(ctx, entry); err != nil {
+	if err := s.store.AgentLogs.Insert(ctx, entry); err != nil {
 		s.logger.Warn("could not record a phone call's sites", "session_id", call.callID, "error", err)
 	}
 }

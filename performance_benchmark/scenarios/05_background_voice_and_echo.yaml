@@ -1,0 +1,42 @@
+name: background-voice-and-echo
+description: "Regression scenario for second speaker in the room (-9 dB female voice) and speakerphone acoustic echo (-16 dB, 60 ms delay)."
+agent:
+  instructions: "You are a helpful, natural voice assistant."
+  greeting: "Hey, I'm listening."
+  stt: "en-high-accuracy"
+  llm: "deepseek/DeepSeek-V4.1-Flash"
+  tts: "en-low-latency"
+steps:
+  - id: ask_eiffel
+    speak: "Tell me the history of the Eiffel Tower in detail."
+    voice: caller_male
+    wait_response_after: true
+    expect:
+      responded: true
+
+  - id: background_female_speaker
+    after_agent_speech_ms: 1400
+    speak: "Hey honey, did you take the dog out yet? Dinner is almost ready."
+    voice: bg_female
+    acoustics:
+      gain_db: -9
+    observe_after_ms: 2000
+    expect:
+      must_not_interrupt: true
+      decision_kinds: ["ignore"]
+
+  - id: speakerphone_echo_turn
+    wait_agent_quiet: true
+    delay_ms: 600
+    speak: "Explain why the sky is blue in three sentences."
+    voice: caller_male
+    acoustics:
+      echo_db: -16
+      echo_delay_ms: 60
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      must_not_interrupt: true
+      heard_contains: ["sky", "blue"]
+      responded: true
+      floor_active: true

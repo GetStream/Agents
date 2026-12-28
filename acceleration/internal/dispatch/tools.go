@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 )
 
@@ -30,6 +31,8 @@ type Tool struct {
 	Description string
 	// Parameters is a JSON Schema object describing the arguments.
 	Parameters map[string]any
+	// DisplayTitle is what a call is doing, in words for the people in the conversation.
+	DisplayTitle string `json:",omitempty"`
 	// Interruptible says the caller interrupting cancels a call in flight.
 	Interruptible bool `json:",omitempty"`
 	// Timeout is how long one call may take, in place of what the worker gave all its
@@ -72,8 +75,9 @@ type Progress interface {
 	// HoldTool keeps the call running when the caller talks over the agent, reporting
 	// whether it still was.
 	HoldTool(id string) bool
-	// ToolUpdate says how the call is going, or with verbatim, words to say as written.
-	ToolUpdate(id, text string, verbatim bool)
+	// ToolUpdate says how the call is going, or with verbatim, words to say as written, and
+	// with custom, replaces the call's data.
+	ToolUpdate(id, text string, verbatim bool, custom map[string]any)
 }
 
 // User is who a hosted call was made for.
@@ -95,6 +99,9 @@ type ToolResult struct {
 	Output []llm.ContentPart
 	// Failure is why the tool did not work, in words for the model. Empty on success.
 	Failure string
+	// Undelivered reports that the call never reached the worker over its socket before
+	// the worker disconnected, so RunHosted may safely reroute it to another worker.
+	Undelivered bool
 }
 
 // hosting is one worker's offer of tools for one agent id.
@@ -127,6 +134,17 @@ func (h *hosting) timeoutOf(name string) time.Duration {
 // the rest of the worker's queues.
 func (w *Worker) ToolCalls() <-chan ToolCall { return w.toolCalls }
 
+// Delivered records that a hosted tool call was written to the worker's socket.
+// Calls not yet delivered when the worker disconnects can be rerouted to another
+// connected worker without risking duplicate execution.
+func (w *Worker) Delivered(id string) {
+	w.mu.Lock()
+	if _, waiting := w.results[id]; waiting {
+		w.delivered[id] = struct{}{}
+	}
+	w.mu.Unlock()
+}
+
 // Resolve hands a worker's answer back to the call waiting for it, reporting whether one was.
 //
 // An answer nobody is waiting on is dropped: the commonest reason for one is a tool that
@@ -135,6 +153,7 @@ func (w *Worker) Resolve(id string, result ToolResult) bool {
 	w.mu.Lock()
 	waiting, found := w.results[id]
 	delete(w.results, id)
+	delete(w.delivered, id)
 	delete(w.progress, id)
 	w.mu.Unlock()
 	if !found {
@@ -154,9 +173,9 @@ func (w *Worker) Hold(id string) (string, bool) {
 
 // Update tells the conversation a hosted call was made in how it is going. An update for
 // a call nobody is waiting on is dropped.
-func (w *Worker) Update(id, text string, verbatim bool) {
+func (w *Worker) Update(id, text string, verbatim bool, custom map[string]any) {
 	if call := w.progressOf(id); call.progress != nil {
-		call.progress.ToolUpdate(id, text, verbatim)
+		call.progress.ToolUpdate(id, text, verbatim, custom)
 	}
 }
 
@@ -172,29 +191,49 @@ func (w *Worker) progressOf(id string) listening {
 	return w.progress[id]
 }
 
-// Host records that a worker runs these tools for sessions under an agent id, replacing
-// whatever it offered for that agent before. The offer is scoped to the worker's own
-// customer: this is the pool, not the gate.
+// EveryAgent is the agent id of tools a worker hosts for every agent of its customer. A
+// session is offered one of them only when its config's tool groups name it.
+const EveryAgent = ""
+
+// Host records that a worker runs these tools for sessions under an agent id, or EveryAgent,
+// replacing whatever it offered for that agent before. The offer is scoped to the worker's
+// own customer: this is the pool, not the gate.
 func (p *Pool) Host(worker *Worker, agentID string, tools []Tool, timeout time.Duration) error {
-	if agentID == "" {
-		return errors.New("dispatch: hosted tools need the agent they are for")
-	}
 	if len(tools) == 0 {
-		return errors.New("dispatch: hosting no tools is not hosting")
+		return errors.New("the list of hosted tools must not be empty")
 	}
 	if timeout <= 0 {
 		timeout = defaultHostedTimeout
 	}
 	for _, tool := range tools {
 		if tool.Timeout < 0 {
-			return fmt.Errorf("dispatch: %s cannot have a negative timeout", tool.Name)
+			return fmt.Errorf("the timeout of the tool %q must be 0 or higher", tool.Name)
 		}
 	}
 
+	hosted, err := p.host(worker, agentID, tools, timeout)
+	if err != nil {
+		return err
+	}
+	if hosted != nil {
+		hosted(worker.CustomerID, agentID)
+	}
+	return nil
+}
+
+// OnHost has hosted hear each customer and agent id a worker hosts tools for, after the pool
+// offers them. It is called on the hosting worker's goroutine, so it hands anything slow on.
+func (p *Pool) OnHost(hosted func(customerID, agentID string)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.onHost = hosted
+}
+
+func (p *Pool) host(worker *Worker, agentID string, tools []Tool, timeout time.Duration) (func(customerID, agentID string), error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if !p.registered(worker) {
-		return errors.New("dispatch: that worker has already gone")
+		return nil, errors.New("the worker is not connected")
 	}
 	byAgent := p.hosted[worker.CustomerID]
 	if byAgent == nil {
@@ -208,7 +247,7 @@ func (p *Pool) Host(worker *Worker, agentID string, tools []Tool, timeout time.D
 		}
 	}
 	byAgent[agentID] = append(offers, &hosting{worker: worker, tools: append([]Tool(nil), tools...), timeout: timeout})
-	return nil
+	return p.onHost, nil
 }
 
 // HostedTools is what the workers connected now run for sessions under one agent id, each
@@ -252,72 +291,100 @@ func (p *Pool) AgentsHostedBy(worker *Worker) []string {
 	return agents
 }
 
+// NoWorkerError is a hosted call no connected worker runs the tool for: the worker that
+// hosted it when the session opened has gone, or every one running it is full.
+type NoWorkerError struct {
+	Tool string
+}
+
+func (e NoWorkerError) Error() string {
+	return fmt.Sprintf("dispatch: no worker is running %s now", e.Tool)
+}
+
 // RunHosted sends one call to a worker hosting that tool for the agent and waits for its
 // answer, the worker's own timeout, or the caller giving up.
 //
 // It goes to whichever host has the least still to answer, and hosts that are equally busy
-// take turns. One whose queue is full is passed over.
+// take turns. One whose queue is full is passed over. If the chosen worker disconnects before
+// the call is delivered over its socket, RunHosted reroutes immediately to another connected
+// worker instead of waiting out the tool timeout.
 func (p *Pool) RunHosted(ctx context.Context, customerID, agentID string, call ToolCall) ([]llm.ContentPart, error) {
 	if call.ID == "" {
 		return nil, errors.New("dispatch: a hosted call needs an id")
 	}
-	answer := make(chan ToolResult, 1)
 
-	p.mu.Lock()
-	offers := p.hosted[customerID][agentID]
-	key := customerID + "\x00" + agentID + "\x00" + call.Name
-	start := p.toolCursors[key]
-	p.toolCursors[key] = start + 1
-	var (
-		chosen *hosting
-		least  int
-	)
-	for offset := range offers {
-		offer := offers[(start+offset)%len(offers)]
-		if !offer.offers(call.Name) || len(offer.worker.toolCalls) == cap(offer.worker.toolCalls) {
+	tried := map[*Worker]bool{}
+	for {
+		answer := make(chan ToolResult, 1)
+
+		p.mu.Lock()
+		offers := p.hosted[customerID][agentID]
+		key := customerID + "\x00" + agentID + "\x00" + call.Name
+		start := p.toolCursors[key]
+		p.toolCursors[key] = start + 1
+		var (
+			chosen *hosting
+			least  int
+		)
+		for offset := range offers {
+			offer := offers[(start+offset)%len(offers)]
+			if tried[offer.worker] || !offer.offers(call.Name) || len(offer.worker.toolCalls) == cap(offer.worker.toolCalls) {
+				continue
+			}
+			// Strictly fewer, so the first host reached from the cursor keeps a tie.
+			if running := offer.worker.answering(); chosen == nil || running < least {
+				chosen, least = offer, running
+			}
+		}
+		if chosen == nil {
+			p.mu.Unlock()
+			return nil, NoWorkerError{Tool: call.Name}
+		}
+		tried[chosen.worker] = true
+		chosen.worker.mu.Lock()
+		if _, duplicate := chosen.worker.results[call.ID]; duplicate {
+			chosen.worker.mu.Unlock()
+			p.mu.Unlock()
+			return nil, fmt.Errorf("dispatch: %s was already asked for", call.ID)
+		}
+		chosen.worker.results[call.ID] = answer
+		if call.Progress != nil {
+			chosen.worker.progress[call.ID] = listening{sessionID: call.SessionID, progress: call.Progress}
+		}
+		chosen.worker.mu.Unlock()
+		// Cannot block: the queue was not full a moment ago and nothing else writes to it
+		// without this lock.
+		chosen.worker.toolCalls <- call
+		p.mu.Unlock()
+
+		timeout := chosen.timeoutOf(call.Name)
+		deadline, cancel := context.WithTimeout(ctx, timeout)
+		var (
+			result ToolResult
+			timed  bool
+		)
+		select {
+		case result = <-answer:
+		case <-deadline.Done():
+			timed = true
+		}
+		cancel()
+
+		if timed {
+			chosen.worker.forget(call.ID)
+			p.cancelHosted(chosen.worker, call)
+			if err := ctx.Err(); err != nil {
+				return nil, fmt.Errorf("dispatch: %s stopped: %w", call.Name, err)
+			}
+			return nil, fmt.Errorf("dispatch: %s did not answer within %s", call.Name, timeout)
+		}
+		if result.Undelivered {
 			continue
 		}
-		// Strictly fewer, so the first host reached from the cursor keeps a tie.
-		if running := offer.worker.answering(); chosen == nil || running < least {
-			chosen, least = offer, running
-		}
-	}
-	if chosen == nil {
-		p.mu.Unlock()
-		return nil, fmt.Errorf("dispatch: no worker is running %s now", call.Name)
-	}
-	chosen.worker.mu.Lock()
-	if _, duplicate := chosen.worker.results[call.ID]; duplicate {
-		chosen.worker.mu.Unlock()
-		p.mu.Unlock()
-		return nil, fmt.Errorf("dispatch: %s was already asked for", call.ID)
-	}
-	chosen.worker.results[call.ID] = answer
-	if call.Progress != nil {
-		chosen.worker.progress[call.ID] = listening{sessionID: call.SessionID, progress: call.Progress}
-	}
-	chosen.worker.mu.Unlock()
-	// Cannot block: the queue was not full a moment ago and nothing else writes to it
-	// without this lock.
-	chosen.worker.toolCalls <- call
-	p.mu.Unlock()
-
-	timeout := chosen.timeoutOf(call.Name)
-	deadline, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	select {
-	case result := <-answer:
 		if result.Failure != "" {
-			return nil, errors.New(result.Failure)
+			return nil, harness.Correctable(errors.New(result.Failure))
 		}
 		return result.Output, nil
-	case <-deadline.Done():
-		chosen.worker.forget(call.ID)
-		p.cancelHosted(chosen.worker, call)
-		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("dispatch: %s stopped: %w", call.Name, err)
-		}
-		return nil, fmt.Errorf("dispatch: %s did not answer within %s", call.Name, timeout)
 	}
 }
 
@@ -338,6 +405,7 @@ func (p *Pool) cancelHosted(worker *Worker, call ToolCall) {
 func (w *Worker) forget(id string) {
 	w.mu.Lock()
 	delete(w.results, id)
+	delete(w.delivered, id)
 	delete(w.progress, id)
 	w.mu.Unlock()
 }
@@ -383,10 +451,16 @@ func (p *Pool) unhost(worker *Worker) {
 
 	worker.mu.Lock()
 	waiting := worker.results
+	delivered := worker.delivered
 	worker.results = map[string]chan ToolResult{}
+	worker.delivered = map[string]struct{}{}
 	worker.progress = map[string]listening{}
 	worker.mu.Unlock()
-	for _, answer := range waiting {
-		answer <- ToolResult{Failure: "the worker running this tool disconnected"}
+	for id, answer := range waiting {
+		_, wasDelivered := delivered[id]
+		answer <- ToolResult{
+			Failure:     "the worker running this tool disconnected",
+			Undelivered: !wasDelivered,
+		}
 	}
 }

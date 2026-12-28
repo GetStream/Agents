@@ -22,6 +22,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 )
 
@@ -80,6 +81,21 @@ func (s *SourceSuite) TestDiscoverReadsEveryPage() {
 	}
 	s.ElementsMatch([]string{contracttest.ToolEcho, contracttest.ToolLarge, contracttest.ToolBroken}, names)
 	s.Equal(3, s.provider.pages(), "the server answers one tool per page")
+}
+
+// TestAToolNamedAsTheInstructionsPinIsNotListed: its pin would be the one the server's
+// instructions are kept in.
+func (s *SourceSuite) TestAToolNamedAsTheInstructionsPinIsNotListed() {
+	s.provider.addTool(&mcp.Tool{Name: core.InstructionsPin, InputSchema: map[string]any{"type": "object"}})
+
+	specs, err := s.source.Discover(s.ctx, s.binding())
+
+	s.Require().NoError(err)
+	var names []string
+	for _, spec := range specs {
+		names = append(names, spec.Name)
+	}
+	s.ElementsMatch([]string{contracttest.ToolEcho, contracttest.ToolLarge, contracttest.ToolBroken}, names)
 }
 
 func (s *SourceSuite) TestTheScopesAToolNeedsComeFromTheManifest() {
@@ -145,6 +161,62 @@ func (s *SourceSuite) TestAToolWhoseScopeAnAskedScopeCoversIsListedAndOffered() 
 	s.ElementsMatch([]string{contracttest.ToolEcho, contracttest.ToolBroken, contracttest.ToolLarge}, names)
 	s.Len(set.Tools(), 1)
 	s.Equal("crm__"+contracttest.ToolLarge, set.Tools()[0].Name)
+}
+
+// echo needs channels:read and large needs chat:write. The app asks for both, and the
+// connection was granted chat:write alone, so only large and broken, which needs nothing,
+// are listed and offered.
+func (s *SourceSuite) TestASubsetAndTheGrantCutTheListedTools() {
+	binding := s.narrowable([]string{"channels:read", "chat:write"}, []string{"chat:write"})
+
+	specs, err := s.source.Discover(s.ctx, binding)
+	s.Require().NoError(err)
+	set, err := s.source.Open(s.ctx, binding, s.grants(contracttest.ToolEcho, contracttest.ToolLarge))
+	s.Require().NoError(err)
+	defer set.Close()
+
+	s.ElementsMatch([]string{contracttest.ToolLarge, contracttest.ToolBroken}, specNames(specs))
+	s.Len(set.Tools(), 1)
+	s.Equal("crm__"+contracttest.ToolLarge, set.Tools()[0].Name)
+	_, err = set.Call(s.ctx, llm.ToolCall{Name: "crm__" + contracttest.ToolEcho, Arguments: `{"text":"hi"}`})
+	s.Error(err)
+	s.Zero(s.provider.calls(contracttest.ToolEcho))
+}
+
+// A grant can hold more than the app asks for, so echo, whose channels:read the app does not
+// ask for, stays out.
+func (s *SourceSuite) TestAGrantBeyondTheSubsetListsOnlyTheSubsetsTools() {
+	specs, err := s.source.Discover(s.ctx, s.narrowable([]string{"chat:write"}, []string{"channels:read", "chat:write"}))
+
+	s.Require().NoError(err)
+	s.ElementsMatch([]string{contracttest.ToolLarge, contracttest.ToolBroken}, specNames(specs))
+}
+
+// A connection with no stored grant is unknown, so only the subset cuts its tools.
+func (s *SourceSuite) TestASubsetWithNoStoredGrantListsTheSubsetsTools() {
+	specs, err := s.source.Discover(s.ctx, s.narrowable([]string{"chat:write"}, nil))
+
+	s.Require().NoError(err)
+	s.ElementsMatch([]string{contracttest.ToolLarge, contracttest.ToolBroken}, specNames(specs))
+}
+
+// An app that asks for every scope keeps every tool, whatever the grant, as before subsets.
+func (s *SourceSuite) TestWithoutASubsetTheGrantHidesNoTool() {
+	specs, err := s.source.Discover(s.ctx, s.narrowable(nil, []string{"chat:write"}))
+
+	s.Require().NoError(err)
+	s.ElementsMatch([]string{contracttest.ToolEcho, contracttest.ToolLarge, contracttest.ToolBroken}, specNames(specs))
+}
+
+// Without scopes.narrowable neither the subset nor the grant hides a tool.
+func (s *SourceSuite) TestAConnectorThatIsNotNarrowableListsEveryToolWhateverTheSubset() {
+	binding := s.narrowable([]string{"chat:write"}, []string{"chat:write"})
+	binding.Manifest.Scopes.Narrowable = false
+
+	specs, err := s.source.Discover(s.ctx, binding)
+
+	s.Require().NoError(err)
+	s.ElementsMatch([]string{contracttest.ToolEcho, contracttest.ToolLarge, contracttest.ToolBroken}, specNames(specs))
 }
 
 func (s *SourceSuite) TestEveryRequestCarriesTheConnectionsCredential() {
@@ -290,6 +362,15 @@ func (s *SourceSuite) TestAStructuredResultWithNoTextIsReadAsJSON() {
 	s.JSONEq(`{"count":3}`, llm.TextOf(result.Parts))
 }
 
+func (s *SourceSuite) TestArgumentsThatAreNotJSONAreToldToTheModelInTheirWords() {
+	set := s.open(contracttest.ToolEcho)
+
+	_, err := set.Call(s.ctx, llm.ToolCall{Name: "crm__echo", Arguments: `{"text":`})
+
+	s.Contains(harness.ToolFailure(err), "mcp: crm__echo: the arguments are not JSON")
+	s.Zero(s.provider.calls(contracttest.ToolEcho))
+}
+
 func (s *SourceSuite) TestAToolErrorCarriesTheToolsText() {
 	s.provider.addTool(&mcp.Tool{Name: "refuses", InputSchema: map[string]any{"type": "object"}})
 	set := s.open("refuses")
@@ -346,9 +427,29 @@ func (s *SourceSuite) binding() core.ResolvedBinding {
 // channels:manage, which its scopes.list never asks for.
 func (s *SourceSuite) unasked() core.ResolvedBinding {
 	binding := s.binding()
-	binding.Manifest.Sources[0].Tools = append(binding.Manifest.Sources[0].Tools,
+	binding.Manifest.ToolSources[0].Tools = append(binding.Manifest.ToolSources[0].Tools,
 		core.ToolRule{Name: contracttest.ToolLarge, NeedsScopes: []string{"channels:read", "channels:manage"}})
 	return binding
+}
+
+// narrowable is the suite's binding on a manifest whose scopes.list holds channels:read, which
+// echo needs, and chat:write, which large needs. The app asks for subset, and the connection
+// was granted granted.
+func (s *SourceSuite) narrowable(subset, granted []string) core.ResolvedBinding {
+	binding := s.binding()
+	binding.Manifest.Scopes = core.ScopePolicy{List: []string{"channels:read", "chat:write"}, Narrowable: true}
+	binding.Manifest.ToolSources[0].Tools = append(binding.Manifest.ToolSources[0].Tools,
+		core.ToolRule{Name: contracttest.ToolLarge, NeedsScopes: []string{"chat:write"}})
+	binding.Connection.ScopeSubset, binding.Connection.GrantedScopes = subset, granted
+	return binding
+}
+
+func specNames(specs []core.ToolSpec) []string {
+	var names []string
+	for _, spec := range specs {
+		names = append(names, spec.Name)
+	}
+	return names
 }
 
 func (s *SourceSuite) grants(tools ...string) []core.ToolGrant {
@@ -379,7 +480,7 @@ func manifest(endpoint string) core.ResolvedManifest {
 		ConnectorID: "custom_crm",
 		Endpoints:   map[string]string{"mcp": endpoint},
 		Scopes:      core.ScopePolicy{List: []string{"channels:read"}},
-		Sources: []core.SourceRule{{Kind: Kind, Endpoint: "mcp", Tools: []core.ToolRule{
+		ToolSources: []core.SourceRule{{Kind: Kind, Endpoint: "mcp", Tools: []core.ToolRule{
 			{Name: contracttest.ToolEcho, NeedsScopes: []string{"channels:read"}},
 		}}},
 	}
@@ -596,6 +697,10 @@ func (r *memoryResolver) Invalidate(context.Context, core.ConnectionRef, core.Ac
 }
 
 func (r *memoryResolver) Revoke(context.Context, core.ConnectionRef, core.SignalKind, time.Time) error {
+	return nil
+}
+
+func (r *memoryResolver) RevokeOfClient(context.Context, core.ConnectionRef, core.SignalKind, core.ClientRegistrationMethod, string) error {
 	return nil
 }
 

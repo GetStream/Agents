@@ -43,13 +43,14 @@ func messageFromVoice(wire getstream.MessageResponse, voiceAgent string) (Messag
 		return Message{}, false
 	}
 	role := ""
-	switch wire.Custom["source"] {
-	case "agent":
+	source, _ := SourceOf(wire.Custom)
+	switch source {
+	case SourceAgent:
 		if wire.User.ID != voiceAgent {
 			return Message{}, false
 		}
 		role = "assistant"
-	case "speech":
+	case SourceSpeech:
 		if wire.User.ID == voiceAgent {
 			return Message{}, false
 		}
@@ -64,26 +65,30 @@ func messageFromVoice(wire getstream.MessageResponse, voiceAgent string) (Messag
 	}
 	if role == "assistant" {
 		m.Artifacts = artifactsFromAttachments(wire.Attachments)
+		if ui, ok := wire.Custom["ai_ui"].(map[string]any); ok {
+			m.UI = ui
+		}
 	}
-	return m, m.Text != "" || len(m.Artifacts) > 0
+	return m, m.Text != "" || len(m.Artifacts) > 0 || len(m.UI) > 0
 }
 
 // messageFromThread reads a person's message the channel bridge wrote into a thread channel:
-// one with text or a photo and no source, which is how the bridge writes it so the message
-// hook takes it as written to the agent. Everything the conversation itself writes has a
-// source, so in a thread channel a message without one is a person's. The text is untrusted
+// one with text or a photo and no router's mark (SourceOf), which is how the bridge writes it
+// so the message hook takes it as written to the agent. Everything the conversation itself
+// writes has the mark, so in a thread channel a message without one is a person's, a
+// customer's own "source" field included. The text is untrusted
 // user content. Its photos are kept as Files, which history tells the model were sent
 // (entryOf) without handing them over again: the reply to the message saw them.
 func messageFromThread(wire getstream.MessageResponse, thread bool) (Message, bool) {
-	if _, sourced := wire.Custom["source"]; !thread || sourced {
+	if _, sourced := SourceOf(wire.Custom); !thread || sourced {
 		return Message{}, false
 	}
 	return messageFromPerson(wire)
 }
 
 // messageFromPerson reads a message as a person's, its author's, whatever custom data it
-// carries: in a channel of a type other than agent, every message not written as the agent
-// (writtenByAgent).
+// carries: in a channel of a type other than agent, every message not written as the agent,
+// and in any channel, a turn of the agent's somebody else wrote (readsAsWritten).
 func messageFromPerson(wire getstream.MessageResponse) (Message, bool) {
 	if wire.DeletedAt != nil || wire.CreatedAt.Time == nil || wire.ID == "" || len(wire.ID) > 128 || wire.User.ID == "" {
 		return Message{}, false
@@ -92,6 +97,9 @@ func messageFromPerson(wire getstream.MessageResponse) (Message, bool) {
 		StartedAt: *wire.CreatedAt.Time, authorID: wire.User.ID, written: true, Files: threadPhotos(wire.Attachments)}
 	if wire.User.Name != nil {
 		m.authorName = *wire.User.Name
+	}
+	for _, user := range wire.MentionedUsers {
+		m.mentioned = append(m.mentioned, user.ID)
 	}
 	return m, m.Text != "" || len(m.Files) > 0
 }

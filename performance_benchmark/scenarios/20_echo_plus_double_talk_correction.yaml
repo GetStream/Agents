@@ -1,0 +1,50 @@
+name: echo-plus-double-talk-correction
+description: "Combined speakerphone echo (-12 dB lowpassed at 140 ms) and street noise (-34 dB). Backchannel under echo+noise must not interrupt; genuine mid-sentence correction under the same acoustics must cut and pivot."
+agent:
+  instructions: "You are a direct, helpful cooking assistant. Never delegate or pause to look anything up. When giving a recipe, speak steadily; when corrected, stop immediately and give the updated summary in two short sentences."
+  greeting: "Hey! Ready whenever you are."
+  stt: "en-high-accuracy"
+  llm: "deepseek/DeepSeek-V4.1-Flash"
+  tts: "en-low-latency"
+steps:
+  - id: ask_risotto_recipe
+    speak: "Walk me step by step through making classic mushroom risotto from start to finish."
+    voice: caller_male
+    acoustics:
+      noise_db: -34
+    wait_response_after: true
+    expect:
+      heard_any_of: ["risotto", "mushroom"]
+      responded: true
+
+  - id: backchannel_under_echo_and_street_noise
+    after_agent_speech_ms: 900
+    speak: "Uh-huh, okay."
+    voice: caller_male
+    acoustics:
+      noise_db: -34
+      echo_db: -12
+      echo_delay_ms: 140
+      echo_lowpass: true
+    observe_after_ms: 1500
+    expect:
+      must_not_interrupt: true
+
+  - id: dairy_free_bargein_under_echo_and_noise
+    speak: "Wait, stop, make it completely dairy-free and skip the butter and cheese."
+    voice: caller_male
+    acoustics:
+      noise_db: -34
+      echo_db: -12
+      echo_delay_ms: 140
+      echo_lowpass: true
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      must_interrupt: true
+      max_interrupt_ms: 2500
+      max_audio_cut_ms: 3000
+      heard_any_of: ["dairy", "butter", "cheese"]
+      responded: true
+      response_any_of: ["dairy-free", "dairy free", "olive oil", "butter", "cheese"]
+      floor_active: true

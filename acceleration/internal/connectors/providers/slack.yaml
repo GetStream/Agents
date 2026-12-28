@@ -12,6 +12,12 @@
 #   [handshake]   https://docs.slack.dev/reference/events/url_verification
 #   [revoked]     https://docs.slack.dev/reference/events/tokens_revoked
 #   [uninstalled] https://docs.slack.dev/reference/events/app_uninstalled
+# and, opened December 11, 2026:
+#   [distribution] https://docs.slack.dev/app-management/distribution/
+# and, opened December 13, 2026:
+#   [deeplink] https://docs.slack.dev/interactivity/deep-linking/
+#   [requrl]   https://docs.slack.dev/apis/events-api/using-http-request-urls
+#   [events]   https://docs.slack.dev/apis/events-api/
 # Architecture rows cited are «Stress test: 12 awkward providers», row 5, in
 # acceleration/docs/connectors/architecture.md on connectors/planning.
 id: slack
@@ -19,26 +25,56 @@ id: slack
 # endpoints.resource. 3 renames client.policy to client.registration. 4 adds the channel
 # block that reads tokens_revoked and app_uninstalled. 5 captures user_id from $.user_id,
 # where the live token response has it. 6 marks 1 to 4 broken. 7 lists the tools that only
-# read.
-revision: 7
+# read. 8 takes a customer's own Slack app (client.registration customer), whose events reach
+# the app's own Request URL. 9 lets an app ask for a subset of the scopes (scopes.narrowable),
+# and says which scopes each tool needs (tool_sources[].tools). 10 drops operator from
+# client.registration, so a consent needs the app's own Slack app. 11 adds provider_app, so a
+# dashboard asks for the Slack app's ID and signing secret beside its client. 12 lets only a
+# user own a connection (owners). 13 marks it sensitive and says in the description that a send
+# needs approval. 14 marks 5 to 7 broken. 15 turns on revoke_on_delete and sets revoke_token to
+# access so connection delete, user delete, app OAuth client removal, refused consent
+# (account_mismatch), OAuth reconnect, and PUT .../credentials replacement (when neither
+# token is reused) revoke the user token at auth.revoke. 16 says which scopes the list, reaction,
+# schedule and create-conversation tools need, so an app's subset cuts them too. 17 masks the
+# signed-in user's id in tool descriptions before a tool is compared with approved_digests. 18
+# says to set the Request URL to the events URL the dashboard shows once the app is saved, since a
+# new record's URL no longer ends with the app ID.
+revision: 18
+# Only a user may own a connection, since its token is one person's Slack user token and an app
+# connection would share that person's messages with every user of the app.
+owners: [user]
+# A Slack user token reads one person's DMs and private channels, so a config that binds slack
+# must hold every tool that sends data out for a person's approval.
+sensitive: true
+# Connection delete, user delete, app OAuth client removal, refused consent
+# (account_mismatch), OAuth reconnect, and PUT .../credentials replacement (when neither
+# token is reused) revoke the Slack user token at auth.revoke.
+revoke_on_delete: true
+# Slack's auth.revoke ends access tokens (xoxe.xoxp-...), not rotating refresh tokens (xoxe-1-...).
+revoke_token: access
 # Revisions 1 to 4 captured user_id at $.authed_user.id. The live oauth.v2.user.access
 # response (token rotation on) has user_id at the top and no authed_user: router log
 # «capture user_id: token_response has no $.authed_user.id» on 2026-10-08, and the shape the
 # fake answers in fakeprovider.SlackUserToken. So no consent on them ever connected, and a
 # connection made on one is asked to log in again, on this revision.
+# Revisions 5 to 7 took only Stream's own Slack app, which installs only in Stream's workspace
+# ([distribution]), so marking them broken makes their people log in again through the app's own
+# Slack app. Revisions 8 and 9 list the app's own Slack app too, so they are not marked.
 broken_revisions:
   - revisions: [1, 2, 3, 4]
     reason: "user_id read from $.authed_user.id; live Slack sends top-level user_id"
+  - revisions: [5, 6, 7]
+    reason: "logged in through Stream's own Slack app, which installs only in Stream's Slack workspace"
 # [proto]:3-5
 name: Slack
 category: Communication
-description: Search the workspace, read and send messages, and look people up.
+description: Search the workspace, read messages, send them with a person's approval, and look people up.
 endpoints:
   # [mcp]; [proto]:10-11
   authorize: https://slack.com/oauth/v2_user/authorize
   token: https://slack.com/api/oauth.v2.user.access
-  # [revoke] says GET https://slack.com/api/auth.revoke, and does not say whether it takes a
-  # user token. # unverified
+  # Slack's doc ([revoke]) lists GET, though a 2026-12-18 POST probe got HTTP 200 invalid_auth.
+  # Live rotating user tokens (xoxe.xoxp-...) and tokens_revoked emission remain # unverified.
   revoke: https://slack.com/api/auth.revoke
   # [mcp]; [proto]:6
   mcp: https://mcp.slack.com/mcp
@@ -51,8 +87,11 @@ endpoints:
 # Authorization code: [proto]:7-8 (auth: oauth, oauth_mode: confidential).
 schemes: [oauth2_code]
 client:
-  # Slack MCP needs a registered app with a fixed app id ([mcp]), so the operator owns it.
-  registration: [operator]
+  # Slack's MCP server admits only Marketplace and internal apps ([mcp], opened 2026-12-11).
+  # Stream's Slack app is internal and «by default, a newly built Slack app can only be
+  # installed in its associated workspace» ([distribution]), so it cannot serve another app's
+  # users.
+  registration: [customer]
   # [proto]:13. [user] prefers HTTP Basic (client_secret_basic); the post form is what the
   # prototype ran live.
   auth_method: client_secret_post
@@ -94,6 +133,11 @@ scopes:
   # Comma-separated: row 5; the prototype joined Slack's scopes with commas
   # (internal/mcp/oauth.go:265-266 at cf62af0d).
   separator: ","
+  # An app may ask its users for fewer of these scopes (PUT /v1/agents/connectors/slack/scopes),
+  # and a connection then gets only the tools whose scopes are in that list and in its grant
+  # (tools below). Slack takes a shorter scope list, and a later consent adds scopes to the
+  # same token (https://docs.slack.dev/authentication/installing-with-oauth/, opened 2026-12-09).
+  narrowable: true
 capture:
   # The live token response, not [user]'s example. A consent through a real Slack app with
   # token rotation on, on 2026-10-08, answered oauth.v2.user.access with these keys (observed
@@ -131,9 +175,13 @@ refresh:
 rate_limit:
   # Per workspace: row 5, which is the tenant here.
   per: tenant
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
+    # Slack ends the descriptions of slack_send_message, slack_search_public, slack_search_public_and_private
+    # and slack_search_users with the signed-in user's id, so each user lists another digest.
+    # unverified: from tools lists cached on staging (last listed 2026-10-20), no fresh tools/list.
+    masked_captures: [user_id]
     # The tools that only read. [mcp] describes the tools without naming them; Slack's audit
     # logs reference, «Slack Model Context Protocol (MCP) Server»
     # (https://docs.slack.dev/reference/audit-logs-api/methods-actions-reference/#mcp-server,
@@ -147,8 +195,11 @@ sources:
     # lists the channels the person is in and slack_search_emojis searches the workspace's
     # custom emojis; each says it reads and nothing else. slack_read_file returns the file's
     # content in the reply (text, or base64 for a binary file) and no URL, so it brings data
-    # in as google_drive.yaml's download_file_content does, and is listed. Of the 26 tools the
-    # server lists, the 13 left out all send, schedule, draft, react, create, update or upload.
+    # in as google_drive.yaml's download_file_content does, and is listed. The server listed 29
+    # tools on 2026-12-11. Of the 16 left out, 15 send, schedule, draft, react, add, create,
+    # update or upload. slack_read_list_comments only reads, but it is not in this list, so a
+    # binding that grants it still counts as sending data out. # unverified: no Slack page describes
+    # this tool.
     read_only_tools:
       - slack_search_public
       - slack_search_public_and_private
@@ -163,9 +214,94 @@ sources:
       - slack_list_channel_members
       - slack_list_user_channels
       - slack_search_emojis
+    # A tool needs every scope in its feature's row of [mcp]'s «OAuth scopes needed on user token
+    # for different tools» (opened 2026-12-09 and 2026-12-21). The page names features, not tool
+    # names, so which row each tool below takes is # unverified: the names come from the server's
+    # tools/list on 2026-12-11. A tool with no row (drafts), or whose row needs a scope that
+    # scopes.list does not ask for (getting reactions, to-dos), has no needs_scopes, so a subset
+    # never cuts it.
+    tools:
+      - name: slack_search_public
+        needs_scopes: [search:read.public, search:read.private, search:read.mpim, search:read.im]
+      - name: slack_search_public_and_private
+        needs_scopes: [search:read.public, search:read.private, search:read.mpim, search:read.im]
+      - name: slack_search_channels
+        needs_scopes: [search:read.public, search:read.private, search:read.mpim, search:read.im]
+      - name: slack_search_users
+        needs_scopes: [search:read.users]
+      - name: slack_search_emojis
+        needs_scopes: [emoji:read]
+      - name: slack_read_channel
+        needs_scopes: [channels:history, groups:history, mpim:history, im:history]
+      - name: slack_read_thread
+        needs_scopes: [channels:history, groups:history, mpim:history, im:history]
+      - name: slack_read_file
+        needs_scopes: [files:read]
+      - name: slack_read_user_profile
+        needs_scopes: [users:read, users:read.email]
+      - name: slack_list_channel_members
+        needs_scopes: [channels:read, groups:read, mpim:read]
+      - name: slack_list_user_channels
+        needs_scopes: [channels:read, groups:read, im:read, mpim:read]
+      - name: slack_read_list
+        needs_scopes: [lists:read, lists:write]
+      - name: slack_read_list_comments
+        needs_scopes: [lists:read, lists:write]
+      - name: slack_create_list
+        needs_scopes: [lists:read, lists:write]
+      - name: slack_update_list
+        needs_scopes: [lists:read, lists:write]
+      - name: slack_add_list_record
+        needs_scopes: [lists:read, lists:write]
+      - name: slack_update_list_record
+        needs_scopes: [lists:read, lists:write]
+      - name: slack_add_list_comment
+        needs_scopes: [lists:read, lists:write]
+      - name: slack_update_list_comment
+        needs_scopes: [lists:read, lists:write]
+      - name: slack_read_canvas
+        needs_scopes: [canvases:read, canvases:write]
+      - name: slack_create_canvas
+        needs_scopes: [canvases:read, canvases:write]
+      - name: slack_update_canvas
+        needs_scopes: [canvases:read, canvases:write]
+      - name: slack_send_message
+        needs_scopes: [chat:write]
+      - name: slack_schedule_message
+        needs_scopes: [chat:write]
+      - name: slack_add_reaction
+        needs_scopes: [reactions:write]
+      # The row for creating a conversation lists a scope for each kind (public, private, DM and
+      # group DM), and the tool creates any kind, so it needs all four.
+      - name: slack_create_conversation
+        needs_scopes: [channels:write, groups:write, im:write, mpim:write]
+      # [mcp] names the two steps of a file upload.
+      - name: slack_get_file_upload_url
+        needs_scopes: [files:write]
+      - name: slack_complete_file_upload
+        needs_scopes: [files:write]
+# The customer's own Slack app: provider_app_id is its App ID and signing_secret its Signing Secret.
+# [deeplink] puts the App ID under Basic Information; the label "App ID" is # unverified, since no fetched page quotes it.
+# [verify], opened again on December 13, 2026, puts the Signing Secret under Basic Info.
+# [requrl] says to turn on Event Subscriptions and enter the request URL.
+# [events] says app events need no OAuth scope, so the two events need no scope beyond scopes.list.
+# The labels start with "Slack", so the form says whose app it asks for.
+provider_app:
+  id_label: Slack App ID
+  id_description: >-
+    In your Slack app's settings, open Basic Information and copy the App ID. Save the ID and
+    the Signing Secret here first, since Slack checks the Request URL at once. Then open Event
+    Subscriptions, turn events on and set the Request URL to the Events URL shown here once the
+    ID is saved. An older dashboard calls it Callback URL. Subscribe to the events
+    app_uninstalled and tokens_revoked.
+  secret_label: Slack Signing Secret
+  secret_description: >-
+    In your Slack app's settings, open Basic Information and copy the Signing Secret. Slack
+    signs every event with it, so the router can check that an event came from Slack.
 # Slack tells the app about its grants as Events API events to the app's Request URL
-# ([revoked], [uninstalled]), which for the operator's app is
-# POST /v1/agents/connectors/events/slack. Nobody writes to this connector, so the block has
+# ([revoked], [uninstalled]), which for the operator's app (listed by revisions before 10) is
+# POST /v1/agents/connectors/events/slack, and for a customer's own app
+# the events_url of its record. Nobody writes to this connector, so the block has
 # signals and no messages.
 channel:
   verifier:
@@ -174,8 +310,12 @@ channel:
     # when it is «more than five minutes from local time». Same values as the core's
     # testdata/manifests/slack_bot.yaml.
     kind: hmac_header
-    # The operator's app, as client.registration is: its signing secret is
-    # SLACK_MCP_SIGNING_SECRET, beside the client id and secret (api.ConnectorEventSecrets).
+    # This is the operator's app. It issued the grants of connections made on revisions 5 to 7 (and
+    # some on 8 and 9). Revisions 5 to 7 are broken, but its revoke events still end their grants.
+    # Its signing secret is SLACK_MCP_SIGNING_SECRET, beside the client id and secret
+    # (api.ConnectorEventSecrets). A customer's app is verified on its own route with the
+    # signing_secret put with its client, since client.registration lists customer
+    # (core.Manifest.ReadsProviderAppEvents).
     secret: operator
     header: X-Slack-Signature
     algorithm: sha256

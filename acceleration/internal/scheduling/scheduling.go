@@ -6,6 +6,7 @@ package scheduling
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -18,6 +19,8 @@ import (
 
 	"github.com/teambition/rrule-go"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -36,21 +39,23 @@ func fail(code, format string, args ...any) *Error {
 
 // The codes a schedule can be refused with.
 const (
-	CodeScheduleInPast   = "schedule_in_past"
-	CodeScheduleTooFar   = "schedule_too_far"
-	CodeInvalidTimezone  = "invalid_timezone"
-	CodeTimezoneUnknown  = "timezone_unknown"
-	CodeInvalidRepeat    = "invalid_repeat"
-	CodeIntervalTooShort = "interval_too_short"
-	CodeInvalidSchedule  = "invalid_schedule"
+	CodeScheduleInPast   = errcode.ScheduleInPast
+	CodeScheduleTooFar   = errcode.ScheduleTooFar
+	CodeInvalidTimezone  = errcode.InvalidTimezone
+	CodeTimezoneUnknown  = errcode.TimezoneUnknown
+	CodeInvalidRepeat    = errcode.InvalidRepeat
+	CodeIntervalTooShort = errcode.IntervalTooShort
+	CodeInvalidSchedule  = errcode.InvalidSchedule
 )
 
 // MinMove is the soonest a moved run (a snooze, or a next set by hand) may
-// land from now, unless it lands no earlier than the run it moves. Without it
-// a caller re-arming a task a minute ahead, again and again, buys a turn a
-// minute per task: 25 tasks are 25 turns a minute for one user. It is its own
-// constant; the doc of the next field of UpdateScheduledTaskRequest
-// (api/scheduled_tasks.go) says the same 15 minutes in words.
+// land from now, unless it lands no earlier than the run it moves, and the
+// soonest the agent may set a new task's first run. Without it a caller
+// re-arming a task a minute ahead, again and again, buys a turn a minute per
+// task: 25 tasks are 25 turns a minute for one user. It is its own constant;
+// the doc of the next field of UpdateScheduledTaskRequest
+// (api/scheduled_tasks.go) and the schedule_task tool's description
+// (session/schedule_tools.go) say the same 15 minutes in words.
 const MinMove = 15 * time.Minute
 
 // CheckMove refuses a moved run that is both earlier than the run it moves
@@ -64,7 +69,37 @@ func CheckMove(next time.Time, current *time.Time, now time.Time) error {
 		return nil
 	}
 	if next.Sub(now) < MinMove {
-		return fail(CodeIntervalTooShort, "a run can be moved to %d minutes from now at the soonest, unless it moves to or past the run it replaces", int(MinMove/time.Minute))
+		return fail(CodeIntervalTooShort, "the new time is less than %d minutes from now: set a later time", int(MinMove/time.Minute))
+	}
+	return nil
+}
+
+// CheckLater is what an end user's device is held to beside CheckMove: a run
+// pending (current, nil when none is) may be moved only to or past itself. A
+// current run already due is no obstacle: no new time lands before it. Without
+// this a device re-arms a task a quarter hour ahead after every run, a turn
+// that no daily limit of the user counts.
+func CheckLater(next time.Time, current *time.Time) error {
+	if current != nil && next.Before(*current) {
+		return fail(CodeIntervalTooShort, "the new time is earlier than the next occurrence: set a time at or after the next occurrence")
+	}
+	return nil
+}
+
+// CheckPending refuses a device's move of a run when none is pending: with
+// nothing to move later than, any new time is a re-arm.
+func CheckPending(current *time.Time, now time.Time) error {
+	if current == nil || !current.After(now) {
+		return fail(CodeIntervalTooShort, "the task has no next occurrence in the future to move")
+	}
+	return nil
+}
+
+// CheckFirst refuses a new task whose first run is sooner than MinMove from
+// now, read to the second as CheckMove reads it.
+func CheckFirst(first, now time.Time) error {
+	if first.Sub(now.Truncate(time.Second)) < MinMove {
+		return fail(CodeIntervalTooShort, "the first occurrence is less than %d minutes from now: set at to a later time, or set in to a longer duration", int(MinMove/time.Minute))
 	}
 	return nil
 }
@@ -75,6 +110,21 @@ const MaxActivePerUser = store.DefaultMaxActiveTasks
 
 const (
 	maxCount = 1000
+	// maxInterval is far past any useful gap (1000 months is 83 years). It holds
+	// a repeat being created or updated, not one read back from the store.
+	maxInterval = 1000
+	// maxStoredInterval is the most a stored repeat's INTERVAL may be, so a task
+	// written before maxInterval keeps running. rrule-go steps a WEEKLY repeat by
+	// INTERVAL*7 days and a MONTHLY one by adding INTERVAL to the month, which it
+	// then divides through a float64: near the integer limit the month sum
+	// overflows and indexes its month tables out of range (a panic), and past a
+	// seventh of it the weekly step wraps round to a week. With a 64-bit int,
+	// as on the amd64 and arm64 the router is built for, every such sum stays
+	// exact up to MaxInt32; a 32-bit int holds no more than MaxInt32, so there
+	// the weekly step and the month sum would overflow below it. No more is
+	// needed: rrule-go ends at the year 9999, under 3.7 million days from any
+	// start, so a larger INTERVAL would name no further occurrence anyway.
+	maxStoredInterval = math.MaxInt32
 	// maxInHours is a leap year: the most a year ahead can be.
 	maxInHours = 366 * 24
 	maxSteps   = 20000
@@ -82,13 +132,16 @@ const (
 
 // Input is a schedule as a caller wrote it, before anything is resolved. The
 // zone is the one already chosen for the task (see ResolveZone); Parse refuses
-// an empty or unknown one rather than guessing.
+// an empty or unknown one rather than guessing. StoredRepeat is the repeat the
+// task already has, on an edit: a Repeat that is the same rule is not a repeat
+// being written, so it is read as FromStored reads it.
 type Input struct {
-	At       string
-	In       string
-	Repeat   string
-	Until    string
-	Timezone string
+	At           string
+	In           string
+	Repeat       string
+	Until        string
+	Timezone     string
+	StoredRepeat string
 }
 
 // Schedule is a validated schedule. StartLocal is the first occurrence as the
@@ -144,7 +197,7 @@ func (s *Schedule) Location() *time.Location { return s.location }
 func LoadZone(name string) (*time.Location, error) {
 	loc, err := time.LoadLocation(strings.TrimSpace(name))
 	if err != nil || loc == time.Local {
-		return nil, fail(CodeInvalidTimezone, "%q is not a timezone I know; use an IANA name such as Europe/Amsterdam", name)
+		return nil, fail(CodeInvalidTimezone, "the timezone %q does not exist: use an IANA name, for example \"Europe/Amsterdam\"", quote.Value(name))
 	}
 	return loc, nil
 }
@@ -163,14 +216,14 @@ func ResolveZone(argument, session, stored, configDefault string) (string, error
 		}
 		return candidate, nil
 	}
-	return "", fail(CodeTimezoneUnknown, "the user's timezone is not known; ask which city or timezone they are in, then try again naming it")
+	return "", fail(CodeTimezoneUnknown, "the timezone of the user is unknown: ask the user for their timezone, then set timezone")
 }
 
 // Parse validates input against now and returns the schedule it describes.
 func Parse(input Input, now time.Time) (*Schedule, error) {
 	zone := strings.TrimSpace(input.Timezone)
 	if zone == "" {
-		return nil, fail(CodeTimezoneUnknown, "no timezone was given and none is known for the user; ask which city or timezone they are in")
+		return nil, fail(CodeTimezoneUnknown, "the timezone of the user is unknown: ask the user for their timezone, then set timezone")
 	}
 	loc, err := LoadZone(zone)
 	if err != nil {
@@ -179,10 +232,10 @@ func Parse(input Input, now time.Time) (*Schedule, error) {
 
 	at, in := strings.TrimSpace(input.At), strings.TrimSpace(input.In)
 	if (at == "") == (in == "") {
-		return nil, fail(CodeInvalidSchedule, "give exactly one of at (a local date and time) and in (how long from now)")
+		return nil, fail(CodeInvalidSchedule, "the schedule must have exactly one of at and in")
 	}
 
-	rule, err := parseRepeat(input.Repeat)
+	rule, err := parseRepeat(input.Repeat, input.mostInterval())
 	if err != nil {
 		return nil, err
 	}
@@ -217,10 +270,10 @@ func Parse(input Input, now time.Time) (*Schedule, error) {
 		return nil, err
 	}
 	if !until.IsZero() && rule == nil {
-		return nil, fail(CodeInvalidSchedule, "until only makes sense with repeat; a task that runs once runs at at")
+		return nil, fail(CodeInvalidSchedule, "until is set without repeat: remove until, or set repeat")
 	}
 	if !until.IsZero() && dateOf(startLocal).After(until) {
-		return nil, fail(CodeInvalidSchedule, "until %s is before the first occurrence %s", until.Format("2006-01-02"), startLocal.Format("2006-01-02"))
+		return nil, fail(CodeInvalidSchedule, "until %q is before the date of the first occurrence, %q", until.Format("2006-01-02"), startLocal.Format("2006-01-02"))
 	}
 
 	schedule := &Schedule{
@@ -242,17 +295,33 @@ func Parse(input Input, now time.Time) (*Schedule, error) {
 
 	first, ok := schedule.First()
 	if !ok {
-		return nil, fail(CodeScheduleInPast, "that schedule has no occurrence left; its last one has passed")
+		return nil, fail(CodeScheduleInPast, "the schedule has no occurrence in the future")
 	}
 	if rule == nil {
 		if !first.After(now) {
-			return nil, fail(CodeScheduleInPast, "that time has passed; give a time in the future")
+			return nil, fail(CodeScheduleInPast, "the time is in the past: set a time in the future")
 		}
 		if first.After(now.AddDate(1, 0, 0)) {
-			return nil, fail(CodeScheduleTooFar, "that is more than a year away; a task can be at most a year ahead")
+			return nil, fail(CodeScheduleTooFar, "the time is more than 1 year from now: set an earlier time")
 		}
 	}
 	return schedule, nil
+}
+
+// mostInterval is the INTERVAL the input's repeat may carry: maxInterval for a
+// repeat being written, maxStoredInterval for the task's stored one sent back
+// unchanged, so an edit of a task stored before the cap (a new time, zone or
+// until) does not refuse the repeat it leaves as it is.
+func (input Input) mostInterval() int {
+	stored, err := parseRepeat(input.StoredRepeat, maxStoredInterval)
+	if err != nil || stored == nil {
+		return maxInterval
+	}
+	sent, err := parseRepeat(input.Repeat, maxStoredInterval)
+	if err != nil || sent == nil || sent.String() != stored.String() {
+		return maxInterval
+	}
+	return maxStoredInterval
 }
 
 // FromStored rebuilds the schedule a stored task describes, without the
@@ -277,7 +346,7 @@ func FromStored(task store.ScheduledTask) (*Schedule, error) {
 		schedule.start = task.NextRunAt.UTC()
 	}
 	if strings.TrimSpace(task.RRule) != "" {
-		rule, err := parseRepeat(task.RRule)
+		rule, err := parseRepeat(task.RRule, maxStoredInterval)
 		if err != nil {
 			return nil, err
 		}
@@ -476,7 +545,7 @@ func parseAt(at string, loc *time.Location, now time.Time, oneShot bool) (time.T
 			return start, time.Time{}, nil
 		}
 	}
-	return time.Time{}, time.Time{}, fail(CodeInvalidSchedule, "at %q is not a date and time I can read; use 2026-10-20T09:00, 09:00 for the next one, or a time with an offset", at)
+	return time.Time{}, time.Time{}, fail(CodeInvalidSchedule, "at %q has an incorrect format: use a value such as \"2026-10-20T09:00\", \"09:00\" or \"2026-10-20T09:00:00+02:00\"", quote.Value(at))
 }
 
 func parseUntil(until string) (time.Time, error) {
@@ -486,7 +555,7 @@ func parseUntil(until string) (time.Time, error) {
 	}
 	parsed, err := time.ParseInLocation("2006-01-02", until, time.UTC)
 	if err != nil {
-		return time.Time{}, fail(CodeInvalidSchedule, "until %q is not a date; use 2026-12-31", until)
+		return time.Time{}, fail(CodeInvalidSchedule, "until %q has an incorrect format: use a date such as \"2026-12-31\"", quote.Value(until))
 	}
 	return wallOf(parsed), nil
 }
@@ -498,7 +567,7 @@ var durationPattern = regexp.MustCompile(`^P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)
 func parseDuration(in string) (int, time.Duration, error) {
 	match := durationPattern.FindStringSubmatch(strings.TrimSpace(in))
 	if match == nil {
-		return 0, 0, fail(CodeInvalidSchedule, "in %q is not an ISO 8601 duration; use PT20M, PT2H or P1D", in)
+		return 0, 0, fail(CodeInvalidSchedule, "in %q has an incorrect format: use an ISO 8601 duration such as \"PT20M\", \"PT2H\" or \"P1D\"", quote.Value(in))
 	}
 	part := func(text string) float64 {
 		value, _ := strconv.ParseFloat(text, 64)
@@ -508,19 +577,21 @@ func parseDuration(in string) (int, time.Duration, error) {
 	// before the conversion below can overflow.
 	hours := (part(match[1])*7+part(match[2]))*24 + part(match[3]) + part(match[4])/60 + part(match[5])/3600
 	if hours > maxInHours {
-		return 0, 0, fail(CodeScheduleTooFar, "in %q is more than a year away; a task can be at most a year ahead", in)
+		return 0, 0, fail(CodeScheduleTooFar, "in %q is longer than 366 days: set a shorter duration", quote.Value(in))
 	}
 	days := int(part(match[1]))*7 + int(part(match[2]))
 	clock := time.Duration(part(match[3]))*time.Hour +
 		time.Duration(part(match[4]))*time.Minute +
 		time.Duration(part(match[5])*float64(time.Second))
 	if days <= 0 && clock <= 0 {
-		return 0, 0, fail(CodeInvalidSchedule, "in must be in the future; %q is not", in)
+		return 0, 0, fail(CodeInvalidSchedule, "in %q is 0: set a duration longer than 0", quote.Value(in))
 	}
 	return days, clock, nil
 }
 
-func parseRepeat(repeat string) (*repeatRule, error) {
+// parseRepeat reads an RRULE whose INTERVAL is at most mostInterval: maxInterval
+// for a repeat being written, maxStoredInterval for one read back.
+func parseRepeat(repeat string, mostInterval int) (*repeatRule, error) {
 	repeat = strings.TrimSpace(repeat)
 	if repeat == "" {
 		return nil, nil
@@ -530,12 +601,12 @@ func parseRepeat(repeat string) (*repeatRule, error) {
 	for part := range strings.SplitSeq(repeat, ";") {
 		key, value, found := strings.Cut(part, "=")
 		if !found {
-			return nil, fail(CodeInvalidRepeat, "repeat part %q is not KEY=value", part)
+			return nil, fail(CodeInvalidRepeat, "the repeat part %q has an incorrect format: use KEY=value", quote.Value(part))
 		}
 		key = strings.ToUpper(strings.TrimSpace(key))
 		value = strings.TrimSpace(value)
 		if seen[key] {
-			return nil, fail(CodeInvalidRepeat, "repeat names %s twice", key)
+			return nil, fail(CodeInvalidRepeat, "repeat has the key %q two times", quote.Value(key))
 		}
 		seen[key] = true
 		switch key {
@@ -544,18 +615,18 @@ func parseRepeat(repeat string) (*repeatRule, error) {
 			switch rule.freq {
 			case "DAILY", "WEEKLY", "MONTHLY", "YEARLY":
 			default:
-				return nil, fail(CodeInvalidRepeat, "FREQ=%s is not one of DAILY, WEEKLY, MONTHLY or YEARLY", value)
+				return nil, fail(CodeInvalidRepeat, "FREQ %q is not valid: use DAILY, WEEKLY, MONTHLY or YEARLY", quote.Value(value))
 			}
 		case "INTERVAL":
 			interval, err := strconv.Atoi(value)
-			if err != nil || interval < 1 {
-				return nil, fail(CodeInvalidRepeat, "INTERVAL=%s is not a whole number from 1", value)
+			if err != nil || interval < 1 || interval > mostInterval {
+				return nil, fail(CodeInvalidRepeat, "INTERVAL %q must be a whole number from 1 to %d", quote.Value(value), mostInterval)
 			}
 			rule.interval = interval
 		case "COUNT":
 			count, err := strconv.Atoi(value)
 			if err != nil || count < 1 || count > maxCount {
-				return nil, fail(CodeInvalidRepeat, "COUNT=%s is not a whole number from 1 to %d", value, maxCount)
+				return nil, fail(CodeInvalidRepeat, "COUNT %q must be a whole number from 1 to %d", quote.Value(value), maxCount)
 			}
 			rule.count = count
 		case "BYDAY":
@@ -570,18 +641,18 @@ func parseRepeat(repeat string) (*repeatRule, error) {
 			for token := range strings.SplitSeq(value, ",") {
 				day, err := strconv.Atoi(strings.TrimSpace(token))
 				if err != nil || day == 0 || day < -31 || day > 31 {
-					return nil, fail(CodeInvalidRepeat, "BYMONTHDAY=%s is not a day of the month from -31 to 31", token)
+					return nil, fail(CodeInvalidRepeat, "BYMONTHDAY %q must be a day of the month from -31 to 31, except 0", quote.Value(token))
 				}
 				rule.byMonthDay = append(rule.byMonthDay, day)
 			}
 		case "DTSTART", "UNTIL":
-			return nil, fail(CodeInvalidRepeat, "repeat must not carry %s; the start is at and the end is until", key)
+			return nil, fail(CodeInvalidRepeat, "repeat must not contain %s: set the start in at and the end in until", key)
 		default:
-			return nil, fail(CodeInvalidRepeat, "repeat part %s is not supported; use FREQ, INTERVAL, BYDAY, BYMONTHDAY and COUNT", key)
+			return nil, fail(CodeInvalidRepeat, "the repeat key %q is not supported: use FREQ, INTERVAL, BYDAY, BYMONTHDAY and COUNT", quote.Value(key))
 		}
 	}
 	if rule.freq == "" {
-		return nil, fail(CodeInvalidRepeat, "repeat has no FREQ; use FREQ=DAILY, FREQ=WEEKLY;BYDAY=MO,WE,FR or FREQ=MONTHLY;BYMONTHDAY=1")
+		return nil, fail(CodeInvalidRepeat, "repeat has no FREQ: add FREQ, for example \"FREQ=DAILY\" or \"FREQ=WEEKLY;BYDAY=MO,WE,FR\"")
 	}
 	return rule, nil
 }
@@ -591,13 +662,13 @@ var weekdayPattern = regexp.MustCompile(`^([+-]?\d{1,2})?(MO|TU|WE|TH|FR|SA|SU)$
 func parseWeekday(token string) (weekdaySpec, error) {
 	match := weekdayPattern.FindStringSubmatch(strings.ToUpper(strings.TrimSpace(token)))
 	if match == nil {
-		return weekdaySpec{}, fail(CodeInvalidRepeat, "BYDAY entry %q is not a weekday such as MO or 1FR", token)
+		return weekdaySpec{}, fail(CodeInvalidRepeat, "the BYDAY value %q is not a weekday: use a value such as \"MO\" or \"1FR\"", quote.Value(token))
 	}
 	spec := weekdaySpec{day: match[2]}
 	if match[1] != "" {
 		nth, _ := strconv.Atoi(match[1])
 		if nth == 0 || nth < -53 || nth > 53 {
-			return weekdaySpec{}, fail(CodeInvalidRepeat, "BYDAY entry %q has an ordinal out of range", token)
+			return weekdaySpec{}, fail(CodeInvalidRepeat, "the BYDAY value %q has an ordinal that is not supported: use 1 to 5, -1 or -2", quote.Value(token))
 		}
 		spec.nth = nth
 	}
@@ -630,7 +701,7 @@ func (r *repeatRule) build(startLocal time.Time) (*rrule.RRule, error) {
 	}
 	built, err := rrule.NewRRule(option)
 	if err != nil {
-		return nil, fail(CodeInvalidRepeat, "that repeat cannot be expanded: %s", err)
+		return nil, fail(CodeInvalidRepeat, "the router cannot make occurrences from the repeat rule")
 	}
 	return built, nil
 }

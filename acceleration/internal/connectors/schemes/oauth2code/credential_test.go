@@ -5,13 +5,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
+	"testing/iotest"
 	"time"
 	"unicode/utf8"
 
@@ -534,26 +538,242 @@ func (s *OAuth2CodeSuite) TestARefreshAfterTheAppsClientWasRemovedSaysSoAndIsInv
 	s.Equal(0, srv.Refreshes(), "nothing was sent")
 }
 
-// A client record that is there but names another client_id is still the other case: the
-// app registered a new client while the consent was open.
-func (s *OAuth2CodeSuite) TestARefreshWithAnotherClientInTheRecordSaysTheClientChanged() {
+// The app set a new client_id after this connection was made. The old grant cannot refresh, so the
+// refresh sends nothing and returns InvalidGrant.
+func (s *OAuth2CodeSuite) TestARefreshAfterTheAppsClientIDChangedSaysSoAndIsInvalidGrant() {
 	srv := fakeprovider.New(s.T())
 	resolved := s.preregistered(srv)
 	resolved.Client.Registration = []core.ClientRegistrationMethod{core.ClientCustomer}
-	id := srv.ClientID
+	scheme, id := s.changingClient(srv, core.ClientCustomer)
+	stored, _, err := s.connect(srv, scheme, resolved)
+	s.Require().NoError(err)
+
+	*id = "another-client"
+	s.now = s.now.Add(fakeprovider.AccessTTL)
+	_, _, err = scheme.Retrieve(s.ctx, stored, resolved, core.RetrieveOptions{})
+	s.Equal(core.Outcome{Kind: core.OutcomeInvalidGrant}, s.outcome(err))
+	var changed *oauth2code.ClientChangedError
+	s.Require().ErrorAs(err, &changed)
+	s.Equal(core.ClientCustomer, changed.Registration)
+	s.EqualError(err, "invalid_grant: oauth2code: the app's OAuth client for this connector changed after this connection was made, so the connection needs a reconnect")
+	var unusable *oauth2code.ClientError
+	s.False(errors.As(err, &unusable), "no consent is running, so it is not the consent's error")
+	s.Equal(0, srv.Refreshes(), "nothing was sent")
+}
+
+func (s *OAuth2CodeSuite) TestARefreshAfterTheOperatorsClientIDChangedNamesTheOperator() {
+	srv := fakeprovider.New(s.T())
+	resolved := s.preregistered(srv)
+	scheme, id := s.changingClient(srv, core.ClientOperator)
+	stored, _, err := s.connect(srv, scheme, resolved)
+	s.Require().NoError(err)
+
+	*id = "another-client"
+	s.now = s.now.Add(fakeprovider.AccessTTL)
+	_, _, err = scheme.Retrieve(s.ctx, stored, resolved, core.RetrieveOptions{})
+	s.Equal(core.OutcomeInvalidGrant, s.outcome(err).Kind)
+	s.EqualError(err, "invalid_grant: oauth2code: the operator's OAuth client for this connector changed after this connection was made, so the connection needs a reconnect")
+}
+
+// The app set a new client_id while a consent was open, so the consent must start again. Complete
+// keeps its old error text.
+func (s *OAuth2CodeSuite) TestACompleteAfterTheClientIDChangedSaysToStartTheConsentAgain() {
+	srv := fakeprovider.New(s.T())
+	resolved := s.preregistered(srv)
+	resolved.Client.Registration = []core.ClientRegistrationMethod{core.ClientCustomer}
+	scheme, id := s.changingClient(srv, core.ClientCustomer)
+	out, callback := s.consent(srv, scheme, resolved)
+
+	*id = "another-client"
+	_, _, err := scheme.Complete(s.ctx, core.CompleteInput{Ref: s.ref, Manifest: resolved, State: out.State, Query: callback})
+	s.EqualError(err, "the OAuth client changed during the consent: start the consent again")
+	var unusable *oauth2code.ClientError
+	s.True(errors.As(err, &unusable))
+	var outcome *core.OutcomeError
+	s.False(errors.As(err, &outcome))
+}
+
+func (s *OAuth2CodeSuite) TestARevokeAfterTheClientIDChangedSendsNothingAndSaysTheClientChanged() {
+	srv := fakeprovider.New(s.T())
+	resolved := s.preregistered(srv)
+	resolved.Client.Registration = []core.ClientRegistrationMethod{core.ClientCustomer}
+	resolved.Endpoints["revoke"] = srv.URL + fakeprovider.PathRevoke
+	scheme, id := s.changingClient(srv, core.ClientCustomer)
+	stored, _, err := s.connect(srv, scheme, resolved)
+	s.Require().NoError(err)
+
+	*id = "another-client"
+	err = scheme.Revoke(s.ctx, stored, resolved)
+	s.EqualError(err, "the OAuth client changed during the consent: start the consent again")
+	var outcome *core.OutcomeError
+	s.False(errors.As(err, &outcome))
+	s.Equal(0, srv.Hits(fakeprovider.PathRevoke))
+}
+
+// A client this scheme registered (dcr) lives only in the connection. When the provider no
+// longer takes it, only a new consent, which registers a new client, helps.
+func (s *OAuth2CodeSuite) TestARefreshOfARegisteredClientTheProviderRefusesIsInvalidGrant() {
+	for _, refusal := range []struct {
+		status int
+		code   string
+	}{
+		{http.StatusUnauthorized, "invalid_client"}, {http.StatusBadRequest, "invalid_client"},
+		{http.StatusUnauthorized, "unauthorized_client"}, {http.StatusBadRequest, "unauthorized_client"},
+	} {
+		srv := fakeprovider.New(s.T())
+		resolved := s.registered(srv)
+		scheme, stored := s.connected(srv, resolved, nil)
+		srv.RefuseRefreshes(refusal.status, refusal.code)
+
+		s.now = s.now.Add(fakeprovider.AccessTTL)
+		_, _, err := scheme.Retrieve(s.ctx, stored, resolved, core.RetrieveOptions{})
+		label := fmt.Sprintf("%d %s", refusal.status, refusal.code)
+		s.Equal(core.Outcome{Kind: core.OutcomeInvalidGrant, Code: refusal.code}, s.outcome(err), label)
+		s.Equal(1, srv.Refreshes(), label)
+	}
+}
+
+// A customer, managed or CIMD client that the provider refuses has a secret or setting the app can
+// fix, so its grant stays and the refresh is Transient.
+func (s *OAuth2CodeSuite) TestARefreshOfAClientTheRouterDidNotRegisterThatTheProviderRefusesIsTransient() {
+	for _, code := range []string{"invalid_client", "unauthorized_client"} {
+		srv := fakeprovider.New(s.T())
+		resolved := s.preregistered(srv)
+		resolved.Client.Registration = []core.ClientRegistrationMethod{core.ClientCustomer}
+		scheme, _ := s.changingClient(srv, core.ClientCustomer)
+		stored, _, err := s.connect(srv, scheme, resolved)
+		s.Require().NoError(err)
+		srv.RefuseRefreshes(http.StatusUnauthorized, code)
+		s.now = s.now.Add(fakeprovider.AccessTTL)
+		_, _, err = scheme.Retrieve(s.ctx, stored, resolved, core.RetrieveOptions{})
+		s.Equal(core.Outcome{Kind: core.OutcomeTransient, Code: code}, s.outcome(err), "customer "+code)
+
+		srv = fakeprovider.New(s.T())
+		resolved = s.preregistered(srv)
+		resolved.Client.Registration = []core.ClientRegistrationMethod{core.ClientManaged}
+		scheme, _ = s.changingClient(srv, core.ClientManaged)
+		stored, _, err = s.connect(srv, scheme, resolved)
+		s.Require().NoError(err)
+		named, err := scheme.Client(stored)
+		s.Require().NoError(err)
+		s.Require().Equal(core.ClientManaged, named.Registration)
+		srv.RefuseRefreshes(http.StatusUnauthorized, code)
+		s.now = s.now.Add(fakeprovider.AccessTTL)
+		_, _, err = scheme.Retrieve(s.ctx, stored, resolved, core.RetrieveOptions{})
+		s.Equal(core.Outcome{Kind: core.OutcomeTransient, Code: code}, s.outcome(err), "managed "+code)
+
+		srv = fakeprovider.New(s.T(), fakeprovider.ClientMetadataDocuments)
+		scheme, resolved, stored = s.cimdConnected(srv)
+		srv.RefuseRefreshes(http.StatusUnauthorized, code)
+		s.now = s.now.Add(fakeprovider.AccessTTL)
+		_, _, err = scheme.Retrieve(s.ctx, stored, resolved, core.RetrieveOptions{})
+		s.Equal(core.Outcome{Kind: core.OutcomeTransient, Code: code}, s.outcome(err), "cimd "+code)
+	}
+
+	// RFC 6749 section 5.2 sends invalid_client with 400 too.
+	srv := fakeprovider.New(s.T())
+	resolved := s.preregistered(srv)
+	resolved.Client.Registration = []core.ClientRegistrationMethod{core.ClientCustomer}
+	scheme, _ := s.changingClient(srv, core.ClientCustomer)
+	stored, _, err := s.connect(srv, scheme, resolved)
+	s.Require().NoError(err)
+	srv.RefuseRefreshes(http.StatusBadRequest, "invalid_client")
+	s.now = s.now.Add(fakeprovider.AccessTTL)
+	_, _, err = scheme.Retrieve(s.ctx, stored, resolved, core.RetrieveOptions{})
+	s.Equal(core.Outcome{Kind: core.OutcomeTransient, Code: "invalid_client"}, s.outcome(err), "customer 400 invalid_client")
+}
+
+// Only invalid_client and unauthorized_client with status 400 or 401 end a registered client's
+// grant. Other refusals keep the outcome they have for any client.
+func (s *OAuth2CodeSuite) TestARefreshOfARegisteredClientRefusedForAnotherReasonKeepsItsOutcome() {
+	for _, row := range []struct {
+		status int
+		code   string
+		want   core.Outcome
+	}{
+		{http.StatusBadRequest, "invalid_grant", core.Outcome{Kind: core.OutcomeInvalidGrant, Code: "invalid_grant"}},
+		{http.StatusBadRequest, "invalid_scope", core.Outcome{Kind: core.OutcomeTransient, Code: "invalid_scope"}},
+		{http.StatusBadRequest, "invalid_client_metadata", core.Outcome{Kind: core.OutcomeTransient, Code: "invalid_client_metadata"}},
+		{http.StatusServiceUnavailable, "temporarily_unavailable", core.Outcome{Kind: core.OutcomeTransient, Code: "temporarily_unavailable"}},
+		{http.StatusTooManyRequests, "invalid_client", core.Outcome{Kind: core.OutcomeRateLimited, Code: "invalid_client"}},
+		{http.StatusInternalServerError, "invalid_client", core.Outcome{Kind: core.OutcomeTransient, Code: "invalid_client"}},
+		{http.StatusServiceUnavailable, "unauthorized_client", core.Outcome{Kind: core.OutcomeTransient, Code: "unauthorized_client"}},
+		{http.StatusOK, "invalid_client", core.Outcome{Kind: core.OutcomeTransient, Code: "invalid_client"}},
+		{http.StatusForbidden, "invalid_client", core.Outcome{Kind: core.OutcomeTransient, Code: "invalid_client"}},
+		{http.StatusNotFound, "unauthorized_client", core.Outcome{Kind: core.OutcomeTransient, Code: "unauthorized_client"}},
+	} {
+		srv := fakeprovider.New(s.T())
+		resolved := s.registered(srv)
+		scheme, stored := s.connected(srv, resolved, nil)
+		srv.RefuseRefreshes(row.status, row.code)
+
+		s.now = s.now.Add(fakeprovider.AccessTTL)
+		_, _, err := scheme.Retrieve(s.ctx, stored, resolved, core.RetrieveOptions{})
+		s.Equal(row.want, s.outcome(err), fmt.Sprintf("%d %s", row.status, row.code))
+	}
+}
+
+// A token endpoint that puts a Bearer challenge on its refusal of the client gets the outcome the
+// challenge names, not the end of the grant: a missing scope is for the app to grant.
+func (s *OAuth2CodeSuite) TestARefreshOfARegisteredClientRefusedWithAScopeChallengeStaysScopeRequired() {
+	for _, refusal := range []struct {
+		status int
+		code   string
+	}{
+		{http.StatusUnauthorized, "invalid_client"}, {http.StatusBadRequest, "invalid_client"},
+		{http.StatusUnauthorized, "unauthorized_client"}, {http.StatusBadRequest, "unauthorized_client"},
+	} {
+		srv := fakeprovider.New(s.T())
+		resolved := s.registered(srv)
+		base := srv.Client().Transport
+		challenge := ""
+		client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			response, err := base.RoundTrip(r)
+			if err == nil && challenge != "" {
+				response.Header.Set("WWW-Authenticate", challenge)
+			}
+			return response, err
+		})}
+		scheme := s.scheme(client, oauth2code.Config{Clients: s.operator(srv), Now: s.clock})
+		stored, _, err := s.connect(srv, scheme, resolved)
+		s.Require().NoError(err)
+		srv.RefuseRefreshes(refusal.status, refusal.code)
+		challenge = `Bearer error="insufficient_scope", scope="files:read files:write"`
+
+		s.now = s.now.Add(fakeprovider.AccessTTL)
+		_, _, err = scheme.Retrieve(s.ctx, stored, resolved, core.RetrieveOptions{})
+		label := fmt.Sprintf("%d %s", refusal.status, refusal.code)
+		got := s.outcome(err)
+		s.Equal(core.OutcomeScopeRequired, got.Kind, label)
+		s.Equal([]string{"files:read", "files:write"}, got.Scopes, label)
+	}
+}
+
+// roundTripFunc is an http.RoundTripper made of a function.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// A record that lost its secret while the client authenticates with one is an operator's
+// setting to fix; it is not a removed client.
+func (s *OAuth2CodeSuite) TestARefreshWithAClientRecordWithoutASecretSaysSo() {
+	srv := fakeprovider.New(s.T())
+	resolved := s.preregistered(srv)
+	resolved.Client.Registration = []core.ClientRegistrationMethod{core.ClientCustomer}
+	secret := srv.ClientSecret
 	lookup := func(context.Context, core.ConnectionRef, core.ResolvedManifest, core.ClientRegistrationMethod) (oauth2code.Client, bool, error) {
-		return oauth2code.Client{ID: id, Secret: srv.ClientSecret}, true, nil
+		return oauth2code.Client{ID: srv.ClientID, Secret: secret}, true, nil
 	}
 	scheme := s.scheme(srv.Client(), oauth2code.Config{Clients: lookup, Now: s.clock})
 	stored, _, err := s.connect(srv, scheme, resolved)
 	s.Require().NoError(err)
 
-	id = "another-client"
+	secret = ""
 	s.now = s.now.Add(fakeprovider.AccessTTL)
 	_, _, err = scheme.Retrieve(s.ctx, stored, resolved, core.RetrieveOptions{})
-	s.ErrorContains(err, "the customer client changed during the consent")
-	var gone *oauth2code.ClientRemovedError
-	s.False(errors.As(err, &gone))
+	var unusable *oauth2code.ClientError
+	s.Require().ErrorAs(err, &unusable)
+	s.Contains(err.Error(), "the OAuth client has no client_secret for the client authentication ")
 }
 
 func (s *OAuth2CodeSuite) TestARefreshTokenDyingBeforeTheNextRefreshIsWarnedAboutWithoutATokenInTheLog() {
@@ -566,6 +786,7 @@ func (s *OAuth2CodeSuite) TestARefreshTokenDyingBeforeTheNextRefreshIsWarnedAbou
 	renewed := s.accessCredentialDue(scheme, stored, resolved)
 	s.Contains(log.String(), "the refresh token expires before the next refresh")
 	s.Contains(log.String(), `"connection":"conn-1"`)
+	s.Contains(log.String(), `"app_id":"`+s.ref.CustomerID+`"`, "the warning names the app that has to reconnect")
 	for _, secret := range []string{s.accessToken(renewed), s.refreshToken(renewed), s.refreshToken(stored), srv.ClientSecret} {
 		s.NotContains(log.String(), secret)
 	}
@@ -590,7 +811,7 @@ func (s *OAuth2CodeSuite) TestARefreshEndpointThatIsNotPublicIsRefusedBeforeTheT
 
 	s.now = s.now.Add(fakeprovider.AccessTTL)
 	_, _, err := scheme.Retrieve(s.ctx, stored, resolved, core.RetrieveOptions{})
-	s.Require().ErrorContains(err, "egress:")
+	s.Require().ErrorContains(err, "must be an https URL of a public host that has a DNS record")
 	s.Equal(0, srv.Refreshes())
 }
 
@@ -844,6 +1065,228 @@ func (s *OAuth2CodeSuite) TestRevokeEndsTheGrantAtTheManifestsEndpoint() {
 	s.Equal(http.StatusUnauthorized, s.call(srv, s.accessToken(stored)), "revoking the refresh token ended the grant")
 }
 
+// revokeTransport intercepts PathRevoke to record the sent form and optionally return a fixed response.
+func (s *OAuth2CodeSuite) revokeTransport(base http.RoundTripper, status int, body string, intercept bool) (*http.Client, *url.Values) {
+	var sent url.Values
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == fakeprovider.PathRevoke {
+			raw, err := io.ReadAll(r.Body)
+			s.Require().NoError(err)
+			s.Require().NoError(r.Body.Close())
+			sent, err = url.ParseQuery(string(raw))
+			s.Require().NoError(err)
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+			if intercept {
+				return &http.Response{
+					StatusCode: status,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(body)),
+					Request:    r,
+				}, nil
+			}
+		}
+		return base.RoundTrip(r)
+	})}
+	return client, &sent
+}
+
+func (s *OAuth2CodeSuite) TestRevokeTokenAccessSendsAccessTokenWhenRefreshTokenExists() {
+	srv := fakeprovider.New(s.T(), fakeprovider.CommaScopes, fakeprovider.SlackUserToken)
+	resolved := s.preregistered(srv)
+	resolved.Scopes.Separator = ","
+	resolved.Endpoints["revoke"] = srv.URL + fakeprovider.PathRevoke
+	resolved.RevokeToken = core.RevokeTokenAccess
+	client, sent := s.revokeTransport(srv.Client().Transport, 0, "", false)
+	scheme := s.scheme(client, oauth2code.Config{Clients: s.operator(srv), Now: s.clock})
+	stored, _, err := s.connect(srv, scheme, resolved)
+	s.Require().NoError(err)
+	s.Require().NotEmpty(s.refreshToken(stored))
+
+	s.Require().NoError(scheme.Revoke(s.ctx, stored, resolved))
+	s.Equal(s.accessToken(stored), sent.Get("token"))
+	s.Equal("access_token", sent.Get("token_type_hint"))
+	s.Equal([]string{"access_token"}, srv.Revoked())
+	s.Equal(http.StatusUnauthorized, s.call(srv, s.accessToken(stored)))
+}
+
+func (s *OAuth2CodeSuite) TestRevokeDefaultSendsRefreshTokenFirst() {
+	s.assertRevokeSendsRefreshToken("")
+}
+
+func (s *OAuth2CodeSuite) TestRevokeWithUnknownRevokeTokenDefaultsToRefreshToken() {
+	s.assertRevokeSendsRefreshToken("unknown")
+}
+
+func (s *OAuth2CodeSuite) assertRevokeSendsRefreshToken(revokeToken string) {
+	srv := fakeprovider.New(s.T())
+	resolved := s.preregistered(srv)
+	resolved.Endpoints["revoke"] = srv.URL + fakeprovider.PathRevoke
+	resolved.RevokeToken = revokeToken
+	client, sent := s.revokeTransport(srv.Client().Transport, 0, "", false)
+	scheme := s.scheme(client, oauth2code.Config{Clients: s.operator(srv), Now: s.clock})
+	stored, _, err := s.connect(srv, scheme, resolved)
+	s.Require().NoError(err)
+
+	s.Require().NoError(scheme.Revoke(s.ctx, stored, resolved))
+	s.Equal(s.refreshToken(stored), sent.Get("token"))
+	s.Equal("refresh_token", sent.Get("token_type_hint"))
+	s.Equal([]string{"refresh_token"}, srv.Revoked())
+}
+
+// open rejects stored payloads without an access token, so RevokeTokenAccess never falls back to refresh_token.
+func (s *OAuth2CodeSuite) TestRevokeWithoutAccessTokenRefusesBeforeCallingProvider() {
+	srv := fakeprovider.New(s.T())
+	resolved := s.preregistered(srv)
+	resolved.Endpoints["revoke"] = srv.URL + fakeprovider.PathRevoke
+	resolved.RevokeToken = core.RevokeTokenAccess
+	scheme, stored := s.connected(srv, resolved, nil)
+
+	var payload map[string]any
+	s.Require().NoError(json.Unmarshal(stored.Payload, &payload))
+	payload["access_token"] = ""
+	raw, err := json.Marshal(payload)
+	s.Require().NoError(err)
+	stored.Payload = raw
+
+	err = scheme.Revoke(s.ctx, stored, resolved)
+	s.EqualError(err, "oauth2code: stored credentials payload is unreadable or has no access token")
+	s.Equal(0, srv.Hits(fakeprovider.PathRevoke))
+}
+
+func (s *OAuth2CodeSuite) TestRevokeAcceptsHTTP200WithoutJSONError() {
+	for name, body := range map[string]string{
+		"empty body":            "",
+		"whitespace only":       "   \n",
+		"plain text":            "ok",
+		"json null":             "null",
+		"json array":            "[]",
+		"empty object":          "{}",
+		"ok true":               `{"ok":true}`,
+		"ok true empty error":   `{"ok":true,"error":""}`,
+		"ok string false":       `{"ok":"false"}`,
+		"bool false error":      `{"error":false}`,
+		"null error alone":      `{"error":null}`,
+		"whitespace error only": `{"error":"   "}`,
+	} {
+		srv := fakeprovider.New(s.T())
+		resolved := s.preregistered(srv)
+		resolved.Endpoints["revoke"] = srv.URL + fakeprovider.PathRevoke
+		client, _ := s.revokeTransport(srv.Client().Transport, http.StatusOK, body, true)
+		scheme := s.scheme(client, oauth2code.Config{Clients: s.operator(srv), Now: s.clock})
+		stored, _, err := s.connect(srv, scheme, resolved)
+		s.Require().NoError(err, name)
+
+		s.NoError(scheme.Revoke(s.ctx, stored, resolved), name)
+	}
+}
+
+func (s *OAuth2CodeSuite) TestRevokeFailsOnHTTP200JSONErrorsAndBareRefusals() {
+	const okFalseCode = "ok_false"
+	for name, row := range map[string]struct {
+		status      int
+		revokeToken string
+		body        string
+		bodyFn      func(core.StoredCredentials) string
+		kind        core.OutcomeKind
+		code        string
+	}{
+		"ok false with invalid_auth":   {status: http.StatusOK, body: `{"ok":false,"error":"invalid_auth"}`, kind: core.OutcomeInvalidGrant, code: "invalid_auth"},
+		"ok false alone":               {status: http.StatusOK, body: `{"ok":false}`, kind: core.OutcomeTransient, code: okFalseCode},
+		"ok false with empty error":    {status: http.StatusOK, body: `{"ok":false,"error":""}`, kind: core.OutcomeTransient, code: okFalseCode},
+		"ok false with numeric error":  {status: http.StatusOK, body: `{"ok":false,"error":123}`, kind: core.OutcomeTransient, code: okFalseCode},
+		"ok false with spaces error":   {status: http.StatusOK, body: `{"ok":false,"error":"   "}`, kind: core.OutcomeTransient, code: okFalseCode},
+		"object error alone":           {status: http.StatusOK, body: `{"error":{"reason":"bad"}}`, kind: core.OutcomeTransient, code: okFalseCode},
+		"numeric error alone":          {status: http.StatusOK, body: `{"error":123}`, kind: core.OutcomeTransient, code: okFalseCode},
+		"array error alone":            {status: http.StatusOK, body: `{"error":["bad"]}`, kind: core.OutcomeTransient, code: okFalseCode},
+		"bool true error alone":        {status: http.StatusOK, body: `{"error":true}`, kind: core.OutcomeTransient, code: okFalseCode},
+		"error invalid_auth alone":     {status: http.StatusOK, body: `{"error":"invalid_auth"}`, kind: core.OutcomeInvalidGrant, code: "invalid_auth"},
+		"ok true with error":           {status: http.StatusOK, body: `{"ok":true,"error":"invalid_auth"}`, kind: core.OutcomeInvalidGrant, code: "invalid_auth"},
+		"unknown error code":           {status: http.StatusOK, body: `{"error":"custom_error"}`, kind: core.OutcomeTransient, code: "custom_error"},
+		"non-200 ok false alone":       {status: http.StatusBadRequest, body: `{"ok":false}`, kind: core.OutcomeTransient, code: okFalseCode},
+		"bare 404 keeps empty code":    {status: http.StatusNotFound, body: "", kind: core.OutcomeTransient, code: ""},
+		"default mode redacts access":  {status: http.StatusOK, bodyFn: func(stored core.StoredCredentials) string { return fmt.Sprintf(`{"ok":false,"error":%q}`, s.accessToken(stored)) }, kind: core.OutcomeTransient, code: "[redacted]"},
+		"access mode redacts refresh":  {status: http.StatusOK, revokeToken: core.RevokeTokenAccess, bodyFn: func(stored core.StoredCredentials) string { return fmt.Sprintf(`{"ok":false,"error":%q}`, s.refreshToken(stored)) }, kind: core.OutcomeTransient, code: "[redacted]"},
+	} {
+		srv := fakeprovider.New(s.T())
+		resolved := s.preregistered(srv)
+		resolved.Endpoints["revoke"] = srv.URL + fakeprovider.PathRevoke
+		resolved.RevokeToken = row.revokeToken
+		client, _ := s.revokeTransport(srv.Client().Transport, row.status, row.body, true)
+		scheme := s.scheme(client, oauth2code.Config{Clients: s.operator(srv), Now: s.clock})
+		stored, _, err := s.connect(srv, scheme, resolved)
+		s.Require().NoError(err, name)
+		if row.bodyFn != nil {
+			client, _ = s.revokeTransport(srv.Client().Transport, row.status, row.bodyFn(stored), true)
+			scheme = s.scheme(client, oauth2code.Config{Clients: s.operator(srv), Now: s.clock})
+		}
+
+		err = scheme.Revoke(s.ctx, stored, resolved)
+		s.Require().Error(err, name)
+		s.Equal(row.kind, s.outcome(err).Kind, name)
+		s.NotContains(err.Error(), s.accessToken(stored), name)
+		s.NotContains(err.Error(), s.refreshToken(stored), name)
+		tokErr, ok := errors.AsType[*oauth2code.TokenError](err)
+		s.Require().True(ok, name)
+		s.Equal(row.status, tokErr.Status, name)
+		s.Equal(row.code, tokErr.Code, name)
+	}
+}
+
+func (s *OAuth2CodeSuite) TestRevokeRedactsTokenAndSecretOnHTTP200Error() {
+	s.assertRevokeRedactsTokenAndSecretOnHTTP200("", s.refreshToken)
+}
+
+func (s *OAuth2CodeSuite) TestRevokeRedactsAccessTokenAndSecretOnHTTP200Error() {
+	s.assertRevokeRedactsTokenAndSecretOnHTTP200(core.RevokeTokenAccess, s.accessToken)
+}
+
+func (s *OAuth2CodeSuite) assertRevokeRedactsTokenAndSecretOnHTTP200(revokeToken string, tokenOf func(core.StoredCredentials) string) {
+	srv := fakeprovider.New(s.T())
+	resolved := s.preregistered(srv)
+	resolved.Endpoints["revoke"] = srv.URL + fakeprovider.PathRevoke
+	resolved.RevokeToken = revokeToken
+	scheme, stored := s.connected(srv, resolved, nil)
+	token := tokenOf(stored)
+	body := fmt.Sprintf(`{"ok":false,"error":"%s %s"}`, token, srv.ClientSecret)
+	client, _ := s.revokeTransport(srv.Client().Transport, http.StatusOK, body, true)
+	scheme = s.scheme(client, oauth2code.Config{Clients: s.operator(srv), Now: s.clock})
+
+	err := scheme.Revoke(s.ctx, stored, resolved)
+	s.Require().Error(err)
+	s.Equal(core.OutcomeTransient, s.outcome(err).Kind)
+	s.NotContains(err.Error(), token)
+	s.NotContains(err.Error(), srv.ClientSecret)
+	tokErr, ok := errors.AsType[*oauth2code.TokenError](err)
+	s.Require().True(ok)
+	s.Equal(http.StatusOK, tokErr.Status)
+	s.Equal("[redacted] [redacted]", tokErr.Code)
+}
+
+func (s *OAuth2CodeSuite) TestRevokeReturnsErrTokenTypeNotRevocableOnHTTP200UnsupportedTokenType() {
+	s.assertRevokeUnsupportedTokenTypeOnHTTP200("", "oauth2code: the provider does not revoke this kind of token (refresh_token, HTTP 200)")
+}
+
+func (s *OAuth2CodeSuite) TestRevokeReturnsErrTokenTypeNotRevocableWithAccessHintOnHTTP200() {
+	s.assertRevokeUnsupportedTokenTypeOnHTTP200(core.RevokeTokenAccess, "oauth2code: the provider does not revoke this kind of token (access_token, HTTP 200)")
+}
+
+func (s *OAuth2CodeSuite) assertRevokeUnsupportedTokenTypeOnHTTP200(revokeToken, expectedErr string) {
+	srv := fakeprovider.New(s.T())
+	resolved := s.preregistered(srv)
+	resolved.Endpoints["revoke"] = srv.URL + fakeprovider.PathRevoke
+	resolved.RevokeToken = revokeToken
+	client, _ := s.revokeTransport(srv.Client().Transport, http.StatusOK, `{"ok":false,"error":"unsupported_token_type"}`, true)
+	scheme := s.scheme(client, oauth2code.Config{Clients: s.operator(srv), Now: s.clock})
+	stored, _, err := s.connect(srv, scheme, resolved)
+	s.Require().NoError(err)
+
+	err = scheme.Revoke(s.ctx, stored, resolved)
+	s.ErrorIs(err, oauth2code.ErrTokenTypeNotRevocable)
+	s.EqualError(err, expectedErr)
+	var failed *core.OutcomeError
+	s.False(errors.As(err, &failed))
+}
+
 func (s *OAuth2CodeSuite) TestRevokeUsesTheEndpointTheServerAdvertised() {
 	srv := fakeprovider.New(s.T())
 	resolved := s.registered(srv)
@@ -893,6 +1336,281 @@ func (s *OAuth2CodeSuite) TestARefusedRevocationIsAnOutcomeError() {
 	err = scheme.Revoke(s.ctx, stored, resolved)
 	s.Equal(core.OutcomeTransient, s.outcome(err).Kind)
 	s.Equal(http.StatusOK, s.call(srv, s.accessToken(stored)), "nothing was revoked")
+}
+
+func (s *OAuth2CodeSuite) TestRevokeTransportErrorRedactsEndpointURLAndKeepsPrefix() {
+	const path = "/revoke/secret-seg"
+	const query = "tok=secret-val"
+	srv := fakeprovider.New(s.T())
+	resolved := s.preregistered(srv)
+	resolved.Endpoints["revoke"] = srv.URL + path + "?" + query
+	_, stored := s.connected(srv, resolved, nil)
+	dialErr := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+	for name, tc := range map[string]struct {
+		wrote  bool
+		retErr error
+		kind   core.OutcomeKind
+		logged string
+		check  func(error)
+	}{
+		"not sent": {
+			retErr: io.EOF,
+			kind:   core.OutcomeTransient,
+			logged: fmt.Sprintf(`transient: oauth2code: revoke: oauth2code: the request was not sent: Post %q: EOF`, srv.URL),
+		},
+		"dial op error": {
+			wrote:  true,
+			retErr: dialErr,
+			kind:   core.OutcomeTransient,
+			logged: fmt.Sprintf(`transient: oauth2code: revoke: Post %q: dial tcp: connection refused`, srv.URL),
+			check: func(err error) {
+				var opErr *net.OpError
+				s.Require().True(errors.As(err, &opErr))
+				s.Equal("dial", opErr.Op)
+			},
+		},
+		"deadline exceeded": {
+			wrote:  true,
+			retErr: context.DeadlineExceeded,
+			kind:   core.OutcomeUncertain,
+			logged: fmt.Sprintf(`uncertain: oauth2code: revoke: Post %q: context deadline exceeded`, srv.URL),
+			check:  func(err error) { s.ErrorIs(err, context.DeadlineExceeded) },
+		},
+		"canceled": {
+			wrote:  true,
+			retErr: context.Canceled,
+			kind:   core.OutcomeUncertain,
+			logged: fmt.Sprintf(`uncertain: oauth2code: revoke: Post %q: context canceled`, srv.URL),
+			check:  func(err error) { s.ErrorIs(err, context.Canceled) },
+		},
+	} {
+		client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if tc.wrote {
+				httptrace.ContextClientTrace(r.Context()).WroteRequest(httptrace.WroteRequestInfo{})
+			}
+			return nil, tc.retErr
+		})}
+		scheme := s.scheme(client, oauth2code.Config{Clients: s.operator(srv), Now: s.clock})
+		err := scheme.Revoke(s.ctx, stored, resolved)
+		s.Require().Error(err, name)
+		s.Equal(tc.kind, s.outcome(err).Kind, name)
+		s.Equal(tc.logged, core.LoggedError(err), name)
+		s.Contains(err.Error(), "secret-seg", name)
+		if tc.check != nil {
+			tc.check(err)
+		}
+	}
+}
+
+func (s *OAuth2CodeSuite) TestRevokeRedirectRefusalRedactsLocationAndKeepsPrefix() {
+	srv := fakeprovider.New(s.T())
+	redirect := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "https://redirect.example/cb/redir-secret?code=redir-tok")
+		w.WriteHeader(http.StatusFound)
+	}))
+	s.T().Cleanup(redirect.Close)
+	resolved := s.preregistered(srv)
+	_, stored := s.connected(srv, resolved, nil)
+	resolved.Endpoints["revoke"] = redirect.URL + "/revoke/secret-seg?tok=secret-val"
+	client := redirect.Client()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return errors.New("redirect refused") }
+	scheme := s.scheme(client, oauth2code.Config{Clients: s.operator(srv), Now: s.clock})
+
+	err := scheme.Revoke(s.ctx, stored, resolved)
+	s.Require().Error(err)
+	s.Equal(core.OutcomeUncertain, s.outcome(err).Kind)
+	s.Equal(`uncertain: oauth2code: revoke: Post "https://redirect.example": redirect refused`, core.LoggedError(err))
+}
+
+type loggedTextCause struct {
+	raw  string
+	safe string
+}
+
+func (e loggedTextCause) Error() string      { return e.raw }
+func (e loggedTextCause) LoggedText() string { return e.safe }
+
+func (s *OAuth2CodeSuite) redirectRefusalServer(location string) (*httptest.Server, *http.Client) {
+	redirect := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", location)
+		w.WriteHeader(http.StatusFound)
+	}))
+	s.T().Cleanup(redirect.Close)
+	client := redirect.Client()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return errors.New("redirect refused") }
+	return redirect, client
+}
+
+func (s *OAuth2CodeSuite) assertRevokeRedirectRefusalLogsHost(location, wantHost string) {
+	srv := fakeprovider.New(s.T())
+	redirect, client := s.redirectRefusalServer(location)
+	resolved := s.preregistered(srv)
+	_, stored := s.connected(srv, resolved, nil)
+	resolved.Endpoints["revoke"] = redirect.URL + "/revoke/secret-seg?tok=secret-val"
+	scheme := s.scheme(client, oauth2code.Config{Clients: s.operator(srv), Now: s.clock})
+
+	err := scheme.Revoke(s.ctx, stored, resolved)
+	s.Require().Error(err)
+	s.Equal(fmt.Sprintf(`uncertain: oauth2code: revoke: Post %q: redirect refused`, wantHost), core.LoggedError(err))
+}
+
+func (s *OAuth2CodeSuite) assertExchangeRedirectRefusalLogsHost(location, wantHost string) {
+	srv := fakeprovider.New(s.T())
+	redirect, client := s.redirectRefusalServer(location)
+	resolved := s.preregistered(srv)
+	resolved.Endpoints["token"] = redirect.URL + "/token/secret-seg?tok=secret-val"
+	scheme := s.scheme(client, oauth2code.Config{Clients: s.operator(srv), Now: s.clock})
+	out, callback := s.consent(srv, scheme, resolved)
+
+	_, _, err := scheme.Complete(s.ctx, core.CompleteInput{Ref: s.ref, Manifest: resolved, State: out.State, Query: callback})
+	s.Require().Error(err)
+	s.Equal(fmt.Sprintf(`oauth2code: token: Post %q: redirect refused`, wantHost), core.LoggedError(err))
+}
+
+const (
+	redirectHostHTTPS         = "https://redir.example"
+	redirectHostFTP           = "ftp://redir.example"
+	redirectLocationQuote     = `https://redir.example/cb?a="b&secret=redir-tok`
+	redirectLocationBackslash = `https://redir.example/cb?a=1\`
+	redirectLocationFTP       = "ftp://user:pass@redir.example/cb?code=redir-tok"
+)
+
+func (s *OAuth2CodeSuite) TestRevokeRedirectRefusalWithEscapedQuoteRedactsLocation() {
+	s.assertRevokeRedirectRefusalLogsHost(redirectLocationQuote, redirectHostHTTPS)
+}
+
+func (s *OAuth2CodeSuite) TestRevokeRedirectRefusalWithTrailingBackslashRedactsLocation() {
+	s.assertRevokeRedirectRefusalLogsHost(redirectLocationBackslash, redirectHostHTTPS)
+}
+
+func (s *OAuth2CodeSuite) TestRevokeRedirectRefusalWithNonHTTPSchemeRedactsLocation() {
+	s.assertRevokeRedirectRefusalLogsHost(redirectLocationFTP, redirectHostFTP)
+}
+
+func (s *OAuth2CodeSuite) TestExchangeRedirectRefusalWithEscapedQuoteRedactsLocation() {
+	s.assertExchangeRedirectRefusalLogsHost(redirectLocationQuote, redirectHostHTTPS)
+}
+
+func (s *OAuth2CodeSuite) TestExchangeRedirectRefusalWithTrailingBackslashRedactsLocation() {
+	s.assertExchangeRedirectRefusalLogsHost(redirectLocationBackslash, redirectHostHTTPS)
+}
+
+func (s *OAuth2CodeSuite) TestExchangeRedirectRefusalWithNonHTTPSchemeRedactsLocation() {
+	s.assertExchangeRedirectRefusalLogsHost(redirectLocationFTP, redirectHostFTP)
+}
+
+func (s *OAuth2CodeSuite) TestRedirectRefusalsRedactRelativeOpaqueAndSpacedLocations() {
+	for _, tc := range []struct {
+		location string
+		wantHost string
+	}{
+		{"/other/cb?secret=redir-tok", "<url>"},
+		{"//redir.example/cb?secret=redir-tok", "<url>"},
+		{"data:text/plain;base64,redir-tok", "<url>"},
+		{"https://redir.example/cb?a=b c&secret=redir-tok", "https://redir.example"},
+	} {
+		s.assertRevokeRedirectRefusalLogsHost(tc.location, tc.wantHost)
+		s.assertExchangeRedirectRefusalLogsHost(tc.location, tc.wantHost)
+	}
+
+	srv := fakeprovider.New(s.T())
+	redirect, client := s.redirectRefusalServer("https://redir.example 2&secret=redir-tok")
+	resolved := s.preregistered(srv)
+	resolved.Endpoints["token"] = redirect.URL + "/token/secret-seg?tok=secret-val"
+	scheme := s.scheme(client, oauth2code.Config{Clients: s.operator(srv), Now: s.clock})
+	out, callback := s.consent(srv, scheme, resolved)
+	_, _, err := scheme.Complete(s.ctx, core.CompleteInput{Ref: s.ref, Manifest: resolved, State: out.State, Query: callback})
+	s.Require().Error(err)
+	s.Equal(fmt.Sprintf(`oauth2code: token: Post %q: failed to parse Location header`, redirect.URL), core.LoggedError(err))
+}
+
+func (s *OAuth2CodeSuite) TestReadErrorLoggedTextRedactsURLsAndUsesCauseLoggedText() {
+	srv := fakeprovider.New(s.T())
+	resolved := s.preregistered(srv)
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(iotest.ErrReader(&url.Error{Op: "Get", URL: "https://read.example/cb/read-seg?tok=read-tok", Err: io.EOF})),
+			Request:    r,
+		}, nil
+	})}
+	scheme := s.scheme(client, oauth2code.Config{Clients: s.operator(srv), Now: s.clock})
+	out, callback := s.consent(srv, scheme, resolved)
+
+	_, _, err := scheme.Complete(s.ctx, core.CompleteInput{Ref: s.ref, Manifest: resolved, State: out.State, Query: callback})
+	s.Require().Error(err)
+	s.Equal(`the router cannot read the answer of the provider: Get "https://read.example": EOF`, core.LoggedError(err))
+
+	ctx, cancel := context.WithCancel(s.ctx)
+	cancelClient := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		cancel()
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(iotest.ErrReader(&url.Error{Op: "Get", URL: "ftp://user:pass@read.example/cb?tok=read-tok", Err: io.EOF})),
+			Request:    r,
+		}, nil
+	})}
+	cancelScheme := s.scheme(cancelClient, oauth2code.Config{Clients: s.operator(srv), Now: s.clock})
+	out2, callback2 := s.consent(srv, cancelScheme, resolved)
+	_, _, cutErr := cancelScheme.Complete(ctx, core.CompleteInput{Ref: s.ref, Manifest: resolved, State: out2.State, Query: callback2})
+	s.Require().Error(cutErr)
+	s.Equal(`context canceled: the router cannot read the answer of the provider: Get "ftp://read.example": EOF`, core.LoggedError(cutErr))
+
+	safeClient := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(iotest.ErrReader(loggedTextCause{raw: "secret-raw", safe: "see https://read.example/secret?tok=1"})),
+			Request:    r,
+		}, nil
+	})}
+	safeScheme := s.scheme(safeClient, oauth2code.Config{Clients: s.operator(srv), Now: s.clock})
+	out3, callback3 := s.consent(srv, safeScheme, resolved)
+	_, _, safeErr := safeScheme.Complete(s.ctx, core.CompleteInput{Ref: s.ref, Manifest: resolved, State: out3.State, Query: callback3})
+	s.Require().Error(safeErr)
+	s.Equal(`the router cannot read the answer of the provider: see https://read.example`, core.LoggedError(safeErr))
+
+	relClient := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(iotest.ErrReader(&url.Error{Op: "Get", URL: "/rel/read-seg?tok=read-tok", Err: io.EOF})),
+			Request:    r,
+		}, nil
+	})}
+	relScheme := s.scheme(relClient, oauth2code.Config{Clients: s.operator(srv), Now: s.clock})
+	out4, callback4 := s.consent(srv, relScheme, resolved)
+	_, _, relErr := relScheme.Complete(s.ctx, core.CompleteInput{Ref: s.ref, Manifest: resolved, State: out4.State, Query: callback4})
+	s.Require().Error(relErr)
+	s.Equal(`the router cannot read the answer of the provider: Get "<url>": EOF`, core.LoggedError(relErr))
+}
+
+func (s *OAuth2CodeSuite) TestRefreshAndExchangeTransportErrorsRedactURLsAndKeepPrefix() {
+	srv := fakeprovider.New(s.T())
+	resolved := s.preregistered(srv)
+	resolved.Endpoints["refresh"] = srv.URL + "/refresh/secret-seg?tok=secret-val"
+	_, stored := s.connected(srv, resolved, nil)
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/refresh/secret-seg" {
+			httptrace.ContextClientTrace(r.Context()).WroteRequest(httptrace.WroteRequestInfo{})
+		}
+		return nil, io.EOF
+	})}
+	scheme := s.scheme(client, oauth2code.Config{Clients: s.operator(srv), Now: s.clock})
+	s.now = s.now.Add(fakeprovider.AccessTTL)
+	_, _, refreshErr := scheme.Retrieve(s.ctx, stored, resolved, core.RetrieveOptions{})
+	s.Require().Error(refreshErr)
+	s.Equal(core.OutcomeUncertain, s.outcome(refreshErr).Kind)
+	s.Equal(fmt.Sprintf(`uncertain: oauth2code: refresh: Post %q: EOF`, srv.URL), core.LoggedError(refreshErr))
+
+	resolved.Endpoints["token"] = srv.URL + "/token/secret-seg?tok=secret-val"
+	exchangeScheme := s.scheme(client, oauth2code.Config{Clients: s.operator(srv), Now: s.clock})
+	out, callback := s.consent(srv, exchangeScheme, resolved)
+	_, _, exchangeErr := exchangeScheme.Complete(s.ctx, core.CompleteInput{Ref: s.ref, Manifest: resolved, State: out.State, Query: callback})
+	s.Require().Error(exchangeErr)
+	s.Equal(fmt.Sprintf(`oauth2code: token: oauth2code: the request was not sent: Post %q: EOF`, srv.URL), core.LoggedError(exchangeErr))
 }
 
 // TestARevokeRefusedWithTheTokenAsItsErrorQuotesNoSecret is AI-1649's Done when: a revoke
@@ -945,6 +1663,33 @@ func (s *OAuth2CodeSuite) TestAnExchangeRefusedWithTheCodeAsItsErrorQuotesNoSecr
 	s.NotContains(err.Error(), callback.Get("code"))
 	s.NotContains(err.Error(), srv.ClientSecret)
 	s.Contains(err.Error(), "HTTP 400: [redacted] [redacted] [redacted]", "the code, the verifier and the secret")
+}
+
+// changingClient returns a scheme on the suite's clock. Its lookup finds the fake's client only for
+// registration, under the client_id the returned pointer holds, so a test can change it.
+func (s *OAuth2CodeSuite) changingClient(srv *fakeprovider.Server, registration core.ClientRegistrationMethod) (*oauth2code.Scheme, *string) {
+	id := srv.ClientID
+	lookup := func(_ context.Context, _ core.ConnectionRef, _ core.ResolvedManifest, source core.ClientRegistrationMethod) (oauth2code.Client, bool, error) {
+		return oauth2code.Client{ID: id, Secret: srv.ClientSecret}, source == registration, nil
+	}
+	return s.scheme(srv.Client(), oauth2code.Config{Clients: lookup, Now: s.clock}), &id
+}
+
+// cimdConnected is a consent through a client metadata document (CIMD) that a TLS server of
+// the test serves, on the suite's clock.
+func (s *OAuth2CodeSuite) cimdConnected(srv *fakeprovider.Server) (*oauth2code.Scheme, core.ResolvedManifest, core.StoredCredentials) {
+	clientID, _ := srv.ServeClientMetadata(func(clientID string) any {
+		return oauth2code.ClientMetadataDocument(clientID, []string{fakeprovider.RedirectURI})
+	})
+	resolved := s.registered(srv)
+	resolved.Client.Registration = []core.ClientRegistrationMethod{core.ClientCIMD}
+	scheme := s.scheme(srv.Client(), oauth2code.Config{ClientMetadataURL: clientID, Now: s.clock})
+	stored, _, err := s.connect(srv, scheme, resolved)
+	s.Require().NoError(err)
+	named, err := scheme.Client(stored)
+	s.Require().NoError(err)
+	s.Require().Equal(core.ClientCIMD, named.Registration)
+	return scheme, resolved, stored
 }
 
 // preregistered is the Slack fixture pointed at the fake, with the fake's preregistered

@@ -13,6 +13,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -25,6 +26,7 @@ type DispatcherSuite struct {
 }
 
 func TestDispatcherSuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(DispatcherSuite))
 }
 
@@ -135,7 +137,7 @@ func (s *DispatcherSuite) TestAConnectionThatNowReachesElsewhereIsNotCalled() {
 	d, _, _, err := s.attach(s.spec(s.config(s.fixed("crm", app, "whoami")), "", nil))
 	s.Require().NoError(err)
 
-	_, err = s.store.DB().NewUpdate().Model((*store.ConnectorConnection)(nil)).
+	_, err = s.store.GlobalDB().NewUpdate().Model((*store.ConnectorConnection)(nil)).
 		Set("inputs = ?", `{"account":"moved"}`).Where("id = ?", app).Exec(s.ctx)
 	s.Require().NoError(err)
 	_, err = s.call(d, "crm__whoami", "{}")
@@ -154,7 +156,7 @@ func (s *DispatcherSuite) TestADisconnectedAccountIsNotCalledAndTheOtherIsNotUse
 	d, _, _, err := s.attach(s.spec(config, "alice", map[string]string{"primary": primary, "secondary": secondary}))
 	s.Require().NoError(err)
 
-	s.Require().NoError(s.store.DeleteConnectorConnection(s.ctx, s.customerID, primary))
+	s.Require().NoError(s.store.ConnectorConnections.Delete(s.ctx, s.customerID, primary))
 	_, refused := s.call(d, "primary__whoami", "{}")
 	said, err := s.call(d, "secondary__whoami", "{}")
 
@@ -187,6 +189,7 @@ func (s *DispatcherSuite) TestAnUngrantedToolUnderABoundAliasIsNotCallable() {
 	_, err = s.call(d, "crm__secret", "{}")
 
 	s.ErrorContains(err, "crm__secret is not a tool this session can run")
+	s.ErrorIs(err, harness.ErrCorrectable)
 	s.Zero(s.provider.calls("primary"))
 	s.Empty(d.next.(*answering).asked)
 }
@@ -351,7 +354,7 @@ func (s *DispatcherSuite) TestABindingThatIsNotCancellableStopsWaitingAndLeavesT
 		slowFor, 50*time.Millisecond)
 	s.Equal(1, s.provider.calls("primary"))
 	s.Eventually(func() bool {
-		rows, err := s.store.ConnectorInvocations(s.ctx, s.customerID, app, 0, nil)
+		rows, err := s.store.ConnectorInvocations.Select(s.ctx, s.customerID, store.InvocationFilter{ConnectionID: app, Limit: 0, After: nil})
 		return err == nil && len(rows) == 1 && rows[0].ErrorType == store.InvocationOutcomeUnknown
 	}, 5*time.Second, 20*time.Millisecond)
 }

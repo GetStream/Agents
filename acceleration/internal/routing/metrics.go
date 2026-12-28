@@ -47,6 +47,11 @@ var (
 		Name:      "usage_lost_micros_total",
 		Help:      "What the lost usage rows cost, in millionths of a dollar",
 	})
+	usageLiveSkipped = promauto.NewCounter(prometheus.CounterOpts{
+		Namespace: "router",
+		Name:      "usage_live_skipped_total",
+		Help:      "Usage rows written to Postgres but left out of the live counters, because Redis was behind or the writer was closing",
+	})
 	usageUnattributed = promauto.NewCounter(prometheus.CounterOpts{
 		Namespace: "router",
 		Name:      "usage_unattributed_total",
@@ -85,7 +90,7 @@ var (
 	usageUnowned = promauto.NewCounter(prometheus.CounterOpts{
 		Namespace: "router",
 		Name:      "usage_unowned_total",
-		Help:      "Usage rows a sweep left unshipped because their app has joined no organization yet",
+		Help:      "Times a sweep passed over a usage row because its app has joined no organization yet; a row is counted again at every sweep while it waits",
 	})
 	_ = promauto.NewGaugeFunc(prometheus.GaugeOpts{
 		Namespace: "router",

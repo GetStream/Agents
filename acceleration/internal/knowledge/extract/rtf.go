@@ -1,13 +1,18 @@
 package extract
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"unicode/utf16"
 
 	"golang.org/x/text/encoding/charmap"
 )
+
+// maxRTFDepth caps group nesting in RTF documents, matching maxXMLDepth for XML formats.
+const maxRTFDepth = maxXMLDepth
 
 // skipped are the RTF destinations that hold no text a reader sees: tables of fonts,
 // colours and styles, metadata, pictures, field codes, headers and footers, footnotes.
@@ -35,16 +40,20 @@ type rtfState struct {
 
 // readRTF reads a Rich Text Format document. RTF records no pages, only the breaks
 // somebody put in, so its pages are not numbered.
-func readRTF(data []byte) (Document, error) {
+func readRTF(ctx context.Context, data []byte) (Document, error) {
 	headings, err := rtfHeadingStyles(data)
 	if err != nil {
 		return Document{}, err
 	}
-	r := &rtfReader{headings: headings, decoder: charmap.Windows1252, state: rtfState{uc: 1}}
-	if err := r.read(data); err != nil {
-		return Document{}, fail(Corrupt, RTF, err)
+	r := &rtfReader{writer: newWriter(ctx, RTF), headings: headings, decoder: charmap.Windows1252, state: rtfState{uc: 1}}
+	if err := r.read(ctx, data); err != nil {
+		return Document{}, unreadable(ctx, RTF, err)
 	}
-	return Document{Pages: r.pages()}, nil
+	pages, err := r.pages()
+	if err != nil {
+		return Document{}, err
+	}
+	return Document{Pages: pages}, nil
 }
 
 type rtfReader struct {
@@ -135,7 +144,7 @@ func rtfTokens(data []byte, each func(rtfToken) error) error {
 				i++
 			}
 			if token.word == "bin" && token.parameter > 0 {
-				i = min(len(data), i+token.parameter)
+				i += min(len(data)-i, token.parameter)
 				continue
 			}
 			if err := each(token); err != nil {
@@ -166,10 +175,16 @@ func rtfHeadingStyles(data []byte) (map[int]int, error) {
 		switch {
 		case t.open:
 			depth++
+			if depth > maxRTFDepth {
+				return fail(TooLarge, RTF, fmt.Errorf("the RTF document has groups nested more than %d deep", maxRTFDepth))
+			}
 			if sheet > 0 && depth == sheet+1 {
 				style, name = 0, strings.Builder{}
 			}
 		case t.close:
+			if depth == 0 {
+				return fail(Corrupt, RTF, errors.New("the file closes a group that it did not open"))
+			}
 			if sheet > 0 && depth == sheet+1 && style >= 0 {
 				label := strings.ToLower(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(name.String()), ";")))
 				if level, ok := strings.CutPrefix(label, "heading "); ok {
@@ -192,25 +207,28 @@ func rtfHeadingStyles(data []byte) (map[int]int, error) {
 		}
 		return nil
 	})
-	if depth < 0 {
-		return nil, fail(Corrupt, RTF, errors.New("a group is closed that was never opened"))
-	}
 	return headings, err
 }
 
-func (r *rtfReader) read(data []byte) error {
+func (r *rtfReader) read(ctx context.Context, data []byte) error {
 	// ignorable says the group just opened with \*, so a destination it names that is not
 	// known here is skipped rather than read as text.
 	ignorable := false
 	err := rtfTokens(data, func(t rtfToken) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		switch {
 		case t.open:
+			if len(r.stack) >= maxRTFDepth {
+				return overLimit{fmt.Errorf("the RTF document has groups nested more than %d deep", maxRTFDepth)}
+			}
 			r.stack = append(r.stack, r.state)
 			ignorable = false
 			return nil
 		case t.close:
 			if len(r.stack) == 0 {
-				return errors.New("a group is closed that was never opened")
+				return errors.New("the file closes a group that it did not open")
 			}
 			r.state = r.stack[len(r.stack)-1]
 			r.stack = r.stack[:len(r.stack)-1]

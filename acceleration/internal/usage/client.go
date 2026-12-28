@@ -20,6 +20,7 @@ const (
 	PathEvents    = "/v1/events"
 	PathWindows   = "/v1/windows"
 	PathStandings = "/v1/standings"
+	PathTiers     = "/v1/tiers"
 	// PathManage prefixes the management API, which takes the manage key and never the
 	// ingest token.
 	PathManage = "/v1/manage"
@@ -33,6 +34,8 @@ const (
 	// batchOpen and batchClose wrap a batch's events in its body.
 	batchOpen  = `{"events":[`
 	batchClose = "]}"
+	// tierParam is the query parameter that carries a tier.
+	tierParam = "organization_tier"
 )
 
 // Client calls the usage service. It is safe for concurrent use.
@@ -170,6 +173,13 @@ func (c *Client) Standings(ctx context.Context, query StandingQuery) ([]Standing
 	return standings, nil
 }
 
+// Tiers reads every tier row, by name.
+func (c *Client) Tiers(ctx context.Context) ([]Tier, error) {
+	var answer TierList
+	err := c.get(ctx, PathTiers, nil, &answer)
+	return answer.Tiers, err
+}
+
 // ForgetUser replaces an end user's id in the service's events and windows, as actor, with the
 // manage key, or with forget.DryRun counts what it would replace. Making it again is safe: it
 // rewrites what still names the id, to the same replacement.
@@ -194,7 +204,7 @@ func (c *Client) ForgetUser(ctx context.Context, actor string, forget ForgetUser
 func (c *Client) Account(ctx context.Context, organization, tier string) (Account, error) {
 	query := url.Values{}
 	if tier != "" {
-		query.Set("organization_tier", tier)
+		query.Set(tierParam, tier)
 	}
 	var answer Account
 	err := c.get(ctx, PathAccounts+"/"+url.PathEscape(organization), query, &answer)
@@ -225,6 +235,27 @@ func (c *Client) Usage(ctx context.Context, organization string, query UsageQuer
 func (c *Client) Teams(ctx context.Context, organization string) (Teams, error) {
 	var answer Teams
 	err := c.get(ctx, PathAccounts+"/"+url.PathEscape(organization)+"/teams", nil, &answer)
+	return answer, err
+}
+
+// UsageDays reads one page of every organization's usage per UTC day.
+// The totals of a past day can still grow, because events can arrive after the day ends.
+// It sends tier to keep only that tier's rows, and sends nothing when tier is empty.
+func (c *Client) UsageDays(ctx context.Context, query DayQuery, tier string) (UsageDayPage, error) {
+	values := query.Values()
+	if tier != "" {
+		values.Set(tierParam, tier)
+	}
+	var answer UsageDayPage
+	err := c.get(ctx, PathUsageDays, values, &answer)
+	return answer, err
+}
+
+// CreditDays reads one page of every organization's credit per UTC day.
+// Each entry counts on the UTC day its write started, so an entry written around midnight can still appear on the past day after it commits.
+func (c *Client) CreditDays(ctx context.Context, query DayQuery) (CreditDayPage, error) {
+	var answer CreditDayPage
+	err := c.get(ctx, PathCreditDays, query.Values(), &answer)
 	return answer, err
 }
 

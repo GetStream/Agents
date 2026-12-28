@@ -18,6 +18,12 @@ type Hearer interface {
 	HearDeadline(turn FlowTurn) time.Duration
 }
 
+// Applier is a Hearer told whether the flow controller acted on each ruling it gave: one for
+// words since replaced, or a conversation that is over, is let go of.
+type Applier interface {
+	Applied(candidate string, applied bool)
+}
+
 // Audio is a recording of the speaker, encoded as a Hearer's server takes it.
 type Audio struct {
 	// Type is Data's media type.
@@ -39,22 +45,32 @@ func HearDeadline(turn FlowTurn) time.Duration {
 
 // runHearer asks the hearer about one candidate and reports its ruling, or false when it
 // did not rule in time.
-func (f *flow) runHearer(asked *candidate) bool {
-	ctx, cancel := context.WithTimeout(asked.ctx, f.hearer.HearDeadline(asked.turn))
+func (f *flow) runHearer(rctx context.Context, asked *candidate) bool {
+	ctx, cancel := context.WithTimeout(rctx, f.hearer.HearDeadline(asked.turn))
 	defer cancel()
 	ruling, err := f.hearer.Hear(ctx, asked.turn)
-	if errors.Is(asked.ctx.Err(), context.Canceled) {
+	applied := func(acted bool) {
+		if applier, ok := f.hearer.(Applier); ok && err == nil {
+			applier.Applied(asked.turn.ID, acted)
+		}
+	}
+	if errors.Is(rctx.Err(), context.Canceled) {
 		// Newer words replaced these, or the conversation is over.
+		applied(false)
 		return true
 	}
 	if err != nil {
 		f.logger.Debug("the hearer did not rule, the flow controller will", "candidate", asked.turn.ID, "error", err)
 		return false
 	}
-	if f.forget(asked.turn.ID) == nil {
+	if !f.claim(asked) {
+		applied(false)
 		return true
 	}
 	ruling.CandidateID, ruling.TookMs, ruling.Ruler = asked.turn.ID, millis(time.Since(asked.askedAt)), Heard
+	// Taken, the ruling is the agent's to act on: the hearer is told before the agent can be,
+	// so that the turn the ruling ends carries the check it was made at.
+	applied(true)
 	f.emitter.Send(ruling)
 	return true
 }

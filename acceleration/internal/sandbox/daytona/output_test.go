@@ -35,7 +35,14 @@ func TestOutputSuite(t *testing.T) {
 func (s *OutputSuite) SetupTest() {
 	s.ctx = context.Background()
 	s.daytona = daytonatest.Start(s.T())
-	box, err := New(Options{APIKey: "key-1", APIURL: s.daytona.APIURL(), Logger: slog.New(slog.DiscardHandler)})
+	// Streaming 256 MiB under -race on a loaded CI runner can exceed the 35 s default run timeout.
+	box, err := New(Options{
+		APIKey:     "key-1",
+		APIURL:     s.daytona.APIURL(),
+		RunTimeout: 2 * time.Minute,
+		HTTPClient: &http.Client{Timeout: 2 * time.Minute},
+		Logger:     slog.New(slog.DiscardHandler),
+	})
 	s.Require().NoError(err)
 	s.box = box
 	s.T().Cleanup(func() { _ = box.Close() })

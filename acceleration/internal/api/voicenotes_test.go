@@ -131,7 +131,7 @@ func (s *VoiceNotesSuite) TestAVoiceNoteThatIsNotAudioIsRefusedAndNothingIsAsked
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal(string(ErrorTypeInvalidRequest), failure.Code)
-	s.Contains(failure.Message, "not audio")
+	s.Equal(`the router cannot read the voice note because its type is "text/html; charset=utf-8", which is not an audio type`, failure.Message)
 	s.nothingWasAsked(opened)
 }
 
@@ -142,7 +142,7 @@ func (s *VoiceNotesSuite) TestAVoiceNoteOverTheInlineLimitIsRefusedAndNothingIsA
 	status, failure := s.refused(opened, s.serve(tooBig))
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure.Message, "over 8 MB")
+	s.Contains(failure.Message, "larger than 8 MB")
 	s.nothingWasAsked(opened)
 }
 
@@ -184,6 +184,7 @@ func (s *VoiceNotesSuite) TestAVoiceNoteTheProviderFailsOnIsAModelFailureAndNoth
 
 	s.Equal(http.StatusServiceUnavailable, status)
 	s.Equal(codeModelFailed, failure.Code)
+	s.NotContains(failure.Message, "answered 500", "the vendor's words are left for the log")
 	s.nothingWasAsked(opened)
 }
 
@@ -465,8 +466,8 @@ func (s *VoiceNotesSuite) TestTextAloneOnRespondIsAnsweredAsBefore() {
 	s.heard(since, 0)
 }
 
-// Empty text without a voice note is refused as createResponse refuses it, a 400
-// invalid_request: it was a validation_failed while the text had a minimum length.
+// Empty text without a voice note is refused by RespondRequest.Resolve as a 400
+// validation_failed naming the text field, just as createResponse refuses it.
 func (s *VoiceNotesSuite) TestEmptyTextWithoutAVoiceNoteOnRespondIsAnInvalidRequest() {
 	opened := s.noting()
 
@@ -475,8 +476,9 @@ func (s *VoiceNotesSuite) TestEmptyTextWithoutAVoiceNoteOnRespondIsAnInvalidRequ
 	var refused ErrorResponse
 	s.Require().NoError(json.Unmarshal(payload, &refused), string(payload))
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal("invalid_request", refused.Error.Code)
-	s.Equal("there is nothing to answer", refused.Error.Message)
+	s.Equal(codeValidationFailed, refused.Error.Code)
+	s.Contains(refused.Error.Message, "must not be empty if you do not set audio or images")
+	s.Contains(refused.Error.Message, "body.text")
 }
 
 // Text with no voice note keeps the 1 MiB limit a request had before voice notes, on respond

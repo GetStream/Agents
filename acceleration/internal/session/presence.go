@@ -12,7 +12,8 @@ import (
 )
 
 // A phone session ends hangupTimeout after a phone caller has been and the call is left
-// empty, and at a start timeout when the agent joins a call nobody is in yet: the outbound
+// empty, any session hangupTimeout after its agent left by itself (consume), and a phone
+// session at a start timeout when the agent joins a call nobody is in yet: the outbound
 // one counts from about when the call was placed, so it allows for the ringing. Variables so
 // tests can shorten them.
 var (
@@ -42,6 +43,36 @@ type presence struct {
 	// pendingGreeting says the greeting when the first participant joins. It is nil after
 	// the agent says the greeting, or when there is no greeting.
 	pendingGreeting func()
+}
+
+// noteParticipantsLocked triggers a held greeting and phone caller tracking for non-agent
+// participants in the call. Called holding run.mu.
+func (run *presence) noteParticipantsLocked(s *Session, spec Spec, others []stt.Participant) {
+	// Say the greeting in a different goroutine, because the events of the greeting come
+	// back through this event loop.
+	if greet := run.pendingGreeting; greet != nil {
+		run.pendingGreeting = nil
+		delay := greetingDelay
+		s.running.Go(func() {
+			time.Sleep(delay)
+			greet()
+		})
+	}
+	for _, p := range others {
+		if number, ok := phone.CallerNumber(p.UserID); ok {
+			s.callerSeen.Store(true)
+			// The line's own number is the vendor's leg of a call the agent placed.
+			if !ownLine(spec, number) {
+				s.hearCaller(number)
+			}
+			if spec.Voicemail != nil {
+				s.answered()
+			}
+		}
+	}
+	if run.settled && s.phoneSession(spec) {
+		s.ClearTimeout()
+	}
 }
 
 // holdGreeting keeps the greeting until the first participant joins. Call it before the
@@ -83,10 +114,22 @@ func (s *Session) track(held *agent.Agent) *presence {
 	return run
 }
 
+// untrack removes held's run from the session and retires it. After this call, the session
+// cannot retire the run when it closes, because the run is no longer in the session.
 func (s *Session) untrack(held *agent.Agent) {
 	s.presenceMu.Lock()
-	defer s.presenceMu.Unlock()
+	run := s.runs[held]
 	delete(s.runs, held)
+	s.presenceMu.Unlock()
+	if run != nil {
+		run.retire()
+	}
+}
+
+func (run *presence) retire() {
+	run.mu.Lock()
+	defer run.mu.Unlock()
+	run.retired = true
 }
 
 // retire stops held's run from deciding the session's timeout. Called holding commandMu
@@ -95,12 +138,41 @@ func (s *Session) retire(held *agent.Agent) {
 	s.presenceMu.Lock()
 	run := s.runs[held]
 	s.presenceMu.Unlock()
+	if run != nil {
+		run.retire()
+	}
+}
+
+// retireRuns retires every run when the session closes, so the router sets no timeout when a
+// participant leaves late.
+func (s *Session) retireRuns() {
+	s.presenceMu.Lock()
+	runs := make([]*presence, 0, len(s.runs))
+	for _, run := range s.runs {
+		runs = append(runs, run)
+	}
+	s.presenceMu.Unlock()
+	for _, run := range runs {
+		run.retire()
+	}
+}
+
+// aloneAtLeave returns true when the agent of run left with no hang-up, transfer or timeout, and
+// nobody but the agent was ever in the call of the session. The check reads all the runs of the
+// session, so it must come after heard. The run must be settled. A settled run has a report of
+// each person who was in the call before the agent. It returns false when a model failed. It
+// also returns false for a phone session, because the caller of a phone session can still ring.
+func (s *Session) aloneAtLeave(run *presence) bool {
 	if run == nil {
-		return
+		return false
 	}
 	run.mu.Lock()
-	run.retired = true
+	settled := run.settled
 	run.mu.Unlock()
+	s.carriedMu.Lock()
+	judged := s.carried.Judged()
+	s.carriedMu.Unlock()
+	return settled && !judged && s.fault() == "" && !s.phoneSession(s.Spec())
 }
 
 // phoneSession is whether the router keeps the session's timeout: it was created with a
@@ -124,51 +196,34 @@ func (s *Session) observe(run *presence, event Event) {
 	// Held through the timeout call, so a retire either comes first and drops this, or
 	// comes after and the ClearTimeout that follows it wins.
 	run.mu.Lock()
-	defer run.mu.Unlock()
 	if run.retired {
+		run.mu.Unlock()
 		return
 	}
 	switch reported := event.(type) {
 	case agent.ParticipantJoined:
 		if isAgent(spec.UserID, reported.Participant) {
+			run.mu.Unlock()
 			return
 		}
 		run.people[reported.Participant.ID] = struct{}{}
-		// Say the greeting in a different goroutine, because the events of the greeting come
-		// back through this event loop.
-		if greet := run.pendingGreeting; greet != nil {
-			run.pendingGreeting = nil
-			delay := greetingDelay
-			s.running.Go(func() {
-				time.Sleep(delay)
-				greet()
-			})
-		}
-		if number, ok := phone.CallerNumber(reported.Participant.UserID); ok {
-			s.callerSeen.Store(true)
-			// The line's own number is the vendor's leg of a call the agent placed.
-			if !ownLine(spec, number) {
-				s.hearCaller(number)
-			}
-			if spec.Voicemail != nil {
-				s.answered()
-			}
-		}
-		if run.settled && s.phoneSession(spec) {
-			s.ClearTimeout()
-		}
+		run.noteParticipantsLocked(s, spec, []stt.Participant{reported.Participant})
+		s.setIdlePresent(true)
 	case agent.ParticipantLeft:
 		if _, ok := run.people[reported.Participant.ID]; !ok {
+			run.mu.Unlock()
 			return
 		}
 		delete(run.people, reported.Participant.ID)
 		if run.settled && len(run.people) == 0 && s.callerSeen.Load() {
 			s.SetTimeout(hangupTimeout, TimeoutHangup)
 		}
+		s.setIdlePresent(len(run.people) > 0)
 	case agent.Joined:
 		run.settled = true
 		first := !s.settledOnce.Swap(true)
 		if !s.phoneSession(spec) {
+			run.mu.Unlock()
 			return
 		}
 		switch {
@@ -181,6 +236,7 @@ func (s *Session) observe(run *presence, event Event) {
 			s.SetTimeout(startTimeout(spec.Phone), TimeoutStart)
 		}
 	}
+	run.mu.Unlock()
 }
 
 // startTimeout is how long a phone session waits for anybody to join its call before it ends.

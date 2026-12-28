@@ -10,6 +10,7 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
+	"os"
 	"slices"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/uptrace/bun/dialect/pgdialect"
 	"github.com/uptrace/bun/driver/pgdriver"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
 
@@ -38,7 +40,9 @@ const (
 
 // Ledger records usage events and keeps the windows.
 type Ledger struct {
-	db     *bun.DB
+	db *bun.DB
+	// dsn is what db was opened with, for the pool a migration runs on.
+	dsn    string
 	mirror *Mirror
 	now    func() time.Time
 }
@@ -62,7 +66,12 @@ func Open(options Options) (*Ledger, error) {
 		options.Now = time.Now
 	}
 	sqldb := sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(options.DSN)))
-	return &Ledger{db: bun.NewDB(sqldb, pgdialect.New()), mirror: options.Mirror, now: options.Now}, nil
+	if os.Getenv("ROUTER_ENV") == "testing" {
+		sqldb.SetMaxOpenConns(8)
+		sqldb.SetMaxIdleConns(8)
+	}
+	// A release rolled back past a migration that added a column still reads the row.
+	return &Ledger{db: bun.NewDB(sqldb, pgdialect.New(), bun.WithDiscardUnknownColumns()), dsn: options.DSN, mirror: options.Mirror, now: options.Now}, nil
 }
 
 // DB is the database, for what the ledger does not wrap.
@@ -81,18 +90,23 @@ func (l *Ledger) Ping(ctx context.Context) error {
 
 // Migrate applies every pending migration.
 func (l *Ledger) Migrate(ctx context.Context) error {
+	// A pool of its own with no read timeout: the serving pool gives up on a statement after
+	// the driver's 10 s, and waiting for the lock or a migration on a large table takes longer.
+	// The server would go on running it, holding its locks, while the service restarted into it.
+	db := sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(l.dsn), pgdriver.WithReadTimeout(0)))
+	defer db.Close() //nolint:errcheck // a pool the migration is done with
 	// Every replica starts at once in a rollout, and two goose runs on one database collide,
 	// so one migrates while the others wait.
-	conn, err := l.db.DB.Conn(ctx)
+	conn, err := db.Conn(ctx)
 	if err != nil {
 		return fmt.Errorf("ledger: migrate: %w", err)
 	}
 	defer conn.Close() //nolint:errcheck // the connection goes back to the pool either way
-	if _, err := conn.ExecContext(ctx, "SELECT pg_advisory_lock(hashtextextended('usage.migrate', 0))"); err != nil {
-		return fmt.Errorf("ledger: migrate: lock: %w", err)
+	if err := lockMigrations(ctx, conn); err != nil {
+		return err
 	}
-	// Released by hand: closing hands the connection back to the pool, session and lock intact.
-	defer conn.ExecContext(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock(hashtextextended('usage.migrate', 0))") //nolint:errcheck // a failed unlock ends with the session
+	// Unlock by hand: closing the connection only returns it to the pool, with the lock still held.
+	defer unlockMigrations(context.WithoutCancel(ctx), conn, migrateLockKey) //nolint:errcheck // the lock is freed when the session ends
 
 	files, err := fs.Sub(migrationFiles, "migrations")
 	if err != nil {
@@ -100,7 +114,7 @@ func (l *Ledger) Migrate(ctx context.Context) error {
 	}
 	// A provider of its own rather than goose's globals, which the router's store sets in
 	// the same process when both run in one test binary.
-	provider, err := goose.NewProvider(goose.DialectPostgres, l.db.DB, files)
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, files)
 	if err != nil {
 		return fmt.Errorf("ledger: migrate: %w", err)
 	}
@@ -108,6 +122,47 @@ func (l *Ledger) Migrate(ctx context.Context) error {
 		return fmt.Errorf("ledger: migrate: %w", err)
 	}
 	return nil
+}
+
+var migrateLockKey = store.AdvisoryLockKey(0, "usage.migrate")
+
+// MigrateLockKey returns the advisory lock key held by a migrating replica. Tests acquire
+// it to simulate an active migration.
+func MigrateLockKey() int64 { return migrateLockKey }
+
+// migrateLockPause is how long a replica waits before it tries the migrate lock again.
+const migrateLockPause = 100 * time.Millisecond
+
+// lockMigrations polls for the migrate lock instead of blocking in pg_advisory_lock. A blocked replica
+// holds a snapshot, and the holder's CREATE INDEX CONCURRENTLY waits for that snapshot forever.
+func lockMigrations(ctx context.Context, conn *sql.Conn) error {
+	for {
+		locked, err := tryLockMigrations(ctx, conn, migrateLockKey)
+		if err != nil {
+			return fmt.Errorf("ledger: migrate: lock: %w", err)
+		}
+		if locked {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("ledger: migrate: wait for lock: %w", context.Cause(ctx))
+		case <-time.After(migrateLockPause):
+		}
+	}
+}
+
+func tryLockMigrations(ctx context.Context, conn *sql.Conn, key int64) (bool, error) {
+	var locked bool
+	if err := conn.QueryRowContext(ctx, store.AdvisoryTryLockSQL, key).Scan(&locked); err != nil {
+		return false, err
+	}
+	return locked, nil
+}
+
+func unlockMigrations(ctx context.Context, conn *sql.Conn, key int64) error {
+	_, err := conn.ExecContext(ctx, store.AdvisoryUnlockSQL, key)
+	return err
 }
 
 // Result is what one Ingest did.
@@ -383,8 +438,8 @@ func storedWindows(ctx context.Context, db bun.IDB, wanted []UsageWindow) ([]Usa
 func (l *Ledger) PruneWindows(ctx context.Context, cutoff time.Time) (int64, error) {
 	var deleted int64
 	for {
-		result, err := l.db.NewRaw(`DELETE FROM usage_windows WHERE ctid IN (
-			SELECT ctid FROM usage_windows WHERE window_end < ? LIMIT ?)`, cutoff, pruneBatch).Exec(ctx)
+		ended := l.db.NewSelect().Model((*UsageWindow)(nil)).Column("ctid").Where("window_end < ?", cutoff).Limit(pruneBatch)
+		result, err := l.db.NewDelete().Model((*UsageWindow)(nil)).Where("ctid IN (?)", ended).Exec(ctx)
 		if err != nil {
 			return deleted, fmt.Errorf("ledger: prune windows: %w", err)
 		}

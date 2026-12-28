@@ -35,7 +35,7 @@ func (c *Clients) Verifiers(ctx context.Context, apiKey string, pathApp int64) (
 	if ok && c.now().Sub(held.at) < identityTTL {
 		return held.verifiers, nil
 	}
-	verifiers, err := c.verifiers(ctx, apiKey, pathApp)
+	verifiers, err := c.verifiers(apiKey, pathApp)
 	if err != nil {
 		return nil, err
 	}
@@ -66,7 +66,7 @@ type heldVerifiers struct {
 	at        time.Time
 }
 
-func (c *Clients) verifiers(ctx context.Context, apiKey string, pathApp int64) ([]Verifier, error) {
+func (c *Clients) verifiers(apiKey string, pathApp int64) ([]Verifier, error) {
 	stored, ok := c.Stored()
 	if !ok {
 		return nil, errors.New("streamapp: hooks are checked per app only in app mode")

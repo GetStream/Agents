@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"io/fs"
 	"net/http"
 	"strings"
 	"testing"
@@ -29,16 +30,18 @@ type ConnectionTokenSuite struct {
 }
 
 func TestConnectionTokenSuite(t *testing.T) {
-	runSuite(t, new(ConnectionTokenSuite))
+	// A database of its own: one of its tests puts a trigger on connector_audit.
+	runSuite(t, &ConnectionTokenSuite{RouterSuite: RouterSuite{database: "connection_token"}})
 }
 
 func (s *ConnectionTokenSuite) SetupSuite() {
 	s.provider = fakeprovider.New(s.T(), fakeprovider.ClientCredentials)
-	environment := map[string]string{"FAKE_MCP_CLIENT_ID": s.provider.ClientID, "FAKE_MCP_CLIENT_SECRET": s.provider.ClientSecret}
+	environment := map[string]string{"FAKE_MCP_CLIENT_ID": s.provider.ClientID, "FAKE_MCP_CLIENT_SECRET": s.provider.ClientSecret,
+		"SLACK_MCP_CLIENT_ID": "streams-slack-client", "SLACK_MCP_CLIENT_SECRET": "streams-slack-secret"}
 	code, err := oauth2code.New(oauth2code.Config{
 		HTTP: s.provider.Client(),
 		Clients: func(ctx context.Context, ref core.ConnectionRef, m core.ResolvedManifest, registration core.ClientRegistrationMethod) (oauth2code.Client, bool, error) {
-			return ConnectorClients(s.store, s.sealer, func(name string) string { return environment[name] })(ctx, ref, m, registration)
+			return ConnectorClients(s.store, s.sealer, nil, func(name string) string { return environment[name] })(ctx, ref, m, registration)
 		},
 		PublicEndpoint: loopbackOrPublic,
 	})
@@ -48,6 +51,7 @@ func (s *ConnectionTokenSuite) SetupSuite() {
 	}}
 	s.connectorHTTP = s.provider.Client()
 	s.RouterSuite.SetupSuite()
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
 }
 
 func (s *ConnectionTokenSuite) SetupTest() {
@@ -138,13 +142,13 @@ func (s *ConnectionTokenSuite) TestTheExportIsListedInTheConnectorAudit() {
 // TestAGrantIssuedToTheOperatorsClientIsRefused: Stream's app, from the environment, as when
 // the app has no client record for the connector.
 func (s *ConnectionTokenSuite) TestAGrantIssuedToTheOperatorsClientIsRefused() {
-	id := s.connection(appOwned(s.connector(oauth2code.Name)))
+	id := s.connection(appOwned(s.builtin(oauth2code.Name)))
 	s.importGrant(id, "the-access-token", "the-refresh-token")
 
 	status, body := s.serverClient.call(http.MethodPost, tokenPath(id), nil)
 
 	s.Equal(http.StatusForbidden, status)
-	s.Contains(string(body), "not issued to the app's own OAuth client")
+	s.Contains(string(body), "the grant of the connection is not for your own OAuth client")
 	s.NotContains(string(body), "the-access-token")
 	s.Empty(s.exports(id))
 }
@@ -152,7 +156,7 @@ func (s *ConnectionTokenSuite) TestAGrantIssuedToTheOperatorsClientIsRefused() {
 // TestAGrantIssuedToTheOperatorsClientStaysRefusedOnceTheAppPutsItsOwn: the record says whose
 // client the connector uses now, not whose client the grant was issued to.
 func (s *ConnectionTokenSuite) TestAGrantIssuedToTheOperatorsClientStaysRefusedOnceTheAppPutsItsOwn() {
-	connector := s.connector(oauth2code.Name)
+	connector := s.builtin(oauth2code.Name)
 	id := s.connection(appOwned(connector))
 	s.importGrant(id, "the-access-token", "")
 	s.putOwnClient(connector)
@@ -161,6 +165,49 @@ func (s *ConnectionTokenSuite) TestAGrantIssuedToTheOperatorsClientStaysRefusedO
 
 	s.Equal(http.StatusForbidden, status)
 	s.Empty(s.exports(id))
+}
+
+// A slack user token from the app's own Slack app is the app's, as for any connector.
+func (s *ConnectionTokenSuite) TestASlackGrantIssuedToTheAppsOwnSlackAppIsExported() {
+	s.putOwnClient("slack")
+	alice := s.data.createUser()
+	asAlice := s.serverClient.actingFor(alice)
+	var created Connection
+	s.Require().Equal(http.StatusCreated, asAlice.do(http.MethodPost, "/v1/agents/connections", userOwned("slack", alice), &created))
+	s.importGrantAs(asAlice, created.ID, "the-access-token", "")
+
+	status, raw := asAlice.call(http.MethodPost, tokenPath(created.ID), nil)
+
+	s.Require().Equal(http.StatusOK, status, string(raw))
+	var token ConnectionToken
+	s.Require().NoError(json.Unmarshal(raw, &token))
+	s.Equal("Bearer the-access-token", token.Value)
+}
+
+// A connection made on revision 9 of slack holds a grant of Stream's Slack app, which the
+// router can no longer give to a new connection.
+func (s *ConnectionTokenSuite) TestASlackGrantIssuedToStreamsSlackAppIsRefused() {
+	id := s.connection(appOwned(s.slackRevisionNine()))
+	s.importGrant(id, "the-access-token", "")
+	stored, err := s.store.ConnectorConnections.Get(context.Background(), s.customerID(), id)
+	s.Require().NoError(err)
+	s.Require().Equal(9, stored.DefinitionRevision, "the connection must read the revision that listed the operator's client")
+
+	status, body := s.serverClient.call(http.MethodPost, tokenPath(id), nil)
+
+	s.Equal(http.StatusForbidden, status)
+	s.NotContains(string(body), "the-access-token")
+	s.Empty(s.exports(id))
+}
+
+// slackRevisionNine seeds providers/slack.yaml as revision 9 of a built-in of another id, which
+// listed the operator's client, and returns the id.
+func (s *ConnectionTokenSuite) slackRevisionNine() string {
+	raw, err := fs.ReadFile(providers.FS, "slack.yaml")
+	s.Require().NoError(err)
+	id := "slack" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	seedBuiltInAs(s.T(), s.store, withoutOwners(s.T(), string(raw)), id, 9, "[operator, customer]")
+	return id
 }
 
 func (s *ConnectionTokenSuite) TestAGrantIssuedToAClientTheRouterCreatedIsRefused() {
@@ -195,7 +242,7 @@ func (s *ConnectionTokenSuite) TestAGrantWhoseClientTheRouterReplacedIsRefused()
 	s.putOwnClient(connector)
 	id := s.connection(appOwned(connector))
 	s.importGrant(id, "the-access-token", "")
-	s.Require().NoError(s.store.DeleteConnectorOAuthClient(context.Background(), s.customerID(), connector, core.ClientCustomer))
+	s.Require().NoError(s.store.ConnectorOAuthClients.Delete(context.Background(), s.customerID(), connector, core.ClientCustomer))
 	s.putManagedClient(connector)
 
 	status := s.serverClient.do(http.MethodPost, tokenPath(id), nil, nil)
@@ -224,7 +271,7 @@ func (s *ConnectionTokenSuite) TestASchemeThatDoesNotExportIsRefused() {
 	status, body := s.serverClient.call(http.MethodPost, tokenPath(id), nil)
 
 	s.Equal(http.StatusForbidden, status)
-	s.Contains(string(body), "a bearer connection's credential is not exported")
+	s.Contains(string(body), `the token of a connection with the auth scheme \"bearer\" cannot be exported`)
 	s.NotContains(string(body), "the-token")
 	s.Empty(s.exports(id))
 }
@@ -235,7 +282,7 @@ func (s *ConnectionTokenSuite) TestAPendingConnectionHasNothingToExport() {
 	status, body := s.serverClient.call(http.MethodPost, tokenPath(id), nil)
 
 	s.Equal(http.StatusConflict, status)
-	s.Contains(string(body), "the connection has no credential to export")
+	s.Contains(string(body), `the connection with ID \"`+id+`\" has no credential: connect the account first`)
 	s.Empty(s.exports(id))
 }
 
@@ -259,7 +306,7 @@ func (s *ConnectionTokenSuite) TestAnUnknownConnectionIsNotFound() {
 	status, body := s.serverClient.call(http.MethodPost, tokenPath("nope"), nil)
 
 	s.Equal(http.StatusNotFound, status)
-	s.Contains(string(body), `"code":"connection_not_found"`)
+	s.Contains(string(body), `"code":"not_found"`)
 }
 
 // connector stores a connector of the suite's app taking scheme, whose consent may use the
@@ -267,14 +314,15 @@ func (s *ConnectionTokenSuite) TestAnUnknownConnectionIsNotFound() {
 func (s *ConnectionTokenSuite) TestAnExportWhoseAuditRowCannotBeWrittenIsNotHandedOver() {
 	ctx := context.Background()
 	id := s.keyConnection(appOwned(s.connector(apikey.Name)))
-	_, err := s.store.DB().ExecContext(ctx, `CREATE OR REPLACE FUNCTION refuse_token_export() RETURNS trigger AS $$
+	s.requireOwnDatabase()
+	_, err := s.store.GlobalDB().ExecContext(ctx, `CREATE OR REPLACE FUNCTION refuse_token_export() RETURNS trigger AS $$
 		BEGIN RAISE EXCEPTION 'refused by the test'; END $$ LANGUAGE plpgsql`)
 	s.Require().NoError(err)
-	_, err = s.store.DB().ExecContext(ctx, `CREATE TRIGGER refuse_token_export BEFORE INSERT ON connector_audit
+	_, err = s.store.GlobalDB().ExecContext(ctx, `CREATE TRIGGER refuse_token_export BEFORE INSERT ON connector_audit
 		FOR EACH ROW WHEN (NEW.connection_id = '`+id+`' AND NEW.action = 'token_export') EXECUTE FUNCTION refuse_token_export()`)
 	s.Require().NoError(err)
 	defer func() {
-		_, err := s.store.DB().ExecContext(ctx, "DROP TRIGGER refuse_token_export ON connector_audit")
+		_, err := s.store.GlobalDB().ExecContext(ctx, "DROP TRIGGER refuse_token_export ON connector_audit")
 		s.Require().NoError(err)
 	}()
 
@@ -303,12 +351,12 @@ client:
 scopes:
   list: [chat:write]
   separator: ","
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `))
 	s.Require().NoError(err)
-	_, err = s.store.CreateConnectorDefinition(context.Background(), s.customerID(), manifest)
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
 	s.Require().NoError(err)
 	s.putOwnClient(id)
 	conn := s.connection(appOwned(id))
@@ -326,8 +374,33 @@ sources:
 }
 
 func (s *ConnectionTokenSuite) connector(scheme string) string {
+	return s.connectorWith(scheme, "")
+}
+
+// connectorWith stores a connector of the app's own that takes scheme, with more added to its
+// manifest, and returns its ID.
+func (s *ConnectionTokenSuite) connectorWith(scheme, more string) string {
 	id := "custom_export" + strings.ReplaceAll(s.utils.uuid(), "-", "")
-	manifest, err := core.ParseManifest([]byte(`
+	manifest, err := core.ParseManifest([]byte(s.manifest(id, scheme) + more))
+	s.Require().NoError(err)
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+	s.Require().NoError(err)
+	return id
+}
+
+// builtin seeds a built-in connector at the fake taking scheme, as a router start with that
+// file does: only a built-in takes the operator's client.
+func (s *ConnectionTokenSuite) builtin(scheme string) string {
+	id := "fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(),
+		fstest.MapFS{id + ".yaml": {Data: []byte(s.manifest(id, scheme))}}))
+	return id
+}
+
+// manifest is connector id at the fake taking scheme, whose consent may use the app's own
+// client, a client the router created, or, for a built-in, the operator's in the environment.
+func (s *ConnectionTokenSuite) manifest(id, scheme string) string {
+	return `
 id: ` + id + `
 revision: 1
 name: Fake
@@ -342,14 +415,10 @@ client:
 scopes:
   list: [chat:write]
   separator: ","
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
-`))
-	s.Require().NoError(err)
-	_, err = s.store.CreateConnectorDefinition(context.Background(), s.customerID(), manifest)
-	s.Require().NoError(err)
-	return id
+`
 }
 
 func (s *ConnectionTokenSuite) connection(body map[string]any) string {
@@ -369,6 +438,10 @@ func (s *ConnectionTokenSuite) keyConnection(body map[string]any) string {
 // refresh when it is not empty. The client is the first one the connector's records and the
 // environment have, as an import picks it.
 func (s *ConnectionTokenSuite) importGrant(id, access, refresh string) {
+	s.importGrantAs(s.serverClient, id, access, refresh)
+}
+
+func (s *ConnectionTokenSuite) importGrantAs(as *testClient, id, access, refresh string) {
 	values := map[string]string{
 		oauth2code.SuppliedAccessToken: access,
 		oauth2code.SuppliedExpiresAt:   time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
@@ -377,7 +450,7 @@ func (s *ConnectionTokenSuite) importGrant(id, access, refresh string) {
 	if refresh != "" {
 		values[oauth2code.SuppliedRefreshToken] = refresh
 	}
-	status, body := s.serverClient.call(http.MethodPut, "/v1/agents/connections/"+id+"/credentials",
+	status, body := as.call(http.MethodPut, "/v1/agents/connections/"+id+"/credentials",
 		map[string]any{"expected_revision": 1, "values": values})
 	s.Require().Equal(http.StatusOK, status, string(body))
 }
@@ -389,16 +462,17 @@ func (s *ConnectionTokenSuite) putOwnClient(connector string) {
 
 // putManagedClient stores a client the router created for the app, as T54 will.
 func (s *ConnectionTokenSuite) putManagedClient(connector string) {
-	_, err := s.store.PutConnectorOAuthClient(context.Background(), &store.ConnectorOAuthClient{
+	_, err := s.store.ConnectorOAuthClients.Upsert(context.Background(), &store.ConnectorOAuthClient{
 		CustomerID: s.customerID(), ConnectorID: connector, Registration: core.ClientManaged,
 		ClientID: "the-routers-client", ProviderAppID: "A" + strings.ReplaceAll(s.utils.uuid(), "-", ""),
 	})
+
 	s.Require().NoError(err)
 }
 
 // exports are the connection's token_export audit rows.
 func (s *ConnectionTokenSuite) exports(id string) []store.ConnectorAuditEvent {
-	rows, err := s.store.ConnectorAuditEvents(context.Background(), s.customerID(), store.AuditFilter{ConnectionID: id})
+	rows, err := s.store.ConnectorAuditEvents.Select(context.Background(), s.customerID(), store.AuditFilter{ConnectionID: id})
 	s.Require().NoError(err)
 	var exports []store.ConnectorAuditEvent
 	for _, row := range rows {
@@ -423,6 +497,7 @@ func keyValues() map[string]any {
 // pr-w3d-t45/author-1.md).
 type ConnectionTokenOffSuite struct {
 	RouterSuite
+	logged *lockedLog
 }
 
 func TestConnectionTokenOffSuite(t *testing.T) {
@@ -430,13 +505,34 @@ func TestConnectionTokenOffSuite(t *testing.T) {
 }
 
 func (s *ConnectionTokenOffSuite) SetupSuite() {
+	s.logged = &lockedLog{}
+	s.logs = s.logged
 	s.connectorsOff = true
 	s.RouterSuite.SetupSuite()
-	s.Require().NoError(s.store.SeedConnectorDefinitions(context.Background(), providers.FS))
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
 }
 
 func (s *ConnectionTokenOffSuite) SetupTest() {
 	s.useApp(s.data.createApp())
+}
+
+// Defect: a consent refused because connectors are off logged as a bare not_configured, with no
+// connector and no reason.
+func (s *ConnectionTokenOffSuite) TestARefusedConsentLogsItsConnectorAndWhy() {
+	definition, err := s.store.ConnectorDefinitions.Latest(context.Background(), s.customerID(), "linear")
+	s.Require().NoError(err)
+	connection := store.ConnectorConnection{CustomerID: s.customerID(), ConnectorID: "linear",
+		DefinitionRevision: definition.Revision, OwnerType: store.OwnerApp, AuthScheme: oauth2code.Name}
+	s.Require().NoError(s.store.ConnectorConnections.Insert(context.Background(),
+		core.Registry{Schemes: map[string]core.Scheme{oauth2code.Name: namedScheme(oauth2code.Name)}}, &connection))
+	id := s.utils.uuid()
+
+	status, _ := s.serverClient.with(RequestIDHeader, id).call(http.MethodPost, "/v1/agents/connections/"+connection.ID+"/authorizations", nil)
+
+	s.Equal(http.StatusBadRequest, status)
+	line := s.logged.accessLine(s.T(), id)
+	s.Contains(line, " connector=linear ")
+	s.Contains(line, ` error="connectors are not enabled on this deployment" `)
 }
 
 func (s *ConnectionTokenOffSuite) TestAnUnknownConnectionIsNotFoundAsItsReadIs() {
@@ -452,23 +548,23 @@ func (s *ConnectionTokenOffSuite) TestAnUnknownConnectionIsNotFoundAsItsReadIs()
 // on. Its read answers 200. Its validate answers as cmd/router does with connectors off, where
 // there is no resolver and so no transports (main.go): errConnectionToolsOff.
 func (s *ConnectionTokenOffSuite) TestAConnectionMadeBeforeIsNotExportedAndReadsAsOnBase() {
-	definition, err := s.store.LatestConnectorDefinition(context.Background(), s.customerID(), "linear")
+	definition, err := s.store.ConnectorDefinitions.Latest(context.Background(), s.customerID(), "linear")
 	s.Require().NoError(err)
 	connection := store.ConnectorConnection{CustomerID: s.customerID(), ConnectorID: "linear",
 		DefinitionRevision: definition.Revision, OwnerType: store.OwnerApp, AuthScheme: oauth2code.Name}
-	s.Require().NoError(s.store.CreateConnectorConnection(context.Background(),
+	s.Require().NoError(s.store.ConnectorConnections.Insert(context.Background(),
 		core.Registry{Schemes: map[string]core.Scheme{oauth2code.Name: namedScheme(oauth2code.Name)}}, &connection))
 
 	status, body := s.serverClient.call(http.MethodPost, tokenPath(connection.ID), nil)
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(string(body), `"code":"not_configured"`)
-	s.Contains(string(body), "connection tokens cannot be exported: connectors are not enabled on this deployment")
+	s.Contains(string(body), "this deployment cannot export connection tokens")
 	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connections/"+connection.ID, nil, nil))
 	status, body = s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+connection.ID+"/validate", nil)
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(string(body), errConnectionToolsOff.Message)
-	rows, err := s.store.ConnectorAuditEvents(context.Background(), s.customerID(), store.AuditFilter{ConnectionID: connection.ID})
+	rows, err := s.store.ConnectorAuditEvents.Select(context.Background(), s.customerID(), store.AuditFilter{ConnectionID: connection.ID})
 	s.Require().NoError(err)
 	s.Empty(rows)
 }
@@ -483,14 +579,14 @@ func (s *ConnectionTokenOffSuite) TestAConnectionOnABrokenRevisionAnswersAsOnBas
 	manifest := func(revision, extra string) fstest.MapFS {
 		return fstest.MapFS{connector + ".yaml": {Data: []byte("id: " + connector + "\nrevision: " + revision +
 			"\nname: Probe\nendpoints:\n  mcp: https://mcp.acme.example/mcp\nschemes: [oauth2_code]\n" +
-			"sources:\n  - kind: mcp\n    endpoint: mcp\n" + extra)}}
+			"tool_sources:\n  - kind: mcp\n    endpoint: mcp\n" + extra)}}
 	}
-	s.Require().NoError(s.store.SeedConnectorDefinitions(context.Background(), manifest("1", "")))
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), manifest("1", "")))
 	connection := store.ConnectorConnection{CustomerID: s.customerID(), ConnectorID: connector,
 		DefinitionRevision: 1, OwnerType: store.OwnerApp, AuthScheme: oauth2code.Name}
-	s.Require().NoError(s.store.CreateConnectorConnection(context.Background(),
+	s.Require().NoError(s.store.ConnectorConnections.Insert(context.Background(),
 		core.Registry{Schemes: map[string]core.Scheme{oauth2code.Name: namedScheme(oauth2code.Name)}}, &connection))
-	s.Require().NoError(s.store.SeedConnectorDefinitions(context.Background(),
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(),
 		manifest("2", "broken_revisions:\n  - revisions: [1]\n    reason: reads the wrong path\n")))
 
 	var read Connection
@@ -504,9 +600,9 @@ func (s *ConnectionTokenOffSuite) TestAConnectionOnABrokenRevisionAnswersAsOnBas
 	s.Equal(1, read.DefinitionRevision)
 	s.Equal(ConnectionDefinitionStatus(store.DefinitionBroken), read.DefinitionStatus)
 	s.Equal(http.StatusBadRequest, tokenStatus)
-	s.Contains(string(token), `"message":"connection tokens cannot be exported: connectors are not enabled on this deployment","type":"invalid_request","code":"not_configured"`)
+	s.Contains(string(token), `"message":"this deployment cannot export connection tokens","type":"invalid_request","code":"not_configured"`)
 	s.Equal(http.StatusBadRequest, validateStatus)
-	s.Contains(string(validate), `"message":"connections cannot be validated: connectors are not enabled on this deployment","type":"invalid_request","code":"not_configured"`)
+	s.Contains(string(validate), `"message":"this deployment cannot validate connections","type":"invalid_request","code":"not_configured"`)
 	s.Equal(http.StatusBadRequest, consentStatus)
-	s.Contains(string(consent), `"message":"consents cannot be started: connectors are not enabled on this deployment","type":"invalid_request","code":"not_configured"`)
+	s.Contains(string(consent), `"message":"this deployment cannot start consents","type":"invalid_request","code":"not_configured"`)
 }

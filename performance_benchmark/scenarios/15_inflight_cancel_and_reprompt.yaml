@@ -1,0 +1,28 @@
+name: inflight-cancel-and-reprompt
+description: "Caller finishes a heavy question and interrupts ~1.45 s later while LLM/TTS generation is in flight, cancelling the old topic and asking a crisp math question. Stale Byzantine reply must not leak."
+agent:
+  instructions: "You are a concise voice assistant. Answer only the caller's latest request directly."
+  greeting: "Hey! Ready whenever you are."
+  stt: "en-high-accuracy"
+  llm: "deepseek/DeepSeek-V4.1-Flash"
+  tts: "en-low-latency"
+steps:
+  - id: initial_heavy_question
+    speak: "Explain the complete political and military history of the Byzantine Empire."
+    voice: caller_male
+    observe_after_ms: 1750
+    expect:
+      heard_any_of: ["byzantine", "empire"]
+
+  - id: immediate_cancel_and_math_reprompt
+    speak: "Actually never mind all of that, just tell me what seven times eight is."
+    voice: caller_male
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      must_interrupt: true
+      max_audio_cut_ms: 2500
+      heard_any_of: ["seven", "eight", "7", "8"]
+      responded: true
+      response_any_of: ["56", "fifty-six", "fifty six"]
+      floor_active: true

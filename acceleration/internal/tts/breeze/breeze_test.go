@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -532,4 +533,178 @@ func (s *BreezeSuite) TestSynthesizeFailsAfterClose() {
 
 func (s *BreezeSuite) TestSatisfiesTTSInterface() {
 	var _ tts.TTS = s.newTTS(Options{})
+}
+
+func (s *BreezeSuite) TestCloseReturnsPromptlyAndSettlesWhenSocketDrops() {
+	fake := newFakeDeployment()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{DrainTimeout: 5 * time.Second})
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "hello", Final: true}))
+	s.clientFrames(conn, 2)
+
+	s.Require().NoError(conn.Close())
+
+	var sawFatal, sawComplete bool
+	s.collect(provider, func(event tts.Event) bool {
+		switch typed := event.(type) {
+		case tts.Error:
+			if typed.Fatal {
+				sawFatal = true
+			}
+		case tts.SynthesisComplete:
+			if typed.SynthesisID == "u1" {
+				sawComplete = true
+				s.True(typed.Interrupted)
+			}
+		}
+		return sawFatal && sawComplete
+	})
+
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- provider.Close()
+	}()
+	select {
+	case err := <-closeDone:
+		s.Require().NoError(err)
+	case <-time.After(time.Second):
+		s.FailNow("Close waited full DrainTimeout after socket dropped")
+	}
+}
+
+func (s *BreezeSuite) TestSynthesisStartedPrecedesAudioAndComplete() {
+	fake := newFakeDeployment()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{})
+	defer provider.Close()
+
+	serverDone := make(chan struct{})
+	go func() {
+		defer close(serverDone)
+		frames := s.clientFrames(conn, 2)
+		_ = speak(conn, make([]int16, DefaultSampleRate/20))
+		_ = finish(conn, frames[1].ID, false)
+	}()
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "fast", Final: true}))
+	<-serverDone
+
+	events := s.collect(provider, func(event tts.Event) bool {
+		done, ok := event.(tts.SynthesisComplete)
+		return ok && done.SynthesisID == "u1"
+	})
+	startedIdx, chunkIdx, completeIdx := -1, -1, -1
+	for i, ev := range events {
+		switch ev.(type) {
+		case tts.SynthesisStarted:
+			startedIdx = i
+		case tts.AudioChunk:
+			if chunkIdx == -1 {
+				chunkIdx = i
+			}
+		case tts.SynthesisComplete:
+			completeIdx = i
+		}
+	}
+	s.Require().NotEqual(-1, startedIdx)
+	s.Require().NotEqual(-1, chunkIdx)
+	s.Require().NotEqual(-1, completeIdx)
+	s.Less(startedIdx, chunkIdx, "SynthesisStarted must precede AudioChunk")
+	s.Less(chunkIdx, completeIdx, "AudioChunk must precede SynthesisComplete")
+}
+
+func (s *BreezeSuite) TestCloseDuringHangingHandshakeAbortsStart() {
+	handshakeStarted := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	upgrader := websocket.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _, _ = conn.ReadMessage()
+		select {
+		case handshakeStarted <- struct{}{}:
+		default:
+		}
+		<-release
+	}))
+	defer func() {
+		releaseOnce.Do(func() { close(release) })
+		server.Close()
+	}()
+
+	provider := s.newTTS(Options{
+		URL:              "ws://" + strings.TrimPrefix(server.URL, "http://") + "/websocket",
+		HandshakeTimeout: 15 * time.Second,
+	})
+	startDone := make(chan error, 1)
+	go func() {
+		startDone <- provider.Start(s.T().Context())
+	}()
+
+	select {
+	case <-handshakeStarted:
+	case <-time.After(5 * time.Second):
+		s.FailNow("Start did not reach handshake")
+	}
+
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- provider.Close()
+	}()
+
+	select {
+	case err := <-closeDone:
+		s.Require().NoError(err)
+	case <-time.After(2 * time.Second):
+		s.FailNow("Close hung waiting on Start handshake")
+	}
+	select {
+	case err := <-startDone:
+		s.Require().Error(err)
+	case <-time.After(2 * time.Second):
+		s.FailNow("Start did not abort when Close ran")
+	}
+	s.Nil(provider.Client())
+}
+
+func (s *BreezeSuite) TestSecondFinalForSameIDDoesNotHangReader() {
+	fake := newFakeDeployment()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{})
+	defer provider.Close()
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "first", Final: true}))
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "second", Final: true}))
+	s.clientFrames(conn, 4)
+
+	s.Require().NoError(speak(conn, make([]int16, DefaultSampleRate/20)))
+	s.Require().NoError(finish(conn, "u1", false))
+
+	events := s.collect(provider, func(event tts.Event) bool {
+		done, ok := event.(tts.SynthesisComplete)
+		return ok && done.SynthesisID == "u1"
+	})
+	var chunks, started int
+	for _, ev := range events {
+		switch e := ev.(type) {
+		case tts.SynthesisStarted:
+			if e.SynthesisID == "u1" {
+				started++
+			}
+		case tts.AudioChunk:
+			if e.SynthesisID == "u1" {
+				chunks++
+			}
+		}
+	}
+	s.Equal(1, started, "second Final for the same ID must not emit a duplicate SynthesisStarted")
+	s.Equal(1, chunks)
+	provider.mu.Lock()
+	s.Empty(provider.order, "second Final for the same ID must not leave a duplicate queue entry")
+	provider.mu.Unlock()
 }

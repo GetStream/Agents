@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -61,7 +62,7 @@ func (s *PhoneDigitsSuite) SetupTest() {
 // placedBy opens the leg of a Telnyx call customerID placed and returns its vendor call id.
 func (s *PhoneDigitsSuite) placedBy(customerID string) string {
 	vendorCallID := "v3:" + s.utils.uuid()
-	_, err := s.store.OpenCallLeg(context.Background(), &store.CallLeg{
+	_, err := s.store.CallLegs.Open(context.Background(), &store.CallLeg{
 		CustomerID: customerID, CallType: "default", CallID: s.utils.uuid(),
 		Vendor: "telnyx", VendorCallID: vendorCallID, Direction: store.Outbound,
 		LocalNumber: s.utils.number(), RemoteNumber: s.utils.number(),
@@ -71,8 +72,12 @@ func (s *PhoneDigitsSuite) placedBy(customerID string) string {
 }
 
 func (s *PhoneDigitsSuite) press(vendorCallID string) (int, string) {
+	return s.pressAt("telnyx", vendorCallID)
+}
+
+func (s *PhoneDigitsSuite) pressAt(vendor, vendorCallID string) (int, string) {
 	status, payload := s.serverClient.call(http.MethodPost, "/v1/phone/calls/"+vendorCallID+"/digits",
-		PressDigitsRequest{Vendor: "telnyx", Digits: "12"})
+		PressDigitsRequest{Vendor: vendor, Digits: "12"})
 	return status, string(payload)
 }
 
@@ -97,6 +102,25 @@ func (s *PhoneDigitsSuite) TestDigitsArePressedOnTheCustomersOwnCall() {
 	s.Len(s.sentFor(vendorCallID), 1)
 }
 
+// The SDK helpers know a call they placed by its vendor call id alone.
+func (s *PhoneDigitsSuite) TestDigitsArePressedOnTheCustomersOwnCallNamedWithoutItsVendor() {
+	vendorCallID := s.placedBy(s.customerID())
+
+	status, payload := s.pressAt("", vendorCallID)
+
+	s.Equal(http.StatusNoContent, status, payload)
+	s.Len(s.sentFor(vendorCallID), 1)
+}
+
+func (s *PhoneDigitsSuite) TestDigitsNamingAnotherVendorAreNotFoundAndNeverSent() {
+	vendorCallID := s.placedBy(s.customerID())
+
+	status, payload := s.pressAt("twilio", vendorCallID)
+
+	s.Equal(http.StatusNotFound, status, payload)
+	s.Empty(s.sentFor(vendorCallID))
+}
+
 func (s *PhoneDigitsSuite) TestDigitsOnAnotherCustomersCallAreNotFoundAndNeverSent() {
 	vendorCallID := s.placedBy(s.utils.uuid())
 
@@ -107,10 +131,11 @@ func (s *PhoneDigitsSuite) TestDigitsOnAnotherCustomersCallAreNotFoundAndNeverSe
 }
 
 func (s *PhoneDigitsSuite) TestAnotherCustomersCallIsAnsweredAsIfItDidNotExist() {
-	_, foreign := s.press(s.placedBy(s.utils.uuid()))
-	_, unknown := s.press("v3:" + s.utils.uuid())
+	placed, unknownID := s.placedBy(s.utils.uuid()), "v3:"+s.utils.uuid()
+	_, foreign := s.press(placed)
+	_, unknown := s.press(unknownID)
 
-	s.Equal(s.errorOf(unknown), s.errorOf(foreign))
+	s.Equal(s.errorOf(strings.ReplaceAll(unknown, unknownID, placed)), s.errorOf(foreign))
 }
 
 // errorOf is the error envelope of payload, without the timing every answer carries.

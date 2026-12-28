@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -495,4 +496,174 @@ func (s *S2ProSuite) TestSynthesizeFailsAfterClose() {
 
 func (s *S2ProSuite) TestSatisfiesTTSInterface() {
 	var _ tts.TTS = s.newTTS(Options{})
+}
+
+func (s *S2ProSuite) TestCloseReturnsPromptlyAndSettlesWhenSocketDrops() {
+	fake := newFakeDeployment()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{DrainTimeout: 5 * time.Second})
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "hello", Final: true}))
+	s.clientFrames(conn, 2)
+
+	// Abruptly drop the deployment socket while u1 is in flight.
+	s.Require().NoError(conn.Close())
+
+	var sawFatal, sawComplete bool
+	s.collect(provider, func(event tts.Event) bool {
+		switch typed := event.(type) {
+		case tts.Error:
+			if typed.Fatal {
+				sawFatal = true
+			}
+		case tts.SynthesisComplete:
+			if typed.SynthesisID == "u1" {
+				sawComplete = true
+				s.True(typed.Interrupted)
+			}
+		}
+		return sawFatal && sawComplete
+	})
+
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- provider.Close()
+	}()
+	select {
+	case err := <-closeDone:
+		s.Require().NoError(err)
+	case <-time.After(time.Second):
+		s.FailNow("Close waited full DrainTimeout after socket dropped")
+	}
+}
+
+func (s *S2ProSuite) TestSynthesisStartedPrecedesAudioAndComplete() {
+	fake := newFakeDeployment()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{})
+	defer provider.Close()
+
+	// Respond immediately as soon as the flush frame hits the server.
+	serverDone := make(chan struct{})
+	go func() {
+		defer close(serverDone)
+		frames := s.clientFrames(conn, 2)
+		_ = speak(conn, make([]int16, DefaultSampleRate/20))
+		_ = finish(conn, frames[1].ID, false)
+	}()
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "fast", Final: true}))
+	<-serverDone
+
+	events := s.collect(provider, func(event tts.Event) bool {
+		done, ok := event.(tts.SynthesisComplete)
+		return ok && done.SynthesisID == "u1"
+	})
+	startedIdx, chunkIdx, completeIdx := -1, -1, -1
+	for i, ev := range events {
+		switch ev.(type) {
+		case tts.SynthesisStarted:
+			startedIdx = i
+		case tts.AudioChunk:
+			if chunkIdx == -1 {
+				chunkIdx = i
+			}
+		case tts.SynthesisComplete:
+			completeIdx = i
+		}
+	}
+	s.Require().NotEqual(-1, startedIdx)
+	s.Require().NotEqual(-1, chunkIdx)
+	s.Require().NotEqual(-1, completeIdx)
+	s.Less(startedIdx, chunkIdx, "SynthesisStarted must precede AudioChunk")
+	s.Less(chunkIdx, completeIdx, "AudioChunk must precede SynthesisComplete")
+}
+
+func (s *S2ProSuite) TestCloseDuringHangingHandshakeAbortsStart() {
+	handshakeStarted := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	upgrader := websocket.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _, _ = conn.ReadMessage()
+		select {
+		case handshakeStarted <- struct{}{}:
+		default:
+		}
+		<-release
+	}))
+	defer func() {
+		releaseOnce.Do(func() { close(release) })
+		server.Close()
+	}()
+
+	provider := s.newTTS(Options{
+		URL:              "ws://" + strings.TrimPrefix(server.URL, "http://") + "/websocket",
+		HandshakeTimeout: 15 * time.Second,
+	})
+	startDone := make(chan error, 1)
+	go func() {
+		startDone <- provider.Start(s.T().Context())
+	}()
+
+	select {
+	case <-handshakeStarted:
+	case <-time.After(5 * time.Second):
+		s.FailNow("Start did not reach handshake")
+	}
+
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- provider.Close()
+	}()
+
+	select {
+	case err := <-closeDone:
+		s.Require().NoError(err)
+	case <-time.After(2 * time.Second):
+		s.FailNow("Close hung waiting on Start handshake")
+	}
+	select {
+	case err := <-startDone:
+		s.Require().Error(err)
+	case <-time.After(2 * time.Second):
+		s.FailNow("Start did not abort when Close ran")
+	}
+	s.Nil(provider.Client())
+}
+
+func (s *S2ProSuite) TestDisconnectRacingFlushHasNoDataRace() {
+	// Exercise concurrent server disconnect while Synthesize flushes a partial utterance:
+	// utterance.announced is immutable after track(), so readLoop cannot race flush().
+	for range 20 {
+		fake := newFakeDeployment()
+		provider, conn := s.connect(fake, Options{})
+		s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
+		s.clientFrames(conn, 1)
+
+		collected := make(chan []tts.Event, 1)
+		go func() {
+			var all []tts.Event
+			for ev := range provider.Events() {
+				all = append(all, ev)
+			}
+			collected <- all
+		}()
+
+		flushDone := make(chan struct{})
+		go func() {
+			defer close(flushDone)
+			_ = provider.Synthesize(tts.Request{ID: "u1", Text: " world", Final: true})
+		}()
+		_ = conn.Close()
+		<-flushDone
+		s.Require().NoError(provider.Close())
+		fake.close()
+		<-collected
+	}
 }

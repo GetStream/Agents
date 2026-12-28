@@ -15,10 +15,10 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/extract"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 )
 
 // DefaultChunk is how much of a document goes in one passage. It is small enough that
@@ -275,7 +275,7 @@ func split(name, content string, size int, limits Limits) []passage {
 		}
 		if title, ok := headingOf(block); ok {
 			flush()
-			heading = clip(title, limits.MaxHeading)
+			heading = quote.CutAtRune(title, limits.MaxHeading)
 			current.WriteString(block + "\n\n")
 			held = prose(block)
 			continue
@@ -388,17 +388,6 @@ func prose(text string) bool {
 		}
 	}
 	return false
-}
-
-// clip is at most the first n bytes of text, cut between characters rather than inside one.
-func clip(text string, n int) string {
-	if len(text) <= n {
-		return text
-	}
-	for n > 0 && !utf8.RuneStart(text[n]) {
-		n--
-	}
-	return text[:n]
 }
 
 // headingOf reports the title a block opens with, when it opens with one.

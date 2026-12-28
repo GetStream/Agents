@@ -15,6 +15,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys/appkeystest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/apikey"
@@ -22,7 +23,9 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/none"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2cc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
+	httpsource "github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/http"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/mcp"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/toolchanges/toolchangestest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -46,9 +49,17 @@ type ConnectionToolsSuite struct {
 	token string
 	// builtinID is the built-in connector the test's builtin made last.
 	builtinID string
+	// kms wraps the apps' data keys, so a test can seal a connection's credentials under one
+	// or make KMS refuse to unwrap it.
+	kms *appkeystest.KMS
 	// afterList, when set, runs after the mcp source listed a connection's tools, before the
 	// validate goes on: where a consent can finish while a validate is listing.
 	afterList func()
+	// holder holds a query of a test before the database gets it (holdNextQuery).
+	holder queryHolder
+	// between runs a test's step in the middle of a request (beforeQuery). SetupSuite installs it
+	// before any request starts, so no goroutine of the router reads the hook list while it grows.
+	between *beforeQuery
 }
 
 // afterListSource is the mcp source that calls the suite's afterList once Discover returns.
@@ -65,12 +76,23 @@ func (a *afterListSource) Discover(ctx context.Context, b core.ResolvedBinding) 
 	return specs, err
 }
 
+// DiscoverInstructions is Discover's, for a validate of a custom connector, which also reads
+// what the server says about its tools.
+func (a *afterListSource) DiscoverInstructions(ctx context.Context, b core.ResolvedBinding) ([]core.ToolSpec, string, error) {
+	specs, text, err := a.ToolSource.(core.InstructedSource).DiscoverInstructions(ctx, b)
+	if hook := a.suite.afterList; hook != nil {
+		hook()
+	}
+	return specs, text, err
+}
+
 func TestConnectionToolsSuite(t *testing.T) {
 	runSuite(t, new(ConnectionToolsSuite))
 }
 
 // SetupSuite builds the schemes against the fake: oauth2_code with the operator's client in
-// the environment as FAKE_MCP_CLIENT_ID and _SECRET, oauth2_client_credentials, bearer and
+// the environment as FAKE_MCP_CLIENT_ID and _SECRET for a built-in and the app's own for a
+// custom connector (withFakeClient), oauth2_client_credentials, bearer and
 // none, and the mcp source. Every connection's client reaches the fake on loopback.
 func (s *ConnectionToolsSuite) SetupSuite() {
 	s.provider = fakeprovider.New(s.T(), fakeprovider.ClientCredentials)
@@ -78,7 +100,7 @@ func (s *ConnectionToolsSuite) SetupSuite() {
 	code, err := oauth2code.New(oauth2code.Config{
 		HTTP: s.provider.Client(),
 		Clients: func(ctx context.Context, ref core.ConnectionRef, m core.ResolvedManifest, registration core.ClientRegistrationMethod) (oauth2code.Client, bool, error) {
-			return ConnectorClients(s.store, s.sealer, func(name string) string { return environment[name] })(ctx, ref, m, registration)
+			return ConnectorClients(s.store, s.sealer, nil, func(name string) string { return environment[name] })(ctx, ref, m, registration)
 		},
 		PublicEndpoint: loopbackOrPublic,
 	})
@@ -94,6 +116,10 @@ func (s *ConnectionToolsSuite) SetupSuite() {
 	s.token = s.issue()
 	s.logged = &lockedLog{}
 	s.logs = s.logged
+	s.kms = appkeystest.NewKMS()
+	s.dataKeys = s.kms
+	s.between = &beforeQuery{}
+	s.queryHooks = append(s.queryHooks, &s.holder, s.between)
 	s.RouterSuite.SetupSuite()
 }
 
@@ -112,7 +138,7 @@ func (s *ConnectionToolsSuite) TestOnlyTheAppsBackendMayValidateAndReadTools() {
 	id := s.connected(bearer.Name)
 
 	s.assertPosture(serverOnly, func(as *testClient) int {
-		return as.do(http.MethodPost, "/v1/agents/connections/"+id+"/validate", nil, nil)
+		return as.do(http.MethodPost, validatePath(id), nil, nil)
 	})
 	s.assertPosture(serverOnly, func(as *testClient) int {
 		return as.do(http.MethodGet, "/v1/agents/connections/"+id+"/tools", nil, nil)
@@ -126,7 +152,7 @@ func (s *ConnectionToolsSuite) TestAnotherAppIsToldTheConnectionDoesNotExist() {
 		return as.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(2, s.token), nil)
 	})
 	s.assertHiddenFromOtherApps(func(as *testClient) int {
-		return as.do(http.MethodPost, "/v1/agents/connections/"+id+"/validate", nil, nil)
+		return as.do(http.MethodPost, validatePath(id), nil, nil)
 	})
 	s.assertHiddenFromOtherApps(func(as *testClient) int {
 		return as.do(http.MethodGet, "/v1/agents/connections/"+id+"/tools", nil, nil)
@@ -148,7 +174,7 @@ func (s *ConnectionToolsSuite) TestATokenIsStoredAndNeverShownAgain() {
 		_, read := s.serverClient.call(http.MethodGet, "/v1/agents/connections/"+id+path, nil)
 		s.NotContains(string(read), s.token, path)
 	}
-	_, validated := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+id+"/validate", nil)
+	_, validated := s.serverClient.call(http.MethodPost, validatePath(id), nil)
 	s.NotContains(string(body)+string(validated), s.token)
 }
 
@@ -168,7 +194,7 @@ func (s *ConnectionToolsSuite) TestAValueTheSchemeDoesNotTakeIsRefusedWithoutBei
 		map[string]any{"expected_revision": 1, "values": map[string]string{"password": "do-not-echo-me"}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(string(body), `\"password\" is not a value bearer takes`)
+	s.Contains(string(body), `"message":"values must not contain the key \"password\": use \"token\""`)
 	s.NotContains(string(body), "do-not-echo-me")
 	s.Equal(ConnectionStatus(store.ConnectionPending), s.get(id).Status)
 }
@@ -200,6 +226,155 @@ func (s *ConnectionToolsSuite) TestAClientCredentialsConnectionIsSetUpWithItsCli
 	s.Equal(validationConnected, string(s.validate(id).Status))
 }
 
+// TestAWrongClientSecretIsRefusedWithTheErrorCodeOfTheProvider: the caller is told the error
+// code that the token endpoint answered, and which values to check.
+func (s *ConnectionToolsSuite) TestAWrongClientSecretIsRefusedWithTheErrorCodeOfTheProvider() {
+	id := s.connection(oauth2cc.Name)
+
+	status, body := s.serverClient.call(http.MethodPut, "/v1/agents/connections/"+id+"/credentials",
+		map[string]any{"expected_revision": 1, "values": map[string]string{
+			oauth2cc.SuppliedClientID: s.provider.ClientID, oauth2cc.SuppliedClientSecret: "not-the-secret",
+		}})
+
+	s.Equal(http.StatusBadRequest, status)
+	var failure struct{ Error APIError }
+	s.Require().NoError(json.Unmarshal(body, &failure))
+	s.Equal(`the provider refused the client with the error "invalid_client": check client_id, client_secret `+
+		"and the settings of the client at the provider", failure.Error.Message)
+	s.Equal(ConnectionStatus(store.ConnectionPending), s.get(id).Status)
+}
+
+// This connector's client credentials take tokens on a host each connection gives, as
+// Salesforce's did on the org's My Domain at revision 4. The token request must go to the host the connection
+// gave, not to the manifest's endpoints.token, which cannot be reached here.
+func (s *ConnectionToolsSuite) TestAClientCredentialsConnectionGetsItsTokenAtTheHostItWasCreatedWith() {
+	port := strings.TrimPrefix(s.provider.URL, "https://127.0.0.1:")
+	id := "custom_tools" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	manifest, err := core.ParseManifest([]byte(s.manifest(id, 1, oauth2cc.Name, "") +
+		"inputs:\n  - name: host\n    pattern: '127\\.0\\.0\\.1'\n    optional: true\n" +
+		"scheme_endpoints:\n  oauth2_client_credentials:\n    token: https://{host}:" + port + fakeprovider.PathToken + "\n" +
+		"    mcp: " + s.provider.URL + fakeprovider.PathMCP + "\n"))
+	s.Require().NoError(err)
+	manifest.Endpoints["token"] = "https://tokens.invalid/token"
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+	s.Require().NoError(err)
+
+	var created, connection Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(id, "host", "127.0.0.1"), &created))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+created.ID+"/credentials",
+		map[string]any{"expected_revision": 1, "values": map[string]string{
+			oauth2cc.SuppliedClientID: s.provider.ClientID, oauth2cc.SuppliedClientSecret: s.provider.ClientSecret,
+		}}, &connection))
+
+	s.Equal(ConnectionStatus(store.ConnectionConnected), connection.Status)
+	s.Equal(map[string]string{"host": "127.0.0.1"}, connection.Inputs)
+	status, failure := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/connections", appOwned(id))
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(ErrorDetail{Message: `inputs.host is required when auth_scheme is "oauth2_client_credentials"`, Type: failure.Type,
+		Code: "invalid_request", DocURL: failure.DocURL}, failure)
+}
+
+// Salesforce's MCP server refuses a client credentials token, so the connector takes only a
+// sign-in. A client credentials connection is refused as for any scheme a connector does not
+// offer, and so is My Domain, the input only that scheme used.
+func (s *ConnectionToolsSuite) TestASalesforceConnectionTakesOnlyASignIn() {
+	s.seedConnectors()
+	refused := map[string]map[string]any{
+		`the connector with ID "salesforce" has no auth scheme "oauth2_client_credentials"`: withScheme(appOwned("salesforce"), oauth2cc.Name),
+		`the connector with ID "salesforce" has no input "my_domain"`:                       withScheme(appOwned("salesforce", "my_domain", "acme.my.salesforce.com"), oauth2code.Name),
+	}
+	for message, body := range refused {
+		status, failure := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/connections", body)
+		s.Equal(http.StatusBadRequest, status, message)
+		s.Equal(ErrorDetail{Message: message, Type: ErrorTypeInvalidRequest, Code: "invalid_request", DocURL: failure.DocURL}, failure)
+	}
+
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned("salesforce"), &created))
+	s.Equal(oauth2code.Name, created.AuthScheme)
+	s.Equal(map[string]string{"environment": "production", "server": "sobject-reads"}, created.Inputs)
+}
+
+// orgInput declares an optional input org.
+const orgInput = "inputs:\n  - name: org\n    pattern: '[a-z]+'\n    optional: true\n"
+
+// savedAgainOn is a bearer connection that stored org on revision 1 of a connector, after its
+// token is saved again once revision 2, which has extra, is the latest.
+func (s *ConnectionToolsSuite) savedAgainOn(extra string) (id string, saved Connection) {
+	connector := s.builtin(bearer.Name, 1, orgInput)
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(connector, "org", "acme"), &created))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+created.ID+"/credentials", s.bearerToken(1, s.token), nil))
+	s.builtin(bearer.Name, 2, extra)
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+created.ID+"/credentials",
+		s.bearerToken(s.get(created.ID).Revision, s.token), &saved))
+	return created.ID, saved
+}
+
+// A token saved again moves a bearer connection to a latest revision that dropped an input it
+// stored, and the move stores its inputs without that one. The connection is current, works,
+// and a build from before this change reads it too. On base it stayed on revision 1, outdated.
+func (s *ConnectionToolsSuite) TestATokenSavedAgainOnARevisionThatDroppedAStoredInputMovesTheConnectionWithoutIt() {
+	id, saved := s.savedAgainOn("")
+
+	s.Equal(2, saved.DefinitionRevision)
+	s.Equal(ConnectionDefinitionStatus(store.DefinitionCurrent), saved.DefinitionStatus)
+	s.Empty(saved.Inputs)
+	s.NoError(s.resolvesOnAnOlderBuild(id))
+	s.Equal(validationConnected, string(s.validate(id).Status))
+}
+
+// A token saved again on a revision that still declares the stored input keeps it, as on base.
+func (s *ConnectionToolsSuite) TestATokenSavedAgainOnARevisionThatKeepsTheStoredInputsKeepsThem() {
+	_, saved := s.savedAgainOn(orgInput)
+
+	s.Equal(2, saved.DefinitionRevision)
+	s.Equal(map[string]string{"org": "acme"}, saved.Inputs)
+}
+
+// A new Salesforce connection reaches the read-only server unless it picks sobject-all, and a
+// server the connector does not offer is refused when the connection is made.
+func (s *ConnectionToolsSuite) TestASalesforceConnectionPicksSObjectAllOnlyWhenAsked() {
+	s.seedConnectors()
+	var full Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections",
+		appOwned("salesforce", "environment", "sandbox", "server", "sobject-all"), &full))
+	s.Equal(map[string]string{"environment": "sandbox", "server": "sobject-all"}, full.Inputs)
+
+	status, failure := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/connections",
+		appOwned("salesforce", "server", "sobject-mutations"))
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(ErrorDetail{Message: `inputs.server must be "sobject-reads" or "sobject-all"`, Type: ErrorTypeInvalidRequest,
+		Code: "invalid_request", DocURL: failure.DocURL}, failure)
+}
+
+func (s *ConnectionToolsSuite) TestCredentialsWhoseEndpointIsRefusedAreToldTheSameAndTheLogSaysWhy() {
+	for endpoint, cause := range map[string]string{
+		"https://tokens.invalid/token": "egress: endpoint host could not be resolved",
+		"https://localhost/token":      "egress: endpoint host resolved to a non-public address",
+		"https://10.0.0.1/token":       "egress: endpoint host is not publicly routable",
+	} {
+		id := "custom_tools" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+		manifest, err := core.ParseManifest([]byte(s.manifest(id, 1, oauth2cc.Name, "")))
+		s.Require().NoError(err)
+		manifest.Endpoints["token"] = endpoint
+		_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+		s.Require().NoError(err)
+
+		status, body := s.serverClient.call(http.MethodPut, "/v1/agents/connections/"+s.connectionTo(id)+"/credentials",
+			map[string]any{"expected_revision": 1, "values": map[string]string{
+				oauth2cc.SuppliedClientID: s.provider.ClientID, oauth2cc.SuppliedClientSecret: s.provider.ClientSecret,
+			}})
+
+		s.Equal(http.StatusBadRequest, status)
+		var failure struct{ Error APIError }
+		s.Require().NoError(json.Unmarshal(body, &failure))
+		s.Equal(`the endpoint "`+endpoint+`" must be an https URL of a public host that has a DNS record`, failure.Error.Message)
+		s.Contains(s.logged.String(), "must be an https URL of a public host that has a DNS record: "+cause)
+	}
+}
+
 // TestAnImportedGrantConnectsWithTheConnectorsEndpoints: the grant names no endpoint and no
 // client; the scheme takes both from the manifest and the operator's environment.
 func (s *ConnectionToolsSuite) TestAnImportedGrantConnectsWithTheConnectorsEndpoints() {
@@ -212,6 +387,26 @@ func (s *ConnectionToolsSuite) TestAnImportedGrantConnectsWithTheConnectorsEndpo
 	s.Equal(ConnectionStatus(store.ConnectionConnected), connection.Status)
 	s.Equal([]string{"chat:write"}, connection.GrantedScopes)
 	s.Equal(validationConnected, string(s.validate(id).Status))
+}
+
+func (s *ConnectionToolsSuite) TestAStoredClientThatTheRouterCannotOpenGetsA500() {
+	connector := s.connector(oauth2code.Name, "")
+	id := s.connectionTo(connector)
+	_, err := s.store.ConnectorOAuthClients.Upsert(s.T().Context(), &store.ConnectorOAuthClient{
+		CustomerID: s.customerID(), ConnectorID: connector, Registration: core.ClientCustomer,
+		ClientID: s.provider.ClientID, SecretSealed: []byte("not sealed"), KEKVersion: 1})
+	s.Require().NoError(err)
+
+	status, body := s.serverClient.call(http.MethodPut, "/v1/agents/connections/"+id+"/credentials",
+		s.importedGrant(s.token, "chat:write"))
+
+	s.Equal(http.StatusInternalServerError, status)
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(body, &answered))
+	s.Equal("internal_error", answered.Error.Code)
+	for _, hidden := range []string{"auth:", "does not open", "customer client"} {
+		s.NotContains(string(body), hidden)
+	}
 }
 
 // TestAnImportedGrantIsAuditedAndLoggedByTheTokensItReplaced: the credentials write names the
@@ -284,6 +479,70 @@ func (s *ConnectionToolsSuite) TestValidateListsTheToolsAndToolsReadsThemBack() 
 	s.Equal([]string{"echo", "fail"}, names, "both of the fake's tools/list pages")
 }
 
+// TestValidateShowsWhatACustomServerSaysBesideItsTools: the text is trimmed as a session
+// trims it, so an unchanged text compares equal to the pin. It is no tool, so the tools and
+// their digest are what they are when the server says nothing.
+func (s *ConnectionToolsSuite) TestValidateShowsWhatACustomServerSaysBesideItsTools() {
+	id := s.connected(bearer.Name)
+	silent := s.validate(id).ToolsDigest
+	s.provider.InstructMCP("\n  " + instructionsToQuoteIDs + " \t\n")
+	s.T().Cleanup(func() { s.provider.InstructMCP("") })
+
+	validation := s.validate(id)
+	var tools ConnectionTools
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connections/"+id+"/tools", nil, &tools))
+
+	s.Equal(validationConnected, string(validation.Status), "nothing is pinned yet")
+	s.Require().NotNil(tools.Instructions)
+	s.Equal(instructionsToQuoteIDs, tools.Instructions.Text)
+	s.Len(tools.Instructions.Digest, 64)
+	var names []string
+	for _, tool := range tools.Tools {
+		names = append(names, tool.Name)
+	}
+	s.Equal([]string{"echo", "fail"}, names)
+	s.Equal(silent, validation.ToolsDigest)
+	s.Equal(validation.ToolsDigest, tools.Digest)
+}
+
+// TestInstructionsPinnedAsTheServerSaysThemNowAreNoChange: a pin equal to what the server
+// says now is not reported, and one that differs is.
+func (s *ConnectionToolsSuite) TestInstructionsPinnedAsTheServerSaysThemNowAreNoChange() {
+	id := s.connected(bearer.Name)
+	s.provider.InstructMCP(instructionsToQuoteIDs)
+	s.T().Cleanup(func() { s.provider.InstructMCP("") })
+	s.validate(id)
+	var tools ConnectionTools
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connections/"+id+"/tools", nil, &tools))
+	s.Require().NotNil(tools.Instructions)
+	s.pin(id, map[string]string{core.InstructionsPin: tools.Instructions.Digest})
+
+	s.Equal(validationConnected, string(s.validate(id).Status))
+	s.provider.InstructMCP(datesAreUTC)
+	changed := s.validate(id)
+	s.Equal(validationNeedsReapproval, string(changed.Status))
+	s.Equal([]string{core.InstructionsPin}, changed.ChangedTools)
+}
+
+// TestABuiltInConnectionShowsNoInstructions is a control: a built-in's server instructions
+// never reach a session, so a validate does not read them (on base GET .../tools had no
+// instructions field at all).
+func (s *ConnectionToolsSuite) TestABuiltInConnectionShowsNoInstructions() {
+	id := s.connectionTo(s.builtin(bearer.Name, 1, ""))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, s.token), nil))
+	s.provider.InstructMCP(instructionsToQuoteIDs)
+	s.T().Cleanup(func() { s.provider.InstructMCP("") })
+	s.pin(id, map[string]string{core.InstructionsPin: pinnedBefore})
+
+	validation := s.validate(id)
+	var tools ConnectionTools
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connections/"+id+"/tools", nil, &tools))
+
+	s.Equal(validationConnected, string(validation.Status))
+	s.Nil(tools.Instructions)
+	s.Len(tools.Tools, 2)
+}
+
 func (s *ConnectionToolsSuite) TestToolsIsEmptyUntilAValidate() {
 	id := s.connected(bearer.Name)
 
@@ -332,7 +591,7 @@ func (s *ConnectionToolsSuite) TestAStaticTokenThatLacksScopeSaysToReplaceItNotT
 
 	s.Equal(validationNeedsReauthorization, string(validation.Status))
 	s.Equal(codeCredentialRejected, validation.Code)
-	s.Equal("The provider rejected the stored token or key; replace it with PUT /v1/agents/connections/{id}/credentials", validation.Error)
+	s.Equal("the provider rejected the stored token or key: replace it with PUT /v1/agents/connections/{id}/credentials", validation.Error)
 }
 
 // TestATokenTheProviderRefusesMovesTheConnectionToNeedsReauthorization: the MCP server answers
@@ -347,11 +606,51 @@ func (s *ConnectionToolsSuite) TestATokenTheProviderRefusesMovesTheConnectionToN
 
 	s.Equal(validationNeedsReauthorization, string(validation.Status))
 	s.Equal(codeCredentialRejected, validation.Code)
-	s.Equal("The provider rejected the stored token or key; replace it with PUT /v1/agents/connections/{id}/credentials", validation.Error)
+	s.Equal("the provider rejected the stored token or key: replace it with PUT /v1/agents/connections/{id}/credentials", validation.Error)
 	s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(id).Status)
 
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(s.get(id).Revision, s.token), nil))
 	s.Equal(validationConnected, string(s.validate(id).Status), "a new token is what fixes it")
+}
+
+// TestANewTokenForARefusedOneBeginsANewGrant: a credentials write that connects a connection
+// a refusal moved to needs_reauthorization begins a grant, as a consent does: connected_at
+// moves, and the tools pinned for the old grant no longer hold. The credential store stamps
+// nothing itself (AI-3504).
+func (s *ConnectionToolsSuite) TestANewTokenForARefusedOneBeginsANewGrant() {
+	id := s.connection(bearer.Name)
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, "not-a-token-the-fake-issued"), nil))
+	before := s.connectedAt(id)
+	s.Require().NotNil(before, "the first write began a grant")
+	_, err := s.store.ConnectorToolPins.Pin(context.Background(), id, before, atDigests(map[string]string{"echo": "pinned"}))
+	s.Require().NoError(err)
+	s.Require().Equal(validationNeedsReauthorization, string(s.validate(id).Status))
+
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(s.get(id).Revision, s.token), nil))
+
+	after := s.connectedAt(id)
+	s.Require().NotNil(after)
+	s.True(after.After(*before), "a new grant began")
+	pins, err := s.store.ConnectorToolPins.Select(context.Background(), id, after)
+	s.Require().NoError(err)
+	s.Empty(pins, "the pin taken for the refused token is not one for the new grant")
+}
+
+// TestANewTokenForAConnectionWhoseBlobNoLongerOpensBeginsANewGrant: the stored credentials of a
+// connected row do not open, so the store moves it to needs_reauthorization before the write
+// runs, and the new token begins a grant as one for a refused row does.
+func (s *ConnectionToolsSuite) TestANewTokenForAConnectionWhoseBlobNoLongerOpensBeginsANewGrant() {
+	id := s.connected(bearer.Name)
+	before := s.connectedAt(id)
+	s.Require().NotNil(before)
+	_, err := s.store.GlobalDB().ExecContext(context.Background(), "UPDATE connector_connections SET credentials_sealed = ? WHERE id = ?", []byte("not a sealed blob"), id)
+	s.Require().NoError(err)
+
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(s.get(id).Revision, s.token), nil))
+
+	after := s.connectedAt(id)
+	s.Require().NotNil(after)
+	s.True(after.After(*before), "a new grant began")
 }
 
 // TestAValidateTheProviderRefusesLogsItsStatusAndMessageNotTheToken: the provider answers a 4xx
@@ -368,7 +667,7 @@ func (s *ConnectionToolsSuite) TestAValidateTheProviderRefusesLogsItsStatusAndMe
 
 			s.Equal(validationNeedsReauthorization, string(validation.Status))
 			s.Equal(codeCredentialRejected, validation.Code)
-			s.Equal("The provider rejected the stored token or key; replace it with PUT /v1/agents/connections/{id}/credentials", validation.Error)
+			s.Equal("the provider rejected the stored token or key: replace it with PUT /v1/agents/connections/{id}/credentials", validation.Error)
 			s.Require().NotNil(connection.LastValidation)
 			s.Equal(validationNeedsReauthorization, string(connection.LastValidation.Status))
 			s.Equal(codeCredentialRejected, connection.LastValidation.Code)
@@ -486,8 +785,8 @@ func (s *ConnectionToolsSuite) TestAStaticTokenOnABrokenRevisionSaysToSaveItAgai
 
 	s.Equal(validationNeedsReauthorization, string(validation.Status))
 	s.Equal(codeCredentialRejected, validation.Code)
-	s.Equal("Revision 1 of "+connector+" is marked broken (reads the wrong path); save its credentials again "+
-		"with PUT /v1/agents/connections/{id}/credentials, which moves the connection to the latest revision", validation.Error)
+	s.Equal(`the connection with ID "`+id+`" uses a broken revision of the connector "`+connector+`": save the credentials again `+
+		"with PUT /v1/agents/connections/{id}/credentials", validation.Error)
 }
 
 // TestSavingAStaticTokenAgainMovesItOffABrokenRevision: the same connection, given its token
@@ -498,7 +797,7 @@ func (s *ConnectionToolsSuite) TestSavingAStaticTokenAgainMovesItOffABrokenRevis
 	id := s.connectionTo(connector)
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, s.token), nil))
 	before := s.connectedAt(id)
-	_, err := s.store.PinConnectorTools(context.Background(), id, before, map[string]string{"echo": "pinned-on-revision-1"})
+	_, err := s.store.ConnectorToolPins.Pin(context.Background(), id, before, atDigests(map[string]string{"echo": "pinned-on-revision-1"}))
 	s.Require().NoError(err)
 	s.builtin(bearer.Name, 2, brokenFirst)
 
@@ -518,7 +817,7 @@ func (s *ConnectionToolsSuite) TestSavingAStaticTokenAgainMovesItOffABrokenRevis
 	s.Require().NotNil(before)
 	s.Require().NotNil(after)
 	s.True(after.After(*before), "a new grant began")
-	pins, err := s.store.ConnectorToolPins(context.Background(), id, after)
+	pins, err := s.store.ConnectorToolPins.Select(context.Background(), id, after)
 	s.Require().NoError(err)
 	s.Empty(pins, "the pin taken on revision 1 is not one for the new grant")
 }
@@ -529,14 +828,14 @@ func (s *ConnectionToolsSuite) TestSavingAStaticTokenAgainMovesItOffABrokenRevis
 func (s *ConnectionToolsSuite) TestRotatingAStaticTokenOnTheLatestRevisionKeepsItsGrant() {
 	id := s.connected(bearer.Name)
 	before := s.connectedAt(id)
-	_, err := s.store.PinConnectorTools(context.Background(), id, before, map[string]string{"echo": "pinned"})
+	_, err := s.store.ConnectorToolPins.Pin(context.Background(), id, before, atDigests(map[string]string{"echo": "pinned"}))
 	s.Require().NoError(err)
 
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials",
 		s.bearerToken(s.get(id).Revision, s.token), nil))
 
 	s.Equal(before, s.connectedAt(id))
-	pins, err := s.store.ConnectorToolPins(context.Background(), id, s.connectedAt(id))
+	pins, err := s.store.ConnectorToolPins.Select(context.Background(), id, s.connectedAt(id))
 	s.Require().NoError(err)
 	s.Equal(map[string]string{"echo": "pinned"}, pins)
 	s.Equal(1, s.get(id).DefinitionRevision)
@@ -642,8 +941,8 @@ func (s *ConnectionToolsSuite) TestANoneConnectionOnABrokenRevisionSaysToSaveItA
 
 	s.Equal(validationNeedsReauthorization, string(validation.Status))
 	s.Equal(codeCredentialRejected, validation.Code)
-	s.Equal("Revision 1 of "+connector+" is marked broken (reads the wrong path); save its credentials again "+
-		"with PUT /v1/agents/connections/{id}/credentials, which moves the connection to the latest revision", validation.Error)
+	s.Equal(`the connection with ID "`+id+`" uses a broken revision of the connector "`+connector+`": save the credentials again `+
+		"with PUT /v1/agents/connections/{id}/credentials", validation.Error)
 }
 
 // TestANoneConnectionThatNeedsAReconnectIsToldItsCredentialsWereRejected: a none connection the
@@ -723,9 +1022,7 @@ func (s *ConnectionToolsSuite) TestAStaticTokenOnABrokenRevisionTheLatestDoesNot
 		s.bearerToken(s.get(id).Revision, s.token))
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal("revision 1 of "+connector+" is marked broken (reads the wrong path), and its latest revision 2 does "+
-		"not take this connection (manifest \""+connector+"\": scheme \"bearer\" is not one of [oauth2_code]); "+
-		"create a new connection", message)
+	s.Equal(`the connection with ID "`+id+`" uses a broken revision of the connector "`+connector+`": create a new connection`, message)
 	s.Equal(1, s.get(id).DefinitionRevision)
 }
 
@@ -760,7 +1057,7 @@ func (s *ConnectionToolsSuite) TestABare401WhoseRefreshIsRefusedValidatesAsNeeds
 
 	s.Equal(validationNeedsReauthorization, string(validation.Status))
 	s.Empty(validation.Code, "an OAuth grant keeps the answer it had before AI-990")
-	s.Equal("The provider rejected the grant; reconnect the account", validation.Error)
+	s.Equal("the provider rejected the grant: reconnect the account", validation.Error)
 	s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(id).Status)
 	s.Equal(refreshes+1, s.provider.Refreshes(), "the bare 401 was renewed first")
 }
@@ -783,6 +1080,302 @@ func (s *ConnectionToolsSuite) TestAGrantLackingAScopeAToolNeedsValidatesAsNeeds
 	s.Equal([]string{"channels:read"}, tools.Tools[1].NeedsScopes)
 }
 
+// The control: an app that asks for no subset validates as it did before subsets, whatever
+// its grant. The values are TestAGrantLackingAScopeAToolNeedsValidatesAsNeedsScopesAndNamesIt's
+// on a connector that is not narrowable, as the base build answered them.
+func (s *ConnectionToolsSuite) TestANarrowableConnectorWithNoSubsetValidatesAsBefore() {
+	id, _ := s.narrowable("chat:write", "channels:read")
+
+	validation := s.validate(id)
+	tools := s.tools(id)
+
+	s.Equal(validationNeedsScopes, string(validation.Status))
+	s.Equal(codeScopeRequired, validation.Code)
+	s.Equal([]string{"channels:read"}, validation.MissingScopes)
+	s.Require().Len(tools.Tools, 2, "the tools are listed all the same")
+	s.Equal([]string{"chat:write"}, tools.Tools[0].NeedsScopes)
+	s.Equal([]string{"channels:read"}, tools.Tools[1].NeedsScopes)
+}
+
+// fail needs channels:read, which the app asks for and the grant lacks. A consent can ask for
+// it, so the answer is needs_scopes, as on a connector that is not narrowable.
+func (s *ConnectionToolsSuite) TestAToolTheAppAsksForButTheGrantLacksValidatesAsNeedsScopes() {
+	id, connector := s.narrowable("chat:write", "channels:read")
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath(connector),
+		map[string]any{"scopes": []string{"chat:write", "channels:read"}}, nil))
+
+	var validation ConnectionValidation
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, validatePath(id),
+		map[string]any{"tools": []string{"fail"}}, &validation))
+
+	s.Equal(validationNeedsScopes, string(validation.Status))
+	s.Equal(codeScopeRequired, validation.Code)
+	s.Equal([]string{"channels:read"}, validation.MissingScopes)
+	s.Len(s.tools(id).Tools, 2)
+}
+
+// A connection on a shared app can hold every scope while its app asks for chat:write alone.
+// fail, which needs channels:read and groups:read, is then not offered, and naming it is
+// refused with the scopes to add. Adding them as the refusal says lets the validate pass.
+func (s *ConnectionToolsSuite) TestAToolOutsideTheSubsetIsRefusedWithTheScopesToAdd() {
+	id, connector := s.narrowable("chat:write,channels:read,groups:read", "channels:read, groups:read")
+	path := scopesPath(connector)
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, path, map[string]any{"scopes": []string{"chat:write"}}, nil))
+	connected := s.validate(id)
+	offered := s.tools(id)
+
+	status, body := s.serverClient.call(http.MethodPost, validatePath(id), map[string]any{"tools": []string{"fail"}})
+
+	s.Equal(validationConnected, string(connected.Status))
+	s.Require().Len(offered.Tools, 1)
+	s.Equal("echo", offered.Tools[0].Name)
+	s.Equal(http.StatusConflict, status, string(body))
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(body, &answered))
+	s.Equal(codeScopeSubsetOutdated, answered.Error.Code)
+	s.Equal(`the tool "fail" needs scopes that the app does not ask for ("channels:read", "groups:read"): `+
+		"add them with PUT "+path, answered.Error.Message)
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, path,
+		map[string]any{"scopes": []string{"chat:write", "channels:read", "groups:read"}}, nil))
+	var validation ConnectionValidation
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, validatePath(id),
+		map[string]any{"tools": []string{"fail"}}, &validation))
+	s.Equal(validationConnected, string(validation.Status))
+	s.Len(s.tools(id).Tools, 2)
+}
+
+// fail needs channels:history, which the connector never lists, so no change to the app's
+// scopes can bring it. Naming it is refused as on the base, like any tool not offered.
+func (s *ConnectionToolsSuite) TestAToolNeedingAScopeTheConnectorNeverListsIsNotOfferedWithASubset() {
+	id, connector := s.narrowable("chat:write", "channels:history")
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath(connector),
+		map[string]any{"scopes": []string{"chat:write"}}, nil))
+
+	status, body := s.serverClient.call(http.MethodPost, validatePath(id), map[string]any{"tools": []string{"fail"}})
+
+	s.Equal(http.StatusBadRequest, status, string(body))
+	s.Contains(string(body), `the connection has no tool with the name \"fail\"`)
+}
+
+// The provider lists fail only to a token with groups:read, as Slack does. Validating the name fail
+// answers needs_scopes, and after a grant with groups:read it passes.
+func (s *ConnectionToolsSuite) TestAToolTheProviderHidesUntilTheGrantHasItsScopesValidatesAsNeedsScopes() {
+	id, connector := s.hiding("chat:write")
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath(connector),
+		map[string]any{"scopes": []string{"chat:write", "groups:read"}}, nil))
+
+	status, validation := s.validateTools(id, "fail")
+
+	s.Equal(http.StatusOK, status)
+	s.Equal(validationNeedsScopes, string(validation.Status))
+	s.Equal(codeScopeRequired, validation.Code)
+	s.Equal([]string{"groups:read"}, validation.MissingScopes)
+	s.Equal(`the grant of the connection does not have the scopes "groups:read": start a consent that asks for them`,
+		validation.Error)
+	last := s.get(id).LastValidation
+	s.Require().NotNil(last)
+	s.Equal(validationNeedsScopes, string(last.Status))
+	s.Equal(codeScopeRequired, last.Code)
+	s.Equal(validation.Error, last.Error)
+	s.Equal([]string{"echo"}, s.toolNames(id), "a tool the provider hides is not stored")
+
+	grant := s.importedGrant(issuedToken(&s.RouterSuite, s.provider, "chat:write", "groups:read"), "chat:write,groups:read")
+	grant["expected_revision"] = s.get(id).Revision
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", grant, nil))
+	status, validation = s.validateTools(id, "fail")
+	s.Equal(http.StatusOK, status)
+	s.Equal(validationConnected, string(validation.Status))
+	s.Empty(validation.Code)
+	s.Empty(validation.MissingScopes)
+	s.Equal([]string{"echo", "fail"}, s.toolNames(id))
+}
+
+// A connector that is not narrowable asks for its whole scopes.list, so a tool the provider hides
+// whose scopes the grant lacks also answers needs_scopes.
+func (s *ConnectionToolsSuite) TestAToolTheProviderHidesFromAConnectorWithNoSubsetValidatesAsNeedsScopes() {
+	s.hideFailWithout("channels:read")
+	id := s.scoped("chat:write")
+
+	status, validation := s.validateTools(id, "fail")
+
+	s.Equal(http.StatusOK, status)
+	s.Equal(validationNeedsScopes, string(validation.Status))
+	s.Equal(codeScopeRequired, validation.Code)
+	s.Equal([]string{"channels:read"}, validation.MissingScopes)
+}
+
+// The grant has groups:read, so a consent cannot help: the tool is refused as any tool that the
+// connection does not offer.
+func (s *ConnectionToolsSuite) TestAToolTheProviderHidesWhoseScopesTheGrantHasIsNotATool() {
+	id, connector := s.hiding("chat:write,groups:read")
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath(connector),
+		map[string]any{"scopes": []string{"chat:write", "groups:read"}}, nil))
+
+	s.refusedAsNoTool(id, "fail")
+}
+
+// A name that the connector does not declare can need any scope, so it stays no tool.
+func (s *ConnectionToolsSuite) TestANameTheConnectorDoesNotDeclareIsNotAToolWithASubset() {
+	id, connector := s.hiding("chat:write")
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath(connector),
+		map[string]any{"scopes": []string{"chat:write", "groups:read"}}, nil))
+
+	s.refusedAsNoTool(id, "delete_workspace")
+}
+
+// fail needs groups:read, which the app does not ask for: the answer is the 409 that says to add it,
+// as for a tool the router leaves out.
+func (s *ConnectionToolsSuite) TestAToolTheProviderHidesOutsideTheSubsetIsRefusedWithTheScopesToAdd() {
+	id, connector := s.hiding("chat:write")
+	path := scopesPath(connector)
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, path, map[string]any{"scopes": []string{"chat:write"}}, nil))
+
+	status, body := s.serverClient.call(http.MethodPost, validatePath(id), map[string]any{"tools": []string{"fail"}})
+
+	s.Equal(http.StatusConflict, status, string(body))
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(body, &answered))
+	s.Equal(codeScopeSubsetOutdated, answered.Error.Code)
+	s.Equal(`the tool "fail" needs scopes that the app does not ask for ("groups:read"): add them with PUT `+path,
+		answered.Error.Message)
+}
+
+// Validating every tool with a subset also checks the tools the provider hides: the grant has
+// neither chat:write, which echo needs, nor groups:read, which the hidden fail needs.
+func (s *ConnectionToolsSuite) TestAValidateOfEveryToolWithASubsetNamesTheScopesOfHiddenTools() {
+	id, connector := s.hiding("channels:read")
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath(connector),
+		map[string]any{"scopes": []string{"chat:write", "groups:read"}}, nil))
+
+	validation := s.validate(id)
+
+	s.Equal(validationNeedsScopes, string(validation.Status))
+	s.Equal(codeScopeRequired, validation.Code)
+	s.Equal([]string{"chat:write", "groups:read"}, validation.MissingScopes)
+	s.Equal(`the grant of the connection does not have the scopes "chat:write", "groups:read": start a consent that asks for them`,
+		validation.Error)
+	s.Equal([]string{"echo"}, s.toolNames(id))
+}
+
+// fail needs groups:read, which the app does not ask for, so validating every tool leaves it out
+// and answers connected.
+func (s *ConnectionToolsSuite) TestAValidateOfEveryToolLeavesOutHiddenToolsOutsideTheSubset() {
+	id, connector := s.hiding("chat:write")
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath(connector),
+		map[string]any{"scopes": []string{"chat:write"}}, nil))
+
+	validation := s.validate(id)
+
+	s.Equal(validationConnected, string(validation.Status))
+	s.Empty(validation.Code)
+	s.Empty(validation.MissingScopes)
+	s.Equal([]string{"echo"}, s.toolNames(id))
+}
+
+// The control: with no subset, validating every tool answers connected on both connectors, although
+// the provider hides fail.
+func (s *ConnectionToolsSuite) TestAValidateOfEveryToolWithNoSubsetIgnoresHiddenToolsAsBefore() {
+	narrowable, _ := s.hiding("chat:write")
+	s.hideFailWithout("channels:read")
+	fixed := s.scoped("chat:write")
+
+	for _, id := range []string{narrowable, fixed} {
+		validation := s.validate(id)
+
+		s.Equal(validationConnected, string(validation.Status))
+		s.Empty(validation.Code)
+		s.Empty(validation.MissingScopes)
+		s.Empty(validation.Error)
+		s.Equal([]string{"echo"}, s.toolNames(id))
+	}
+}
+
+// A hidden tool that needs two scopes, of which the grant has one, names only the missing one.
+func (s *ConnectionToolsSuite) TestAHiddenToolMissingOneOfTwoScopesNamesOnlyTheMissingOne() {
+	s.hideFailWithout("groups:read")
+	id, connector := s.narrowable("chat:write,channels:read", "channels:read, groups:read")
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath(connector),
+		map[string]any{"scopes": []string{"chat:write", "channels:read", "groups:read"}}, nil))
+
+	status, validation := s.validateTools(id, "fail")
+
+	s.Equal(http.StatusOK, status)
+	s.Equal(validationNeedsScopes, string(validation.Status))
+	s.Equal(codeScopeRequired, validation.Code)
+	s.Equal([]string{"groups:read"}, validation.MissingScopes)
+	all := s.validate(id)
+	s.Equal(validationNeedsScopes, string(all.Status))
+	s.Equal([]string{"groups:read"}, all.MissingScopes, "validate of every tool")
+}
+
+// A hidden tool with one scope inside the subset and one outside it is left out of a validate of
+// every tool, since a consent cannot ask for the outside scope.
+func (s *ConnectionToolsSuite) TestAValidateOfEveryToolLeavesOutAHiddenToolHalfOutsideTheSubset() {
+	s.hideFailWithout("groups:read")
+	id, connector := s.narrowable("chat:write", "channels:read, groups:read")
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath(connector),
+		map[string]any{"scopes": []string{"chat:write", "groups:read"}}, nil))
+
+	validation := s.validate(id)
+
+	s.Equal(validationConnected, string(validation.Status))
+	s.Empty(validation.MissingScopes)
+}
+
+// An empty tools list checks no tool, while a body that leaves tools out checks every tool.
+func (s *ConnectionToolsSuite) TestAnEmptyToolsListChecksNoTool() {
+	id, connector := s.hiding("channels:read")
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath(connector),
+		map[string]any{"scopes": []string{"chat:write", "groups:read"}}, nil))
+
+	var validation ConnectionValidation
+	status := s.serverClient.do(http.MethodPost, validatePath(id), map[string]any{"tools": []string{}}, &validation)
+
+	s.Equal(http.StatusOK, status)
+	s.Equal(validationConnected, string(validation.Status))
+	s.Empty(validation.MissingScopes)
+	s.Equal(validationNeedsScopes, string(s.validate(id).Status), "a body without tools")
+}
+
+// A failed read of the app's scopes fails the validate. It never lists every tool instead.
+func (s *ConnectionToolsSuite) TestAValidateWhoseSubsetReadFailsFails() {
+	id, _ := s.narrowable("chat:write", "channels:read")
+	s.failQueries(subsetTable)
+
+	status, body := s.serverClient.call(http.MethodPost, validatePath(id), nil)
+
+	s.Equal(http.StatusInternalServerError, status, string(body))
+	s.Contains(string(body), `"code":"internal_error"`)
+}
+
+// A caller that hangs up while the app's scopes are read gets the 500 of any read that fails
+// there, and no tool list is stored.
+func (s *ConnectionToolsSuite) TestAValidateWhoseCallerHangsUpOnTheSubsetReadStops() {
+	id, _ := s.narrowable("chat:write", "channels:read")
+	ctx, hangUp := context.WithCancel(s.T().Context())
+	s.hangUpOnQuery(subsetTable, hangUp)
+	request := httptest.NewRequestWithContext(ctx, http.MethodPost, s.serverClient.requestURL("", validatePath(id)), nil)
+	request.Header = s.serverClient.header
+	answer := httptest.NewRecorder()
+
+	s.server.Config.Handler.ServeHTTP(answer, request)
+
+	s.Equal(http.StatusInternalServerError, answer.Code)
+	s.Empty(s.tools(id).Tools)
+}
+
+// A connector that is not narrowable takes no subset, so its validate reads none: a read that
+// would fail changes nothing.
+func (s *ConnectionToolsSuite) TestAValidateAtAConnectorThatTakesNoSubsetReadsNone() {
+	id := s.scoped("chat:write")
+	s.failQueries(subsetTable)
+
+	validation := s.validate(id)
+
+	s.Equal(validationNeedsScopes, string(validation.Status))
+	s.Equal([]string{"channels:read"}, validation.MissingScopes)
+}
+
 // TestAToolNeedingAScopeTheConnectorNeverAsksForIsLeftOut (AI-1394): fail needs
 // channels:history, which scopes.list does not hold, so no consent grants it. It is not listed,
 // not checked against the grant, and naming it is refused like any tool not offered.
@@ -797,7 +1390,7 @@ func (s *ConnectionToolsSuite) TestAToolNeedingAScopeTheConnectorNeverAsksForIsL
 	validation := s.validate(id)
 	var tools ConnectionTools
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connections/"+id+"/tools", nil, &tools))
-	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+id+"/validate",
+	status, body := s.serverClient.call(http.MethodPost, validatePath(id),
 		map[string]any{"tools": []string{"fail"}})
 
 	s.Equal(validationConnected, string(validation.Status))
@@ -805,7 +1398,7 @@ func (s *ConnectionToolsSuite) TestAToolNeedingAScopeTheConnectorNeverAsksForIsL
 	s.Require().Len(tools.Tools, 1)
 	s.Equal("echo", tools.Tools[0].Name)
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(string(body), `no tool named \"fail\"`)
+	s.Contains(string(body), `the connection has no tool with the name \"fail\"`)
 }
 
 // TestAGrantOfAScopeThatCoversTheOneAToolNeedsValidatesAsConnected: Drive's create_file takes
@@ -858,7 +1451,7 @@ func (s *ConnectionToolsSuite) TestOnlyTheToolsTheBodyNamesAreChecked() {
 	id := s.scoped("chat:write")
 
 	var validation ConnectionValidation
-	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/connections/"+id+"/validate",
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, validatePath(id),
 		map[string]any{"tools": []string{"echo"}}, &validation))
 
 	s.Equal(validationConnected, string(validation.Status))
@@ -867,11 +1460,11 @@ func (s *ConnectionToolsSuite) TestOnlyTheToolsTheBodyNamesAreChecked() {
 func (s *ConnectionToolsSuite) TestCheckingAToolTheConnectionDoesNotOfferIsRefused() {
 	id := s.scoped("chat:write")
 
-	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+id+"/validate",
+	status, body := s.serverClient.call(http.MethodPost, validatePath(id),
 		map[string]any{"tools": []string{"delete_workspace"}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(string(body), `no tool named \"delete_workspace\"`)
+	s.Contains(string(body), `the connection has no tool with the name \"delete_workspace\"`)
 }
 
 // TestAConnectionWithNoChangedToolValidatesAsOnBase is the control for AI-1304: a connection
@@ -885,7 +1478,7 @@ func (s *ConnectionToolsSuite) TestAConnectionWithNoChangedToolValidatesAsOnBase
 	s.pin(pinned, s.listedDigests(pinned))
 
 	for _, id := range []string{unpinned, pinned} {
-		status, body := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+id+"/validate", nil)
+		status, body := s.serverClient.call(http.MethodPost, validatePath(id), nil)
 		s.Require().Equal(http.StatusOK, status)
 		var answer map[string]any
 		s.Require().NoError(json.Unmarshal(body, &answer))
@@ -896,7 +1489,7 @@ func (s *ConnectionToolsSuite) TestAConnectionWithNoChangedToolValidatesAsOnBase
 		delete(answer, "duration")
 
 		s.Equal(map[string]any{"status": "connected",
-			"tools_digest": "32500f3fae086f0dc7a845b2474495444f39ba84bb098425255d4702422c6a84"}, answer, id)
+			"tools_digest": baseToolsDigest}, answer, id)
 		s.Equal(&ConnectionLastValidation{Status: validationConnected, CheckedAt: s.get(id).LastValidation.CheckedAt},
 			s.get(id).LastValidation, id)
 	}
@@ -904,14 +1497,14 @@ func (s *ConnectionToolsSuite) TestAConnectionWithNoChangedToolValidatesAsOnBase
 
 func (s *ConnectionToolsSuite) TestAToolListedAtAnotherSchemaThanItsPinValidatesAsNeedsReapproval() {
 	id := s.connected(bearer.Name)
-	s.pin(id, map[string]string{"fail": "pinned-before-it-changed", "echo": "pinned-before-it-changed"})
+	s.pin(id, map[string]string{"fail": pinnedBefore, "echo": pinnedBefore})
 
 	validation := s.validate(id)
 
 	s.Equal(validationNeedsReapproval, string(validation.Status))
 	s.Equal(codeToolSchemaChanged, validation.Code)
 	s.Equal([]string{"echo", "fail"}, validation.ChangedTools)
-	s.Contains(validation.Error, "echo, fail")
+	s.Contains(validation.Error, `"echo", "fail"`)
 	s.NotEmpty(validation.ToolsDigest, "the tools are listed all the same")
 	recorded := s.get(id).LastValidation
 	s.Require().NotNil(recorded)
@@ -922,14 +1515,14 @@ func (s *ConnectionToolsSuite) TestAToolListedAtAnotherSchemaThanItsPinValidates
 
 func (s *ConnectionToolsSuite) TestAValidateNeverPinsAChangedToolAgain() {
 	id := s.connected(bearer.Name)
-	s.pin(id, map[string]string{"echo": "pinned-before-it-changed"})
+	s.pin(id, map[string]string{"echo": pinnedBefore})
 
 	s.validate(id)
 	again := s.validate(id)
 
-	pins, err := s.store.ConnectorToolPins(context.Background(), id, s.connectedAt(id))
+	pins, err := s.store.ConnectorToolPins.Select(context.Background(), id, s.connectedAt(id))
 	s.Require().NoError(err)
-	s.Equal(map[string]string{"echo": "pinned-before-it-changed"}, pins)
+	s.Equal(map[string]string{"echo": pinnedBefore}, pins)
 	s.Equal(validationNeedsReapproval, string(again.Status))
 	s.Equal([]string{"echo"}, again.ChangedTools)
 }
@@ -957,7 +1550,7 @@ func (s *ConnectionToolsSuite) TestAConsentThatFinishesWhileTheToolsAreListedIsR
 	listed := 0
 	s.afterList = func() {
 		listed++
-		_, err := s.store.DB().ExecContext(context.Background(),
+		_, err := s.store.GlobalDB().ExecContext(context.Background(),
 			"UPDATE connector_connections SET connected_at = ? WHERE id = ?", before.Add(time.Hour), id)
 		s.Require().NoError(err)
 	}
@@ -975,10 +1568,10 @@ func (s *ConnectionToolsSuite) TestAConsentThatFinishesWhileTheToolsAreListedIsR
 // drift report, since a session offers every tool of the connection.
 func (s *ConnectionToolsSuite) TestEveryPinIsCheckedNotOnlyTheToolsTheBodyNames() {
 	id := s.connected(bearer.Name)
-	s.pin(id, map[string]string{"fail": "pinned-before-it-changed"})
+	s.pin(id, map[string]string{"fail": pinnedBefore})
 
 	var validation ConnectionValidation
-	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/connections/"+id+"/validate",
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, validatePath(id),
 		map[string]any{"tools": []string{"echo"}}, &validation))
 
 	s.Equal(validationNeedsReapproval, string(validation.Status))
@@ -988,7 +1581,7 @@ func (s *ConnectionToolsSuite) TestEveryPinIsCheckedNotOnlyTheToolsTheBodyNames(
 func (s *ConnectionToolsSuite) TestAPinOfAnEarlierGrantIsNotAChange() {
 	id := s.connected(bearer.Name)
 	earlier := s.connectedAt(id).Add(-time.Hour)
-	_, err := s.store.PinConnectorTools(context.Background(), id, &earlier, map[string]string{"echo": "pinned-for-the-old-grant"})
+	_, err := s.store.ConnectorToolPins.Pin(context.Background(), id, &earlier, atDigests(map[string]string{"echo": "pinned-for-the-old-grant"}))
 	s.Require().NoError(err)
 
 	validation := s.validate(id)
@@ -1001,7 +1594,7 @@ func (s *ConnectionToolsSuite) TestAPinOfAnEarlierGrantIsNotAChange() {
 // a new grant, which approves the changed tool too.
 func (s *ConnectionToolsSuite) TestAGrantLackingAScopeIsReportedBeforeAChangedTool() {
 	id := s.scoped("chat:write")
-	s.pin(id, map[string]string{"echo": "pinned-before-it-changed"})
+	s.pin(id, map[string]string{"echo": pinnedBefore})
 
 	validation := s.validate(id)
 
@@ -1010,10 +1603,112 @@ func (s *ConnectionToolsSuite) TestAGrantLackingAScopeIsReportedBeforeAChangedTo
 	s.Empty(validation.ChangedTools)
 }
 
+// TestAValidateCountsEachChangedToolOfABuiltIn: the provider lists echo and fail at another
+// digest than their pins, so the alert holds both. The validate answers as it does for a custom
+// connector.
+func (s *ConnectionToolsSuite) TestAValidateCountsEachChangedToolOfABuiltIn() {
+	id := s.builtInConnected()
+	s.pin(id, map[string]string{"fail": pinnedBefore, "echo": pinnedBefore})
+
+	validation := s.validate(id)
+
+	s.Equal(validationNeedsReapproval, string(validation.Status))
+	s.Equal(codeToolSchemaChanged, validation.Code)
+	s.Equal([]string{"echo", "fail"}, validation.ChangedTools)
+	s.Equal(map[string]map[string]any{
+		s.builtinID + "/echo": {"value": 1.0, "increase": 1.0},
+		s.builtinID + "/fail": {"value": 1.0, "increase": 1.0},
+	}, toolchangestest.Held(s.builtinID))
+}
+
+// TestAValidateCountsNoToolThatDidNotChange: echo is pinned at the digest the provider lists,
+// and the provider does not list gone, so neither is a change to review.
+func (s *ConnectionToolsSuite) TestAValidateCountsNoToolThatDidNotChange() {
+	id := s.builtInConnected()
+	s.validate(id)
+	s.pin(id, map[string]string{"echo": s.listedDigests(id)["echo"], "gone": "pinned-when-it-was-listed"})
+
+	validation := s.validate(id)
+
+	s.Equal(validationConnected, string(validation.Status))
+	s.Empty(validation.ChangedTools)
+	s.Empty(toolchangestest.Held(s.builtinID))
+}
+
+func (s *ConnectionToolsSuite) TestAValidateCountsNoChangedToolOfACustomConnector() {
+	id := s.connected(bearer.Name)
+	s.pin(id, map[string]string{"echo": pinnedBefore})
+
+	validation := s.validate(id)
+
+	s.Equal([]string{"echo"}, validation.ChangedTools)
+	s.Empty(toolchangestest.Held(s.get(id).ConnectorID))
+}
+
+// TestAValidateCountsNoChangedToolOfABuiltInWhoseServerTheConnectionPicks: the connection's
+// input names the MCP server's path, so the app could make it list any tools it likes.
+func (s *ConnectionToolsSuite) TestAValidateCountsNoChangedToolOfABuiltInWhoseServerTheConnectionPicks() {
+	s.builtinID = toolchangestest.NewConnectorID()
+	manifest := strings.Replace(s.manifest(s.builtinID, 1, bearer.Name, ""), "mcp: "+s.provider.URL+fakeprovider.PathMCP,
+		"mcp: "+s.provider.URL+"/{path}", 1) + "inputs:\n  - name: path\n    pattern: ^[a-z]+$\n"
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), fstest.MapFS{s.builtinID + ".yaml": {Data: []byte(manifest)}}))
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections",
+		appOwned(s.builtinID, "path", strings.TrimPrefix(fakeprovider.PathMCP, "/")), &created))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+created.ID+"/credentials", s.bearerToken(1, s.token), nil))
+	s.pin(created.ID, map[string]string{"echo": pinnedBefore})
+
+	validation := s.validate(created.ID)
+
+	s.Equal([]string{"echo"}, validation.ChangedTools)
+	s.Empty(toolchangestest.Held(s.builtinID))
+}
+
+// TestAValidateCountsNoChangedHTTPToolOfABuiltIn: the manifest writes read_thing, a tool of an
+// http source, so a pin at another digest is no change by the provider. The MCP tool beside it is
+// counted, and the validate answers as it does without the count.
+func (s *ConnectionToolsSuite) TestAValidateCountsNoChangedHTTPToolOfABuiltIn() {
+	s.connectors.ToolSources[httpsource.Kind] = httpsource.New()
+	s.T().Cleanup(func() { delete(s.connectors.ToolSources, httpsource.Kind) })
+	s.builtinID = toolchangestest.NewConnectorID()
+	manifest := s.manifest(s.builtinID, 1, bearer.Name, "")
+	manifest = strings.Replace(manifest, "tool_sources:\n  - kind: mcp\n    endpoint: mcp\n",
+		"tool_sources:\n  - kind: mcp\n    endpoint: mcp\n  - kind: http\n    endpoint: api_base\n    http_tools:\n"+
+			"      - name: read_thing\n        description: Read a thing.\n        method: GET\n        path: /thing\n        read_only: true\n", 1)
+	manifest = strings.Replace(manifest, "endpoints:\n", "endpoints:\n  api_base: "+s.provider.URL+"\n", 1)
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), fstest.MapFS{s.builtinID + ".yaml": {Data: []byte(manifest)}}))
+	id := s.connectionTo(s.builtinID)
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, s.token), nil))
+	s.pin(id, map[string]string{"echo": pinnedBefore, "read_thing": "pinned-by-an-older-router"})
+
+	validation := s.validate(id)
+
+	s.Equal(validationNeedsReapproval, string(validation.Status))
+	s.Equal([]string{"echo", "read_thing"}, validation.ChangedTools)
+	s.Equal(map[string]map[string]any{s.builtinID + "/echo": {"value": 1.0, "increase": 1.0}}, toolchangestest.Held(s.builtinID))
+}
+
+// builtInConnected connects the app to a new built-in connector with a bearer token, served by
+// the fake provider.
+func (s *ConnectionToolsSuite) builtInConnected() string {
+	id := s.connectionTo(s.builtin(bearer.Name, 1, ""))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, s.token), nil))
+	return id
+}
+
 // pin pins the connection's tools at digests for its current grant, as a session does.
 func (s *ConnectionToolsSuite) pin(id string, digests map[string]string) {
-	_, err := s.store.PinConnectorTools(context.Background(), id, s.connectedAt(id), digests)
+	_, err := s.store.ConnectorToolPins.Pin(context.Background(), id, s.connectedAt(id), atDigests(digests))
 	s.Require().NoError(err)
+}
+
+// atDigests is a pin of each tool at its digest, with no description or input schema.
+func atDigests(digests map[string]string) map[string]store.PinnedDefinition {
+	tools := make(map[string]store.PinnedDefinition, len(digests))
+	for name, digest := range digests {
+		tools[name] = store.PinnedDefinition{SchemaDigest: digest}
+	}
+	return tools
 }
 
 // listedDigests is the schema digest of each tool the connection's last validate listed.
@@ -1039,6 +1734,74 @@ func (s *ConnectionToolsSuite) scoped(scope string) string {
 `, scope)
 }
 
+// narrowable is a connection whose grant was imported with granted, to a new connector with
+// scopes.narrowable. `echo` and `fail` are the fake provider's two tools: echo needs chat:write
+// and fail needs failNeeds. It returns the connection's id and the connector's.
+func (s *ConnectionToolsSuite) narrowable(granted, failNeeds string) (string, string) {
+	id := "custom_tools" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	yaml := strings.Replace(s.manifest(id, 1, oauth2code.Name, "    tools:\n      - name: echo\n        needs_scopes: [chat:write]\n"+
+		"      - name: fail\n        needs_scopes: ["+failNeeds+"]\n"),
+		"  list: [chat:write, channels:read]\n", "  list: [chat:write, channels:read, groups:read]\n  narrowable: true\n", 1)
+	manifest, err := core.ParseManifest([]byte(yaml))
+	s.Require().NoError(err)
+	s.Require().True(manifest.Scopes.Narrowable)
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+	s.Require().NoError(err)
+	s.withFakeClient(id)
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(id), &created))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+created.ID+"/credentials",
+		s.importedGrant(s.token, granted), nil))
+	return created.ID, id
+}
+
+// hiding is the narrowable connection whose grant has the scopes in granted. Its fail needs
+// groups:read, and the fake lists fail only to a token with that scope, so the provider hides fail.
+func (s *ConnectionToolsSuite) hiding(granted string) (string, string) {
+	s.hideFailWithout("groups:read")
+	return s.narrowable(granted, "groups:read")
+}
+
+// hideFailWithout has the fake list fail only to a token with scope, until the test ends.
+func (s *ConnectionToolsSuite) hideFailWithout(scope string) {
+	s.provider.ListOnlyWithScope("fail", scope)
+	s.T().Cleanup(func() { s.provider.ListOnlyWithScope("", "") })
+}
+
+// validateTools validates the connection for the tools named.
+func (s *ConnectionToolsSuite) validateTools(id string, names ...string) (int, ConnectionValidation) {
+	var validation ConnectionValidation
+	status := s.serverClient.do(http.MethodPost, validatePath(id), map[string]any{"tools": names}, &validation)
+	return status, validation
+}
+
+// refusedAsNoTool checks that a validate naming name gets the 400 for a tool the connection does
+// not offer.
+func (s *ConnectionToolsSuite) refusedAsNoTool(id, name string) {
+	status, body := s.serverClient.call(http.MethodPost, validatePath(id), map[string]any{"tools": []string{name}})
+
+	s.Equal(http.StatusBadRequest, status, string(body))
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(body, &answered))
+	s.Equal("invalid_request", answered.Error.Code)
+	s.Equal(`the connection has no tool with the name "`+name+`"`, answered.Error.Message)
+}
+
+// toolNames is the names of the tools GET .../tools lists.
+func (s *ConnectionToolsSuite) toolNames(id string) []string {
+	var names []string
+	for _, tool := range s.tools(id).Tools {
+		names = append(names, tool.Name)
+	}
+	return names
+}
+
+func (s *ConnectionToolsSuite) tools(id string) ConnectionTools {
+	var tools ConnectionTools
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connections/"+id+"/tools", nil, &tools))
+	return tools
+}
+
 // Google Drive's scopes, as google_drive.yaml names them.
 const (
 	googleDrive         = "https://www.googleapis.com/auth/drive"
@@ -1057,15 +1820,16 @@ func (s *ConnectionToolsSuite) driveShaped(coveredBy, granted string) string {
 		"  list: [chat:write, channels:read]\n", "  list: ["+googleDriveReadonly+", "+googleDriveFile+"]\n"+coveredBy, 1)
 	manifest, err := core.ParseManifest([]byte(yaml))
 	s.Require().NoError(err)
-	_, err = s.store.CreateConnectorDefinition(context.Background(), s.customerID(), manifest)
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
 	s.Require().NoError(err)
+	s.withFakeClient(id)
 	var created Connection
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(id), &created))
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+created.ID+"/credentials",
 		s.importedGrant(s.token, googleDriveReadonly), nil))
 	scopes, err := json.Marshal([]string{granted})
 	s.Require().NoError(err)
-	_, err = s.store.DB().ExecContext(context.Background(), "UPDATE connector_connections SET granted_scopes = ?::jsonb WHERE id = ?",
+	_, err = s.store.GlobalDB().ExecContext(context.Background(), "UPDATE connector_connections SET granted_scopes = ?::jsonb WHERE id = ?",
 		string(scopes), created.ID)
 	s.Require().NoError(err)
 	return created.ID
@@ -1103,14 +1867,28 @@ func (s *ConnectionToolsSuite) connector(scheme, tools string) string {
 	id := "custom_tools" + strings.ReplaceAll(s.utils.uuid(), "-", "")
 	manifest, err := core.ParseManifest([]byte(s.manifest(id, 1, scheme, tools)))
 	s.Require().NoError(err)
-	_, err = s.store.CreateConnectorDefinition(context.Background(), s.customerID(), manifest)
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
 	s.Require().NoError(err)
+	if scheme == oauth2code.Name {
+		s.withFakeClient(id)
+	}
 	return id
 }
 
+// withFakeClient puts the fake's preregistered client as the app's own client of connector.
+func (s *ConnectionToolsSuite) withFakeClient(connector string) {
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPut, oauthClientPath(connector),
+		ConnectorOAuthClientRequest{ClientID: s.provider.ClientID, ClientSecret: s.provider.ClientSecret}, nil))
+}
+
 // manifest is a connector at the fake taking scheme, at revision; tools is more YAML under its
-// mcp source.
+// mcp source. A built-in's client is the operator's, a custom one's the app's own
+// (withFakeClient): a custom connector never takes the operator's.
 func (s *ConnectionToolsSuite) manifest(id string, revision int, scheme, tools string) string {
+	client := "  registration: [operator]\n  env: FAKE\n"
+	if strings.HasPrefix(id, store.CustomPrefix) {
+		client = "  registration: [customer]\n"
+	}
 	return `
 id: ` + id + `
 revision: ` + strconv.Itoa(revision) + `
@@ -1121,12 +1899,10 @@ endpoints:
   mcp: ` + s.provider.URL + fakeprovider.PathMCP + `
 schemes: [` + scheme + `]
 client:
-  registration: [operator]
-  env: FAKE
-scopes:
+` + client + `scopes:
   list: [chat:write, channels:read]
   separator: ","
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 ` + tools
@@ -1147,7 +1923,7 @@ func (s *ConnectionToolsSuite) builtin(scheme string, revision int, extra string
 	if revision == 1 {
 		s.builtinID = "fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
 	}
-	s.Require().NoError(s.store.SeedConnectorDefinitions(context.Background(), fstest.MapFS{s.builtinID + ".yaml": {
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), fstest.MapFS{s.builtinID + ".yaml": {
 		Data: []byte(s.manifest(s.builtinID, revision, scheme, "") + extra)}}))
 	return s.builtinID
 }
@@ -1161,7 +1937,7 @@ func (s *ConnectionToolsSuite) connectionTo(connector string) string {
 
 // connectedAt is when the connection's grant began, as stored.
 func (s *ConnectionToolsSuite) connectedAt(id string) *time.Time {
-	connection, err := s.store.ConnectorConnection(context.Background(), s.customerID(), id)
+	connection, err := s.store.ConnectorConnections.Get(context.Background(), s.customerID(), id)
 	s.Require().NoError(err)
 	return connection.ConnectedAt
 }
@@ -1207,7 +1983,7 @@ func (s *ConnectionToolsSuite) importedGrant(token, scope string) map[string]any
 
 func (s *ConnectionToolsSuite) validate(id string) ConnectionValidation {
 	var validation ConnectionValidation
-	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/connections/"+id+"/validate", nil, &validation))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, validatePath(id), nil, &validation))
 	return validation
 }
 
@@ -1223,9 +1999,12 @@ func (s *ConnectionToolsSuite) issue() string {
 }
 
 // issuedToken is an access token from provider's client credentials grant (RFC 6749 section
-// 4.4), which its MCP endpoint takes.
-func issuedToken(s *RouterSuite, provider *fakeprovider.Server) string {
+// 4.4), which its MCP endpoint takes, holding scopes at the provider.
+func issuedToken(s *RouterSuite, provider *fakeprovider.Server, scopes ...string) string {
 	form := url.Values{"grant_type": {"client_credentials"}}
+	if len(scopes) > 0 {
+		form.Set("scope", strings.Join(scopes, " "))
+	}
 	request, err := http.NewRequest(http.MethodPost, provider.URL+fakeprovider.PathToken, strings.NewReader(form.Encode()))
 	s.Require().NoError(err)
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")

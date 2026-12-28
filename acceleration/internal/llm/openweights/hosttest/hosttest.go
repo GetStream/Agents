@@ -60,7 +60,7 @@ func (s *Unit) TestReasoningIsOffUnlessTheModelEntryAsksForIt() {
 
 	s.False(provider.Capabilities().StreamsReasoning,
 		"thinking is the wrong trade on the live path")
-	s.Empty(provider.Capabilities().ReasoningEfforts)
+	s.Empty(provider.Capabilities().DefaultEffort, "a request that names no effort is not asked to think")
 }
 
 func (s *Unit) TestAThinkingModelReportsThatItStreamsItsReasoning() {

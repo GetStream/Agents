@@ -1,6 +1,10 @@
 package session
 
-import "time"
+import (
+	"time"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+)
 
 // EndReason is why a session ended: which wait timed out, what the agent did, or what failed.
 // It is named in the log line, kept on the session's row and counted in
@@ -15,6 +19,13 @@ const (
 	EndTransferred EndReason = "transferred"
 	// TimeoutHangup ends a phone session after the caller has left.
 	TimeoutHangup EndReason = "hangup"
+	// TimeoutAlone ends a non-phone voice session with no person in its call, at the idle timeout
+	// or when its agent left and nobody joined (consume).
+	TimeoutAlone EndReason = "alone"
+	// TimeoutMaxDuration ends a voice session once it reaches its maximum duration.
+	TimeoutMaxDuration EndReason = "max_duration"
+	// TimeoutIdle ends a voice session after too long with no conversation activity.
+	TimeoutIdle EndReason = "idle"
 	// TimeoutStart ends a phone session nobody joined in time.
 	TimeoutStart EndReason = "start"
 	// TimeoutUnanswered ends a placed call's session once its vendor says nobody will answer.
@@ -34,8 +45,9 @@ const (
 	// EndCreateVendorFailed is a session Create gave up on because no vendor would start a model
 	// it needs.
 	EndCreateVendorFailed EndReason = "create_vendor_failed"
-	// EndCreateConfigRefused is a session Create gave up on because a vendor refused a setting it
-	// was asked for, or the customer's policies allow none of its models.
+	// EndCreateConfigRefused is a session Create that gave up because the request itself was wrong
+	// (CallerMistake). It also ends this way when a vendor refused a setting it was asked for, or the
+	// customer's policies allow none of its models.
 	EndCreateConfigRefused EndReason = "create_config_refused"
 	// EndCreateNoCredit is a session Create gave up on because the customer's credit or spend
 	// limits refused the work.
@@ -116,6 +128,9 @@ var EndReasons = []EndInfo{
 	{EndAgentHangup, "the agent hung up", FaultNone, StageConversation, false},
 	{EndTransferred, "the agent handed the caller to a person", FaultNone, StageConversation, false},
 	{TimeoutHangup, "the caller left", FaultCaller, StageConversation, false},
+	{TimeoutAlone, "only the agent was connected to the call for too long", FaultCaller, StageConversation, false},
+	{TimeoutMaxDuration, "the voice session reached its maximum duration", FaultNone, StageConversation, false},
+	{TimeoutIdle, "the voice session was idle for too long", FaultCaller, StageConversation, false},
 	{TimeoutStart, "nobody joined the phone call in time", FaultCarrier, StageRinging, true},
 	{TimeoutUnanswered, "the call placed was never answered", FaultCaller, StageRinging, false},
 	{EndVoicemail, "an answering machine picked up the call placed, and the agent left its message or hung up",
@@ -124,7 +139,7 @@ var EndReasons = []EndInfo{
 	{EndShutdown, "the router ended the session as it shut down", FaultRouter, StageConversation, false},
 	{EndCreateFailed, "the session could not be opened for a failure of the router's own", FaultRouter, StageStarting, true},
 	{EndCreateVendorFailed, "no vendor would start a model the session needs", FaultVendor, StageStarting, true},
-	{EndCreateConfigRefused, "a setting of the session was refused, or no model it names is allowed",
+	{EndCreateConfigRefused, "the request or a setting of the session was refused, or no model it names is allowed",
 		FaultCustomerConfig, StageStarting, true},
 	{EndCreateNoCredit, "the credit or spend limits refused the session's work", FaultCustomerCredit, StageStarting, true},
 	{EndCreateNoVideo, "the call refused the agent: the app's Stream account or server has no video",
@@ -155,21 +170,27 @@ func (r EndReason) Info() (EndInfo, bool) {
 // SetTimeout ends the session d from now. Calling it again moves the moment and replaces
 // the reason.
 func (s *Session) SetTimeout(d time.Duration, reason EndReason) {
+	s.setTimeout(d, reason, nil)
+}
+
+// setTimeout is SetTimeout for a session that ends only if held, when not nil, is still its
+// agent then: a voice start or stop moves it off the agent that left by itself (consume).
+func (s *Session) setTimeout(d time.Duration, reason EndReason, held *agent.Agent) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closing {
+	if s.state == Closing || s.state == Ended {
 		return
 	}
 	s.stopTimeout()
 	armed := s.timeoutArmed
-	s.timeout = time.AfterFunc(d, func() { s.timedOut(armed, reason) })
+	s.timeout = time.AfterFunc(d, func() { s.timedOut(armed, reason, held) })
 }
 
 // ClearTimeout removes the timeout: the session runs until it is stopped.
 func (s *Session) ClearTimeout() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closing {
+	if s.state == Closing || s.state == Ended {
 		return
 	}
 	s.stopTimeout()
@@ -186,13 +207,13 @@ func (s *Session) stopTimeout() {
 }
 
 // timedOut ends the session, unless the timer that fired was moved, cleared or stopped by
-// the session closing in the meantime. It waits out a voice start or stop under way, which
-// may clear the timeout. The ending is called holding no lock: it closes the session, which
-// takes commandMu and s.mu.
-func (s *Session) timedOut(armed uint64, reason EndReason) {
+// the session closing in the meantime, or voice moved off held. It waits out a voice start or
+// stop under way, which may clear the timeout or move off held. The ending is called holding
+// no lock: it closes the session, which takes commandMu and s.mu.
+func (s *Session) timedOut(armed uint64, reason EndReason, held *agent.Agent) {
 	s.commandMu.Lock()
 	s.mu.Lock()
-	if s.closing || armed != s.timeoutArmed {
+	if s.state == Closing || s.state == Ended || armed != s.timeoutArmed || held != nil && s.current() != held {
 		s.mu.Unlock()
 		s.commandMu.Unlock()
 		return
@@ -221,18 +242,18 @@ func (s *Session) noteEnd(reason EndReason) {
 func (s *Session) endsFor(reason EndReason) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closing || s.ended != "" {
+	if s.state == Closing || s.state == Ended || s.ended != "" {
 		return false
 	}
 	s.ended = reason
 	return true
 }
 
-// closingNow reports whether the session has begun to close.
+// closingNow reports whether the session has begun to close or has ended.
 func (s *Session) closingNow() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.closing
+	return s.state == Closing || s.state == Ended
 }
 
 // EndReason is why the session ended, empty while nothing has said.

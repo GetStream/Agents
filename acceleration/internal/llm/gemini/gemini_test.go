@@ -83,7 +83,14 @@ func (s *GeminiSuite) TestADefaultModelIsUsedWhenNoneIsNamed() {
 	provider, err := New(Options{APIKey: "k"})
 	s.Require().NoError(err)
 
-	s.Equal(defaultModel, provider.Model())
+	s.Equal("gemini-3.5-flash-lite", provider.Model())
+}
+
+func (s *GeminiSuite) TestTheModelsBeforeThreePointEightAcceptImages() {
+	provider, err := New(Options{APIKey: "k", Model: "gemini-3.5-flash-lite"})
+	s.Require().NoError(err)
+
+	s.True(provider.Capabilities().Accepts(llm.ModalityImage))
 }
 
 func (s *GeminiSuite) TestModelIsSentUnqualified() {
@@ -98,7 +105,7 @@ func (s *GeminiSuite) TestThinkingIsHeldAtItsFloorForAConversation() {
 	// Every Gemini 3 model thinks and none of them can be told not to, so the least it
 	// will do is the most a live turn can afford. Left unset, Google picks the model's
 	// own default, which on the Flash models is higher than this.
-	s.ask(Options{})
+	s.ask(Options{Model: "gemini-3.8-flash"})
 
 	s.Equal(lowEffort, s.request["reasoning_effort"])
 }
@@ -115,7 +122,7 @@ func (s *GeminiSuite) TestAnEffortTheModelDroppedIsRefusedBeforeItIsSent() {
 	// middle of a turn somebody is waiting through.
 	_, err := New(Options{APIKey: "k", Model: "gemini-3.8-flash", ReasoningEffort: minimalEffort})
 
-	s.ErrorContains(err, `reasoning effort "minimal" is not one of low, medium, high`)
+	s.ErrorContains(err, `reasoning_effort "minimal" must be one of ["low" "medium" "high"]`)
 }
 
 func (s *GeminiSuite) TestArgonThinksAtHighWhenNoneIsNamed() {
@@ -136,7 +143,73 @@ func (s *GeminiSuite) TestMinimalIsRefusedOnArgonBeforeItIsSent() {
 	// Google answer minimal on Argon with a 400, as they do on 3.8 Flash.
 	_, err := New(Options{APIKey: "k", Model: "gemini-4-argon", ReasoningEffort: minimalEffort})
 
-	s.ErrorContains(err, `reasoning effort "minimal" is not one of low, medium, high`)
+	s.ErrorContains(err, `reasoning_effort "minimal" must be one of ["low" "medium" "high"]`)
+}
+
+func (s *GeminiSuite) TestHydrogenCanBeAskedForXhigh() {
+	s.ask(Options{Model: "gemini-4-hydrogen", ReasoningEffort: "xhigh"})
+
+	s.Equal("xhigh", s.request["reasoning_effort"])
+}
+
+func (s *GeminiSuite) TestNeonCanBeAskedForXhigh() {
+	// Neon is a Gemini 4 model, and the family stops at high.
+	s.ask(Options{Model: "gemini-4-neon", ReasoningEffort: "xhigh"})
+
+	s.Equal("xhigh", s.request["reasoning_effort"])
+}
+
+func (s *GeminiSuite) TestXhighIsRefusedOnArgonBeforeItIsSent() {
+	// xhigh came with Hydrogen; Argon still stops at high.
+	_, err := New(Options{APIKey: "k", Model: "gemini-4-argon", ReasoningEffort: "xhigh"})
+
+	s.ErrorContains(err, `reasoning_effort "xhigh" must be one of ["low" "medium" "high"]`)
+}
+
+func (s *GeminiSuite) TestXhighIsRefusedOnCarbonBeforeItIsSent() {
+	// Carbon came after Hydrogen and Neon but takes only Argon's three levels.
+	_, err := New(Options{APIKey: "k", Model: "gemini-4-carbon", ReasoningEffort: "xhigh"})
+
+	s.ErrorContains(err, `reasoning_effort "xhigh" must be one of ["low" "medium" "high"]`)
+}
+
+func (s *GeminiSuite) TestHeliumThinksAtHighWhenNoneIsNamed() {
+	s.ask(Options{Model: "gemini-helium"})
+
+	s.Equal("high", s.request["reasoning_effort"])
+}
+
+func (s *GeminiSuite) TestHeliumCanBeAskedForMinimal() {
+	s.ask(Options{Model: "gemini-helium", ReasoningEffort: minimalEffort})
+
+	s.Equal(minimalEffort, s.request["reasoning_effort"])
+}
+
+func (s *GeminiSuite) TestHeliumCanBeAskedForXhigh() {
+	s.ask(Options{Model: "gemini-helium", ReasoningEffort: "xhigh"})
+
+	s.Equal("xhigh", s.request["reasoning_effort"])
+}
+
+func (s *GeminiSuite) TestNoneIsRefusedOnHeliumBeforeItIsSent() {
+	// Gemini Helium accepts minimal as its floor and cannot turn thinking off altogether.
+	_, err := New(Options{APIKey: "k", Model: "gemini-helium", ReasoningEffort: "none"})
+
+	s.ErrorContains(err, `reasoning_effort "none" must be one of ["minimal" "low" "medium" "high" "xhigh"]`)
+}
+
+func (s *GeminiSuite) TestHeliumAcceptsImages() {
+	provider, err := New(Options{APIKey: "k", Model: "gemini-helium"})
+	s.Require().NoError(err)
+
+	s.Contains(provider.Capabilities().InputModalities, "image")
+}
+
+func (s *GeminiSuite) TestHydrogenAcceptsImages() {
+	provider, err := New(Options{APIKey: "k", Model: "gemini-4-hydrogen"})
+	s.Require().NoError(err)
+
+	s.Contains(provider.Capabilities().InputModalities, "image")
 }
 
 func (s *GeminiSuite) TestArgonAcceptsImages() {

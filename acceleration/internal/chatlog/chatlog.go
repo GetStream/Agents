@@ -70,18 +70,14 @@ const streamInterval = 200 * time.Millisecond
 // Python agent writes the same field, so a client can watch either.
 const generatingField = "generating"
 
-// SourceField says where a message came from, so a message the agent has already dealt with
-// is not mistaken for one addressed to it. Everything this package writes carries it, and a
-// message without it is one a person typed.
-const SourceField = "source"
-
-// What SourceField holds.
+// What conversation.SourceField holds. Everything this package writes carries it, so a message the agent has
+// already dealt with is not mistaken for one addressed to it.
 const (
 	// SourceSpeech is a participant's turn, transcribed. The agent answered it as it was
 	// said, so it is here as a record rather than as a question.
-	SourceSpeech = "speech"
+	SourceSpeech = conversation.SourceSpeech
 	// SourceAgent is anything the agent wrote.
-	SourceAgent = "agent"
+	SourceAgent = conversation.SourceAgent
 )
 
 // purposeField says why the agent said a line unasked: one of purposes.
@@ -145,6 +141,9 @@ const (
 	// toolStarted is a tool starting, and toolRan it coming back.
 	toolStarted
 	toolRan
+	// uiPiece and uiDone carry streaming and completed interactive UI for a voice reply.
+	uiPiece
+	uiDone
 )
 
 // Options configures a Log. Its credentials are given, never read from the environment.
@@ -166,8 +165,9 @@ type Options struct {
 	// VisibleTools are the agent config's visible_tools. A shown tool's stored artifacts
 	// get a card of their own; empty shows search and web_search.
 	VisibleTools []string
-	// CustomerID is stamped on a channel this log creates, so reading it back can tell
-	// whose it is. A bound conversation's channel already carries the stamp.
+	// CustomerID is saved on a channel this log creates. A bound conversation's channel
+	// already has it. Start returns an error for a channel saved for a different customer,
+	// unless Opened says the caller has read the channel already.
 	CustomerID string
 	// Team is the Chat team a channel this log creates is in, none for "". A bound
 	// conversation's channel was made in its team already.
@@ -211,7 +211,11 @@ type Log struct {
 	timings     bool
 	logger      *slog.Logger
 
-	queue chan message
+	// mu synchronizes enqueue against Close so concurrent callers cannot send on a closed queue.
+	mu     sync.RWMutex
+	closed bool
+	// Pointer channel avoids pre-allocating 256 full message structs (~82 KB) per call.
+	queue chan *message
 	done  chan struct{}
 
 	// started reports whether the writer is running, so Close knows whether there is
@@ -232,7 +236,7 @@ type message struct {
 	// purpose is why the agent said a line unasked, empty for an answer.
 	purpose string
 	kind    kind
-	// source is what the message is written as, one of the SourceField values.
+	// source is what the message is written as, one of the conversation.SourceField values.
 	source string
 	// receiptID is the tool call an artifact card or a tool event is for. It keeps a card's
 	// identity stable.
@@ -241,11 +245,16 @@ type message struct {
 	search bool
 	// pending says the model finished a reply with tools or delegated work still to come.
 	pending bool
+	// replace says text supersedes the reply accumulated so far rather than appending to it.
+	replace bool
 	// continues is the turn whose tools or delegated work a reply being started delivers.
 	continues string
 	artifacts []conversation.ArtifactAttachment
 	// timings is what a timed message carries.
-	timings *timings
+	timings   *timings
+	uiFormat  string
+	uiVersion string
+	uiMode    string
 }
 
 // New validates the options and returns a Log. It writes nothing; Start does that.
@@ -292,7 +301,7 @@ func New(options Options) (*Log, error) {
 		visible:     options.VisibleTools,
 		timings:     options.Timings,
 		logger:      options.Logger.With("agent", options.AgentID, "channel", channel),
-		queue:       make(chan message, queueSize),
+		queue:       make(chan *message, queueSize),
 		done:        make(chan struct{}),
 	}, nil
 }
@@ -320,19 +329,25 @@ func (l *Log) Start(ctx context.Context) error {
 				request.Data.Team = &l.team
 			}
 		}
-		if _, err := l.client.Chat().GetOrCreateChannel(ctx, l.channelType, l.channel, request); err != nil {
+		got, err := l.client.Chat().GetOrCreateChannel(ctx, l.channelType, l.channel, request)
+		if err != nil {
 			return stack.Wrap(err)
+		}
+		// Stream ignores the data in a request for an existing channel, so the answer shows the
+		// customer saved when the channel was created.
+		if got.Data.Channel != nil && conversation.StampedForAnother(got.Data.Channel.Custom, l.customer) {
+			return stack.Wrap(fmt.Errorf("chatlog: start %s:%s: %w", l.channelType, l.channel, conversation.ErrChannelOfAnother))
 		}
 	}
 
 	l.started.Store(true)
-	go l.run()
+	go l.run(context.WithoutCancel(ctx))
 	return nil
 }
 
-// Record stores the speech in an agent event. Events that are not something somebody
+// Publish stores the speech in an agent event. Events that are not something somebody
 // said are ignored, so a caller can hand it every event without filtering.
-func (l *Log) Record(event agent.Event) {
+func (l *Log) Publish(event agent.Event) {
 	switch typed := event.(type) {
 	case agent.Responding:
 		if typed.TurnID != "" {
@@ -366,7 +381,15 @@ func (l *Log) Record(event agent.Event) {
 			l.enqueue(message{author: participantUser(typed.Participant), lineID: typed.LineID, kind: ignored, source: SourceSpeech})
 		}
 	case agent.ResponseDelta:
-		l.enqueue(message{author: l.agent, text: typed.Text, turnID: typed.TurnID, kind: piece, source: SourceAgent})
+		l.enqueue(message{author: l.agent, text: typed.Text, turnID: typed.TurnID, kind: piece, source: SourceAgent, replace: typed.Replace})
+	case agent.UIDelta:
+		if typed.TurnID != "" && typed.Delta != "" {
+			l.enqueue(message{author: l.agent, text: typed.Delta, turnID: typed.TurnID, kind: uiPiece, source: SourceAgent, uiFormat: typed.Format, uiVersion: typed.Version, uiMode: typed.Mode})
+		}
+	case agent.UICompleted:
+		if typed.TurnID != "" && typed.Content != "" {
+			l.enqueue(message{author: l.agent, text: typed.Content, turnID: typed.TurnID, kind: uiDone, source: SourceAgent, uiFormat: typed.Format, uiVersion: typed.Version, uiMode: typed.Mode})
+		}
 	case agent.Responded:
 		if typed.Text == "" {
 			// Nothing will be said or spoken, so nothing else ends the reply.
@@ -418,7 +441,7 @@ func (l *Log) Say(author User, text string) {
 
 // Reply queues something the agent wrote rather than said.
 //
-// It is separate from Record because a written answer is not an agent event: nothing was
+// It is separate from Publish because a written answer is not an agent event: nothing was
 // spoken, so no turn was started and no reply streamed. It is marked as the agent's all the
 // same, so answering a message in the channel does not read as a new message to answer.
 func (l *Log) Reply(text string) {
@@ -432,8 +455,13 @@ func (l *Log) Reply(text string) {
 // dropped piece costs a moment of a reply looking behind; the finished reply carries the
 // whole of it, so nothing is lost from the transcript itself.
 func (l *Log) enqueue(queued message) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	if l.closed {
+		return
+	}
 	select {
-	case l.queue <- queued:
+	case l.queue <- &queued:
 	default:
 		l.dropped.Add(1)
 	}
@@ -448,7 +476,10 @@ func (l *Log) ChannelID() string { return l.channel }
 // Close drains the queue and stops the writer.
 func (l *Log) Close() {
 	l.closeOnce.Do(func() {
+		l.mu.Lock()
+		l.closed = true
 		close(l.queue)
+		l.mu.Unlock()
 		// Without a writer there is nothing draining the queue and nothing to wait for.
 		if l.started.Load() {
 			<-l.done
@@ -459,10 +490,10 @@ func (l *Log) Close() {
 	})
 }
 
-func (l *Log) run() {
+func (l *Log) run(ctx context.Context) {
 	defer close(l.done)
 
-	writer := newWriter(l)
+	writer := newWriter(ctx, l)
 
 	ticker := time.NewTicker(streamInterval)
 	defer ticker.Stop()
@@ -474,15 +505,34 @@ func (l *Log) run() {
 				writer.closeOut()
 				return
 			}
-			writer.handle(queued)
+			writer.handle(*queued)
 		case <-ticker.C:
 			writer.show()
 		}
 	}
 }
 
+// replyState is where a turn's reply is in its lifecycle.
+type replyState int
+
+const (
+	// replyStreaming is a reply receiving text or UI deltas while the model is still running.
+	//lint:ignore U1000 the zero value a new reply starts in, named for the states after it.
+	replyStreaming replyState = iota
+	// replyWaitingSpeech is a reply whose model text is finished, waiting for TTS to finish.
+	replyWaitingSpeech
+	// replyWaitingPrepared is a reply with some text already spoken before the model finished.
+	// It waits for the rest, which goes into the same message instead of a new one.
+	replyWaitingPrepared
+)
+
+// interruptedKept is how many interrupted turn ids the writer remembers. It ignores late
+// deltas for those turns, and the cap keeps the list from growing over a long call.
+const interruptedKept = 64
+
 // reply is a reply being written into the channel a piece at a time.
 type reply struct {
+	state  replyState
 	author User
 	// named is what the stored message is known by besides its words.
 	named identity
@@ -496,20 +546,31 @@ type reply struct {
 	shown string
 	// heard is what a line being said again was stored as when it was first heard, so its
 	// message goes back to that if the rest is not taken as said.
-	heard string
-	// spoke says the voice finished some of it before the model finished writing it, which
-	// a voice taking a sentence at a time does. It is settled once the model has, so the
-	// rest of the reply stays in the same message rather than starting another.
-	spoke bool
+	heard      string
+	uiFormat   string
+	uiVersion  string
+	uiMode     string
+	uiRaw      string
+	uiContent  string
+	shownUI    string
+	uiComplete bool
 }
 
 // writer is the state behind the queue. The writer goroutine is the only one that touches
 // it, so it needs no lock of its own.
 type writer struct {
-	log         *Log
-	known       map[string]struct{}
-	writing     map[string]*reply
-	interrupted map[string]struct{}
+	// ctx is Log.Start's, without its cancellation: what the writer sends is traced under it.
+	ctx              context.Context
+	log              *Log
+	known            map[string]struct{}
+	writing          map[string]*reply
+	interrupted      map[string]struct{}
+	interruptedOrder []string
+	// abandonedMessages remembers the Stream Chat message ID of an interrupted reply that
+	// was already written, so a trailing Responded updates it instead of posting a duplicate.
+	abandonedMessages map[string]string
+	lastUIFormat      string
+	lastUIContent     string
 	// listening is each line still being said, by listenKey, until it settles.
 	listening map[string]*reply
 	// heardLines is what each recently heard line was stored as, by line id. A line the
@@ -526,11 +587,11 @@ type writer struct {
 	// by closing the connection, so a limited app spent a new connection on each.
 	quietUntil time.Time
 	// answering is the turn the agent is working on a reply to, from Responding until it has
-	// nothing left to do for it. replied says its reply was heard, cut off or came to nothing,
-	// and owed that the model asked for work that has not come back yet.
-	answering string
-	replied   bool
-	owed      bool
+	// nothing left to do for it. replied says its reply was heard, cut off or came to nothing.
+	// pendingContinuation says the model reported pending work that tools does not track yet.
+	answering           string
+	replied             bool
+	pendingContinuation bool
 	// tools are the tool calls running for answering and the turns it carries on from, by
 	// call id, true for a search. A new turn of the caller's lets go of them, so one whose
 	// end was never written is not shown for the rest of the call.
@@ -546,20 +607,22 @@ type writer struct {
 	now func() time.Time
 }
 
-func newWriter(l *Log) *writer {
+func newWriter(ctx context.Context, l *Log) *writer {
 	return &writer{
+		ctx: ctx,
 		log: l,
 		// Server-side sends name their author, so a user the app has never seen has to
 		// exist before their first message.
-		known:       map[string]struct{}{l.agent.ID: {}},
-		writing:     map[string]*reply{},
-		interrupted: map[string]struct{}{},
-		listening:   map[string]*reply{},
-		recent:      map[string]*turnRecord{},
-		heardLines:  map[string]heardLine{},
-		tools:       map[string]bool{},
-		unstored:    map[string]string{},
-		now:         time.Now,
+		known:             map[string]struct{}{l.agent.ID: {}},
+		writing:           map[string]*reply{},
+		interrupted:       map[string]struct{}{},
+		abandonedMessages: map[string]string{},
+		listening:         map[string]*reply{},
+		recent:            map[string]*turnRecord{},
+		heardLines:        map[string]heardLine{},
+		tools:             map[string]bool{},
+		unstored:          map[string]string{},
+		now:               time.Now,
 	}
 }
 
@@ -572,41 +635,70 @@ func (w *writer) handle(queued message) {
 	case artifact:
 		w.storeArtifacts(queued)
 	case piece:
-		writing, started := w.writing[queued.turnID]
-		if !started {
-			writing = &reply{author: queued.author, named: identity{turn: queued.turnID, purpose: queued.purpose}}
-			w.writing[queued.turnID] = writing
+		if w.isInterrupted(queued.turnID) {
+			return
 		}
-		writing.text += queued.text
-	case prepared:
 		writing := w.ensure(queued)
-		writing.generated = queued.text
-		if w.answering == queued.turnID {
-			w.owed = queued.pending
+		if queued.replace {
+			writing.text = queued.text
+		} else {
+			writing.text += queued.text
 		}
-		if _, cut := w.interrupted[queued.turnID]; cut {
+	case uiPiece:
+		if w.isInterrupted(queued.turnID) {
+			return
+		}
+		writing := w.ensure(queued)
+		writing.uiFormat = queued.uiFormat
+		writing.uiVersion = queued.uiVersion
+		writing.uiMode = queued.uiMode
+		writing.uiRaw += queued.text
+		writing.uiContent = w.mergedVoiceUI(writing)
+	case uiDone:
+		if w.isInterrupted(queued.turnID) {
+			return
+		}
+		writing := w.ensure(queued)
+		writing.uiFormat = queued.uiFormat
+		writing.uiVersion = queued.uiVersion
+		writing.uiMode = queued.uiMode
+		writing.uiRaw = queued.text
+		writing.uiContent = w.mergedVoiceUI(writing)
+		writing.uiComplete = true
+	case prepared:
+		if w.answering == queued.turnID {
+			w.pendingContinuation = queued.pending && len(w.tools) == 0
+		}
+		if w.isInterrupted(queued.turnID) {
+			if queued.purpose != "" {
+				w.ensure(queued)
+			}
 			w.abandon(queued.turnID, queued.text)
 			return
 		}
-		if writing.spoke {
+		writing := w.ensure(queued)
+		writing.generated = queued.text
+		if writing.state == replyWaitingPrepared {
 			w.settle(queued.turnID, queued.text)
+			return
 		}
+		writing.state = replyWaitingSpeech
 	case spoken:
-		if _, cut := w.interrupted[queued.turnID]; cut {
+		if w.isInterrupted(queued.turnID) {
 			return
 		}
 		writing, started := w.writing[queued.turnID]
 		text := queued.text
 		if started {
-			if writing.generated == "" && writing.text != "" {
-				writing.spoke = true
+			if writing.state != replyWaitingSpeech && writing.text != "" {
+				writing.state = replyWaitingPrepared
 				return
 			}
 			text = cmp.Or(writing.generated, writing.text)
 		}
 		w.settle(queued.turnID, text)
 	case interrupt:
-		w.interrupted[queued.turnID] = struct{}{}
+		w.markInterrupted(queued.turnID)
 		w.abandon(queued.turnID, "")
 	case hearing:
 		key := listenKey(queued)
@@ -640,25 +732,25 @@ func (w *writer) handle(queued message) {
 		w.respond(queued.turnID, queued.continues)
 	case unsaid:
 		if w.answering == queued.turnID {
-			w.owed = queued.pending
+			w.pendingContinuation = queued.pending && len(w.tools) == 0
 		}
-		// The model finished with nothing it stands by, so a reply some of which was already
-		// spoken is kept as far as it was written.
-		if writing, started := w.writing[queued.turnID]; started && writing.spoke {
-			w.settle(queued.turnID, "")
+		// The model finished with nothing it stands by. Keep the reply if some of it was spoken
+		// or it has interactive UI. Discard any other streamed text, or it stays generating.
+		if writing, started := w.writing[queued.turnID]; started {
+			if writing.state == replyWaitingPrepared || writing.uiContent != "" {
+				w.settle(queued.turnID, "")
+			} else {
+				w.discard(queued.turnID)
+			}
 		}
 		w.done(queued.turnID)
 	case toolStarted:
 		if w.answering != "" {
 			w.tools[queued.receiptID] = queued.search
+			w.pendingContinuation = false
 		}
 	case toolRan:
 		delete(w.tools, queued.receiptID)
-		// What it was waiting on came back. A reply that carries on from it starts a turn of
-		// its own, which comes next if there is one.
-		if len(w.tools) == 0 {
-			w.owed = false
-		}
 	}
 }
 
@@ -701,12 +793,15 @@ func (w *writer) rememberHeard(line, text, messageID string) {
 // follows is interrupted. It is apart from the spoken transcript, and its id comes from the
 // tool call, so a repeated delivery is the same card rather than a second one.
 func (w *writer) storeArtifacts(queued message) {
-	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
+	ctx, cancel := context.WithTimeout(w.ctx, writeTimeout)
 	defer cancel()
 	id := fmt.Sprintf("voice-artifact-%x", sha256.Sum256([]byte(w.log.channel+"\x00"+queued.turnID+"\x00"+queued.receiptID)))
+	custom := map[string]any{generatingField: false, aiGeneratedField: true}
+	conversation.SetSource(custom, SourceAgent)
 	_, err := w.log.client.Chat().SendMessage(ctx, w.log.channelType, w.log.channel, &getstream.SendMessageRequest{
 		Message: getstream.MessageRequest{ID: &id, UserID: &queued.author.ID, Attachments: conversation.ChatAttachments(queued.artifacts),
-			Custom: map[string]any{generatingField: false, SourceField: SourceAgent, aiGeneratedField: true}},
+			Custom: custom},
+		SkipEnrichUrl: skipEnrich(SourceAgent),
 	})
 	if err != nil {
 		w.log.logger.Error("could not store a saved artifact card", "turn", queued.turnID, "error", err)
@@ -732,22 +827,33 @@ func (w *writer) show() {
 }
 
 func (w *writer) showOne(writing *reply, source string, key, id string) {
-	if writing.text == writing.shown || w.now().Before(w.quietUntil) {
+	if (writing.text == writing.shown && writing.uiContent == writing.shownUI) || w.now().Before(w.quietUntil) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
+	ctx, cancel := context.WithTimeout(w.ctx, writeTimeout)
 	defer cancel()
+	ui := writing.uiMap(false)
 	var err error
 	if writing.messageID == "" {
-		writing.messageID, err = w.send(ctx, writing.author, writing.text, true, false, source, writing.named)
+		named := writing.named
+		named.ui = ui
+		writing.messageID, err = w.send(ctx, writing.author, writing.text, true, false, source, named)
 	} else {
+		set := map[string]any{
+			"text": writing.text, generatingField: true,
+		}
+		conversation.SetSource(set, source)
+		if ui != nil {
+			set["ai_ui"] = ui
+		}
+		unset := conversation.FitVoiceUI(set, "text")
 		_, err = w.log.client.Chat().EphemeralMessageUpdate(ctx, writing.messageID,
 			&getstream.EphemeralMessageUpdateRequest{
-				UserID: &writing.author.ID,
-				Set: map[string]any{
-					"text": writing.text, generatingField: true, SourceField: source,
-				},
+				UserID:        &writing.author.ID,
+				Set:           set,
+				Unset:         unset,
+				SkipEnrichUrl: skipEnrich(source),
 			})
 	}
 	if err != nil {
@@ -756,6 +862,7 @@ func (w *writer) showOne(writing *reply, source string, key, id string) {
 		return
 	}
 	writing.shown = writing.text
+	writing.shownUI = writing.uiContent
 }
 
 // quietFor is how long to stop showing what is being written after Stream refused to: until
@@ -790,7 +897,7 @@ func (w *writer) retract(key string) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
+	ctx, cancel := context.WithTimeout(w.ctx, writeTimeout)
 	defer cancel()
 	hard := true
 	if _, err := w.log.client.Chat().DeleteMessage(ctx, listening.messageID,
@@ -819,29 +926,59 @@ func (w *writer) settle(turnID, text string) {
 	if text == "" {
 		text = writing.text
 	}
+	ui := writing.uiMap(true)
+	if ui != nil {
+		w.lastUIFormat = writing.uiFormat
+		w.lastUIContent = writing.uiContent
+	}
 	if writing.messageID == "" {
 		// It finished before the first tick, so there is nothing to correct.
-		id := w.store(writing.author, text, SourceAgent, false, writing.named)
+		named := writing.named
+		named.ui = ui
+		id := w.store(writing.author, text, SourceAgent, false, named)
 		w.keep(turnID, posted{id: id, author: writing.author, text: text})
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
+	ctx, cancel := context.WithTimeout(w.ctx, writeTimeout)
 	defer cancel()
 
 	// The pieces were ephemeral, so this is the write that leaves the reply behind.
 	finished := map[string]any{
-		"text": text, generatingField: false, interruptedField: false, SourceField: SourceAgent,
+		"text": text, generatingField: false, interruptedField: false,
 	}
+	conversation.SetSource(finished, SourceAgent)
 	if writing.named.purpose != "" {
 		finished[purposeField] = writing.named.purpose
 	}
+	if ui != nil {
+		finished["ai_ui"] = ui
+	}
+	unset := conversation.FitVoiceUI(finished, "text")
 	_, err := w.log.client.Chat().UpdateMessagePartial(ctx, writing.messageID,
-		&getstream.UpdateMessagePartialRequest{UserID: &writing.author.ID, Set: finished})
+		&getstream.UpdateMessagePartialRequest{UserID: &writing.author.ID, Set: finished, Unset: unset, SkipEnrichUrl: skipEnrich(SourceAgent)})
 	if err != nil {
 		w.log.logger.Error("could not store a finished reply", "turn", turnID, "error", err)
 	}
 	w.keep(turnID, posted{id: writing.messageID, author: writing.author, text: text})
+}
+
+func (r *reply) uiMap(settled bool) map[string]any {
+	if r.uiFormat == "" || r.uiContent == "" {
+		return nil
+	}
+	status := "streaming"
+	if settled || r.uiComplete {
+		status = "complete"
+	}
+	return conversation.VoiceUIMap(r.uiFormat, r.uiVersion, status, r.uiContent)
+}
+
+func (w *writer) mergedVoiceUI(r *reply) string {
+	if r.uiMode == "patch" && r.uiFormat == "openui" && w.lastUIFormat == "openui" && w.lastUIContent != "" {
+		return conversation.MergeOpenUIStatements(w.lastUIContent, r.uiRaw)
+	}
+	return r.uiRaw
 }
 
 // closeOut finishes whatever was still being written. The queue closes when the call is
@@ -871,6 +1008,54 @@ func (w *writer) ensure(queued message) *reply {
 	return writing
 }
 
+func (w *writer) markInterrupted(turnID string) {
+	if turnID == "" {
+		return
+	}
+	if _, already := w.interrupted[turnID]; already {
+		return
+	}
+	w.interrupted[turnID] = struct{}{}
+	w.interruptedOrder = append(w.interruptedOrder, turnID)
+	for len(w.interruptedOrder) > interruptedKept {
+		oldest := w.interruptedOrder[0]
+		delete(w.interrupted, oldest)
+		delete(w.abandonedMessages, oldest)
+		w.interruptedOrder = slices.Delete(w.interruptedOrder, 0, 1)
+	}
+}
+
+func (w *writer) isInterrupted(turnID string) bool {
+	if turnID == "" {
+		return false
+	}
+	_, cut := w.interrupted[turnID]
+	return cut
+}
+
+// discard removes an unsaid streamed reply that was never spoken and produced no UI, so it
+// cannot linger in writing or stay generating in Chat.
+func (w *writer) discard(turnID string) {
+	writing, started := w.writing[turnID]
+	if !started {
+		return
+	}
+	delete(w.writing, turnID)
+	if writing.messageID == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(w.ctx, writeTimeout)
+	defer cancel()
+	hard := true
+	if _, err := w.log.client.Chat().DeleteMessage(ctx, writing.messageID,
+		&getstream.DeleteMessageRequest{Hard: &hard}); err != nil {
+		// If the message stayed, it would show as generating forever. Emptying it stops that,
+		// and readers skip empty lines.
+		w.log.logger.Error("could not remove an unsaid reply", "turn", turnID, "error", err)
+		w.patch(writing, "", false, SourceAgent)
+	}
+}
+
 // abandon retracts an unplayed reply so interrupted model text is not a finished Chat
 // line. spoken is what a native model reported after the cut, which is worth keeping as
 // interrupted rather than complete.
@@ -888,12 +1073,22 @@ func (w *writer) abandon(turnID, spoken string) {
 		more[purposeField] = named.purpose
 	}
 	if spoken != "" {
+		var target *reply
 		if started && writing.messageID != "" {
-			w.patchWith(writing, spoken, true, SourceAgent, more)
-			w.keep(turnID, posted{id: writing.messageID, author: writing.author, text: spoken, interrupted: true})
+			target = writing
+		} else if existingID := w.abandonedMessages[turnID]; existingID != "" {
+			target = &reply{messageID: existingID, author: w.log.agent, named: named}
+		}
+		if target != nil {
+			w.abandonedMessages[turnID] = target.messageID
+			w.patchWith(target, spoken, true, SourceAgent, more)
+			w.keep(turnID, posted{id: target.messageID, author: target.author, text: spoken, interrupted: true})
 			return
 		}
 		id := w.store(w.log.agent, spoken, SourceAgent, true, named)
+		if id != "" {
+			w.abandonedMessages[turnID] = id
+		}
 		w.keep(turnID, posted{id: id, author: w.log.agent, text: spoken, interrupted: true})
 		return
 	}
@@ -902,6 +1097,7 @@ func (w *writer) abandon(turnID, spoken string) {
 	}
 	// Emptied and told what it was going to say in one write, so a transcript read between
 	// the two never finds the reply missing.
+	w.abandonedMessages[turnID] = writing.messageID
 	more[interruptedTextField] = cmp.Or(writing.generated, writing.text)
 	w.patchWith(writing, "", true, SourceAgent, more)
 	w.keep(turnID, posted{id: writing.messageID, author: writing.author, interrupted: true})
@@ -913,14 +1109,15 @@ func (w *writer) patch(writing *reply, text string, interrupted bool, source str
 
 // patchWith is patch, setting the fields in more as well in the same write.
 func (w *writer) patchWith(writing *reply, text string, interrupted bool, source string, more map[string]any) {
-	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
+	ctx, cancel := context.WithTimeout(w.ctx, writeTimeout)
 	defer cancel()
 	set := map[string]any{
-		"text": text, generatingField: false, interruptedField: interrupted, SourceField: source,
+		"text": text, generatingField: false, interruptedField: interrupted,
 	}
+	conversation.SetSource(set, source)
 	maps.Copy(set, more)
 	_, err := w.log.client.Chat().UpdateMessagePartial(ctx, writing.messageID,
-		&getstream.UpdateMessagePartialRequest{UserID: &writing.author.ID, Set: set})
+		&getstream.UpdateMessagePartialRequest{UserID: &writing.author.ID, Set: set, SkipEnrichUrl: skipEnrich(source)})
 	if err != nil {
 		w.log.logger.Error("could not close an interrupted reply", "error", err)
 	}
@@ -932,7 +1129,7 @@ func (w *writer) respond(turnID, continues string) {
 	if continues == "" {
 		clear(w.tools)
 	}
-	w.answering, w.replied, w.owed = turnID, false, false
+	w.answering, w.replied, w.pendingContinuation = turnID, false, false
 	if _, given := w.unstored[turnID]; given {
 		return
 	}
@@ -955,7 +1152,7 @@ func (w *writer) done(turnID string) {
 
 // forget lets go of the turn the agent was working on, and its tools.
 func (w *writer) forget() {
-	w.answering, w.replied, w.owed = "", false, false
+	w.answering, w.replied, w.pendingContinuation = "", false, false
 	clear(w.tools)
 }
 
@@ -995,7 +1192,7 @@ func (w *writer) indicate(final bool) {
 		}
 		// Nothing is left to do for it, or nothing has moved for a long time: no tool is
 		// running, no word is being written and the indicator has not changed.
-		finished := w.replied && !w.owed
+		finished := w.replied && !w.pendingContinuation
 		stale := !written && next == w.indicated && now.Sub(w.indicatedAt) >= staleIndicator
 		if len(w.tools) == 0 && (finished || stale) {
 			w.forget()
@@ -1019,7 +1216,7 @@ func (w *writer) indicate(final bool) {
 // sendIndicator sends ai_indicator.update with state, or ai_indicator.clear without one, as
 // the agent.
 func (w *writer) sendIndicator(messageID, state string) {
-	ctx, cancel := context.WithTimeout(context.Background(), indicatorTimeout)
+	ctx, cancel := context.WithTimeout(w.ctx, indicatorTimeout)
 	defer cancel()
 	event := conversation.IndicatorEvent(w.log.agent.ID, messageID, state)
 	if _, err := w.log.client.Chat().SendEvent(ctx, w.log.channelType, w.log.channel,
@@ -1097,12 +1294,13 @@ func (w *writer) annotate(turnID string, held *turnRecord) {
 	if held.reply.text != "" {
 		text = held.reply.text + conversation.TimingsGap + text
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
+	ctx, cancel := context.WithTimeout(w.ctx, writeTimeout)
 	defer cancel()
 	_, err := w.log.client.Chat().UpdateMessagePartial(ctx, held.reply.id,
 		&getstream.UpdateMessagePartialRequest{
-			UserID: &held.reply.author.ID,
-			Set:    map[string]any{"text": text, conversation.TimingsField: held.timings.fields},
+			UserID:        &held.reply.author.ID,
+			Set:           map[string]any{"text": text, conversation.TimingsField: held.timings.fields},
+			SkipEnrichUrl: skipEnrich(SourceAgent),
 		})
 	if err != nil {
 		w.log.logger.Error("could not show a reply's timings", "turn", turnID, "error", err)
@@ -1112,11 +1310,11 @@ func (w *writer) annotate(turnID string, held *turnRecord) {
 // store writes one whole line of the conversation and returns its id, empty if it was not
 // written.
 func (w *writer) store(author User, text, source string, interrupted bool, named identity) string {
-	if author.ID == "" || text == "" {
+	if author.ID == "" || (text == "" && named.ui == nil) {
 		return ""
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
+	ctx, cancel := context.WithTimeout(w.ctx, writeTimeout)
 	defer cancel()
 
 	id, err := w.send(ctx, author, text, false, interrupted, source, named)
@@ -1124,6 +1322,16 @@ func (w *writer) store(author User, text, source string, interrupted bool, named
 		w.log.logger.Error("could not store a message", "user", author.ID, "error", err)
 	}
 	return id
+}
+
+// skipEnrich is the skip_enrich_url a write of source's text carries: a pointer to true for
+// anything the agent wrote, so Stream Chat builds no link preview for it. It is nil for a
+// participant's speech, which leaves the field out.
+func skipEnrich(source string) *bool {
+	if source != SourceAgent {
+		return nil
+	}
+	return new(true)
 }
 
 // identity is what a stored message is known by besides its words: its id, which is the line
@@ -1135,6 +1343,7 @@ type identity struct {
 	turn string
 	// purpose is why the agent said it unasked, kept so a reader can say so too.
 	purpose string
+	ui      map[string]any
 }
 
 // send stores one message and returns its id, creating its author first if the app has
@@ -1148,8 +1357,9 @@ func (w *writer) send(ctx context.Context, author User, text string, generating,
 	}
 
 	custom := map[string]any{
-		generatingField: generating, interruptedField: interrupted, SourceField: source,
+		generatingField: generating, interruptedField: interrupted,
 	}
+	conversation.SetSource(custom, source)
 	if source == SourceAgent {
 		custom[aiGeneratedField] = true
 	}
@@ -1158,6 +1368,10 @@ func (w *writer) send(ctx context.Context, author User, text string, generating,
 	}
 	if named.purpose != "" {
 		custom[purposeField] = named.purpose
+	}
+	if named.ui != nil {
+		custom["ai_ui"] = named.ui
+		conversation.FitVoiceUI(custom)
 	}
 	request := getstream.MessageRequest{Text: &text, UserID: &author.ID, Custom: custom}
 	id, given := named.id, false
@@ -1169,9 +1383,9 @@ func (w *writer) send(ctx context.Context, author User, text string, generating,
 		request.ID = &id
 	}
 	response, err := w.log.client.Chat().SendMessage(ctx, w.log.channelType, w.log.channel,
-		&getstream.SendMessageRequest{Message: request})
+		&getstream.SendMessageRequest{Message: request, SkipEnrichUrl: skipEnrich(source)})
 	if err != nil {
-		if id == "" || !w.rewrite(ctx, author, id, text, custom) {
+		if id == "" || !w.rewrite(ctx, author, id, text, source, custom) {
 			return "", err
 		}
 	} else {
@@ -1186,11 +1400,11 @@ func (w *writer) send(ctx context.Context, author User, text string, generating,
 // rewrite writes over a line already stored under its id, which Chat refuses to store
 // twice: a store that timed out here and still landed there, or a line forgotten as heard
 // and said again. A reply's id is reused only in the first of these. It reports whether there was one to write over.
-func (w *writer) rewrite(ctx context.Context, author User, line, text string, custom map[string]any) bool {
+func (w *writer) rewrite(ctx context.Context, author User, line, text, source string, custom map[string]any) bool {
 	set := maps.Clone(custom)
 	set["text"] = text
 	_, err := w.log.client.Chat().UpdateMessagePartial(ctx, line,
-		&getstream.UpdateMessagePartialRequest{UserID: &author.ID, Set: set})
+		&getstream.UpdateMessagePartialRequest{UserID: &author.ID, Set: set, SkipEnrichUrl: skipEnrich(source)})
 	return err == nil
 }
 

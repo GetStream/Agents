@@ -52,7 +52,62 @@ func (s *DeepSeekSuite) TestThinkingIsOffByDefault() {
 	provider, err := New(Options{APIKey: "k"})
 	s.Require().NoError(err)
 
-	s.Empty(provider.Capabilities().ReasoningEfforts)
+	s.False(provider.Capabilities().StreamsReasoning)
+	s.Empty(provider.Capabilities().DefaultEffort)
+	s.True(provider.Capabilities().ThinksOnlyWhenAsked)
+}
+
+func (s *DeepSeekSuite) TestAnEffortTurnsThinkingOnForThatRequest() {
+	provider, err := New(Options{APIKey: "k"})
+	s.Require().NoError(err)
+	s.NoError(provider.Capabilities().Validate(llm.ResponseParams{Reasoning: llm.ReasoningParams{Effort: "high"}}))
+
+	s.Equal(map[string]any{
+		"chat_template_kwargs": map[string]any{"thinking": true, "reasoning_effort": "high"},
+	}, requestFields("DeepSeek-V4-Flash-0731", false)(llm.ResponseParams{}, "high"))
+	s.Equal(map[string]any{
+		"thinking":         map[string]any{"type": "enabled"},
+		"reasoning_effort": "low",
+	}, requestFields("DeepSeek-V4-Pro-0813", false)(llm.ResponseParams{}, "low"))
+}
+
+// fieldsSent is the request body the provider sends for model when the request asks effort.
+func (s *DeepSeekSuite) fieldsSent(model, effort string) map[string]any {
+	return hosttest.SentFields(s.T(), func(baseURL string) (*openaicompat.LLM, error) {
+		return New(Options{APIKey: "k", Model: model, BaseURL: baseURL})
+	}, llm.ResponseParams{Reasoning: llm.ReasoningParams{Effort: effort}, Input: []llm.Message{{Role: llm.User, Content: "hi"}}})
+}
+
+func (s *DeepSeekSuite) TestMaxIsSentAsTheTemplatesTopEffort() {
+	flash := s.fieldsSent("DeepSeek-V4-Flash-0731", "max")
+	s.Equal(map[string]any{"thinking": true, "reasoning_effort": "max"}, flash["chat_template_kwargs"])
+
+	pro := s.fieldsSent("DeepSeek-V4-Pro-0813", "max")
+	s.Equal(map[string]any{"type": "enabled"}, pro["thinking"])
+	s.Equal("max", pro["reasoning_effort"])
+}
+
+func (s *DeepSeekSuite) TestAnEffortTheTemplateDoesNotNameIsStillRefused() {
+	provider, err := New(Options{APIKey: "k"})
+	s.Require().NoError(err)
+
+	s.EqualError(provider.Capabilities().Validate(llm.ResponseParams{Reasoning: llm.ReasoningParams{Effort: "xhigh"}}),
+		`reasoning_effort "xhigh" must be one of ["low" "medium" "high" "max"]`)
+}
+
+func (s *DeepSeekSuite) TestACapOnTheThinkingGoesOutAsReasoningMaxTokens() {
+	capped := llm.ResponseParams{Reasoning: llm.ReasoningParams{MaxTokens: 3000}}
+	s.Equal(map[string]any{
+		"chat_template_kwargs": map[string]any{"thinking": true, "reasoning_effort": "high"},
+		"reasoning":            map[string]any{"max_tokens": 3000},
+	}, requestFields("DeepSeek-V4.1-Flash", false)(capped, "high"))
+	s.Equal(map[string]any{
+		"thinking":         map[string]any{"type": "enabled"},
+		"reasoning_effort": "high",
+		"reasoning":        map[string]any{"max_tokens": 3000},
+	}, requestFields("DeepSeek-V4-Pro-0813", false)(capped, "high"))
+	s.NotContains(requestFields("DeepSeek-V4.1-Flash", false)(llm.ResponseParams{}, "high"), "reasoning")
+	s.NotContains(requestFields("DeepSeek-V4.1-Flash", false)(capped, ""), "reasoning", "a model not thinking is sent no cap")
 }
 
 func (s *DeepSeekSuite) TestThinkingCanBeTurnedOn() {
@@ -109,4 +164,33 @@ func (s *DeepSeekSuite) TestProSendsASystemMessageAfterTheCallerOnTheUsersSide()
 	// nothing streams as reasoning and the note and </think> arrive as the answer.
 	s.Equal([]string{"system", "user", "user"},
 		s.rolesSent(Options{Model: "DeepSeek-V4-Pro-0813", Thinking: true, ReasoningEffort: "low"}))
+}
+
+func (s *DeepSeekSuite) TestOnlyV41FlashTakesImages() {
+	for model, sees := range map[string]bool{
+		"DeepSeek-V4.1-Flash":      true,
+		"DeepSeek-V4.1-Flash-1017": true,
+		"DeepSeek-V4.1-Flash-1214": true,
+		"DeepSeek-V4-Flash-0731":   false,
+		"DeepSeek-V4-Pro-0813":     false,
+	} {
+		provider, err := New(Options{APIKey: "k", Model: model})
+		s.Require().NoError(err)
+		s.Equal(sees, provider.Capabilities().Accepts(llm.ModalityImage), model)
+	}
+}
+
+func (s *DeepSeekSuite) TestAnImageIsSentToV41FlashAsAnImageURL() {
+	sent := hosttest.SentFields(s.T(), func(baseURL string) (*openaicompat.LLM, error) {
+		return New(Options{APIKey: "k", Model: "DeepSeek-V4.1-Flash-1214", BaseURL: baseURL})
+	}, llm.ResponseParams{Input: []llm.Message{{Role: llm.User, Parts: []llm.ContentPart{
+		{Text: "what colour"},
+		{Image: &llm.ImagePart{MIME: "image/jpeg", Data: []byte{0xff, 0xd8, 0xff}}},
+	}}}})
+
+	messages := sent["messages"].([]any)
+	content := messages[len(messages)-1].(map[string]any)["content"].([]any)
+	image := content[1].(map[string]any)
+	s.Equal("image_url", image["type"])
+	s.Equal("data:image/jpeg;base64,/9j/", image["image_url"].(map[string]any)["url"])
 }

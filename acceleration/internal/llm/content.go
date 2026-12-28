@@ -3,10 +3,16 @@ package llm
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"log/slog"
+	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
+	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
@@ -18,6 +24,10 @@ const (
 	// to a text-only model still has something to say about the turn.
 	OmittedImage = "[image omitted: model does not accept images]"
 )
+
+// ErrInvalidImage is an image whose bytes are not a format a model takes. The caller sent
+// it, so the caller is told.
+var ErrInvalidImage = errors.New("the image must be a JPEG, PNG, WebP or GIF")
 
 // TextParts is a tool result or a turn that is only words.
 func TextParts(text string) []ContentPart {
@@ -85,22 +95,22 @@ func (p ImagePart) DataURI() string {
 // local bytes, and a URL the upstream cannot fetch would be a 400 halfway through a call.
 func ParseDataURI(value string) (ImagePart, error) {
 	if !strings.HasPrefix(value, "data:") {
-		return ImagePart{}, stack.Wrap(fmt.Errorf("llm: image_url must be a data URI"))
+		return ImagePart{}, stack.Wrap(errors.New("the image must be a data URI"))
 	}
 	rest := strings.TrimPrefix(value, "data:")
 	mime, encoded, found := strings.Cut(rest, ";base64,")
 	if !found {
-		return ImagePart{}, stack.Wrap(fmt.Errorf("llm: image_url must be a base64 data URI"))
+		return ImagePart{}, stack.Wrap(errors.New("the data URI of the image must be base64 encoded"))
 	}
 	if mime == "" {
-		return ImagePart{}, stack.Wrap(fmt.Errorf("llm: image_url is missing a mime type"))
+		return ImagePart{}, stack.Wrap(errors.New("the data URI of the image must have a media type"))
 	}
 	raw, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil {
-		return ImagePart{}, stack.Wrap(fmt.Errorf("llm: image_url is not valid base64: %w", err))
+		return ImagePart{}, stack.Wrap(errors.New("the data of the image must be correct base64"))
 	}
 	if len(raw) == 0 {
-		return ImagePart{}, stack.Wrap(fmt.Errorf("llm: image_url carries no bytes"))
+		return ImagePart{}, stack.Wrap(errors.New("the data URI of the image has no data"))
 	}
 	return ImagePart{MIME: mime, Data: raw}, nil
 }
@@ -171,25 +181,65 @@ func samePart(a, b ContentPart) bool {
 		bytes.Equal(a.Image.Data, b.Image.Data)
 }
 
-// Validate checks image sources before they reach a provider.
-func (p ImagePart) Validate() error {
+// Validate checks image sources before they reach a provider. For bytes it detects the
+// real format and sets the label from it, ignoring the label the caller sent. Bytes that
+// are not an image are refused here, because the provider would fail on them later.
+func (p *ImagePart) Validate() error {
 	if (p.URL == "") == (len(p.Data) == 0) {
-		return stack.Wrap(fmt.Errorf("llm: an image needs exactly one of URL or bytes"))
+		return stack.Wrap(errors.New("the image must have exactly one of URL and data"))
 	}
 	if p.Detail != "" && p.Detail != "auto" && p.Detail != "low" && p.Detail != "high" {
-		return stack.Wrap(fmt.Errorf("llm: invalid image detail %q", p.Detail))
+		return stack.Wrap(fmt.Errorf(`the image detail %q must be "auto", "low" or "high"`, quote.Value(p.Detail)))
 	}
 	if p.URL != "" {
 		source, err := url.Parse(p.URL)
 		if err != nil || (source.Scheme != "https" && source.Scheme != "http") || source.Hostname() == "" || source.User != nil {
-			return stack.Wrap(fmt.Errorf("llm: image URL must be an absolute HTTP(S) URL without credentials"))
+			return stack.Wrap(errors.New("the image URL must be an absolute HTTP or HTTPS URL with no user name or password"))
 		}
 	} else {
-		switch p.MIME {
-		case "", "image/jpeg", "image/png", "image/webp", "image/gif":
-		default:
-			return stack.Wrap(fmt.Errorf("llm: unsupported image media type %q", p.MIME))
+		format := http.DetectContentType(p.Data)
+		if !ImageFormat(format) {
+			return stack.Wrap(ErrInvalidImage)
+		}
+		// Assigned only when it differs: an image already checked is shared with readers on
+		// other goroutines, and a second check must not write to it.
+		if p.MIME != format {
+			if p.MIME != "" && relabelLogged.Due() {
+				slog.Debug("an image was sent under a label that is not its format", "label", labelPrefix(p.MIME), "format", format)
+			}
+			p.MIME = format
 		}
 	}
 	return nil
+}
+
+// ImageFormat reports whether mime, as http.DetectContentType names it, is a format a model takes.
+func ImageFormat(mime string) bool {
+	switch mime {
+	case "image/jpeg", "image/png", "image/webp", "image/gif":
+		return true
+	}
+	return false
+}
+
+// labelPrefix keeps a logged label short: the caller writes it, and nothing limits its length.
+func labelPrefix(label string) string {
+	const most = 40
+	if len(label) <= most {
+		return label
+	}
+	return quote.CutAtRune(label, most)
+}
+
+// relabelLogged bounds the line about a wrong label: a client that labels every video frame
+// wrong would otherwise log one per frame.
+var relabelLogged = &minuteGate{}
+
+// minuteGate opens at most once a minute.
+type minuteGate struct{ last atomic.Int64 }
+
+func (g *minuteGate) Due() bool {
+	now := time.Now().UnixNano()
+	last := g.last.Load()
+	return now-last >= int64(time.Minute) && g.last.CompareAndSwap(last, now)
 }

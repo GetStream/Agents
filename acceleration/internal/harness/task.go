@@ -59,6 +59,9 @@ type Result struct {
 	// Files are what the work's code handed back, published where the caller can see
 	// them. Only an answered task has any.
 	Files []sandbox.Attachment
+	// seq is the manager's monotonic task sequence number, used to match dropped skills
+	// without suppressing a newer request for the same skill.
+	seq int64
 }
 
 // Answered reports whether the task produced something worth telling the caller.

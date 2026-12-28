@@ -8,9 +8,9 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/GetStream/Vision-Agents/sdks/go/acceleration"
-	"github.com/GetStream/Vision-Agents/sdks/go/agents"
-	"github.com/GetStream/Vision-Agents/sdks/go/stream"
+	"github.com/GetStream/stream-agents-go/acceleration"
+	"github.com/GetStream/stream-agents-go/agents"
+	"github.com/GetStream/stream-agents-go/stream"
 )
 
 // router is everything the tool asks of the router.
@@ -45,17 +45,17 @@ type sdkRouter struct {
 
 // newSDKRouter only builds the client; nothing reaches the router yet. An empty customer is
 // left to the SDK, which reads STREAM_ACCELERATION_CUSTOMER_ID.
-func newSDKRouter(address, customer string, logger *slog.Logger) (*sdkRouter, error) {
+func newSDKRouter(address, customer, tts string, logger *slog.Logger) (*sdkRouter, error) {
 	agent, err := agents.New(agents.Options{
 		Name:         agentName,
 		Instructions: "You are on a short test phone call. Answer in one sentence.",
 		LLM: stream.Accelerated(stream.Config{
 			Agent:   agentName,
 			Backend: stream.Backend{URL: address, CustomerID: customer},
-			// Fixed, so a run does not change with the router's default models.
+			// Name the models, so a run does not change when the router's default models change.
 			STT: "deepgram/flux-general-en",
 			LLM: "gemini/gemini-3.8-flash",
-			TTS: "inworld/inworld-tts-2-flash",
+			TTS: tts,
 		}),
 		Logger: logger,
 	})
@@ -128,7 +128,7 @@ func (r *sdkRouter) LogRows(ctx context.Context, sessionID string) ([]accelerati
 }
 
 func (r *sdkRouter) LogRow(ctx context.Context, id string) (acceleration.AgentLog, error) {
-	resp, err := r.client.GetAgentLogWithResponse(ctx, id)
+	resp, err := r.client.GetAgentLogWithResponse(ctx, id, nil)
 	if err != nil {
 		return acceleration.AgentLog{}, err
 	}

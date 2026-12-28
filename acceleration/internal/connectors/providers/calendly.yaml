@@ -71,7 +71,7 @@ refresh:
   # [rotate]. «Access Tokens expire after 2 hours»: [token]. # unverified for MCP clients
   rotating: true
   access_ttl: 2h
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
     # The tools that only read, from «Calendly MCP: Supported Tools»

@@ -1,6 +1,8 @@
 package scheduling
 
 import (
+	"math"
+	"strconv"
 	"testing"
 	"time"
 
@@ -129,6 +131,90 @@ func TestUntilInsideTheRepeatIsRefused(t *testing.T) {
 	}))
 }
 
+func TestAnIntervalOfAThousandIsTheMostANewRepeatTakes(t *testing.T) {
+	parse(t, Input{At: "2026-10-20T09:00", Repeat: "FREQ=DAILY;INTERVAL=1000", Timezone: "UTC"})
+	for _, interval := range []string{"1001", "5000"} {
+		require.Equal(t, CodeInvalidRepeat, codeOf(t, Input{
+			At: "2026-10-20T09:00", Repeat: "FREQ=DAILY;INTERVAL=" + interval, Timezone: "UTC",
+		}), interval)
+	}
+}
+
+// rrule-go's month arithmetic overflows on an interval this large, and its
+// next occurrence panics.
+func TestAMonthlyIntervalNearTheIntegerLimitIsRefused(t *testing.T) {
+	require.Equal(t, CodeInvalidRepeat, codeOf(t, Input{
+		At: "2026-10-20T09:00", Repeat: "FREQ=MONTHLY;INTERVAL=9223372036854775807", Timezone: "UTC",
+	}))
+}
+
+// A task may have been stored before a new repeat's INTERVAL was capped: it
+// keeps running at the interval it was given.
+func TestAStoredRepeatWithAnIntervalPastTheNewCapStillRuns(t *testing.T) {
+	start := time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
+	schedule, err := FromStored(store.ScheduledTask{StartLocal: start, Timezone: "UTC", RRule: "FREQ=DAILY;INTERVAL=5000"})
+	require.NoError(t, err)
+	next, ok := schedule.Next(start)
+	require.True(t, ok)
+	require.Equal(t, start.AddDate(0, 0, 5000), next)
+	require.Equal(t, "FREQ=DAILY;INTERVAL=5000", schedule.Repeat)
+}
+
+// An edit that sends back a task's stored repeat, to move its time, zone or
+// until, reads it as the store does; a repeat it changes is held to the cap.
+func TestAnEditKeepingAStoredIntervalPastTheCapTakesItAndANewOneIsRefused(t *testing.T) {
+	stored := "FREQ=DAILY;INTERVAL=5000"
+	schedule := parse(t, Input{At: "2026-11-03T10:00", Repeat: stored, StoredRepeat: stored, Timezone: "UTC"})
+	require.Equal(t, stored, schedule.Repeat)
+	next, ok := schedule.Next(time.Date(2026, 11, 3, 10, 0, 0, 0, time.UTC))
+	require.True(t, ok)
+	require.Equal(t, time.Date(2040, 7, 12, 10, 0, 0, 0, time.UTC), next)
+
+	for _, repeat := range []string{"FREQ=DAILY;INTERVAL=5001", "FREQ=WEEKLY;INTERVAL=5000", "FREQ=DAILY;INTERVAL=5000;COUNT=2"} {
+		require.Equal(t, CodeInvalidRepeat, codeOf(t, Input{
+			At: "2026-11-03T10:00", Repeat: repeat, StoredRepeat: stored, Timezone: "UTC",
+		}), repeat)
+	}
+}
+
+// Up to maxStoredInterval every frequency expands without overflowing, so a
+// stored task reads whatever INTERVAL it was given within it.
+func TestAStoredIntervalUpToTheMostExpandsForEveryFrequency(t *testing.T) {
+	interval := strconv.Itoa(maxStoredInterval)
+	for _, year := range []int{2026, 9998} {
+		start := time.Date(year, 1, 31, 9, 0, 0, 0, time.UTC)
+		for _, rule := range []string{
+			"FREQ=DAILY", "FREQ=DAILY;BYDAY=MO", "FREQ=WEEKLY", "FREQ=WEEKLY;BYDAY=MO,FR",
+			"FREQ=MONTHLY", "FREQ=MONTHLY;BYMONTHDAY=-1", "FREQ=MONTHLY;BYDAY=-1FR",
+			"FREQ=YEARLY", "FREQ=YEARLY;BYDAY=1MO",
+		} {
+			rule += ";INTERVAL=" + interval
+			schedule, err := FromStored(store.ScheduledTask{StartLocal: start, Timezone: "UTC", RRule: rule})
+			require.NoError(t, err, rule)
+			require.NotPanics(t, func() { schedule.Upcoming(start.Add(-time.Hour), 3) }, rule)
+			next, ok := schedule.Next(start)
+			require.False(t, ok, "%s: the next occurrence is past rrule-go's last year, not %s", rule, next)
+		}
+	}
+}
+
+// Past a seventh of the integer limit rrule-go's weekly step wraps round to a
+// week, and at the limit its month sum overflows and panics.
+func TestAStoredIntervalThatWouldOverflowDoesNotRead(t *testing.T) {
+	start := time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
+	for _, freq := range []string{"DAILY", "WEEKLY", "MONTHLY", "YEARLY"} {
+		for _, interval := range []string{strconv.Itoa(maxStoredInterval + 1), strconv.Itoa(math.MaxInt/7 + 1), strconv.Itoa(math.MaxInt)} {
+			rule := "FREQ=" + freq + ";INTERVAL=" + interval
+			var err error
+			require.NotPanics(t, func() {
+				_, err = FromStored(store.ScheduledTask{StartLocal: start, Timezone: "UTC", RRule: rule})
+			}, rule)
+			require.Error(t, err, rule)
+			require.Equal(t, CodeInvalidRepeat, err.(*Error).Code, rule)
+		}
+	}
+}
+
 func TestAnUnsupportedRepeatPartIsRefused(t *testing.T) {
 	require.Equal(t, CodeInvalidRepeat, codeOf(t, Input{
 		At: "2026-10-20T09:00", Repeat: "FREQ=DAILY;BYMONTH=10", Timezone: "UTC",
@@ -254,6 +340,69 @@ func TestAMoveLandsNoSoonerThanMinMoveUnlessItKeepsTheCurrentRun(t *testing.T) {
 		require.True(t, ok, "%s: refusal is not a scheduling.Error: %v", name, err)
 		require.Equal(t, CodeIntervalTooShort, failure.Code, name)
 	}
+}
+
+func TestADeviceMovesARunOnlyToOrPastThePendingOne(t *testing.T) {
+	// A clock read mid-second, as a request's is.
+	now := monday.Add(500 * time.Millisecond)
+	dueIn := func(d time.Duration) *time.Time {
+		due := now.Add(d)
+		return &due
+	}
+	for name, test := range map[string]struct {
+		in      string
+		current *time.Time
+		// pending is whether CheckPending lets the move be tried at all; later is whether CheckLater accepts it.
+		pending, later bool
+	}{
+		"nothing pending":                  {in: "PT3H", later: true},
+		"a run already due":                {in: "PT3H", current: dueIn(-time.Minute), later: true},
+		"a run due within this second":     {in: "PT3H", current: dueIn(-200 * time.Millisecond), later: true},
+		"earlier than the run":             {in: "PT1H", current: dueIn(2 * time.Hour), pending: true},
+		"earlier by a second":              {in: "PT1H59M59S", current: dueIn(2 * time.Hour), pending: true},
+		"earlier, over the floor":          {in: "PT20M", current: dueIn(2 * time.Hour), pending: true},
+		"at the run":                       {in: "PT2H", current: dueIn(2*time.Hour - 500*time.Millisecond), pending: true, later: true},
+		"later than the run":               {in: "PT3H", current: dueIn(2 * time.Hour), pending: true, later: true},
+		"later than a run under the floor": {in: "PT10M", current: dueIn(3 * time.Minute), pending: true, later: true},
+	} {
+		schedule, err := Parse(Input{In: test.in, Timezone: "UTC"}, now)
+		require.NoError(t, err, name)
+		next, _ := schedule.First()
+		if test.pending {
+			require.NoError(t, CheckPending(test.current, now), name)
+		} else {
+			failure, ok := CheckPending(test.current, now).(*Error)
+			require.True(t, ok, "%s: no run to move is not a scheduling.Error", name)
+			require.Equal(t, CodeIntervalTooShort, failure.Code, name)
+		}
+		err = CheckLater(next, test.current)
+		if test.later {
+			require.NoError(t, err, name)
+			continue
+		}
+		failure, ok := err.(*Error)
+		require.True(t, ok, "%s: refusal is not a scheduling.Error: %v", name, err)
+		require.Equal(t, CodeIntervalTooShort, failure.Code, name)
+	}
+}
+
+func TestAFirstRunLandsNoSoonerThanMinMove(t *testing.T) {
+	// A clock read mid-second, as a request's is: in PT15M still passes.
+	now := monday.Add(500 * time.Millisecond)
+	firstIn := func(in string) time.Time {
+		schedule, err := Parse(Input{In: in, Timezone: "UTC"}, now)
+		require.NoError(t, err, in)
+		first, ok := schedule.First()
+		require.True(t, ok, in)
+		return first
+	}
+
+	for _, in := range []string{"PT1S", "PT14M59S"} {
+		var failure *Error
+		require.ErrorAs(t, CheckFirst(firstIn(in), now), &failure, in)
+		require.Equal(t, CodeIntervalTooShort, failure.Code, in)
+	}
+	require.NoError(t, CheckFirst(firstIn("PT15M"), now))
 }
 
 // Europe/Berlin falls back on Sun 25 Oct 2026 at 01:00 UTC: 03:00 CEST becomes
@@ -422,29 +571,28 @@ func TestARepeatIsDescribedAsItFires(t *testing.T) {
 func TestARepeatItsDescriptionWouldMisstateIsRefused(t *testing.T) {
 	// The comment is what Describe said on the base, and the dates what fired.
 	for repeat, refusal := range map[string]string{
-		"FREQ=DAILY;BYDAY=MO,WE":               "BYDAY with FREQ=DAILY",             // "Daily"; Mon, Wed, Mon
-		"FREQ=DAILY;BYMONTHDAY=1":              "BYMONTHDAY with FREQ=DAILY",        // "Daily"; 1 Dec, 1 Jan
-		"FREQ=WEEKLY;BYMONTHDAY=1":             "BYMONTHDAY with FREQ=WEEKLY",       // "Weekly"; 1 Dec, 1 Jan
-		"FREQ=WEEKLY;BYDAY=MO,MO":              "BYDAY names MO twice",              // "Weekly on Mon, Mon"
-		"FREQ=WEEKLY;BYDAY=1MO":                "only meaningful with FREQ=MONTHLY", // refused on the base too
-		"FREQ=MONTHLY;BYDAY=1MO,3WE":           "more than one BYDAY",               // "on the first Mon"; 2 Nov, 18 Nov
-		"FREQ=MONTHLY;BYDAY=2TU;BYMONTHDAY=13": "BYDAY with BYMONTHDAY",             // "on day 13"; 13 Apr 2027
-		"FREQ=MONTHLY;BYMONTHDAY=-3":           "BYMONTHDAY=-3 is not supported",    // "day -3"
-		"FREQ=MONTHLY;BYMONTHDAY=1,-31":        "BYMONTHDAY=-31 is not supported",   // "day 1, -31"
-		"FREQ=MONTHLY;BYDAY=MO":                "BYDAY=MO with FREQ=MONTHLY",        // "Monthly"; every Monday
-		"FREQ=MONTHLY;BYDAY=-3FR":              "BYDAY=-3FR is not supported",       // "the -3th Fri"
-		"FREQ=MONTHLY;BYDAY=6FR":               "BYDAY=6FR is not supported",        // refused as schedule_in_past: never fires
-		"FREQ=MONTHLY;BYMONTHDAY=1,1":          "BYMONTHDAY names 1 twice",          // "on day 1, 1"
-		"FREQ=YEARLY;INTERVAL=2":               "INTERVAL with FREQ=YEARLY",         // "Yearly on 2 November"; 2026, 2028
-		"FREQ=YEARLY;BYDAY=1MO":                "BYDAY with FREQ=YEARLY",            // "first Mon of November"; 4 Jan 2027
-		"FREQ=YEARLY;BYMONTHDAY=1":             "BYMONTHDAY with FREQ=YEARLY",       // "Yearly on 2 November"; 1 Dec, 1 Jan
+		"FREQ=DAILY;BYDAY=MO,WE":               `BYDAY is not supported with FREQ "DAILY"`,                                                   // "Daily"; Mon, Wed, Mon
+		"FREQ=DAILY;BYMONTHDAY=1":              `BYMONTHDAY is not supported with FREQ "DAILY"`,                                              // "Daily"; 1 Dec, 1 Jan
+		"FREQ=WEEKLY;BYMONTHDAY=1":             `BYMONTHDAY is not supported with FREQ "WEEKLY"`,                                             // "Weekly"; 1 Dec, 1 Jan
+		"FREQ=WEEKLY;BYDAY=MO,MO":              `BYDAY has the day "MO" two times`,                                                           // "Weekly on Mon, Mon"
+		"FREQ=WEEKLY;BYDAY=1MO":                `the BYDAY value "1MO" has an ordinal`,                                                       // refused on the base too
+		"FREQ=MONTHLY;BYDAY=1MO,3WE":           `BYDAY can have only one value with FREQ "MONTHLY"`,                                          // "on the first Mon"; 2 Nov, 18 Nov
+		"FREQ=MONTHLY;BYDAY=2TU;BYMONTHDAY=13": "BYDAY and BYMONTHDAY cannot be in the same repeat",                                          // "on day 13"; 13 Apr 2027
+		"FREQ=MONTHLY;BYMONTHDAY=-3":           `the BYMONTHDAY value "-3" is not supported`,                                                 // "day -3"
+		"FREQ=MONTHLY;BYMONTHDAY=1,-31":        `the BYMONTHDAY value "-31" is not supported`,                                                // "day 1, -31"
+		"FREQ=MONTHLY;BYDAY=MO":                `the BYDAY value "MO" has no ordinal, which FREQ "MONTHLY" needs: use a value such as "1MO"`, // "Monthly"; every Monday
+		"FREQ=MONTHLY;BYDAY=-3FR":              `the BYDAY value "-3FR" has an ordinal that is not supported`,                                // "the -3th Fri"
+		"FREQ=MONTHLY;BYDAY=6FR":               `the BYDAY value "6FR" has an ordinal that is not supported`,                                 // refused as schedule_in_past: never fires
+		"FREQ=MONTHLY;BYMONTHDAY=1,1":          `BYMONTHDAY has the day "1" two times`,                                                       // "on day 1, 1"
+		"FREQ=YEARLY;INTERVAL=2":               `INTERVAL "2" is not supported with FREQ "YEARLY"`,                                           // "Yearly on 2 November"; 2026, 2028
+		"FREQ=YEARLY;BYDAY=1MO":                `BYDAY is not supported with FREQ "YEARLY"`,                                                  // "first Mon of November"; 4 Jan 2027
+		"FREQ=YEARLY;BYMONTHDAY=1":             `BYMONTHDAY is not supported with FREQ "YEARLY"`,                                             // "Yearly on 2 November"; 1 Dec, 1 Jan
 	} {
 		_, err := Parse(Input{At: "2026-11-02T09:00", Repeat: repeat, Timezone: "UTC"}, monday)
 		failure, ok := err.(*Error)
 		require.True(t, ok, "%s: refusal is not a scheduling.Error: %v", repeat, err)
 		require.Equal(t, CodeInvalidRepeat, failure.Code, repeat)
 		require.Contains(t, failure.Message, refusal, repeat)
-		require.Contains(t, failure.Message, supportedRepeats, repeat)
 	}
 }
 
@@ -509,7 +657,7 @@ func TestAYearlyRepeatFromTheLeapDayFiresOnlyInLeapYears(t *testing.T) {
 
 func TestARefusalSaysWhichRepeatsAreSupported(t *testing.T) {
 	_, err := Parse(Input{At: "2026-11-02T09:00", Repeat: "FREQ=YEARLY;BYDAY=1MO", Timezone: "UTC"}, monday)
-	require.ErrorContains(t, err, "FREQ=MONTHLY, alone, with BYMONTHDAY=1,15 or with one BYDAY such as 1MO or -1FR")
+	require.ErrorContains(t, err, `use BYDAY only with FREQ "WEEKLY" or "MONTHLY"`)
 }
 
 func TestAStoredRepeatNowRefusedStillRuns(t *testing.T) {

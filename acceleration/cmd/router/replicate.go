@@ -29,8 +29,6 @@ const replicateUsage = `usage: router replicate --from <url> --api-key <key> --a
   --api-key     a server-side key there, vak_live_...
   --api-secret  its secret, vas_live_...
   --as          the app id the rows land under here. Defaults to the one they had
-  --source-auth jwt for a router behind the Stream gateway (the default), server for one
-                reached directly
   --poll        how often to ask for changes once the copy is done
   --once        stop as soon as there is nothing left to catch up on
   --full        copy everything again, over what was done here since the last run. A run for
@@ -91,10 +89,11 @@ func runReplicate(args []string, settings config.Config, logger *slog.Logger) er
 	if err != nil {
 		return err
 	}
-	streamClients, err := newStreamClients(settings, pgStore, secrets, logger)
+	streamClients, _, closeDataKeys, err := newSubcommandStreamClients(ctx, settings, pgStore, secrets, logger)
 	if err != nil {
 		return err
 	}
+	defer closeDataKeys()
 	learning, cancel := context.WithTimeout(ctx, learnTimeout)
 	if _, err := streamClients.LearnDeploymentApp(learning); err != nil && !errors.Is(err, streamapp.ErrNoIdentity) {
 		logger.Warn("stream: could not learn which Stream app is this deployment's own, so a row "+
@@ -138,11 +137,7 @@ func parseReplicate(args []string) (replicateOptions, error) {
 	flags := flag.NewFlagSet("replicate", flag.ContinueOnError)
 	from := flags.String("from", "", "the deployment to copy from")
 	key := flags.String("api-key", "", "a server-side key there")
-	secret := flags.String("api-secret", "", "its secret")
-	// The Stream gateway in front of a hosted router accepts only a jwt Stream-Auth-Type and
-	// takes a token signed with the app secret that names no user for a server-side one.
-	// A router reached directly makes a caller server-side only when it says server.
-	sourceAuth := flags.String("source-auth", auth.AuthTypeJWT, "the Stream-Auth-Type the source accepts: jwt or server")
+	secret := flags.String("api-secret", "", "its HS256 signing secret")
 	as := flags.String("as", "", "the app id the rows land under here")
 	poll := flags.Duration("poll", 2*time.Second, "how often to ask for changes")
 	once := flags.Bool("once", false, "stop once there is nothing left to catch up on")
@@ -162,16 +157,12 @@ func parseReplicate(args []string) (replicateOptions, error) {
 	if *from == "" || *key == "" || *secret == "" {
 		return replicateOptions{}, errors.New(replicateUsage)
 	}
-	if *sourceAuth != auth.AuthTypeJWT && *sourceAuth != auth.AuthTypeServer {
-		return replicateOptions{}, fmt.Errorf("--source-auth is jwt or server, not %q", *sourceAuth)
-	}
 	return replicateOptions{
 		source: &deployment{
-			url:      strings.TrimSuffix(*from, "/"),
-			key:      *key,
-			secret:   *secret,
-			authType: *sourceAuth,
-			client:   &http.Client{Timeout: time.Hour},
+			url:    strings.TrimSuffix(*from, "/"),
+			key:    *key,
+			secret: *secret,
+			client: &http.Client{Timeout: time.Hour},
 		},
 		as:   *as,
 		poll: *poll,
@@ -192,7 +183,7 @@ func copyEverything(ctx context.Context, source *deployment, pgStore *store.Stor
 			return "", 0, err
 		}
 		if saved != nil {
-			logger.Info("carrying on from the last run here", "customer", as, "cursor", *saved)
+			logger.Info("carrying on from the last run here", "app_id", as, "cursor", *saved)
 			return as, *saved, nil
 		}
 	}
@@ -207,7 +198,7 @@ func copyEverything(ctx context.Context, source *deployment, pgStore *store.Stor
 	// export names, before its first row is written.
 	decided := as != ""
 	var cursor *int64
-	rows := int64(0)
+	rows, leftOut := int64(0), 0
 	decoder := json.NewDecoder(body)
 	for {
 		var line exportLine
@@ -232,15 +223,24 @@ func copyEverything(ctx context.Context, source *deployment, pgStore *store.Stor
 					return "", 0, err
 				}
 				if saved != nil {
-					logger.Info("carrying on from the last run here", "customer", customerID, "cursor", *saved)
+					logger.Info("carrying on from the last run here", "app_id", customerID, "cursor", *saved)
 					return customerID, *saved, nil
 				}
 			}
 			if err := reservation.Cover(ctx, line.Table, line.Row); err != nil {
 				return "", 0, err
 			}
-			if err := pgStore.ImportRow(ctx, customerID, line.Table, line.Row); err != nil {
+			err := pgStore.ImportRow(ctx, customerID, line.Table, line.Row)
+			if left, ok := errors.AsType[*store.NumbersLeftOutError](err); ok {
+				leftOut += len(left.Numbers)
+				continue
+			}
+			if err != nil {
 				return "", 0, err
+			}
+			if key := store.SkippedRow(line.Table, line.Row); key != "" {
+				logger.Warn(skippedRowMessage, "row", key)
+				continue
 			}
 			rows++
 		case line.Cursor != nil:
@@ -262,17 +262,21 @@ func copyEverything(ctx context.Context, source *deployment, pgStore *store.Stor
 			return "", 0, err
 		}
 		if saved != nil {
-			logger.Info("carrying on from the last run here", "customer", customerID, "cursor", *saved)
+			logger.Info("carrying on from the last run here", "app_id", customerID, "cursor", *saved)
 			return customerID, *saved, nil
 		}
 	}
-	if err := pgStore.SaveMoveCursor(ctx, customerID, source.url, cursor, asked); err != nil {
+	if err := pgStore.MoveCursors.Upsert(ctx, &store.MoveCursor{CustomerID: customerID, Source: source.url, Cursor: cursor, ReadAt: asked}); err != nil {
 		return "", 0, err
 	}
 
-	logger.Info("copied a customer", "customer", customerID, "rows", rows, "cursor", *cursor)
+	logger.Info("copied a customer", "app_id", customerID, "rows", rows, "cursor", *cursor)
+	warnLeftOut(logger, customerID, leftOut)
 	return customerID, *cursor, nil
 }
+
+// skippedRowMessage is what a run logs for a row the import leaves out (store.SkippedRow).
+const skippedRowMessage = "left out a custom connector definition with oauth2_client_credentials, which no connection can use"
 
 // carryOn answers the cursor a run for a customer carries on from: the one the last run here
 // saved, or nil for a copy of the export, which it marks started. A copy of the export writes
@@ -280,7 +284,7 @@ func copyEverything(ctx context.Context, source *deployment, pgStore *store.Stor
 // refused for an app this deployment already holds unless full asks for it.
 func carryOn(ctx context.Context, pgStore *store.Store, customerID, source string, full bool, retention time.Duration, asked time.Time) (*int64, error) {
 	if !full {
-		saved, err := pgStore.MoveCursor(ctx, customerID, source)
+		saved, err := pgStore.MoveCursors.Get(ctx, customerID, source)
 		if err != nil {
 			return nil, err
 		}
@@ -309,7 +313,7 @@ func carryOn(ctx context.Context, pgStore *store.Store, customerID, source strin
 	}
 	// The cursor is saved once the export has all been written; a run stopped before that leaves
 	// none, and the next run copies the export again.
-	return nil, pgStore.SaveMoveCursor(ctx, customerID, source, nil, asked)
+	return nil, pgStore.MoveCursors.Upsert(ctx, &store.MoveCursor{CustomerID: customerID, Source: source, ReadAt: asked})
 }
 
 // follow replays what happens at the source from the cursor onwards, until there is
@@ -342,15 +346,32 @@ func follow(ctx context.Context, source *deployment, pgStore *store.Store, reser
 					return err
 				}
 			}
-			if err := pgStore.ApplyChanges(ctx, customerID, page.Changes); err != nil {
+			err := pgStore.ApplyChanges(ctx, customerID, page.Changes)
+			left, leftOut := errors.AsType[*store.NumbersLeftOutError](err)
+			if err != nil && !leftOut {
 				return err
 			}
+			for _, change := range page.Changes {
+				// A delete removes a row, so it leaves none out, whatever payload it carries.
+				if change.Op == store.ChangeDelete {
+					continue
+				}
+				if key := store.SkippedRow(change.Table, change.Payload); key != "" {
+					logger.Warn(skippedRowMessage, "row", key)
+				}
+			}
+			logger.Info("caught up on changes", "changes", len(page.Changes), "cursor", page.Cursor)
+			if leftOut {
+				warnLeftOut(logger, customerID, len(left.Numbers))
+			}
+		}
+		// A page can move the cursor with no change on it: past changes the source leaves out.
+		if page.Cursor > cursor {
 			cursor = page.Cursor
-			logger.Info("caught up on changes", "changes", len(page.Changes), "cursor", cursor)
 		}
 		// Saved after every read rather than only one that brought changes: a read is what keeps
 		// the source recording the app's changes (carryOn).
-		if err := pgStore.SaveMoveCursor(ctx, customerID, source.url, &cursor, asked); err != nil {
+		if err := pgStore.MoveCursors.Upsert(ctx, &store.MoveCursor{CustomerID: customerID, Source: source.url, Cursor: &cursor, ReadAt: asked}); err != nil {
 			return err
 		}
 
@@ -371,6 +392,16 @@ func follow(ctx context.Context, source *deployment, pgStore *store.Store, reser
 	}
 }
 
+// warnLeftOut says how many numbers on the app's own trunk were not written, because another app
+// holds them here (store.NumbersLeftOutError). The move goes on without them.
+func warnLeftOut(logger *slog.Logger, customerID string, numbers int) {
+	if numbers == 0 {
+		return
+	}
+	logger.Warn("left out numbers on the app's own sip trunk that another app holds here: add them to a trunk "+
+		"(POST /v1/phone/trunks/{id}/numbers) once the move is over", "app_id", customerID, "numbers", numbers)
+}
+
 // caughtUpMessage is what --once prints when it has caught up. It names --as for the next run:
 // without it a run opens the source's export just to learn the app, which starts a capture there.
 func caughtUpMessage(cursor int64, customerID string) string {
@@ -388,10 +419,8 @@ func resumeMove(ctx context.Context, pgStore *store.Store, customerID string, ou
 	if err := pgStore.SkipOccurrencesBeforeCutOver(ctx, customerID, cutOver, nextAfter(cutOver)); err != nil {
 		return err
 	}
+	// A cut-over that fails part way still did the batches before it, which are reported first.
 	resumed, skipped, overLimit, campaigns, err := pgStore.ResumeMovedRows(ctx, customerID)
-	if err != nil {
-		return err
-	}
 	fmt.Fprintf(out, "resumed %d scheduled tasks\n", resumed)
 	if skipped > 0 {
 		fmt.Fprintf(out, "left %d scheduled tasks paused: their agent config is deleted or missing here\n", skipped)
@@ -399,6 +428,9 @@ func resumeMove(ctx context.Context, pgStore *store.Store, customerID string, ou
 	if overLimit > 0 {
 		fmt.Fprintf(out, "left %d scheduled tasks paused: their user already holds the most active tasks the agent config allows. "+
 			"Run --resume again once the user has made room; the oldest are resumed first\n", overLimit)
+	}
+	if err != nil {
+		return err
 	}
 	for _, id := range campaigns {
 		fmt.Fprintf(out, "campaign %s was still running or scheduled where it came from at the last --once, so it stays paused here: "+
@@ -445,9 +477,7 @@ type deployment struct {
 	url    string
 	key    string
 	secret string
-	// authType is the Stream-Auth-Type sent with the server token: AuthTypeJWT or AuthTypeServer.
-	authType string
-	client   *http.Client
+	client *http.Client
 }
 
 // get asks the source for something, as the backend it is.
@@ -460,18 +490,18 @@ func (d *deployment) get(ctx context.Context, path string, query map[string]stri
 	for name, value := range query {
 		values.Set(name, value)
 	}
-	// The Stream gateway in front of a hosted router reads the key from the query string,
-	// not from X-Api-Key; a router reached directly reads it from either.
 	values.Set(auth.APIKeyParam, d.key)
 	request.URL.RawQuery = values.Encode()
 
-	token, err := auth.ServerToken(d.secret, tokenLifetime)
+	claims := auth.TokenClaims{
+		Kind:      auth.KindServer,
+		ExpiresAt: time.Now().Add(tokenLifetime),
+	}
+	token, err := auth.SignTokenHS256("", d.secret, claims)
 	if err != nil {
 		return nil, err
 	}
-	request.Header.Set(auth.APIKeyHeader, d.key)
 	request.Header.Set("Authorization", "Bearer "+token)
-	request.Header.Set(auth.AuthTypeHeader, d.authType)
 
 	response, err := d.client.Do(request)
 	if err != nil {
@@ -485,12 +515,8 @@ func (d *deployment) get(ctx context.Context, path string, query map[string]stri
 	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
 		message, _ := io.ReadAll(io.LimitReader(response.Body, 2048))
 		response.Body.Close()
-		other := auth.AuthTypeServer
-		if d.authType == auth.AuthTypeServer {
-			other = auth.AuthTypeJWT
-		}
-		return nil, fmt.Errorf("%s %s: %s: %s (sent with --source-auth %s; a source that wants the other kind takes --source-auth %s)",
-			request.Method, path, response.Status, strings.TrimSpace(string(message)), d.authType, other)
+		return nil, fmt.Errorf("%s %s: %s: %s",
+			request.Method, path, response.Status, strings.TrimSpace(string(message)))
 	}
 	if response.StatusCode != http.StatusOK {
 		message, _ := io.ReadAll(io.LimitReader(response.Body, 2048))

@@ -1,13 +1,22 @@
 package core
 
 import (
+	"cmp"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"reflect"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
+	"unicode"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 )
 
 // Scheme is one way to acquire stored credentials, get an access credential from them, apply
@@ -46,17 +55,51 @@ type Scheme interface {
 // Static is a Scheme whose stored credentials are a token or key the developer supplied (PUT
 // /v1/agents/connections/{id}/credentials), handed out as they are and never renewed, such as
 // a personal access token. Nobody consents to one, so a credential the provider rejects is
-// fixed only by supplying another, never by a consent (AI-990). It is optional: a scheme that
-// does not implement it is not static.
+// fixed only by supplying another, never by a consent (AI-990). Revocation helpers skip
+// Scheme.Revoke for Static schemes because they have no provider grant to revoke; a future
+// static scheme that supports revocation should use a separate interface instead. It is
+// optional: a scheme that does not implement it is not static.
 type Static interface {
 	// StaticCredential marks the scheme. It does nothing.
 	StaticCredential()
+}
+
+// SecretValuer is a Scheme whose secret holds a name beside its secret values, such as
+// api_key's header name beside its key. Exchange.RedactCredential takes out of an answer the
+// values alone: an API's answer may name its own header, as its docs do, and that name is no
+// secret (AI-3675 R1.1). It is optional: every string of the secret of a scheme that does not
+// implement it is a secret value.
+type SecretValuer interface {
+	// SecretValues is each string of c's secret that is a secret value.
+	SecretValues(c AccessCredential) []string
 }
 
 // IsStatic reports whether the scheme schemes names name is Static. An unknown name is not.
 func IsStatic(schemes map[string]Scheme, name string) bool {
 	_, ok := schemes[name].(Static)
 	return ok
+}
+
+// TokenSharer is an optional Scheme interface for stored credentials whose tokens a provider
+// can reuse across consents, such as a refresh token or an access token that a later consent
+// adds scopes to. A scheme that does not implement it falls back to comparing stored payloads.
+type TokenSharer interface {
+	// SharesToken reports whether a and b hold any non-empty token in common, so revoking
+	// one at the provider could invalidate the other.
+	SharesToken(a, b StoredCredentials) bool
+}
+
+// CredentialsShareToken reports whether previous and current share a token so revoking
+// previous at the provider could invalidate current. Schemes implementing TokenSharer compare
+// their own fields; other schemes match only when scheme, version, and payload bytes match.
+func CredentialsShareToken(schemes map[string]Scheme, previous, current StoredCredentials) bool {
+	if previous.Scheme == "" || previous.Scheme != current.Scheme {
+		return false
+	}
+	if sharer, ok := schemes[previous.Scheme].(TokenSharer); ok {
+		return sharer.SharesToken(previous, current)
+	}
+	return previous.Version == current.Version && subtle.ConstantTimeCompare(previous.Payload, current.Payload) == 1
 }
 
 // Exporter is a Scheme whose access credential the app's backend may take and send to the
@@ -273,4 +316,340 @@ func (e *OutcomeError) Error() string {
 
 func (e *OutcomeError) Unwrap() error {
 	return e.Err
+}
+
+// EndpointError is an endpoint the router refused to call. It says the same whatever refused
+// it, for a caller to read: Err tells a name that does not resolve from one that resolves to a
+// private address, and is for logs (LoggedError).
+type EndpointError struct {
+	Endpoint string
+	Err      error
+}
+
+func endpointErrorMessage(endpoint string) string {
+	return fmt.Sprintf("the endpoint %q must be an https URL of a public host that has a DNS record", endpoint)
+}
+
+func (e *EndpointError) Error() string {
+	if e == nil {
+		return "<nil>"
+	}
+	return endpointErrorMessage(e.Endpoint)
+}
+
+func (e *EndpointError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
+// HostsLogged is an error whose text names URLs a log line keeps to their scheme and host
+// (KeepHosts), since their paths can carry a token: oauth2code's DiscoveryError names a
+// connector's endpoint and the well-known URLs built from its path, and a custom connector's
+// URL can hold a token in its path, such as https://host/mcp/s/<token>/mcp (AI-4862). Core
+// imports no adapter, so the adapter's error says it with this method.
+type HostsLogged interface {
+	error
+	LoggedWithHostsOnly()
+}
+
+// LoggedError is err as a log line has it: with why an EndpointError was refused, when one was,
+// and its endpoint kept to its scheme and host (capped at 200 bytes) or "<url>". An error with
+// text written for the log (LoggedText) is logged as that text alone, since its message can quote
+// what a caller or a provider sent. An error that wraps a HostsLogged is logged with every URL
+// kept to its scheme and host, or "<url>".
+func LoggedError(err error) string {
+	if isNilValue(err) {
+		return ""
+	}
+	loggedText, redactHosts := inspectLoggedError(err)
+	if loggedText != "" {
+		return loggedText
+	}
+	if redactHosts {
+		return keepHostsInError(err)
+	}
+	return err.Error()
+}
+
+// isNilValue returns true for nil and typed-nil errors because typed nils bypass == nil checks and panic on dereference.
+func isNilValue(err error) bool {
+	if err == nil {
+		return true
+	}
+	rv := reflect.ValueOf(err)
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Slice, reflect.Map, reflect.Func, reflect.Chan:
+		return rv.IsNil()
+	default:
+		return false
+	}
+}
+
+// inspectLoggedError avoids errors.As because stdlib errors.As calls Unwrap on typed-nil children and panics.
+func inspectLoggedError(err error) (loggedText string, redactHosts bool) {
+	var seenLoggedText bool
+	walkError(err, func(node error) bool {
+		if !seenLoggedText {
+			if written, ok := node.(interface{ LoggedText() string }); ok {
+				seenLoggedText = true
+				loggedText = written.LoggedText()
+				if loggedText != "" {
+					return false
+				}
+			}
+		}
+		switch node.(type) {
+		case HostsLogged, *EndpointError:
+			redactHosts = true
+		}
+		return true
+	})
+	return loggedText, redactHosts
+}
+
+func walkError(err error, visit func(error) bool) bool {
+	if isNilValue(err) {
+		return true
+	}
+	if !visit(err) {
+		return false
+	}
+	switch wrapped := err.(type) {
+	case interface{ Unwrap() []error }:
+		for _, child := range wrapped.Unwrap() {
+			if !walkError(child, visit) {
+				return false
+			}
+		}
+	case interface{ Unwrap() error }:
+		return walkError(wrapped.Unwrap(), visit)
+	}
+	return true
+}
+
+// errors.As cannot find the inner *url.Error because net/http formats Location parse errors with %v.
+const unparseableLocation = "failed to parse Location header"
+
+type collapsedErrorPrefix struct {
+	fixed string
+	delim string
+}
+
+// malformedHTTPResponsePrefixes lists net/textproto and net/http response errors we collapse because their suffixes quote raw provider lines that can hold secrets.
+var malformedHTTPResponsePrefixes = []collapsedErrorPrefix{
+	{fixed: "malformed MIME header initial line", delim: ":"},
+	{fixed: "malformed MIME header line", delim: ":"},
+	{fixed: "malformed MIME header: missing colon", delim: ":"},
+	{fixed: "unsupported transfer encoding", delim: ":"},
+	{fixed: "too many transfer encodings", delim: ":"},
+	{fixed: "malformed HTTP response", delim: ` "`},
+	{fixed: "malformed HTTP status code", delim: ` "`},
+	{fixed: "malformed HTTP version", delim: ` "`},
+	{fixed: "bad Content-Length", delim: ` "`},
+	{fixed: "invalid empty Content-Length", delim: ` "`},
+	{fixed: "http: message cannot contain multiple Content-Length headers", delim: "; got ["},
+	{fixed: "bad trailer key", delim: ` "`},
+}
+
+func collapseMalformedHTTPResponse(text string) (string, bool) {
+	bestIdx := -1
+	bestLen := 0
+	for _, p := range malformedHTTPResponsePrefixes {
+		if idx := strings.Index(text, p.fixed+p.delim); idx >= 0 && (bestIdx < 0 || idx < bestIdx) {
+			bestIdx = idx
+			bestLen = len(p.fixed)
+		}
+	}
+	if bestIdx >= 0 {
+		return text[:bestIdx+bestLen], true
+	}
+	return text, false
+}
+
+// HostOnlyURLOr reduces raw to scheme://host capped at quote.Limit, or returns fallback, because
+// paths, queries, userinfo, opaque URLs, and unsafe or invalid hostnames can leak secrets.
+func HostOnlyURLOr(raw, fallback string) string {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.Opaque != "" || hasUnsafeHost(parsed.Host) || hasInvalidHostname(parsed.Host, parsed.Hostname()) {
+		return fallback
+	}
+	return quote.Value(parsed.Scheme + "://" + parsed.Host)
+}
+
+func hostOnlyURL(raw string) string {
+	return HostOnlyURLOr(raw, redactedURL)
+}
+
+// hasUnsafeHost rejects %, ", \, spaces, and non-printable runes because parsed hosts can carry decoded IPv6 zones, quote escapes, or invisible separators.
+func hasUnsafeHost(host string) bool {
+	for _, r := range host {
+		if r == '%' || r == '"' || r == '\\' || !unicode.IsPrint(r) || unicode.IsSpace(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func keepHostsInError(err error) string {
+	return KeepHosts(replaceURLErrors(err.Error(), err))
+}
+
+type urlReplacement struct {
+	raw       string
+	sanitized string
+	indirect  bool
+}
+
+func replaceURLErrors(text string, err error) string {
+	var replacements []urlReplacement
+	collectURLErrors(err, &replacements)
+	return applyURLReplacements(text, replacements)
+}
+
+type textPiece struct {
+	text string
+	done bool
+}
+
+func applyURLReplacements(text string, replacements []urlReplacement) string {
+	replaced, _ := applyURLReplacementsTracked(text, replacements)
+	return replaced
+}
+
+type indexedURLReplacement struct {
+	urlReplacement
+	origIdx int
+}
+
+func applyURLReplacementsTracked(text string, replacements []urlReplacement) (string, []bool) {
+	if len(replacements) == 0 {
+		return text, nil
+	}
+	sorted := make([]indexedURLReplacement, len(replacements))
+	for i, r := range replacements {
+		sorted[i] = indexedURLReplacement{urlReplacement: r, origIdx: i}
+	}
+	// Direct replacements sort before indirect EndpointError.Err ones in the same raw group
+	// so hidden inner errors never take a sibling's slot.
+	slices.SortStableFunc(sorted, func(a, b indexedURLReplacement) int {
+		if c := cmp.Or(cmp.Compare(len(b.raw), len(a.raw)), cmp.Compare(a.raw, b.raw)); c != 0 {
+			return c
+		}
+		if a.indirect != b.indirect {
+			if !a.indirect {
+				return -1
+			}
+			return 1
+		}
+		return 0
+	})
+	matched := make([]bool, len(replacements))
+	pieces := []textPiece{{text: text}}
+	for i := 0; i < len(sorted); {
+		j := i + 1
+		for j < len(sorted) && sorted[j].raw == sorted[i].raw {
+			j++
+		}
+		pieces = replaceGroup(pieces, sorted[i:j], matched)
+		i = j
+	}
+	var b strings.Builder
+	b.Grow(len(text))
+	for _, p := range pieces {
+		b.WriteString(p.text)
+	}
+	return b.String(), matched
+}
+
+// replaceGroup applies group entries in order across pieces not marked done because identical
+// raw strings can wrap different inner errors.
+func replaceGroup(pieces []textPiece, group []indexedURLReplacement, matched []bool) []textPiece {
+	raw := group[0].raw
+	out := make([]textPiece, 0, len(pieces))
+	idx := 0
+	for _, p := range pieces {
+		if p.done {
+			out = append(out, p)
+			continue
+		}
+		rest := p.text
+		for {
+			pos := strings.Index(rest, raw)
+			if pos < 0 {
+				break
+			}
+			if pos > 0 {
+				out = append(out, textPiece{text: rest[:pos]})
+			}
+			entry := group[min(idx, len(group)-1)]
+			matched[entry.origIdx] = true
+			out = append(out, textPiece{text: entry.sanitized, done: true})
+			idx++
+			rest = rest[pos+len(raw):]
+		}
+		if rest != "" {
+			out = append(out, textPiece{text: rest})
+		}
+	}
+	return out
+}
+
+func collectURLErrors(err error, out *[]urlReplacement) {
+	if isNilValue(err) {
+		return
+	}
+	if u, ok := err.(*url.Error); ok {
+		var inner string
+		if !isNilValue(u.Err) {
+			inner = replaceURLErrors(u.Err.Error(), u.Err)
+			if strings.HasPrefix(inner, unparseableLocation+" ") {
+				inner = unparseableLocation
+			}
+		}
+		sanitized := fmt.Sprintf("%s %q: %s", u.Op, hostOnlyURL(u.URL), inner)
+		*out = append(*out, urlReplacement{raw: u.Error(), sanitized: sanitized})
+		return
+	}
+	if e, ok := err.(*EndpointError); ok {
+		sanitized := endpointErrorMessage(hostOnlyURL(e.Endpoint))
+		if !isNilValue(e.Err) {
+			innerStart := len(*out)
+			collectURLErrors(e.Err, out)
+			// EndpointError omits Err from its own Error() string, so descendant replacements
+			// are marked indirect and only apply when an outer error quotes Err again.
+			for i := innerStart; i < len(*out); i++ {
+				(*out)[i].indirect = true
+			}
+			sanitized += ": " + applyURLReplacements(e.Err.Error(), (*out)[innerStart:])
+		}
+		*out = append(*out, urlReplacement{raw: e.Error(), sanitized: sanitized})
+		return
+	}
+	before := len(*out)
+	switch wrapped := err.(type) {
+	case interface{ Unwrap() []error }:
+		for _, child := range wrapped.Unwrap() {
+			collectURLErrors(child, out)
+		}
+	case interface{ Unwrap() error }:
+		collectURLErrors(wrapped.Unwrap(), out)
+	}
+	// collectURLErrors applies child replacements before collapsing so already-redacted siblings in errors.Join stay intact.
+	raw := err.Error()
+	sanitized, matched := applyURLReplacementsTracked(raw, (*out)[before:])
+	if fixed, ok := collapseMalformedHTTPResponse(sanitized); ok {
+		*out = append((*out)[:before], urlReplacement{raw: raw, sanitized: fixed})
+	} else {
+		// We drop child replacements that matched no unconsumed piece of err.Error() because an
+		// omitted child can otherwise rewrite a sibling with the same text.
+		kept := (*out)[:before]
+		for i, r := range (*out)[before:] {
+			if matched[i] {
+				kept = append(kept, r)
+			}
+		}
+		*out = kept
+	}
 }

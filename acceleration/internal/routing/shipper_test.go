@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/alerts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
@@ -492,6 +493,60 @@ func (s *WriterSuite) TestARejectedRowIsKeptAndCounted() {
 	s.Len(s.events(service), 1)
 }
 
+func (s *WriterSuite) TestTheUnownedAlertNamesTheAppWhoseRowsWaitUntilItJoinsOne() {
+	service := s.usageService()
+	writer := s.shippingWriter(service, nil)
+	writer.enqueue(s.row(func(request *store.Request) {
+		request.StartedAt, request.APIKey = time.Now().UTC().Add(-time.Hour), "job:crawler"
+	}))
+	s.written(1)
+	sweeper := s.sweeper(service.Client)
+	var unowned alerts.Condition
+	for _, condition := range Alerts(time.Minute) {
+		if condition.Name == "unowned" {
+			unowned = condition
+		}
+	}
+
+	s.swept(sweeper)
+
+	held := unowned.Items(time.Now())
+	s.Require().Contains(held, s.customer)
+	s.EqualValues(1, held[s.customer]["waiting_rows"], "rows, however many sweeps passed over them")
+	s.EqualValues(25, held[s.customer]["cost_micros"])
+	s.Equal([]store.UnownedGroup{{APIKey: "job:crawler", Modality: "llm", Provider: "openai", Model: "gpt", Rows: 1, CostMicros: 25}},
+		held[s.customer]["written_by"])
+	s.swept(sweeper)
+	s.EqualValues(1, unowned.Items(time.Now())[s.customer]["waiting_rows"], "a second sweep counts the same row once")
+
+	s.Require().NoError(s.store.Organizations.Ensure(s.ctx, s.organization))
+	s.Require().NoError(s.store.Apps.Upsert(s.ctx, &store.App{ID: s.customer, OrganizationID: s.organization, Name: s.customer}))
+	s.swept(sweeper)
+
+	s.NotContains(unowned.Items(time.Now()), s.customer)
+}
+
+func (s *WriterSuite) TestACountThatFailsKeepsTheAppsTheLastOneFound() {
+	service := s.usageService()
+	writer := s.shippingWriter(service, nil)
+	writer.enqueue(s.row(nil))
+	s.written(1)
+	sweeper := s.sweeper(service.Client)
+	s.Require().NoError(sweeper.count(s.ctx))
+	s.Require().Len(*sweeper.unowned.Load(), 1)
+	// Reading the memberships fails while the table is gone.
+	_, err := s.store.GlobalDB().ExecContext(s.ctx, "ALTER TABLE apps RENAME TO apps_gone")
+	s.Require().NoError(err)
+	defer func() {
+		_, err := s.store.GlobalDB().ExecContext(s.ctx, "ALTER TABLE apps_gone RENAME TO apps")
+		s.Require().NoError(err)
+	}()
+
+	s.Error(sweeper.count(s.ctx))
+
+	s.Len(*sweeper.unowned.Load(), 1)
+}
+
 func (s *WriterSuite) TestARowWithNoOrganizationWaitsForOne() {
 	before := testutil.ToFloat64(usageUnowned)
 	service := s.usageService()
@@ -508,7 +563,8 @@ func (s *WriterSuite) TestARowWithNoOrganizationWaitsForOne() {
 	s.Zero(sweeper.unshipped.Load(), "counted by unowned, which warns, and not by the shipping gauges, which page")
 	s.Contains(s.logs.String(), "app="+s.customer)
 
-	s.Require().NoError(s.store.JoinOrganization(s.ctx, s.customer, s.organization))
+	s.Require().NoError(s.store.Organizations.Ensure(s.ctx, s.organization))
+	s.Require().NoError(s.store.Apps.Upsert(s.ctx, &store.App{ID: s.customer, OrganizationID: s.organization, Name: s.customer}))
 	s.swept(sweeper)
 
 	rows := s.shipped(1)

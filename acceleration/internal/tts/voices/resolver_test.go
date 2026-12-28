@@ -6,9 +6,9 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/appconfig"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
 // ResolverSuite covers a voice that is not the customer's own, which needs no database:
@@ -37,7 +37,7 @@ func (s *ResolverSuite) TestAVoiceTheProviderDoesNotHaveIsRefusedAsTheCallersMis
 	_, err := s.resolver.ResolveVoice(s.ctx, "acme", "elevenlabs", "Sara")
 
 	s.Require().ErrorIs(err, routing.ErrRequest, "the router moves on rather than marking the provider down")
-	s.Contains(err.Error(), `"Sarah - Mature, Reassuring, Confident" (EXAVITQu4vr4xnSDxMaL)`)
+	s.Contains(err.Error(), `use the voice "Sarah - Mature, Reassuring, Confident" with ID "EXAVITQu4vr4xnSDxMaL"`)
 }
 
 func (s *ResolverSuite) TestAVoiceTheProviderHasIsPassedThroughAsAsked() {
@@ -51,7 +51,7 @@ func (s *ResolverSuite) TestAVoiceAskedForAsTheirOwnIsNeverLookedUpInALibrary() 
 	_, err := s.resolver.ResolveVoice(s.ctx, "acme", "elevenlabs", options.OwnVoicePrefix+"Rachel")
 
 	// What the resolver said before it had a library.
-	s.EqualError(err, `voices: "Rachel" is not one of this customer's voices`)
+	s.EqualError(err, `the voice "Rachel" does not exist`)
 	s.Equal(0, s.library.lookups)
 }
 
@@ -70,7 +70,7 @@ func (s *ResolverSuite) TestAVoiceNoProviderLooksUpIsNeverAskedOfTheStore() {
 	catalogue := NewCatalogue()
 	catalogue.Register("elevenlabs", s.library)
 	// A store with no database behind it: asking it panics.
-	resolver := NewResolver(new(appconfig.Store), catalogue)
+	resolver := NewResolver(new(store.Store), catalogue)
 
 	s.NotPanics(func() {
 		s.Empty(resolver.Unvouched(s.ctx, "acme", cartesiaID, []string{"elevenlabs", "cartesia"}))

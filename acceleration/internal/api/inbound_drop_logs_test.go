@@ -18,7 +18,7 @@ import (
 
 // ids is how a drop line names the test's provider app, customer, connection and config.
 func (s *SlackChannelSuite) ids() string {
-	return "connector=slack_bot provider_app=" + s.app.ProviderAppID + " customer=" + s.customerID() +
+	return "connector=slack_bot provider_app=" + s.app.ProviderAppID + " app_id=" + s.customerID() +
 		" connection=" + s.bot.ConnectionID + " config=" + s.config.ID
 }
 
@@ -86,10 +86,10 @@ func (s *SlackChannelSuite) TestAnEventForAProviderAppNobodyHoldsIsLoggedAtInfo(
 	before := len(s.logged.String())
 	unknown := "A0000UNKNOWN" + strings.ToUpper(strings.ReplaceAll(s.utils.uuid(), "-", ""))[:8]
 
-	status, _ := s.slack.Deliver(s.server.URL+providerAppEventsPath+"slack_bot/"+unknown, s.secret,
+	status, _ := s.slack.Deliver(s.eventsURL("slack_bot", unknown), s.secret,
 		s.message("U0000ALICE", "synthetic unknown text", "1759740000.004600", ""), 0)
 
-	s.Equal(http.StatusNotFound, status, "as before")
+	s.Equal(http.StatusUnauthorized, status)
 	logged := s.since(before)
 	s.Contains(logged, `level=INFO msg="dropped a provider app's event: no customer holds the provider app with a signing secret" `+
 		"connector=slack_bot provider_app="+unknown)
@@ -97,7 +97,7 @@ func (s *SlackChannelSuite) TestAnEventForAProviderAppNobodyHoldsIsLoggedAtInfo(
 }
 
 // A provider app of a connector whose channel does not read the app's events (github has no
-// channel) takes none: 404 as before, and a line that says why.
+// channel) takes none. It gets the answer to a bad signature, and the log has a line that says why.
 func (s *SlackChannelSuite) TestAnEventForAProviderAppOfAConnectorWithoutAChannelIsLoggedAtInfo() {
 	appID := "synthetic-github-" + s.utils.uuid()
 	secret := "synthetic-github-signing-" + s.utils.uuid()
@@ -109,18 +109,17 @@ func (s *SlackChannelSuite) TestAnEventForAProviderAppOfAConnectorWithoutAChanne
 	record.SigningSecretSealed, err = s.sealer.SealWithAAD(secret, providerAppAAD(record.CustomerID, "github", appID))
 	s.Require().NoError(err)
 	record.SigningKEKVersion = s.sealer.CurrentVersion()
-	_, err = s.store.PutConnectorOAuthClient(context.Background(), record)
+	_, err = s.store.ConnectorOAuthClients.Upsert(context.Background(), record)
 	s.Require().NoError(err)
 	s.T().Cleanup(func() {
-		s.Require().NoError(s.store.DeleteConnectorOAuthClient(context.Background(), s.customerID(), "github", core.ClientCustomer))
+		s.Require().NoError(s.store.ConnectorOAuthClients.Delete(context.Background(), s.customerID(), "github", core.ClientCustomer))
 	})
 	before := len(s.logged.String())
 
-	status, _ := s.slack.Deliver(s.server.URL+providerAppEventsPath+"github/"+appID, secret, []byte(`{"synthetic":"github"}`), 0)
+	s.answeredAsABadSignature("github/" + appID)
 
-	s.Equal(http.StatusNotFound, status, "as before")
-	s.Contains(s.since(before), `level=INFO msg="dropped a provider app's event: the connector has no channel verified with the app's own secret" `+
-		"connector=github provider_app="+appID+" customer="+s.customerID())
+	s.Contains(s.since(before), `level=INFO msg="dropped a provider app's event: the connector reads no provider app's events" `+
+		"connector=github provider_app="+appID+" app_id="+s.customerID())
 }
 
 // A message the manifest skips is not "no message": its skip line says why, and the
@@ -147,7 +146,7 @@ func (s *WhatsAppChannelSuite) TestADeliveryReportIsLoggedAtInfoAsCarryingNoMess
 
 	s.nothingLinked()
 	logged := s.logged.String()[before:]
-	s.Contains(logged, `level=INFO msg="a connector event carried no message" connector=whatsapp provider_app=`+s.app+" customer="+s.customerID())
+	s.Contains(logged, `level=INFO msg="a connector event carried no message" connector=whatsapp provider_app=`+s.app+" app_id="+s.customerID())
 	s.NotContains(logged, "16505551234")
 }
 

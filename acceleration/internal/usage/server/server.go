@@ -115,7 +115,9 @@ func (s *Server) register(router chi.Router) huma.API {
 					"Reachable only inside the cluster, from the producers, the routers and the operator's management " +
 					"tools.\n\nA request whose shape the schema refuses is a 422. The management API's own failures carry a " +
 					"`code` beside the problem's fields: `invalid_request` (400), `unauthenticated` (401), `not_configured` " +
-					"(404: the service has no manage key), `default_tier` and `idempotency_key_reused` (409).",
+					"(404: the service has no manage key), `default_tier` and `idempotency_key_reused` (409). A report " +
+					"answers a date, range, limit or tier it refuses with `validation_failed` (400), and a cursor it refuses " +
+					"with `invalid_request` (400). A from or to that is missing or empty, and a limit that is not a number, are a 422.",
 			},
 			Servers: []*huma.Server{{URL: "http://localhost:8070"}},
 			Components: &huma.Components{
@@ -202,7 +204,19 @@ func (s *Server) register(router chi.Router) huma.API {
 		Security: security,
 		Errors:   []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusRequestEntityTooLarge, http.StatusServiceUnavailable},
 	}, s.standings)
+	huma.Register(api, huma.Operation{
+		OperationID: "readTiers",
+		Method:      http.MethodGet,
+		Path:        usage.PathTiers,
+		Summary:     "List the tiers",
+		Description: "Every tier row, by name. A tier string with no row follows the `default` row. If there is no " +
+			"`default` row, such a tier string fails closed and has no limits.",
+		Tags:     []string{tag},
+		Security: security,
+		Errors:   []int{http.StatusUnauthorized, http.StatusServiceUnavailable},
+	}, s.listTiers)
 	s.registerAccounts(api)
+	s.registerReports(api)
 	s.registerManage(api)
 	return api
 }

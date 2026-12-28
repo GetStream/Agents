@@ -11,6 +11,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
@@ -67,9 +68,10 @@ type Vendor struct {
 	// means password, which is what a vendor that can send credentials uses.
 	TrunkAuth TrunkAuth `yaml:"trunk_auth"`
 	// Signalling are the addresses this vendor's SIP traffic comes from, as IPs or CIDR
-	// blocks. They are only needed by a vendor that authenticates by address, and some
-	// vendors issue them per account rather than publishing them, which is why this is
-	// declared rather than compiled in.
+	// blocks. A vendor that authenticates by address needs them; a password vendor that
+	// declares them has its trunks refuse every other address too. Some vendors issue them
+	// per account rather than publishing them, which is why this is declared rather than
+	// compiled in.
 	Signalling []string `yaml:"signalling"`
 	// AsksForTrunk means the vendor asks the router on every inbound call where to send it,
 	// and is answered with the trunk kept at attach. Its numbers need the trunk's password
@@ -230,7 +232,7 @@ func (r *Registry) Lookup(name string) (Vendor, bool) { return r.config.Lookup(n
 func (r *Registry) Open(name string) (Provider, error) {
 	vendor, declared := r.Lookup(name)
 	if !declared {
-		return nil, stack.Wrap(Invalid(fmt.Errorf("phone: %q is not a known vendor", name)))
+		return nil, stack.Wrap(Invalid(fmt.Errorf("the vendor %q does not exist", quote.Value(name))))
 	}
 
 	r.mu.RLock()
@@ -250,7 +252,7 @@ func (r *Registry) Open(name string) (Provider, error) {
 
 	provider, err := factory()
 	if err != nil {
-		return nil, stack.Wrap(err)
+		return nil, stack.Wrap(lastingError{err})
 	}
 
 	r.mu.Lock()

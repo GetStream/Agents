@@ -23,6 +23,8 @@ import (
 type ChatInboundStartupSuite struct {
 	suite.Suite
 	settings config.Config
+	// logger is what run logs to; the discarding one unless a test reads the log.
+	logger *slog.Logger
 	// stopped is closed when run returns, with what it returned in err.
 	stopped chan struct{}
 	err     error
@@ -34,6 +36,8 @@ func TestChatInboundStartupSuite(t *testing.T) {
 
 func (s *ChatInboundStartupSuite) SetupTest() {
 	s.settings = config.Defaults()
+	s.logger = slog.New(slog.DiscardHandler)
+	s.settings.Development = true
 	s.settings.Auth.Mode = string(auth.NoAuth)
 	s.settings.Limits.Mode = config.LimitsOff
 }
@@ -91,7 +95,7 @@ func (s *ChatInboundStartupSuite) TestWithAKeyAnUnsignedDeliveryIsRefused() {
 func (s *ChatInboundStartupSuite) start() {
 	s.stopped = make(chan struct{})
 	go func() {
-		s.err = run(s.settings, slog.New(slog.DiscardHandler))
+		s.err = run(s.settings, s.logger)
 		close(s.stopped)
 	}()
 	s.T().Cleanup(func() {
@@ -108,4 +112,85 @@ func (s *ChatInboundStartupSuite) start() {
 			s.Fail("the router did not stop on SIGTERM")
 		}
 	})
+}
+
+// The router's access line names the release the binary was built from, which run passes on
+// to the server: a line that lost it could not tell one rollout's errors from the last's.
+func (s *ChatInboundStartupSuite) TestTheAccessLineNamesTheRelease() {
+	previous := release
+	release = "v9.9.9-test"
+	s.T().Cleanup(func() { release = previous })
+	logged := &lockedBuffer{}
+	s.logger = slog.New(slog.NewTextHandler(logged, nil))
+	opened, err := net.Listen("tcp", "127.0.0.1:0")
+	s.Require().NoError(err)
+	s.settings.Addr = opened.Addr().String()
+	s.Require().NoError(opened.Close())
+
+	s.start()
+
+	transport := &http.Transport{}
+	s.T().Cleanup(transport.CloseIdleConnections)
+	client := http.Client{Timeout: time.Second, Transport: transport}
+	s.Require().Eventually(func() bool {
+		response, err := client.Get("http://" + s.settings.Addr + "/v1/account")
+		if err != nil {
+			return false
+		}
+		s.Require().NoError(response.Body.Close())
+		for line := range strings.Lines(logged.String()) {
+			if strings.Contains(line, `msg="served a request"`) && strings.Contains(line, " path=/v1/account ") {
+				s.Contains(line, " build_version=v9.9.9-test")
+				return true
+			}
+		}
+		return false
+	}, 30*time.Second, 50*time.Millisecond)
+}
+
+// A key set that does not read stops the router at start, in every auth mode, rather than leaving
+// it to refuse every hook the gateway sends.
+func (s *ChatInboundStartupSuite) TestASigningKeySetThatDoesNotReadStopsTheRouter() {
+	s.settings.Auth.Mode = string(auth.NoAuth)
+	s.settings.Auth.SigningKeys = "not-a-key-set"
+	s.settings.Addr = freeAddress(s.T())
+
+	s.start()
+
+	select {
+	case <-s.stopped:
+		s.ErrorContains(s.err, "auth.signing_keys")
+	case <-time.After(10 * time.Second):
+		s.Fail("the router started with a signing key set that does not read")
+	}
+}
+
+// The router hands its signing keys on to the API server, which refuses to start in proxy mode
+// without them.
+func (s *ChatInboundStartupSuite) TestAProxyRouterWithSigningKeysStarts() {
+	s.settings.Auth.Mode = string(auth.Proxy)
+	s.settings.Auth.SigningKeys = "v1:test-signing-key-at-least-32-bytes"
+	s.settings.Addr = freeAddress(s.T())
+
+	s.start()
+
+	client := http.Client{Timeout: time.Second, Transport: &http.Transport{}}
+	s.T().Cleanup(client.CloseIdleConnections)
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		select {
+		case <-s.stopped:
+			s.Require().NoError(s.err, "the router stopped instead of serving")
+			s.FailNow("the router stopped without an error")
+		default:
+		}
+		response, err := client.Get("http://" + s.settings.Addr + "/health")
+		if err == nil {
+			s.Require().NoError(response.Body.Close())
+			s.Equal(http.StatusOK, response.StatusCode)
+			return
+		}
+		s.Require().True(time.Now().Before(deadline), "the router never answered: %v", err)
+		time.Sleep(50 * time.Millisecond)
+	}
 }

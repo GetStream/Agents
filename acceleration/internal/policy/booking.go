@@ -53,11 +53,11 @@ var (
 
 // errBookingUnchecked is a booking refused because the organization's money could not be read.
 var errBookingUnchecked = uncheckedWith(ErrSpendCheckUnavailable,
-	"the organization's credit could not be checked, so the purchase was not made; try again shortly")
+	"the router cannot check the credit of the organization now: try again later")
 
 // errUnfunded is a booking refused because the organization's only credit is trial credit.
 var errUnfunded = refusedWith(ErrTopUpRequired,
-	"buying numbers and registering for 10DLC take a top-up first: trial credit does not cover them")
+	"the organization has only trial credit: add credit to buy phone numbers or to register for 10DLC")
 
 // Book sets micros of the owner's organization's credit aside for a purchase, before its vendor
 // is asked, for at most BookingTTL. It reads the organization's standing from the usage service
@@ -84,6 +84,7 @@ func (e *Enforcer) Book(ctx context.Context, owner routing.Owner, micros int64) 
 	if organization == "" {
 		return routing.NoBooking, nil
 	}
+	readFrom := time.Now()
 	read, cancel := context.WithTimeout(ctx, bookingTimeout)
 	standings, err := e.settings.Usage.Standings(read, usage.StandingQuery{Organizations: []usage.StandingOrganization{
 		{OrganizationID: organization, OrganizationTier: attributed.OrganizationTier},
@@ -93,6 +94,8 @@ func (e *Enforcer) Book(ctx context.Context, owner routing.Owner, micros int64) 
 		return e.bookingRefused(organization, "unchecked", errBookingUnchecked, err)
 	}
 	standing := standings[0]
+	e.money.want(organization)
+	e.money.keepStanding(organization, standing, readFrom, time.Now())
 	if standing.Status == usage.AccountSuspended {
 		return e.bookingRefused(organization, "suspended", ErrSuspended, nil)
 	}
@@ -117,17 +120,17 @@ func (e *Enforcer) Book(ctx context.Context, owner routing.Owner, micros int64) 
 	}
 	if !booked {
 		reason, refusal := "spend_hard_limit", refusedWith(ErrSystemLimit,
-			"this costs %s, which would take the organization past its spend hard limit", dollars(need))
+			"the purchase of %s would put the organization over its spend hard limit", dollars(need))
 		if credit-others < need {
 			reason, refusal = reasonNoCredit, refusedWith(ErrNoCredits,
-				"the organization has %s of credit to spend, and this costs %s; add credit first",
-				dollars(max(credit-others, 0)), dollars(need))
+				"the purchase costs %s, and the organization has %s of available credit: add credit first",
+				dollars(need), dollars(max(credit-others, 0)))
 		}
-		e.limitHit(organization, owner.CustomerID, attributed.OrganizationTier, reason, true, refusal)
+		e.limitHit(organization, owner.CustomerID, attributed.OrganizationTier, reason, standing.GrantedMicros, true, refusal)
 		return e.bookingRefused(organization, reason, refusal, nil)
 	}
 
-	b := &booking{enforcer: e, organization: organization, id: id}
+	b := &booking{ctx: context.WithoutCancel(ctx), enforcer: e, organization: organization, id: id}
 	if !e.money.off() && micros > 0 {
 		if err := e.Reserve(owner, id, micros, BookingTTL); err != nil {
 			b.Release()
@@ -189,6 +192,9 @@ func hardLimitRoom(standing usage.Standing, now time.Time) int64 {
 
 // booking is credit Book set aside.
 type booking struct {
+	// ctx is the context of the request that booked it, without its cancellation: the
+	// purchase settles after that request is gone.
+	ctx          context.Context
 	enforcer     *Enforcer
 	organization string
 	id           uuid.UUID
@@ -212,7 +218,7 @@ func (b *booking) finish(verb string) {
 	if b.reserved {
 		e.Release(b.id)
 	}
-	if err := e.bookings(b.organization).finish(context.Background(), b.id, verb); err != nil {
+	if err := e.bookings(b.organization).finish(b.ctx, b.id, verb); err != nil {
 		e.logger.Warn("could not settle a booking, which expires on its own",
 			append(who(b.organization), "verb", verb, "expires_in", BookingTTL, "error", err)...)
 	}

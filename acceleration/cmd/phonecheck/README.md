@@ -147,8 +147,9 @@ When you are done, put the number back as you found it.
 customer would: `GET /v1/phone/numbers` lists them, `GET /v1/phone/numbers/available` and
 `POST /v1/phone/numbers` find and buy one, `POST /v1/phone/numbers/{e164}/attach` attaches it
 for inbound, and `DELETE /v1/phone/numbers/{e164}` releases it. A local router in
-`auth.mode: noauth` takes the customer in `X-Customer-Id`. Attaching a Telnyx number needs
-`ROUTER_AUTH_KEK` on the router.
+`auth.mode: noauth` (which also needs `DEVELOPMENT=true`) takes the customer as the `app_id` of an
+unsigned JWT in `Authorization: Bearer`, which `-customer` sets. Attaching a Telnyx number needs
+a key encryption key on the router: `ROUTER_DEV_KEK` locally.
 
 From `acceleration/cmd/phonecheck`:
 
@@ -169,7 +170,9 @@ Flags, shared by both:
 | `-customer` | empty | Customer id. Empty uses `STREAM_ACCELERATION_CUSTOMER_ID` |
 | `-agent-number` | none, required | The router's number the agent is on |
 | `-person-number` | none, required | The number the person side is on |
+| `-tts` | `inworld/inworld-tts-2-flash` | The agent's voice model |
 | `-talk` | `20s` | How long the person stays on |
+| `-digits` | empty | Keys the person presses after the marker sentence. Inbound only: `0-9`, `*` and `#` |
 | `-runs` | `1` | How many calls, one after another |
 | `-sip-lookup-from` | `us` | Where to resolve the Stream SIP host from |
 | `-region` | empty | Free label, logged as `region_label`. Changes nothing |

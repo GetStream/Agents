@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +16,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -24,60 +27,79 @@ import (
 // ErrBudgetSpent is billable work past one of the customer's own spend limits on any subject
 // but an end user: the organization, an app, a key, a category or a team. The message names
 // which limit and when it resets.
-var ErrBudgetSpent = errors.New("policy: the spend limit is reached")
+var ErrBudgetSpent = errors.New("a spend limit is reached")
 
 // ErrNoCredits is billable work asked for by an organization whose prepaid balance is spent, or
 // whose balance could not be read for long enough that its tier refuses work it cannot bill.
-var ErrNoCredits = errors.New("policy: no credit left")
+var ErrNoCredits = errors.New("the organization has no credit left")
 
 // ErrTopUpRequired is a purchase, such as a number or a 10DLC registration, asked for by an
 // organization whose only credit is trial credit: Stream pays a vendor for it on the
 // organization's behalf, which takes a top-up or credit from Stream's staff first.
-var ErrTopUpRequired = errors.New("policy: a top-up is required first")
+var ErrTopUpRequired = errors.New("the organization has only trial credit: add credit first")
 
 // ErrSuspended is any work asked for by an organization the operator has suspended. Why stays
 // with the operator, as for a telephony suspension (internal/phone/phone.go).
-var ErrSuspended = errors.New("policy: this organization is suspended; contact support")
+var ErrSuspended = errors.New("the organization is suspended: contact support")
 
 // ErrSystemLimit is billable work asked for by an organization that has spent its spend hard
 // limit for the day or the month (usage.Limits.SpendHardLimit), whatever its credit.
-var ErrSystemLimit = errors.New("policy: the organization's spend hard limit is reached")
+var ErrSystemLimit = errors.New("the organization reached its spend hard limit")
 
 // Code is the short code a refusal of money is known by, as the API answers it and a campaign
 // records it, or "" for any other error.
 func Code(err error) string {
 	switch {
 	case errors.Is(err, ErrSuspended):
-		return "account_suspended"
+		return errcode.AccountSuspended
 	case errors.Is(err, ErrNoCredits):
-		return "insufficient_credits"
+		return errcode.InsufficientCredits
 	case errors.Is(err, ErrTopUpRequired):
-		return "top_up_required"
+		return errcode.TopUpRequired
 	case errors.Is(err, ErrSystemLimit):
-		return "system_limit_reached"
+		return errcode.SystemLimitReached
 	case errors.Is(err, ErrBudgetSpent):
-		return "spend_limit_reached"
+		return errcode.SpendLimitReached
 	case errors.Is(err, ErrUserLimit):
-		return "user_limit_reached"
+		return errcode.UserLimitReached
 	case errors.Is(err, ErrSpendCheckUnavailable):
-		return "spend_check_unavailable"
+		return errcode.SpendCheckUnavailable
 	}
 	return ""
 }
 
+// Refusal is a refusal of the kind Code names code, which Transient reports as unchecked says:
+// one read back from where it was kept, such as a conversation's failed reply, which reads as its
+// kind alone. It is nil for a code Code never gives.
+func Refusal(code string, unchecked bool) error {
+	for _, kind := range []error{ErrSuspended, ErrNoCredits, ErrTopUpRequired, ErrSystemLimit, ErrBudgetSpent, ErrUserLimit,
+		ErrSpendCheckUnavailable} {
+		if Code(kind) == code {
+			return &refused{kind: kind, message: kind.Error(), unchecked: unchecked}
+		}
+	}
+	return nil
+}
+
 // refused is a refusal of one of the kinds above, which reads as its message alone. resets is
 // when a spent limit's window ends, zero for the rest. unchecked says the money could not be
-// checked, rather than that it ran out. limit is the sandbox limit a sandbox refusal is over.
+// checked, rather than that it ran out. unheld says so for an organization with no paid credit
+// whose hold the shared Redis could not check (Unheld). limit is the sandbox limit a sandbox
+// refusal is over.
 type refused struct {
 	kind      error
 	message   string
 	resets    time.Time
 	unchecked bool
+	unheld    bool
 	limit     string
 }
 
 func (r *refused) Error() string { return r.message }
 func (r *refused) Unwrap() error { return r.kind }
+
+// Unchecked is what Transient reports, as a lease reads it (routing.Lease).
+func (r *refused) Unchecked() bool { return r.unchecked }
 
 func refusedWith(kind error, format string, args ...any) error {
 	return &refused{kind: kind, message: fmt.Sprintf(format, args...)}
@@ -97,13 +119,20 @@ func Transient(err error) bool {
 	return errors.As(err, &refusal) && refusal.unchecked
 }
 
-// errUnreadable is the refusal of billable work for an organization whose tier fails closed
-// and whose balance has not been read for MaxStale.
-var errUnreadable = uncheckedWith(ErrNoCredits, "the organization's balance could not be read, so work that costs money "+
-	"is refused until it can be; try again shortly")
+// Unheld reports whether err is a refusal Transient reports for an organization with no paid
+// credit, because the shared Redis could not check its hold. Work under way must not go on past
+// it with no hold: nothing else keeps that organization within its balance on every router.
+func Unheld(err error) bool {
+	var refusal *refused
+	return errors.As(err, &refusal) && refusal.unheld
+}
+
+// errUnreadable refuses billable work for an organization whose tier fails closed and whose
+// balance was never read, or was not read for MaxStale.
+var errUnreadable = uncheckedWith(ErrNoCredits, "the router cannot read the balance of the organization: try again later")
 
 // errNoBalance is the refusal of billable work for an organization with no credit left.
-var errNoBalance = refusedWith(ErrNoCredits, "the organization has no credit left; add credit to use models that cost money")
+var errNoBalance = refusedWith(ErrNoCredits, "the organization has no credit left: add credit first")
 
 const (
 	// standingsChunk is how many organizations one standings call asks about.
@@ -117,6 +146,13 @@ const (
 	// firstBatches how many batches are read at once.
 	firstWindow  = 15 * time.Millisecond
 	firstBatches = 4
+	// standingBatches is how many batches of first standings are read at once. A stream starts
+	// a batch every firstWindow, so 8 slots keep a read of up to 8 x 15 ms from making a call wait.
+	standingBatches = 8
+	// recheckTimeout bounds the wait for live standing reads before refusing with no credit,
+	// and recheckConcurrency bounds how many run at once.
+	recheckTimeout     = time.Second
+	recheckConcurrency = 8
 	// passTimeout bounds one pass of any loop.
 	passTimeout = time.Minute
 	// grantsTimeout bounds one read of the grants, on their own loop.
@@ -135,12 +171,13 @@ const (
 
 // The refusals the log and the would-refuse counter tell apart.
 const (
-	reasonSuspended  = "suspended"
-	reasonUnreadable = "balance_unreadable"
-	reasonNoCredit   = "no_credit"
-	reasonLimit      = "spend_limit"
-	reasonUserLimit  = "user_limit"
-	reasonLimitsRead = "limits_unreadable"
+	reasonSuspended      = "suspended"
+	reasonUnreadable     = "balance_unreadable"
+	reasonNoCredit       = "no_credit"
+	reasonMaxRequestCost = "max_request_cost"
+	reasonLimit          = "spend_limit"
+	reasonUserLimit      = "user_limit"
+	reasonLimitsRead     = "limits_unreadable"
 )
 
 // enforcers is every Enforcer of this process with a running loop, which the oldest-read gauge
@@ -187,16 +224,24 @@ type money struct {
 	// holdOf is the account each hold is kept under, by usage id, so an ack naming another
 	// organization still finds it.
 	holdOf map[uuid.UUID]string
-	// failModes is what each tier string's row said at the last standing that named it, for an
-	// organization not read yet.
+	// failModes holds each tier's fail mode, from the last tier list or a standing that landed
+	// after it. A standing of a tier with no row writes the default tier's entry and removes the
+	// tier's own. It answers for an organization whose balance has not been read yet.
 	failModes map[string]usage.FailMode
+	// failModeAt is when a standing last wrote each tier's fail mode, so a tier list read before
+	// that does not overwrite the newer mode.
+	failModeAt map[string]time.Time
+	// tiersListed is whether a tier list was read. Until then a tier with no mode in failModes is
+	// unknown and waits for MaxStale; after, it follows the default tier's mode in failModes.
+	tiersListed bool
 	// shippedAt is when the limits loop last asked the shard which held rows it shipped.
 	shippedAt time.Time
 
 	kick, kickLimits, kickGrants chan struct{}
 	// due is the warnings the last pass found due that the notices loop has not taken yet, and
 	// kickNotices wakes it.
-	due         []notice
+	due         []BalanceWarning
+	notices     publish.Enqueuer[BalanceWarning]
 	kickNotices chan struct{}
 	// ctx is the loops', which the first reads an admission waits on run under too (reads);
 	// stopping says stop has begun, after which no first read starts.
@@ -211,9 +256,20 @@ type money struct {
 	firstQueue     map[string]bool
 	firstGathering bool
 	firstSlots     chan struct{}
+	// standingQueue is the accounts the batch of first standings gathering now will read, in the
+	// order they were asked, and standingGathering whether one is; standingSlots bounds the
+	// batches read at once.
+	standingQueue     []string
+	standingGathering bool
+	standingSlots     chan struct{}
+	// recheckSlots bounds the live balance rechecks running at once.
+	recheckSlots chan struct{}
 
 	errorLogged once
-	refusals    quota.Throttle
+	// tiersErrorLogged spaces the tier read's error on its own: a usage service without the tier
+	// route fails it every Fresh, and that must not hide a failed standings read.
+	tiersErrorLogged once
+	refusals         quota.Throttle
 	// waiting spaces the warning about holds that wait on a read, per account.
 	waiting quota.Throttle
 
@@ -228,6 +284,20 @@ type money struct {
 	shared         map[uuid.UUID][]string
 	refreshedAt    time.Time
 	flushLogged    once
+	// totals holds the shares of this router's holds, summed by shared key. Every write to the
+	// shared Redis sends the sum as this router's total under that key (see totals.go).
+	totals totals
+	// checking counts, by usage id, the reservations that the shared Redis is checking now. A
+	// flush skips these ids. flushing holds the flush pass in flight for each id, and a check of
+	// that id waits for that pass.
+	checking map[uuid.UUID]int
+	flushing map[uuid.UUID]chan struct{}
+	// turns is, by organization, the reservations that wait for or hold the one check in the
+	// shared Redis this router runs for it at a time (reserve.go).
+	turns map[string]*turn
+
+	// unfunded caps aggregate billable spend across all unfunded organizations per UTC hour/day.
+	unfunded unfundedBreaker
 }
 
 // account is what an organization may do with money, read from the usage service (or from
@@ -238,11 +308,12 @@ type account struct {
 	// day and month.
 	standing usage.Standing
 	// limits are the customer's spend limits, indexed for lookup, and resets its resets of the
-	// current windows, read every Fresh; limitsRead is when they last landed, zero until then.
-	// limited is whether it has any.
+	// current windows, read every Fresh; limitsRead is when they last landed, zero until then,
+	// and limitsFrom when that read was asked for. limited is whether it has any.
 	limits     limitIndex
 	resets     []store.UsageReset
 	limitsRead time.Time
+	limitsFrom time.Time
 	limited    bool
 	// grants are its live grants, read every Fresh apart from the limits once it has one, each
 	// with what it had paid for; grantsFrom is when that read was asked for, which counts every
@@ -268,6 +339,17 @@ type account struct {
 	reading     chan struct{}
 	readingLate bool
 	firstFailed time.Time
+	// rechecking is a live standing read triggered before refusing with no credit, nil when
+	// none is under way; recheckFrom is when it was asked, and recheckLate says a waiter timed
+	// out on it.
+	rechecking  chan struct{}
+	recheckFrom time.Time
+	recheckLate bool
+	// standingReading is the batch that reads the first standing, which admissions wait on
+	// (firstStanding), nil when none is under way. firstMissed says an admission waited for the
+	// first standing and none landed in time.
+	standingReading chan struct{}
+	firstMissed     bool
 	// read is when the standing last landed, zero until the first. standingFrom is when the
 	// last standing that landed was asked for, spentFrom when the last read of every limited
 	// subject's spend that landed was, and throughFrom when the last of those that read the
@@ -345,15 +427,20 @@ func (s *subjectSpend) spentIn(interval usage.Interval, start time.Time) int64 {
 func (m *money) start(e *Enforcer) {
 	m.enforcer, m.settings = e, e.settings
 	m.accounts, m.holdOf, m.failModes = map[string]*account{}, map[uuid.UUID]string{}, map[string]usage.FailMode{}
+	m.failModeAt = map[string]time.Time{}
 	m.instance = uuid.NewString()
+	m.unfunded.init(m.settings, e.logger)
 	if m.settings.Mode == config.LimitsOff {
 		return
 	}
 	m.kick, m.kickLimits, m.kickGrants = make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}, 1)
 	m.kickNotices = make(chan struct{}, 1)
+	m.notices = e.settings.BalanceNotices
 	ctx, cancel := context.WithCancel(context.Background())
 	m.ctx, m.cancel = ctx, cancel
 	m.firstSlots = make(chan struct{}, firstBatches)
+	m.standingSlots = make(chan struct{}, standingBatches)
+	m.recheckSlots = make(chan struct{}, recheckConcurrency)
 	enforcers.Store(e, struct{}{})
 	m.loops.Add(5)
 	go m.every(ctx, m.settings.Fresh, m.kick, m.pass)
@@ -367,12 +454,50 @@ func (m *money) start(e *Enforcer) {
 		m.loops.Add(1)
 		go m.every(ctx, m.settings.FlushEvery, nil, m.flushPass)
 	}
-	db := e.config.DB()
+	db := e.config
 	reconcile := func(ctx context.Context) { m.reconcilePass(ctx, db) }
 	go func() {
 		reconcile(ctx)
 		m.every(ctx, reconcileEvery, nil, reconcile)
 	}()
+	if m.settings.Usage != nil {
+		// The tiers are read at start too, so the first calls already know their tier's fail mode.
+		m.loops.Add(1)
+		go func() {
+			m.tiersPass(ctx)
+			m.every(ctx, m.settings.Fresh, nil, m.tiersPass)
+		}()
+	}
+}
+
+// tiersPass reads every tier's fail mode. A failed read keeps the fail modes known so far.
+func (m *money) tiersPass(ctx context.Context) {
+	started := time.Now()
+	call, cancel := context.WithTimeout(ctx, readTimeout)
+	tiers, err := m.settings.Usage.Tiers(call)
+	cancel()
+	if err != nil {
+		m.failedReadSpacedBy(&m.tiersErrorLogged, "could not read the tiers, answering with the fail modes last read", err)
+		return
+	}
+	modes := map[string]usage.FailMode{usage.DefaultTier: usage.BuiltInDefaultTier().FailMode}
+	for _, tier := range tiers {
+		modes[tier.Name] = tier.FailMode
+	}
+	m.mu.Lock()
+	// A standing that landed while the list was read is newer, as when an operator changed or
+	// deleted the tier meanwhile, so what it wrote stays until the next list.
+	for tier, at := range m.failModeAt {
+		if at.After(started) {
+			if mode, ok := m.failModes[tier]; ok {
+				modes[tier] = mode
+			} else {
+				delete(modes, tier)
+			}
+		}
+	}
+	m.failModes, m.tiersListed = modes, true
+	m.mu.Unlock()
 }
 
 // stop ends the loops and waits for their passes to finish.
@@ -393,7 +518,7 @@ func (m *money) stop() {
 }
 
 // off says money is not enforced: nothing is read or held.
-func (m *money) off() bool { return m.settings.Mode == config.LimitsOff }
+func (m *money) off() bool { return m == nil || m.settings.Mode == config.LimitsOff }
 
 // want notes an organization in use, and asks both loops to read it at once when it has never
 // been asked for.
@@ -418,6 +543,20 @@ func (m *money) want(organizationID string) {
 func (m *money) wake() {
 	for _, kick := range []chan struct{}{m.kick, m.kickLimits} {
 		nudge(kick)
+	}
+}
+
+// tierChanged wakes the balance loop for a tracked organization
+// so its standing refreshes immediately.
+func (m *money) tierChanged(organizationID string) {
+	if m.off() {
+		return
+	}
+	m.mu.Lock()
+	_, known := m.accounts[organizationID]
+	m.mu.Unlock()
+	if known {
+		nudge(m.kick)
 	}
 }
 
@@ -469,7 +608,7 @@ func (m *money) inUse(now time.Time) []string {
 			acct.warning = warnings[key]
 			continue
 		}
-		if now.Sub(acct.used) > m.settings.Idle && len(acct.holds) == 0 && acct.reading == nil {
+		if now.Sub(acct.used) > m.settings.Idle && len(acct.holds) == 0 && acct.reading == nil && acct.rechecking == nil {
 			// Its folds are gone, so the ids still remembered for them are given back to the
 			// process's count.
 			for id := range acct.folded {
@@ -505,20 +644,30 @@ func (m *money) pass(ctx context.Context) {
 
 // landed keeps the standings a pass read, lets go of the holds they count, and returns the
 // warnings now due.
-func (m *money) landed(keys []string, standings map[string]usage.Standing, landed map[string]time.Time, unread map[string]bool, readFrom time.Time) []notice {
+func (m *money) landed(keys []string, standings map[string]usage.Standing, landed map[string]time.Time, unread map[string]bool, readFrom time.Time) []BalanceWarning {
 	now := time.Now()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var due []notice
+	var due []BalanceWarning
 	for _, key := range keys {
 		acct := m.accounts[key]
-		if acct == nil {
+		if acct == nil || readFrom.Before(acct.standingFrom) {
 			continue
 		}
 		if standing, ok := standings[key]; ok {
 			acct.standing, acct.read = standing, landed[key]
 			if standing.OrganizationTier != "" && standing.Tier.FailMode != "" {
-				m.failModes[standing.OrganizationTier] = standing.Tier.FailMode
+				// A tier with no row answers with the default tier's mode, so it is kept as that.
+				tier := standing.OrganizationTier
+				if standing.FallbackTier {
+					// The tier may have lost its row since the list was read, so its old mode goes
+					// at once, and a list read that started before now cannot bring it back.
+					delete(m.failModes, tier)
+					m.failModeAt[tier] = now
+					tier = usage.DefaultTier
+				}
+				m.failModes[tier] = standing.Tier.FailMode
+				m.failModeAt[tier] = now
 			}
 		}
 		if unread[key] {
@@ -583,8 +732,13 @@ func (m *money) standings(ctx context.Context, keys []string) (map[string]usage.
 
 // failedRead counts a background read that failed and logs it, at most once a minute.
 func (m *money) failedRead(message string, err error, args ...any) {
+	m.failedReadSpacedBy(&m.errorLogged, message, err, args...)
+}
+
+// failedReadSpacedBy is failedRead with the once-a-minute slot the caller names.
+func (m *money) failedReadSpacedBy(logged *once, message string, err error, args ...any) {
 	refreshErrors.Inc()
-	if m.errorLogged.due(logEvery) {
+	if logged.due(logEvery) {
 		m.enforcer.logger.Error(message, append(args, "error", err)...)
 	}
 }
@@ -613,8 +767,9 @@ func (m *money) oldest() time.Duration {
 // The order is suspension, then the balance, then the spend hard limit, then the customer's
 // limits. Nothing a customer writes lifts the spend hard limit. grants are those the work is
 // drawn from past the limits it has spent. An account or a limited subject this process never
-// read is read first, for at most FirstRead (firstRead).
-func (e *Enforcer) spendable(ctx context.Context, owner routing.Owner, decided decision) (refusal, spend error, grants []int64) {
+// read is read first, for at most FirstRead in all (firstRead, firstStanding). spent counts what
+// was spent alone, for work already running (AdmitRunning).
+func (e *Enforcer) spendable(ctx context.Context, owner routing.Owner, decided decision, spent bool) (refusal, spend error, grants []int64) {
 	m := &e.money
 	appID := owner.CustomerID
 	organization := decided.organization
@@ -633,7 +788,10 @@ func (e *Enforcer) spendable(ctx context.Context, owner routing.Owner, decided d
 		// An app in no organization bills nobody, and has only its own limits to keep to.
 		organization = appAccount(appID)
 	}
-	m.firstRead(ctx, organization, owner)
+	deadline := time.Now().Add(m.settings.FirstRead)
+	standing := m.askStanding(organization)
+	m.firstRead(ctx, organization, owner, deadline)
+	m.firstStanding(ctx, organization, standing, deadline)
 	now := time.Now()
 	m.mu.Lock()
 	acct := m.accounts[organization]
@@ -643,26 +801,240 @@ func (e *Enforcer) spendable(ctx context.Context, owner routing.Owner, decided d
 		return nil, nil, nil
 	}
 	acct.used = now
-	refusal, spend, reason, named := m.refusal(acct, organization, owner, decided, now, &grants)
+	refusal, spend, reason, named := m.refusal(acct, organization, owner, decided, now, spent, &grants)
 	seen := seenOf(acct)
 	m.mu.Unlock()
+	if reason == reasonNoCredit && m.recheckBalance(ctx, organization, now) {
+		grants = nil
+		now = time.Now()
+		m.mu.Lock()
+		if acct = m.accounts[organization]; acct != nil {
+			acct.used = now
+			refusal, spend, reason, named = m.refusal(acct, organization, owner, decided, now, spent, &grants)
+			seen = seenOf(acct)
+		}
+		m.mu.Unlock()
+	}
 	refusal, spend = e.answer(organization, appID, refusal, spend, reason, named, seen, now)
 	return refusal, spend, grants
 }
 
+// askStanding starts the first read of the standing of a billed account this process never
+// read, and returns what an admission waits on for it, or nil when there is nothing to wait
+// for. The read is made in a batch with the other accounts asked within firstWindow, so a burst
+// of first calls makes one call to the usage service per standingsChunk accounts rather than one
+// each.
+func (m *money) askStanding(key string) chan struct{} {
+	if !m.billing(key) || m.ctx == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	acct := m.accounts[key]
+	if acct == nil {
+		m.mu.Unlock()
+		m.want(key)
+		m.mu.Lock()
+		acct = m.accounts[key]
+	}
+	if acct == nil || m.stopping || !acct.read.IsZero() || acct.firstMissed {
+		return nil
+	}
+	if acct.standingReading == nil {
+		acct.standingReading = make(chan struct{})
+		m.standingQueue = append(m.standingQueue, key)
+		if !m.standingGathering {
+			m.standingGathering = true
+			m.reads.Add(1)
+			go m.readStandings()
+		}
+	}
+	return acct.standingReading
+}
+
+// readStandings reads one batch of first standings, and closes what each account's admissions
+// wait on once it is done. The batch takes its accounts only once it holds a slot, and at most
+// one standings call of them, so accounts asked while every slot is busy wait for the next free
+// slot rather than for the batches queued before them.
+func (m *money) readStandings() {
+	defer m.reads.Done()
+	select {
+	case <-time.After(firstWindow):
+	case <-m.ctx.Done():
+	}
+	var keys []string
+	var due []BalanceWarning
+	select {
+	case m.standingSlots <- struct{}{}:
+		keys = m.takeStandings(standingsChunk)
+		ctx, cancel := context.WithTimeout(m.ctx, readTimeout)
+		readFrom := time.Now()
+		standings, landed, unread := m.standings(ctx, keys)
+		cancel()
+		<-m.standingSlots
+		due = m.landed(keys, standings, landed, unread, readFrom)
+	case <-m.ctx.Done():
+		keys = m.takeStandings(math.MaxInt)
+	}
+	m.mu.Lock()
+	for _, key := range keys {
+		if acct := m.accounts[key]; acct != nil && acct.standingReading != nil {
+			close(acct.standingReading)
+			acct.standingReading = nil
+		}
+	}
+	m.mu.Unlock()
+	m.appendNotices(due)
+}
+
+// takeStandings takes up to most accounts from the queue of first standings, and starts the
+// next batch for the rest.
+func (m *money) takeStandings(most int) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := min(most, len(m.standingQueue))
+	keys := m.standingQueue[:n]
+	m.standingQueue = m.standingQueue[n:]
+	if len(m.standingQueue) == 0 {
+		m.standingQueue, m.standingGathering = nil, false
+	} else {
+		m.reads.Add(1)
+		go m.readStandings()
+	}
+	return keys
+}
+
+// firstStanding waits until deadline for the first standing askStanding asked for. The first
+// work of an organization is then checked against its balance and its tier like later work. If
+// no standing lands in time, the account is marked missed: a tier known to fail closed then
+// refuses at once, and later admissions do not wait again.
+func (m *money) firstStanding(ctx context.Context, key string, reading chan struct{}, deadline time.Time) {
+	if reading == nil {
+		return
+	}
+	timer := time.NewTimer(max(time.Until(deadline), 0))
+	defer timer.Stop()
+	select {
+	case <-reading:
+	case <-timer.C:
+	case <-ctx.Done():
+	}
+	// A caller that hung up did not wait in vain, and the read may still land for the next one.
+	if ctx.Err() != nil {
+		return
+	}
+	m.mu.Lock()
+	if acct := m.accounts[key]; acct != nil && acct.read.IsZero() {
+		acct.firstMissed = true
+	}
+	m.mu.Unlock()
+}
+
+// keepStanding keeps a standing read outside the money loop, for one organization already in
+// use, so admission sees it without waiting for the next pass.
+func (m *money) keepStanding(key string, standing usage.Standing, readFrom, landedAt time.Time) {
+	if key == "" || m.off() {
+		return
+	}
+	due := m.landed(
+		[]string{key},
+		map[string]usage.Standing{key: standing},
+		map[string]time.Time{key: landedAt},
+		nil,
+		readFrom,
+	)
+	m.appendNotices(due)
+}
+
+// recheckBalance reads one organization's standing from the usage service before refusing its
+// work for lack of credit, so a grant or top-up that landed since the last pass admits at once.
+// Only a read asked at or after since, when the admission began, can have seen credit that
+// landed before it: a read asked earlier is waited out and the next one asked. Concurrent
+// admissions share a read, and a stalled usage service costs at most one wait of recheckTimeout.
+func (m *money) recheckBalance(ctx context.Context, key string, since time.Time) bool {
+	if m.settings.Usage == nil || !billed(key) || m.ctx == nil {
+		return false
+	}
+	timer := time.NewTimer(recheckTimeout)
+	defer timer.Stop()
+	for {
+		m.mu.Lock()
+		acct := m.accounts[key]
+		if acct == nil || m.stopping {
+			m.mu.Unlock()
+			return false
+		}
+		if !acct.standingFrom.Before(since) {
+			m.mu.Unlock()
+			return true
+		}
+		rechecking := acct.rechecking
+		switch {
+		case rechecking != nil && acct.recheckLate:
+			m.mu.Unlock()
+			return false
+		case rechecking == nil:
+			rechecking = make(chan struct{})
+			acct.rechecking, acct.recheckFrom, acct.recheckLate = rechecking, time.Now(), false
+			m.reads.Add(1)
+			go m.runRecheck(key, rechecking)
+		}
+		fresh := !acct.recheckFrom.Before(since)
+		m.mu.Unlock()
+		select {
+		case <-rechecking:
+			if fresh {
+				return true
+			}
+		case <-timer.C:
+			m.mu.Lock()
+			if acct.rechecking == rechecking {
+				acct.recheckLate = true
+			}
+			m.mu.Unlock()
+			return false
+		case <-ctx.Done():
+			return false
+		}
+	}
+}
+
+func (m *money) runRecheck(key string, done chan struct{}) {
+	defer m.reads.Done()
+	var due []BalanceWarning
+	select {
+	case m.recheckSlots <- struct{}{}:
+		ctx, cancel := context.WithTimeout(m.ctx, recheckTimeout)
+		readFrom := time.Now()
+		standings, landed, unread := m.standings(ctx, []string{key})
+		cancel()
+		<-m.recheckSlots
+		due = m.landed([]string{key}, standings, landed, unread, readFrom)
+	case <-m.ctx.Done():
+	}
+	m.mu.Lock()
+	if acct := m.accounts[key]; acct != nil && acct.rechecking == done {
+		acct.rechecking = nil
+		acct.recheckLate = false
+	}
+	m.mu.Unlock()
+	close(done)
+	m.appendNotices(due)
+}
+
 // seen is what a refusal's log line says of the account, taken under m.mu.
 type seen struct {
-	why, tier     string
-	balance, held int64
-	read          time.Time
+	why, tier              string
+	balance, held, granted int64
+	read                   time.Time
 }
 
 func seenOf(acct *account) seen {
 	return seen{why: acct.standing.StatusReason, tier: acct.standing.OrganizationTier,
-		balance: acct.standing.BalanceMicros, held: acct.held, read: acct.read}
+		balance: acct.standing.BalanceMicros, held: acct.held, granted: acct.standing.GrantedMicros, read: acct.read}
 }
 
-// limitKind is the kind of money limit a refusal's reason is, for Settings.LimitHit, or ""
+// limitKind is the kind of money limit a refusal's reason is, for Settings.LimitHits, or ""
 // for a refusal that is not of one.
 func limitKind(reason string) string {
 	switch {
@@ -676,14 +1048,17 @@ func limitKind(reason string) string {
 	return ""
 }
 
-// limitHit tells Settings.LimitHit of a refusal at a money limit of a billed organization.
-func (e *Enforcer) limitHit(organization, appID, tier, reason string, enforced bool, refusal error) {
+// limitHit tells Settings.LimitHits of a refusal at a money limit of a billed organization;
+// granted is the credit the organization was granted net of refunds and revocations, as the
+// refusal read it.
+func (e *Enforcer) limitHit(organization, appID, tier, reason string, granted int64, enforced bool, refusal error) {
 	kind := limitKind(reason)
-	if e.settings.LimitHit == nil || kind == "" || refusal == nil || !billed(organization) {
+	if e.settings.LimitHits == nil || kind == "" || refusal == nil || !billed(organization) {
 		return
 	}
-	e.settings.LimitHit(LimitHit{
+	e.settings.LimitHits.Publish(LimitHit{
 		OrganizationID: organization, AppID: appID, Tier: tier, Kind: kind, Enforced: enforced, Message: refusal.Error(),
+		NothingGranted: kind == store.LimitNoCredit && granted <= 0,
 	})
 }
 
@@ -696,14 +1071,21 @@ func (e *Enforcer) answer(organization, appID string, refusal, spend error, reas
 		return refusal, spend
 	}
 	enforced := m.settings.Mode != config.LimitsShadow
-	e.limitHit(organization, appID, seen.tier, reason, enforced, errors.Join(refusal, spend))
+	e.limitHit(organization, appID, seen.tier, reason, seen.granted, enforced, errors.Join(refusal, spend))
 	args := who(organization)
 	if billed(organization) {
 		args = append(args, "app", appID)
 	}
 	if enforced {
-		if reason == reasonSuspended && seen.why != "" && m.refusals.Due(organization+"\x00suspended_reason", logEvery) {
-			e.logger.Info("refused a suspended organization", append(args, "status_reason", seen.why)...)
+		switch reason {
+		case reasonSuspended:
+			if seen.why != "" && m.refusals.Due(organization+"\x00suspended_reason", logEvery) {
+				e.logger.Info("refused a suspended organization", append(args, "status_reason", seen.why)...)
+			}
+		case reasonUnfundedHourly:
+			unfundedCircuitBreakerRefusals.WithLabelValues("hourly").Inc()
+		case reasonUnfundedDaily:
+			unfundedCircuitBreakerRefusals.WithLabelValues("daily").Inc()
 		}
 		return refusal, spend
 	}
@@ -725,8 +1107,11 @@ func (e *Enforcer) answer(organization, appID string, refusal, spend error, reas
 // refusal works spendable's answer out of the account, under m.mu, and names the reason, and
 // for a spent limit the subject and the level it was spent at; grants is set to the grants the
 // work is drawn from past spent limits. An account that is not billed is an app's in no
-// organization, which keeps to its limits alone.
-func (m *money) refusal(acct *account, key string, owner routing.Owner, decided decision, now time.Time, grants *[]int64) (refusal, spend error, reason string, named []any) {
+// organization, which keeps to its limits alone. spent leaves out what is set aside, for work
+// already running: the balance is the one a warning reads (settledBalance), and the spend hard
+// limit and the customer's limits are their ledgers alone, as the holds against them keep no
+// reservation apart from what was recorded.
+func (m *money) refusal(acct *account, key string, owner routing.Owner, decided decision, now time.Time, spent bool, grants *[]int64) (refusal, spend error, reason string, named []any) {
 	isBilled := billed(key)
 	billing := isBilled && m.settings.Usage != nil
 	clock := m.settings.Now()
@@ -744,11 +1129,13 @@ func (m *money) refusal(acct *account, key string, owner routing.Owner, decided 
 		return nil, errUnshared, reasonUnshared, nil
 	}
 	if acct.read.IsZero() {
-		// No standing read yet: the balance and the spend hard limit admit, unless it has gone
-		// unread for MaxStale and the tier it was last seen on, or failing that the default,
-		// fails closed. The customer's limits are read apart, and apply once they land.
-		if billing && now.Sub(acct.wanted) > m.settings.MaxStale &&
-			m.failModes[m.enforcer.knownTier(decided.organization)] != usage.FailOpen {
+		// No standing read yet: the balance and the spend hard limit admit until the account has
+		// gone unread for MaxStale. Then the tier it was last seen on answers, or the default if
+		// there is none. If an admission already waited in vain for a standing, a tier known to
+		// fail closed answers at once. A tier this process has not learned yet keeps to
+		// MaxStale. The customer's limits are read apart and apply once they land.
+		if billing && m.failsClosed(acct, decided.organization) &&
+			(now.Sub(acct.wanted) > m.settings.MaxStale || acct.firstMissed && m.failModeKnown(decided.organization)) {
 			return nil, errUnreadable, reasonUnreadable, nil
 		}
 	} else {
@@ -760,12 +1147,25 @@ func (m *money) refusal(acct *account, key string, owner routing.Owner, decided 
 		// in the window it is in now, and every one of the other routers' (they are short-lived,
 		// so near a window's start this errs towards refusing).
 		remote := acct.remoteOrganization(key)
-		if billing && standing.BalanceMicros-acct.held-remote <= 0 {
+		available := standing.BalanceMicros - acct.held - remote
+		if spent {
+			available = acct.settledBalance()
+		}
+		if billing && available <= 0 {
 			return nil, errNoBalance, reasonNoCredit, nil
 		}
 		for _, interval := range []usage.Interval{usage.Daily, usage.Monthly} {
-			if err := overHardLimit(standing, interval, acct.heldAgainstLimit(interval, clock)+remote, clock); err != nil {
+			pending := acct.heldAgainstLimit(interval, clock) + remote
+			if spent {
+				pending = 0
+			}
+			if err := overHardLimit(standing, interval, pending, clock); err != nil {
 				return nil, err, string(interval) + "_spend_hard_limit", nil
+			}
+		}
+		if isBilled && !standing.Funded {
+			if err, reason := m.unfunded.check(clock); err != nil {
+				return nil, err, reason, nil
 			}
 		}
 	}
@@ -775,12 +1175,13 @@ func (m *money) refusal(acct *account, key string, owner routing.Owner, decided 
 	// admitting, since a limit is written to the Postgres it cannot read; and with no usage
 	// service there is no tier, and every account admits.
 	if acct.limited && m.settings.Usage != nil && m.limitsStale(acct, refs, now) && m.failsClosed(acct, decided.organization) {
-		return nil, uncheckedWith(ErrBudgetSpent, "the %s's spend limits could not be read, so work that costs money "+
-			"is refused until they can be; try again shortly", noun(key)), reasonLimitsRead, nil
+		return nil, uncheckedWith(ErrBudgetSpent, "the router cannot read the spend limits of the %s: try again later",
+			noun(key)), reasonLimitsRead, nil
 	}
-	verdict := acct.overLimits(refs, clock)
+	verdict := acct.overLimits(refs, clock, spent)
 	*grants = verdict.grants
-	if refs != nil {
+	// Work already running is recorded on the grants its own admissions chose.
+	if refs != nil && !spent {
 		acct.noteDrawn(refs, verdict.grants, now)
 	}
 	if verdict.refusal != nil {
@@ -810,7 +1211,8 @@ type limitsVerdict struct {
 // refused, naming of the limits spent the one whose window ends last, which is when it may spend
 // again (Retry-After for an end user). The first refusal is the answer; the later subjects are
 // still looked at, so work let through anyway, as shadow lets it, is drawn from their grants.
-func (a *account) overLimits(refs []usage.SubjectRef, now time.Time) limitsVerdict {
+// ledger counts what the subjects' ledgers say they spent alone, not what is held against them.
+func (a *account) overLimits(refs []usage.SubjectRef, now time.Time, ledger bool) limitsVerdict {
 	var verdict limitsVerdict
 	if len(a.limits) == 0 {
 		return verdict
@@ -829,6 +1231,9 @@ func (a *account) overLimits(refs []usage.SubjectRef, now time.Time) limitsVerdi
 			start, end := usage.Window(interval, now)
 			baseline := baselineOf(a.resets, ref, interval, start)
 			held := a.windows[window{subject: key, interval: string(interval), start: start.Unix()}] + a.remote[key]
+			if ledger {
+				held = 0
+			}
 			if room(limit, baseline, spend.spentIn(interval, start), held) > 0 {
 				continue
 			}
@@ -875,7 +1280,7 @@ func (a *account) drawnFor(refs []usage.SubjectRef, now time.Time) []int64 {
 	if chosen, ok := a.drawn[subjectsKeyOf(refs)]; ok {
 		return slices.Clone(chosen.grants)
 	}
-	return a.overLimits(refs, now).grants
+	return a.overLimits(refs, now, false).grants
 }
 
 // subjectsKeyOf is the subjects' counter keys joined, as a hold's subjectsKey.
@@ -911,15 +1316,44 @@ func (m *money) see(acct *account, refs []usage.SubjectRef, now time.Time) {
 	}
 }
 
-// failsClosed reports, under m.mu, whether the account's tier refuses billable work it cannot
-// check: as its standing says once one landed, else as the last standing of the tier the
-// organization was last seen on said. An account with neither, as an app in no organization,
-// follows the default tier, which fails closed.
+// failsClosed reports whether the tier refuses billable work it cannot check. It uses the standing
+// once one landed, else the tier the organization was last seen on, and an unknown fail mode
+// counts as closed. The caller holds m.mu.
 func (m *money) failsClosed(acct *account, organization string) bool {
 	if !acct.read.IsZero() && acct.standing.Tier.FailMode != "" {
 		return acct.standing.Tier.FailMode != usage.FailOpen
 	}
-	return m.failModes[m.enforcer.knownTier(organization)] != usage.FailOpen
+	mode, _ := m.tierFailMode(organization)
+	return mode != usage.FailOpen
+}
+
+// failModeKnown reports, under m.mu, whether this process knows the fail mode of the
+// organization's tier.
+func (m *money) failModeKnown(organization string) bool {
+	_, known := m.tierFailMode(organization)
+	return known
+}
+
+// tierFailMode returns the fail mode of the tier the organization was last seen on, and whether
+// it is known. Once the tier list was read, a tier with no row, or no tier, gets the default tier's.
+// The fail mode is not known while this process has not read the organization's tier, since its
+// tier may have a row of its own. The caller holds m.mu.
+func (m *money) tierFailMode(organization string) (usage.FailMode, bool) {
+	tier, read := m.enforcer.knownTier(organization)
+	if !read {
+		return "", false
+	}
+	if mode, ok := m.failModes[tier]; ok {
+		return mode, true
+	}
+	// With no tier list read, a default tier standing says nothing about a tier it did not name:
+	// those keep the answer given before the list existed (closed).
+	if !m.tiersListed {
+		return "", false
+	}
+	// This is the mode an organization on the default tier reads too, so a standing of that tier
+	// that landed after the list counts for both.
+	return m.failModes[usage.DefaultTier], true
 }
 
 // overHardLimit is the refusal for an organization with no room left under its spend hard limit
@@ -943,7 +1377,7 @@ func overHardLimit(standing usage.Standing, interval usage.Interval, pending int
 	if limit-spent-pending > 0 {
 		return nil
 	}
-	return refusedWith(ErrSystemLimit, "the organization's %s spend hard limit of %s is reached; it resets at %s",
+	return refusedWith(ErrSystemLimit, "the organization reached its %s spend hard limit of %s, and the limit resets at %s",
 		interval, dollars(limit), end.UTC().Format(time.RFC3339))
 }
 
@@ -1000,11 +1434,13 @@ func who(key string) []any {
 	return []any{"organization", key}
 }
 
-// knownTier is the tier this process last knew the organization by, without reading anything.
-func (e *Enforcer) knownTier(organizationID string) string {
+// knownTier is the tier this process last knew the organization by, without reading anything,
+// and whether this process has read it.
+func (e *Enforcer) knownTier(organizationID string) (string, bool) {
 	e.tiersMu.Lock()
 	defer e.tiersMu.Unlock()
-	return e.tiers[organizationID].tier
+	seen := e.tiers[organizationID]
+	return seen.tier, seen.read
 }
 
 func mapsKeys[V any](m map[string]V) func(func(string) bool) {

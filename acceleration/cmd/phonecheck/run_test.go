@@ -16,7 +16,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/suite"
 
-	"github.com/GetStream/Vision-Agents/sdks/go/acceleration"
+	"github.com/GetStream/stream-agents-go/acceleration"
 
 	"github.com/GetStream/Vision-Agents/acceleration/cmd/phonecheck/person"
 )
@@ -316,6 +316,16 @@ func (s *RunSuite) TestTheRegionLabelIsLoggedAndChangesNothing() {
 	s.True(labelled, "a line with region_label eu-west")
 	s.Require().NotEmpty(s.person.calls)
 	s.Equal("eu-west", s.person.calls[0].RegionLabel)
+}
+
+func (s *RunSuite) TestThePersonIsGivenTheKeysToPress() {
+	s.inbound()
+	s.cfg.Digits = "1234#"
+
+	s.Require().NoError(s.run())
+
+	s.Require().NotEmpty(s.person.calls)
+	s.Equal("1234#", s.person.calls[0].Digits)
 }
 
 func (s *RunSuite) TestTheCoreNeverResolvesThroughTheNetwork() {

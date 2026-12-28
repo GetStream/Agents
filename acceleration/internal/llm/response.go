@@ -23,6 +23,9 @@ const (
 	ReasonMaxOutputTokens = "max_output_tokens"
 	// ReasonContentFilter means the provider stopped itself.
 	ReasonContentFilter = "content_filter"
+	// ReasonSchemaFailed means the answer could not be held to the response format's schema,
+	// so what was written is missing or cut short.
+	ReasonSchemaFailed = "schema_failed"
 )
 
 // Response settles one response. It carries everything a stat row needs, since this is the
@@ -41,6 +44,9 @@ type Response struct {
 	OutputText string
 	// ReasoningText is the whole of the model's thinking.
 	ReasoningText string
+	// ReasoningBlocks are the signed blocks of that thinking, in the order they came, for a
+	// provider that has to be sent them again (see Message.ReasoningBlocks).
+	ReasoningBlocks []ReasoningBlock
 	// ToolCalls are the assembled calls the model asked for, in the order it asked. A
 	// response may carry both these and text: a model told to keep the caller company
 	// while it acts will say something and call a tool in the same breath. A failed
@@ -83,8 +89,9 @@ type Usage struct {
 	InputTokensDetails  InputTokensDetails
 	OutputTokens        int64
 	OutputTokensDetails OutputTokensDetails
-	// TotalTokens is the provider's own total where it sends one, else input and output
-	// added up. A total the two do not add up to is a part of the bill the adapter missed.
+	// TotalTokens is the total that the provider sends. It is 0 for a provider that sends no
+	// total. If the total is not 0 and the sum of the input tokens and the output tokens is
+	// not equal to it, the row is billed incorrectly. The adapter must be corrected.
 	TotalTokens int64
 	// OutputUnfinished is an OutputTokens counted before the response ended, by a provider
 	// that reports its output only once it is done: Anthropic's message_start. A response cut
@@ -101,12 +108,17 @@ type Usage struct {
 func (r Response) Used() pricing.Quantities {
 	cached := r.Usage.InputTokensDetails.CachedTokens
 	written := r.Usage.InputTokensDetails.CacheWriteTokens
-	return pricing.Quantities{
+	hour := min(r.Usage.InputTokensDetails.CacheWrite1hTokens, written)
+	used := pricing.Quantities{
 		pricing.InputTokens:           max(r.Usage.InputTokens-cached-written, 0),
 		pricing.CachedInputTokens:     cached,
-		pricing.CacheWriteInputTokens: written,
+		pricing.CacheWriteInputTokens: written - hour,
 		pricing.OutputTokens:          r.Usage.OutputTokens,
 	}
+	if hour > 0 {
+		used[pricing.CacheWrite1hInputTokens] = hour
+	}
+	return used
 }
 
 // VendorCostMicros is what the provider said the response cost it.
@@ -121,6 +133,9 @@ type InputTokensDetails struct {
 	// Recent models bill it above the uncached rate, so a cache that is never read from
 	// costs more than no cache at all.
 	CacheWriteTokens int64
+	// CacheWrite1hTokens is the part of CacheWriteTokens kept for an hour rather than the
+	// provider's default lifetime, which is billed at its own, higher rate.
+	CacheWrite1hTokens int64
 }
 
 // OutputTokensDetails breaks the generated tokens down.

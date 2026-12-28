@@ -9,7 +9,7 @@ ns=accelerate-benchmark
 for pod in $(kubectl -n $ns get pods -o name | grep -v -e gateway -e rollup); do
   for pid in $(kubectl -n $ns exec "${pod#pod/}" -c router -- /devrun/devrun __devrun status 2>/dev/null |
     jq -r '.generations[] | select(.draining_since != null) | .pid'); do
-    kubectl -n $ns exec "${pod#pod/}" -c router -- kill -INT "$pid"
+    kubectl -n $ns exec "${pod#pod/}" -c router -- sh -c "kill -INT $pid"
   done
 done
 sleep 60

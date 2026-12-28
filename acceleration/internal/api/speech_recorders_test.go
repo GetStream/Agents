@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -68,7 +69,7 @@ func (s *SpeechRecordersSuite) TestASpeechJobWithAPriorityListOfLiveModelsAloneI
 		map[string]any{"text": "hello", "options": map[string]any{"providers": []string{s.live}}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "routing: nothing in the priority list "+s.live+" can serve this request")
+	s.Contains(failure, `no model in the priority list "`+s.live+`" can serve the request`)
 	s.Zero(s.recordingRows(), "a refused job is not left queued")
 }
 
@@ -86,7 +87,7 @@ func (s *SpeechRecordersSuite) TestARecordingOnAShortcutOfModelsThatOnlyStreamIs
 		map[string]any{"inline": true, "text": "hello", "options": map[string]any{"target": "live-only"}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, s.onlyStreams())
+	s.Contains(failure, `the target "live-only" cannot record speech: use one of the models "stub/stub-model"`)
 }
 
 func (s *SpeechRecordersSuite) TestARecordingOnAShortcutIsServedByTheModelThatRecords() {
@@ -132,7 +133,8 @@ func (s *SpeechRecordersSuite) TestAnUnknownTargetSpokenInlineStillFailsTheSpeec
 		map[string]any{"inline": true, "text": "hello", "options": map[string]any{"target": "nope/nope"}}, &spoken))
 
 	s.Equal(RecordingStatusFailed, spoken.Status)
-	s.Equal(`routing: unknown target "nope/nope"`, value(spoken.Error))
+	s.Equal(`the target "nope/nope" does not exist`, value(spoken.Error))
+	s.Equal(errcode.InvalidRequest, value(spoken.ErrorCode), "the caller can correct this error")
 }
 
 func (s *SpeechRecordersSuite) TestAnUnknownTargetAsAJobIsStillQueued() {
@@ -169,12 +171,12 @@ func (s *SpeechRecordersSuite) TestSpeechToTextRoutesSayNothingAboutRecording() 
 
 // onlyStreams is what a recording of live is told, which names the model that records.
 func (s *SpeechRecordersSuite) onlyStreams() string {
-	return s.live + " can only stream speech, not record it; models that record: stub/stub-model"
+	return `the target "` + s.live + `" cannot record speech: use one of the models "stub/stub-model"`
 }
 
 // recordingRows is how many recordings, queued or not, this test's app has.
 func (s *SpeechRecordersSuite) recordingRows() int {
-	count, err := s.store.DB().NewSelect().Model((*store.Recording)(nil)).Where("customer_id = ?", s.customerID()).
+	count, err := s.store.GlobalDB().NewSelect().Model((*store.Recording)(nil)).Where("customer_id = ?", s.customerID()).
 		Count(context.Background())
 	s.Require().NoError(err)
 	return count
@@ -183,7 +185,7 @@ func (s *SpeechRecordersSuite) recordingRows() int {
 // speechStats are the text-to-speech rows written for this test's app.
 func (s *SpeechRecordersSuite) speechStats() []store.Request {
 	rows := []store.Request{}
-	s.Require().NoError(s.store.DB().NewSelect().Model(&rows).Where("customer_id = ?", s.customerID()).
+	s.Require().NoError(s.store.GlobalDB().NewSelect().Model(&rows).Where("customer_id = ?", s.customerID()).
 		Where("modality = ?", "tts").Order("id").Scan(context.Background()))
 	return rows
 }

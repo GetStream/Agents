@@ -182,7 +182,9 @@ func TestAFallbackNeverReachesAModelThePolicyDoesNotAllow(t *testing.T) {
 
 	_, err = session.Create(t.Context(), llm.ResponseParams{Input: []llm.Message{{Role: llm.User, Content: "Hello"}}})
 
-	require.ErrorIs(t, err, routing.ErrModelNotAllowed)
+	// The turn failed at its vendor, so it is not refused for the policy: the policy is only
+	// why no fallback answered.
+	require.ErrorContains(t, err, routing.ErrModelNotAllowed.Error())
 	require.Zero(t, asked.Load(), "the model the policy does not allow was never asked")
 }
 

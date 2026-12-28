@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -287,12 +288,51 @@ func TestTheStreamInviteCarriesTheCallID(t *testing.T) {
 	require.Equal(t, "abc", req.GetHeader(CallIDHeader).Value())
 }
 
+func TestDialSendsTheCallIDInTheHeaderItIsGiven(t *testing.T) {
+	ua, err := sipgo.NewUA()
+	require.NoError(t, err)
+	t.Cleanup(func() { ua.Close() })
+	client, err := sipgo.NewClient(ua)
+	require.NoError(t, err)
+	cfg := Config{Call: CallParams{From: "+15550000301", To: "+15550000302", CallID: "abc", CallIDHeader: "X-Line-Secret"},
+		Logger: slog.New(slog.DiscardHandler)}
+	uri := sip.Uri{User: "+15550000301", Host: "sip.test"}
+
+	_, stream := newLegs(cfg, client, client, uri, uri)
+	req := stream.newInvite(nil)
+
+	require.Equal(t, "abc", req.GetHeader("X-Line-Secret").Value())
+	require.Nil(t, req.GetHeader(CallIDHeader), "a rule that reads the line's own header ignores this one")
+}
+
 func TestTheCustomerInviteCarriesNoCallID(t *testing.T) {
 	leg := &sipLeg{side: customerSide, target: sip.Uri{User: "+15550001111", Host: "sip.carrier.test"}}
 
 	req := leg.newInvite(nil)
 
 	require.Nil(t, req.GetHeader(CallIDHeader))
+}
+
+// A proxy that record-routes its challenges and challenges twice, as one does after a nonce
+// goes stale: each resend of the INVITE carries the route set once.
+func TestAnInviteChallengedTwiceThroughAProxyCarriesTheRouteSetOnce(t *testing.T) {
+	trunk := startPeer(t, peerOptions{challenges: 2, recordRoute: true})
+	l := guardedLegTo(t, net.JoinHostPort("127.0.0.1", strconv.Itoa(trunk.port)))
+	l.username, l.password = "alice", bridgePassword
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	_, err := l.Invite(ctx, []byte("v=0 ours\r\n"))
+	require.NoError(t, err)
+
+	invites := trunk.requests(sip.INVITE, l.dlg.InviteRequest.CallID().Value())
+	require.Len(t, invites, 3)
+	route := "<sip:127.0.0.1:" + strconv.Itoa(trunk.port) + ";transport=tcp;lr>"
+	for _, resent := range invites[1:] {
+		routes := resent.GetHeaders("Route")
+		require.Len(t, routes, 1)
+		require.Equal(t, route, routes[0].Value())
+	}
 }
 
 // timedInvite sends a guarded leg's INVITE to server, giving up after wait, and returns every

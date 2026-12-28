@@ -10,12 +10,22 @@ import (
 	dto "github.com/prometheus/client_model/go"
 )
 
-// Refused is how many refusals the counter holds under keyVar and status, 0 for a series not
-// yet counted. The counter is the process's, so a test compares it before and after.
+// Refused is how many refusals the counter holds under keyVar and status, whoever owns the key
+// and whatever the request was made for, 0 for a series not yet counted. The counter is the
+// process's, so a test compares it before and after.
 func Refused(t testing.TB, keyVar, status string) float64 {
 	t.Helper()
-	value, _ := series(t, "router_keypool_refused_attempts_total", map[string]string{"key_var": keyVar, "status": status})
-	return value
+	var total float64
+	for _, metric := range metrics(t, "router_keypool_refused_attempts_total") {
+		labels := map[string]string{}
+		for _, pair := range metric.GetLabel() {
+			labels[pair.GetName()] = pair.GetValue()
+		}
+		if labels["key_var"] == keyVar && labels["status"] == status {
+			total += value(metric)
+		}
+	}
+	return total
 }
 
 // RateLimited is how many rate-limit refusals the vendor counter holds under keyVar and key,
@@ -24,12 +34,6 @@ func RateLimited(t testing.TB, keyVar, key string) float64 {
 	t.Helper()
 	value, _ := series(t, "router_vendor_rate_limited_total", map[string]string{"key_var": keyVar, "key": key})
 	return value
-}
-
-// Remaining is the headroom gauge under keyVar, key and limit, and whether it has a series.
-func Remaining(t testing.TB, keyVar, key, limit string) (float64, bool) {
-	t.Helper()
-	return series(t, "router_vendor_ratelimit_remaining", map[string]string{"key_var": keyVar, "key": key, "limit": limit})
 }
 
 // Series is every series of the vendor metric name under keyVar, by its other labels joined

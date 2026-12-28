@@ -1,6 +1,7 @@
 package session
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/mcp"
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
@@ -30,6 +32,10 @@ const (
 	loginListTools = "list_tools"
 	loginCallTool  = "call_tool"
 )
+
+// ErrAuthSchemeRemoved reports that the connector's latest revision no longer takes the
+// connection's auth scheme.
+var ErrAuthSchemeRemoved = errors.New("session: connector no longer takes the connection's auth scheme")
 
 // Consents starts the provider's consent for a person's own connection, T17's attempt
 // (api.ConnectorConsents): single use, ten minutes, bound to the first browser that hands it
@@ -52,6 +58,10 @@ type ConsentRequest struct {
 	// ReturnURL is the session's (Spec.ReturnURL): where the consent goes back to. Empty is
 	// the dashboard.
 	ReturnURL string
+	// SessionID and UserKind are the session's and its caller's, which a consent that waits for its user's
+	// confirmation keeps: only a watcher of that session, as that user, confirms it.
+	SessionID string
+	UserKind  auth.Kind
 }
 
 // Consent is a consent begun for one connection, as a client is handed it.
@@ -64,6 +74,9 @@ type Consent struct {
 	ExpiresAt       time.Time
 	// Name is the connector's, for what the person and the model are told.
 	Name string
+	// Held is whether the callback keeps the grant until the session's user confirms it, so a used attempt is
+	// not yet a consent that ended.
+	Held bool
 }
 
 // loginReasons are why a session binding was left out that a login in the conversation
@@ -99,7 +112,13 @@ type logins struct {
 	ended func(callID, status string) bool
 	waits func(callID string) bool
 	// open is Manager.openBinding, which opens a binding once its connection is usable.
-	open func(ctx context.Context, spec Spec, binding store.ConnectorBinding, selection string, d *dispatcher) (string, error)
+	open func(ctx context.Context, spec Spec, binding store.ConnectorBinding, selection string, reads *connectorReads, d *dispatcher) (string, error)
+	// check is Manager.loginReads, which judges the config with the login's connection before
+	// open opens it.
+	check func(ctx context.Context, spec Spec, binding store.ConnectorBinding, connectionID string) (*connectorReads, error)
+	// graph is childRunner.loginComplaint when the session offers child agents: it judges the
+	// parent with each child it offers before check and open run.
+	graph func(ctx context.Context, alias, connectionID string) error
 	// implied is Manager.impliedSelection: the caller's one connected connection, which a login
 	// with none chosen opens on once the person has connected one outside the conversation.
 	implied func(ctx context.Context, spec Spec, binding store.ConnectorBinding) (string, error)
@@ -109,6 +128,7 @@ type logins struct {
 	finished     func(ctx context.Context, customerID, connectionID, authorizationID string)
 	watching     context.Context
 	stopWatching context.CancelFunc
+	poll         time.Duration
 	logger       *slog.Logger
 }
 
@@ -176,16 +196,20 @@ func (w *logins) waiting(alias string) (*login, bool) {
 // offerLogin makes binding a login of d when reason is one a login fixes, the binding is the
 // caller's to choose, it is optional, and the session has a conversation to ask in. It
 // reports whether it did. selection is the connection chosen, empty for none.
-func (m *Manager) offerLogin(spec Spec, binding store.ConnectorBinding, reason, selection string, d *dispatcher) bool {
+func (m *Manager) offerLogin(ctx context.Context, spec Spec, binding store.ConnectorBinding, reason, selection string,
+	d *dispatcher) bool {
 	if m.options.Connectors.Consents == nil || m.options.Connectors.Transports == nil || !spec.PersistConversation ||
 		binding.Required || binding.Connection.Type != selectionSession || !slices.Contains(loginReasons, reason) {
 		return false
 	}
 	if d.logins == nil {
-		watching, stop := context.WithCancel(context.Background())
+		watching, stop := context.WithCancel(context.WithoutCancel(ctx))
 		d.logins = &logins{byAlias: map[string]*login{}, consents: m.options.Connectors.Consents,
 			open: m.openBinding, implied: m.impliedSelection, finished: m.ConnectorConsentFinished,
-			watching: watching, stopWatching: stop, logger: m.logger}
+			check: func(ctx context.Context, spec Spec, binding store.ConnectorBinding, connectionID string) (*connectorReads, error) {
+				return m.loginReads(ctx, spec, binding, connectionID)
+			},
+			watching: watching, stopWatching: stop, poll: m.options.Connectors.LoginPoll, logger: m.logger}
 	}
 	d.logins.byAlias[binding.Name] = &login{binding: binding, connectionID: selection,
 		rejected: reason == unavailableCredentialRejected}
@@ -245,6 +269,7 @@ func (d *dispatcher) runLogin(ctx context.Context, l *login, call llm.ToolCall) 
 		return nil, err
 	}
 	if opened == nil {
+		reportRefused(ctx, l.binding.ConnectorID, store.InvocationCustomerAuth, answerStatus(instead))
 		return llm.TextParts(instead), nil
 	}
 	if verb == loginListTools {
@@ -255,11 +280,12 @@ func (d *dispatcher) runLogin(ctx context.Context, l *login, call llm.ToolCall) 
 		Arguments json.RawMessage `json:"arguments"`
 	}
 	if err := json.Unmarshal([]byte(call.Arguments), &asked); err != nil || asked.Tool == "" {
-		return nil, fmt.Errorf("session: %s needs the name of the tool to run", call.Name)
+		return nil, harness.Correctable(fmt.Errorf("session: %s needs the name of the tool to run", call.Name))
 	}
 	name := l.binding.Name + mcp.Separator + asked.Tool
 	found, ok := opened.routes[name]
 	if why, left := opened.leftOut[name]; !ok && left {
+		reportRefused(ctx, l.binding.ConnectorID, store.InvocationDenied, why)
 		return llm.TextParts(toolLeftOut(why)), nil
 	}
 	if !ok {
@@ -303,7 +329,7 @@ func (d *dispatcher) openOrAsk(ctx context.Context, l *login, callID string) (*d
 // (account_mismatch) leaves connected_at as it was.
 func (d *dispatcher) openConnected(ctx context.Context, l *login) bool {
 	if l.connectionID != "" && d.store != nil {
-		connection, err := d.store.ConnectorConnection(ctx, d.spec.CustomerID, l.connectionID)
+		connection, err := d.store.ConnectorConnections.Get(ctx, d.spec.CustomerID, l.connectionID)
 		if err == nil && connection.Status == store.ConnectionConnected &&
 			connection.ConnectorID == l.binding.ConnectorID && mayUse(d.spec, l.binding, connection) &&
 			(!l.asked || connectedSince(connection.ConnectedAt, l.connectedBefore)) &&
@@ -342,7 +368,7 @@ func (d *dispatcher) waitForLogin(ctx context.Context, l *login, callID string, 
 	}()
 	expiry := time.NewTimer(time.Until(expires))
 	defer expiry.Stop()
-	poll := time.NewTicker(loginPoll)
+	poll := time.NewTicker(cmp.Or(d.logins.poll, loginPoll))
 	defer poll.Stop()
 	for {
 		select {
@@ -400,11 +426,25 @@ func (d *dispatcher) loginEnded(l *login, callID, status string) (*dispatcher, s
 // selection for the binding, so a fork or a reopened chat chooses it again rather than ask
 // for another login. l.mu is held.
 func (d *dispatcher) openLogin(ctx context.Context, l *login, connectionID string) bool {
-	opened := &dispatcher{store: d.store, spec: d.spec, routes: map[string]route{}, logger: d.logger}
+	opened := &dispatcher{store: d.store, spec: d.spec, routes: map[string]route{}, logger: d.logger,
+		held: &heldConnections{byAlias: map[string]string{}}}
 	// Opened as attachConnectors opens a binding, on the context a call runs on, so a refresh
 	// while the tools are listed names this session, whether the turn or the consent's
 	// callback asked for it.
-	reason, err := d.logins.open(d.correlated(ctx), d.spec, l.binding, connectionID, opened)
+	// A login opens a session binding, and the session's open already checked its owner.
+	ctx = d.correlated(ctx)
+	reason := ""
+	var reads *connectorReads
+	var err error
+	if d.logins.graph != nil {
+		err = d.logins.graph(ctx, l.binding.Name, connectionID)
+	}
+	if err == nil {
+		reads, err = d.logins.check(ctx, d.spec, l.binding, connectionID)
+	}
+	if err == nil {
+		reason, err = d.logins.open(ctx, d.spec, l.binding, connectionID, reads, opened)
+	}
 	// A granted tool whose schema changed is left out, and the binding opens with the rest, as
 	// it does when the session opens: no login brings that tool back, so asking again would
 	// only loop until the consent expires.
@@ -415,6 +455,9 @@ func (d *dispatcher) openLogin(ctx context.Context, l *login, connectionID strin
 		return false
 	}
 	l.opened = opened
+	if id, held := opened.held.byAlias[l.binding.Name]; held {
+		d.held.hold(l.binding.Name, id)
+	}
 	if d.logins.chose != nil {
 		d.logins.chose(l.binding.Name, connectionID)
 	}
@@ -491,7 +534,7 @@ func (d *dispatcher) offerConsent(ctx context.Context, l *login) {
 		return
 	}
 	if consent, ok := d.beginConsent(ctx, l); ok {
-		go d.watchConsent(l, consent)
+		go d.watchConsent(context.WithoutCancel(ctx), l, consent)
 	}
 }
 
@@ -503,10 +546,10 @@ func (d *dispatcher) offerConsent(ctx context.Context, l *login) {
 // opens the binding and tells the session to carry on: a consent finished on another router is
 // never handed to this one, and no call waits for it to read the store (waitForLogin). Of the
 // two, only the one that opens the login carries on (loginFinished).
-func (d *dispatcher) watchConsent(l *login, consent Consent) {
+func (d *dispatcher) watchConsent(ctx context.Context, l *login, consent Consent) {
 	expiry := time.NewTimer(time.Until(consent.ExpiresAt))
 	defer expiry.Stop()
-	poll := time.NewTicker(loginPoll)
+	poll := time.NewTicker(cmp.Or(d.logins.poll, loginPoll))
 	defer poll.Stop()
 	for {
 		select {
@@ -520,17 +563,19 @@ func (d *dispatcher) watchConsent(l *login, consent Consent) {
 			l.mu.Unlock()
 			// The attempt is read before the connection: a callback uses it up before it stores
 			// the connection, so one read after a connect finds it connected.
-			_, open := d.store.ConnectorAuthorizationAttemptByID(context.Background(), consent.AuthorizationID)
+			open := d.attemptOpen(ctx, consent)
 			// Connected anew since the consent began, as openConnected reads it; loginFinished
 			// checks the rest, and does nothing for a login already open.
-			connection, err := d.store.ConnectorConnection(context.Background(), d.spec.CustomerID, consent.ConnectionID)
+			connection, err := d.store.ConnectorConnections.Get(ctx, d.spec.CustomerID, consent.ConnectionID)
 			if err == nil && connectedSince(connection.ConnectedAt, before) {
-				d.logins.finished(context.Background(), d.spec.CustomerID, consent.ConnectionID, consent.AuthorizationID)
+				d.logins.finished(ctx, d.spec.CustomerID, consent.ConnectionID, consent.AuthorizationID)
 				return
 			}
 			if errors.Is(open, store.ErrNoAuthorizationAttempt) {
 				l.mu.Lock()
-				l.endedWithout = true
+				if l.connectionID == consent.ConnectionID {
+					l.endedWithout = true
+				}
 				l.mu.Unlock()
 			}
 		}
@@ -543,10 +588,31 @@ func (d *dispatcher) beginConsent(ctx context.Context, l *login) (Consent, bool)
 	consent, err := d.logins.consents(ctx, ConsentRequest{
 		CustomerID: d.spec.CustomerID, ConnectorID: l.binding.ConnectorID,
 		UserID: d.spec.Caller.UserID, ConnectionID: l.connectionID, ReturnURL: d.spec.ReturnURL,
+		SessionID: d.spec.ID, UserKind: d.spec.CallerKind,
 	})
+	// A retry without the saved connection ID runs when its scheme was dropped, so the user
+	// still gets a consent for an older valid connection or a new one on the default scheme.
+	if l.connectionID != "" && errors.Is(err, ErrAuthSchemeRemoved) {
+		consent, err = d.logins.consents(ctx, ConsentRequest{
+			CustomerID: d.spec.CustomerID, ConnectorID: l.binding.ConnectorID,
+			UserID: d.spec.Caller.UserID, ReturnURL: d.spec.ReturnURL,
+			SessionID: d.spec.ID, UserKind: d.spec.CallerKind,
+		})
+	}
 	if err != nil {
-		d.logins.logger.Warn("could not begin a consent in the conversation", "connector", l.binding.Name, "error", err)
+		d.logins.logger.Warn("could not begin a consent in the conversation", "connector", l.binding.Name, "error", core.LoggedError(err))
 		return Consent{}, false
+	}
+	switching := l.connectionID != consent.ConnectionID
+	needConnectedBefore := !l.asked || switching
+	var connectedBefore *time.Time
+	if needConnectedBefore {
+		connection, err := d.store.ConnectorConnections.Get(ctx, d.spec.CustomerID, consent.ConnectionID)
+		if err != nil {
+			d.logins.logger.Warn("could not read the connection for a consent in the conversation", "connector", l.binding.Name, "error", core.LoggedError(err))
+			return Consent{}, false
+		}
+		connectedBefore = connection.ConnectedAt
 	}
 	shown := d.logins.ask != nil && d.logins.ask(d.spec.Caller.UserID, persistent.ConnectorAuthorization{
 		Name: l.binding.Name, ConnectorID: l.binding.ConnectorID, ConnectionID: consent.ConnectionID,
@@ -556,11 +622,12 @@ func (d *dispatcher) beginConsent(ctx context.Context, l *login) (Consent, bool)
 	if !shown {
 		return Consent{}, false
 	}
-	if !l.asked {
+	if needConnectedBefore {
 		l.asked = true
-		if connection, err := d.store.ConnectorConnection(ctx, d.spec.CustomerID, consent.ConnectionID); err == nil {
-			l.connectedBefore = connection.ConnectedAt
-		}
+		l.connectedBefore = connectedBefore
+	}
+	if switching {
+		l.begun = nil
 	}
 	l.connectionID, l.name, l.last = consent.ConnectionID, consent.Name, consent
 	l.begun = append(l.begun, consent.AuthorizationID)
@@ -576,7 +643,7 @@ func (d *dispatcher) stillWaits(ctx context.Context, binding store.ConnectorBind
 	if d.store == nil {
 		return false
 	}
-	config, err := d.store.AgentConfig(ctx, d.spec.CustomerID, d.spec.ConfigID)
+	config, err := d.store.AgentConfigs.Get(ctx, d.spec.CustomerID, d.spec.ConfigID)
 	if err != nil {
 		return false
 	}
@@ -649,6 +716,16 @@ func loginStopped(name string) string {
 		Message: fmt.Sprintf("The reply was stopped before the user connected %s, so nothing was done with it.", name),
 	})
 	return string(raw)
+}
+
+// answerStatus is the status of one of the answers above. The line logs it in place of the whole
+// answer, whose message is words for the model. The answers are marshaled here, so they parse.
+func answerStatus(answer string) string {
+	var parsed struct {
+		Status string `json:"status"`
+	}
+	_ = json.Unmarshal([]byte(answer), &parsed)
+	return parsed.Status
 }
 
 // authorizationRequired is the status a waiting binding's tools answer with until the person

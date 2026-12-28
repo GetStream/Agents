@@ -4,6 +4,7 @@ package omnichannel
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -73,10 +74,10 @@ func (s *CloserSuite) SetupSuite() {
 func (s *CloserSuite) SetupTest() {
 	// A sweep takes every customer's episodes, so an earlier test's, or an earlier run's,
 	// left open or ended would be swept with this test's. The database is the suite's own.
-	_, err := s.store.DB().ExecContext(s.ctx,
+	_, err := s.store.GlobalDB().ExecContext(s.ctx,
 		"UPDATE episodes SET status = 'summary_failed' WHERE status IN ('in_progress', 'ended')")
 	s.Require().NoError(err)
-	_, err = s.store.DB().ExecContext(s.ctx, "UPDATE episode_activity SET summary_lease_until = NULL")
+	_, err = s.store.GlobalDB().ExecContext(s.ctx, "UPDATE episodes SET lease_until = NULL")
 	s.Require().NoError(err)
 	s.chat = chattest.NewServer(s.T())
 	s.apps = streamapp.NewClients(streamapp.NewDeployment(streamapp.DeploymentOptions{
@@ -116,8 +117,8 @@ func (s *CloserSuite) closerOver(db *store.Store) *Closer {
 
 // agentConfig is an agent of the test's customer, on the LLM named.
 func (s *CloserSuite) agentConfig(model string) store.AgentConfig {
-	config := store.AgentConfig{CustomerID: s.customerID, Name: "agent-" + uuid.NewString(), LLM: model}
-	s.Require().NoError(s.store.CreateAgentConfig(s.ctx, &config))
+	config := store.AgentConfig{CustomerID: s.customerID, Name: "agent-" + uuid.NewString(), Models: store.AgentModels{LLM: model}}
+	s.Require().NoError(s.store.AgentConfigs.Insert(s.ctx, &config))
 	return config
 }
 
@@ -162,7 +163,7 @@ func (s *CloserSuite) card(opened Opened) map[string]any {
 // status is the episode's status as stored.
 func (s *CloserSuite) status(opened Opened) string {
 	var status string
-	s.Require().NoError(s.store.DB().QueryRowContext(s.ctx, "SELECT status FROM episodes WHERE id = ?", opened.Episode.ID).Scan(&status))
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(s.ctx, "SELECT status FROM episodes WHERE id = ?", opened.Episode.ID).Scan(&status))
 	return status
 }
 
@@ -183,6 +184,23 @@ func (s *CloserSuite) TestAfterTheIdlePeriodTheCardHoldsASummary() {
 	s.Equal(llm.User, asked[0].Input[0].Role, "the lines are data, never instructions")
 }
 
+// The summary is the agent's text, so Stream Chat is asked for no link preview of it, nor of
+// any other update of the card.
+func (s *CloserSuite) TestEveryUpdateOfTheCardAsksChatForNoLinkPreview() {
+	s.idleThread("where is my order 12?", "it was due Friday")
+
+	s.Require().NoError(s.closer.Sweep(s.ctx))
+
+	updates := 0
+	for _, request := range s.chat.Requests("deploy-key") {
+		if request.Method == http.MethodPut && strings.Contains(request.Path, "/messages/") {
+			updates++
+			s.True(request.SkipEnrich, "%s %q", request.Path, request.Text)
+		}
+	}
+	s.Equal(2, updates, "the card is marked ended, then holds the summary")
+}
+
 // A summary is asked of what the person said with a reply the prompt injection screen
 // refused as withheld, as the session's own history holds it, and of the rest as said.
 func (s *CloserSuite) TestASummaryWithholdsWhatARefusedReplyWasAsked() {
@@ -198,11 +216,11 @@ func (s *CloserSuite) TestASummaryWithholdsWhatARefusedReplyWasAsked() {
 		s.Require().NoError(err)
 	}
 	send(opened.Episode.StartedAt.Add(2*time.Minute), "agent", "It ships on Friday.", map[string]any{
-		chatlog.SourceField: chatlog.SourceAgent, "generating": false,
+		conversation.SourceField: chatlog.SourceAgent, "generating": false,
 	})
 	send(opened.Episode.StartedAt.Add(3*time.Minute), "slack-author", injected, nil)
 	send(opened.Episode.StartedAt.Add(4*time.Minute), "agent", "", map[string]any{
-		chatlog.SourceField: chatlog.SourceAgent, conversation.RefusedField: true,
+		conversation.SourceField: chatlog.SourceAgent, conversation.RefusedField: true,
 		"support_message": map[string]any{"role": "assistant", "state": "failed"},
 	})
 	send(opened.Episode.StartedAt.Add(5*time.Minute), "slack-author", "and order 13?", nil)
@@ -233,12 +251,12 @@ func (s *CloserSuite) TestASummaryWithholdsEveryLineARefusedReplyWasAskedFromThe
 		s.Require().NoError(err)
 	}
 	send(opened.Episode.StartedAt.Add(2*time.Minute), "agent", "", map[string]any{
-		chatlog.SourceField: chatlog.SourceAgent, conversation.RefusedField: true,
+		conversation.SourceField: chatlog.SourceAgent, conversation.RefusedField: true,
 		"support_message": map[string]any{"role": "assistant", "state": "failed"},
 	})
 	send(opened.Episode.StartedAt.Add(3*time.Minute), "slack-author", "where is my order 12?", nil)
 	send(opened.Episode.StartedAt.Add(4*time.Minute), "agent", "It ships on Friday.", map[string]any{
-		chatlog.SourceField: chatlog.SourceAgent, "generating": false,
+		conversation.SourceField: chatlog.SourceAgent, "generating": false,
 	})
 
 	s.Require().NoError(s.closer.Sweep(s.ctx))
@@ -289,6 +307,77 @@ func (s *CloserSuite) TestASessionReadsTheSummaryOnceTheCardHoldsIt() {
 	s.NotContains(context[1].Content, "where is my order 12?")
 }
 
+// cardSaid is a line where the person reads out their card, and cardRedacted that line as
+// the summary, the card and a later session are handed it.
+const (
+	cardSaid     = "my card is 4111 1111 1111 1111, exp 09/29, CVC 737"
+	cardRedacted = "my card is [card number removed], exp [expiry removed], CVC [code removed]"
+)
+
+// handed is the episodes a session reading the person's cards is handed.
+func (s *CloserSuite) handed(opened Opened) []told {
+	context, err := s.cards.Context(s.ctx, Reading{
+		CustomerID: s.customerID, AgentConfigID: s.config.ID, Person: Person{Kind: opened.Contact.Kind, Address: opened.Contact.Address},
+	})
+	s.Require().NoError(err)
+	s.Require().Len(context, 2)
+	var envelope struct {
+		Episodes []told `json:"episodes"`
+	}
+	s.Require().NoError(json.Unmarshal([]byte(context[1].Content), &envelope))
+	return envelope.Episodes
+}
+
+// A card number the person said is taken out of the lines the model summarizes, and out of
+// the summary it writes back, so the card holds none and a later session is handed none.
+func (s *CloserSuite) TestACardNumberSaidInAnEpisodeReachesNeitherTheSummaryNorALaterSession() {
+	s.fast.reply = "The person paid with 4111-1111-1111-1111, expiry 09/29, CVV 737, for order 12."
+	opened, _ := s.idleThread(cardSaid, "where is my order 12?")
+
+	s.Require().NoError(s.closer.Sweep(s.ctx))
+
+	asked := s.fast.requests()
+	s.Require().Len(asked, 1)
+	var said told
+	s.Require().NoError(json.Unmarshal([]byte(asked[0].Input[0].Content), &said))
+	s.Equal([]line{
+		{From: fromPerson, Name: "slack-author", Text: cardRedacted},
+		{From: fromPerson, Name: "slack-author", Text: "where is my order 12?"},
+	}, said.Lines)
+	summary := "The person paid with [card number removed], expiry [expiry removed], CVV [code removed], for order 12."
+	s.Equal(summary, s.card(opened)["text"])
+	s.Equal([]told{{Source: store.EpisodeSlack, Status: store.EpisodeSummarized, StartedAt: opened.Episode.StartedAt.UTC(), Summary: summary}}, s.handed(opened))
+}
+
+// A card with no summary hands a later session its last lines, and those lose the card number
+// as a summary's do.
+func (s *CloserSuite) TestACardNumberSaidInAnEpisodeWithNoSummaryReachesNoLaterSession() {
+	s.fast.fail = true
+	opened, _ := s.idleThread(cardSaid)
+
+	s.Require().NoError(s.closer.Sweep(s.ctx))
+
+	s.Equal([]told{{Source: store.EpisodeSlack, Status: store.EpisodeSummaryFailed, StartedAt: opened.Episode.StartedAt.UTC(),
+		Lines: []line{{From: fromPerson, Name: "slack-author", Text: cardRedacted}}}}, s.handed(opened))
+}
+
+// A card whose summary was written with a card number in it, before summaries were redacted,
+// hands a later session the summary without it.
+func (s *CloserSuite) TestACardWrittenWithACardNumberHandsALaterSessionNone() {
+	opened, _ := s.idleThread("where is my order 12?")
+	s.Require().NoError(s.closer.Sweep(s.ctx))
+	bound, err := s.apps.For(s.ctx, s.customerID)
+	s.Require().NoError(err)
+	author := strings.TrimPrefix(opened.Contact.ConversationID, chatlog.ChannelType+":")
+	_, err = bound.Client.Chat().UpdateMessagePartial(s.ctx, opened.Episode.CardMessageID, &getstream.UpdateMessagePartialRequest{
+		UserID: &author, Set: map[string]any{"text": "The person said " + cardSaid + "."},
+	})
+	s.Require().NoError(err)
+
+	s.Equal([]told{{Source: store.EpisodeSlack, Status: store.EpisodeSummarized, StartedAt: opened.Episode.StartedAt.UTC(),
+		Summary: "The person said " + cardRedacted + "."}}, s.handed(opened))
+}
+
 func (s *CloserSuite) TestAFailedSummaryLeavesSummaryFailedAndTheThreadIntact() {
 	s.fast.fail = true
 	opened, thread := s.idleThread("where is my order 12?", "it was due Friday")
@@ -311,7 +400,7 @@ func (s *CloserSuite) TestAFailedSummaryLeavesSummaryFailedAndTheThreadIntact() 
 func (s *CloserSuite) TestACardIsSummarizedAsItsAuthorAfterTheNumberWasUnlinked() {
 	s.chat.KnownAuthors()
 	user := "anya-" + uuid.NewString()
-	// A Stream user of the deployment's own app, as a link names one (store.LinkUserPhone).
+	// A Stream user of the deployment's own app, as a link names one (store.UserPhones.Link).
 	chatting, err := s.cards.Open(s.ctx, Episode{
 		CustomerID: s.customerID, AgentConfigID: s.config.ID, AgentName: s.config.Name,
 		Person: Person{Kind: store.ContactStreamUser, Address: store.StreamUserAddress(0, user)},
@@ -320,7 +409,7 @@ func (s *CloserSuite) TestACardIsSummarizedAsItsAuthorAfterTheNumberWasUnlinked(
 	s.Require().NoError(err)
 	s.Require().NoError(s.cards.Write(s.ctx, chatting))
 	number := "+15550100"
-	s.Require().NoError(s.store.LinkUserPhone(s.ctx, &store.UserPhone{CustomerID: s.customerID, UserID: user, Phone: number}))
+	s.Require().NoError(s.store.UserPhones.Link(s.ctx, &store.UserPhone{CustomerID: s.customerID, UserID: user, Phone: number}))
 	person, err := Phone(number)
 	s.Require().NoError(err)
 	started := time.Now().Add(-2 * time.Hour).UTC().Truncate(time.Second)
@@ -345,7 +434,7 @@ func (s *CloserSuite) TestACardIsSummarizedAsItsAuthorAfterTheNumberWasUnlinked(
 		Message: getstream.MessageRequest{Text: &text, UserID: &author},
 	})
 	s.Require().NoError(err)
-	s.Require().NoError(s.store.UnlinkUserPhone(s.ctx, s.customerID, 0, user))
+	s.Require().NoError(s.store.UserPhones.Unlink(s.ctx, s.customerID, 0, user))
 
 	s.Require().NoError(s.closer.Sweep(s.ctx))
 
@@ -384,7 +473,7 @@ func (s *CloserSuite) TestAMessageThatIsNotACardIsNeverUpdatedAsItsAuthor() {
 	s.Require().Len(lines, 1)
 	line, _ := lines[0]["id"].(string)
 	s.Require().NotEmpty(line)
-	_, err := s.store.DB().ExecContext(s.ctx, "UPDATE episodes SET card_message_id = ? WHERE id = ?", line, opened.Episode.ID)
+	_, err := s.store.GlobalDB().ExecContext(s.ctx, "UPDATE episodes SET card_message_id = ? WHERE id = ?", line, opened.Episode.ID)
 	s.Require().NoError(err)
 
 	s.Require().NoError(s.closer.Sweep(s.ctx))
@@ -474,7 +563,7 @@ func (s *CloserSuite) TestTwoRoutersSweepingAtOnceSummarizeEachEpisodeOnce() {
 func (s *CloserSuite) TestAnEpisodeAStoppedRouterLeftEndedIsSummarizedByTheNextSweep() {
 	opened, _ := s.idleThread("where is my order 12?")
 	now := time.Now()
-	_, err := s.store.CloseIdleEpisodes(s.ctx, now.Add(-time.Hour), now, 50, now.Add(-time.Second))
+	_, err := s.store.Episodes.CloseIdle(s.ctx, now.Add(-time.Hour), now, 50, -time.Second, "closer")
 	s.Require().NoError(err)
 	s.Equal(store.EpisodeEnded, s.status(opened))
 

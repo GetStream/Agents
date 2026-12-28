@@ -42,6 +42,34 @@ const AnotherVoiceNote = "The caller's last words came in a different voice from
 	"you have been talking to: somebody else at their microphone, usually talking to the " +
 	"room rather than to you. Lean towards [ignore] unless they plainly address you."
 
+// HeardIgnoredNote is added when the reply rules on words chorus-asr ignored.
+const HeardIgnoredNote = "The model that listens to the call's audio took the caller's last " +
+	"words for not meant for you: background speech, or somebody talking to someone else. It " +
+	"hears the sound and does not read the conversation. Open with [ignore] unless the " +
+	"conversation shows the words answer you or are plainly said to you."
+
+// TalkedThroughNote is sent when the reply model gives a second opinion on words
+// chorus-asr let the agent talk through while it was speaking. It replaces UnifiedNote
+// and UnifiedReminder so the model is not told to [respond] to brief acknowledgements
+// addressed to it while mid-speech.
+const TalkedThroughNote = "You are still in the middle of speaking your previous message " +
+	"aloud—the caller has not heard the end of it yet, and nothing you write here will be " +
+	"spoken. The caller said their last words while you were talking, and the audio model " +
+	"took them for no reason to interrupt: a brief listening acknowledgement, reaction, or " +
+	"speech not meant for you. Open with [respond] only if their words ask you to stop, " +
+	"correct you, change direction, or ask or tell you something new that needs you to stop " +
+	"talking now. Otherwise—including brief acknowledgements, agreements, or reactions while " +
+	"listening—open with [ignore] so you carry on, and write nothing else."
+
+// StoppedNote is sent when the reply model rules on the words the agent stopped talking
+// for. It replaces UnifiedNote and UnifiedReminder so the model is not pulled towards
+// [respond] on a bare stop command.
+const StoppedNote = "Before anything else, even a direction such as [short pause], open " +
+	"your reply with [ignore] or [respond] (never spoken). The caller said their last words " +
+	"over you, and you stopped talking for them. If they only told you to stop or to be " +
+	"quiet, open with [ignore] and write nothing else. If they ask or tell you anything " +
+	"else, open with [respond] and answer it."
+
 // unifiedTags maps the tags a unified reply opens with to the ruling each stands for.
 var unifiedTags = map[string]Disposition{
 	"respond": Respond,
@@ -111,12 +139,6 @@ func ParseUnified(text string) (Disposition, int, int) {
 		at = end + 1
 	}
 	return Respond, 0, 0
-}
-
-// StripUnifiedTag removes a ruling tag from the opening of text.
-func StripUnifiedTag(text string) string {
-	_, from, to := ParseUnified(text)
-	return text[:from] + text[to:]
 }
 
 // Rule reports a ruling that was not asked of the flow controller, so it reaches the agent

@@ -17,6 +17,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/live"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 )
 
 // stubProvider stands in for a real provider so routing decisions can be tested without
@@ -227,7 +228,8 @@ func (s *RoutingSuite) TestARecordingToAShortcutThatIsNotLiveOnlyStaysWhereItWas
 
 func (s *RoutingSuite) TestARecordingToALiveShortcutInAConfigWithNoRecordedOneAsksForABatchModel() {
 	_, err := s.config().Recorded("en-low-latency", nil)
-	s.EqualError(err, "routing: en-low-latency is a shortcut for live calls; name a batch model for a recording")
+	s.EqualError(err, `the shortcut "en-low-latency" is for live calls: for a recording, use a batch model`)
+	s.ErrorIs(err, ErrRequest)
 }
 
 func (s *RoutingSuite) TestALiveCallPinnedToABatchModelIsRefusedAndToALiveOneOrAShortcutIsNot() {
@@ -235,7 +237,7 @@ func (s *RoutingSuite) TestALiveCallPinnedToABatchModelIsRefusedAndToALiveOneOrA
 
 	err := config.Live("batchy/offline-en")
 	s.Require().ErrorIs(err, ErrRequest, "the caller's to change")
-	s.EqualError(err, "routing: batchy/offline-en is a batch model for recordings, not live calls; for a live call name a live model")
+	s.EqualError(err, `the model "batchy/offline-en" is a batch model for recordings: for a live call, use a live model`)
 	s.NoError(config.Live("quick/en"))
 	s.NoError(config.Live("en-high-accuracy"), "a shortcut keeps to its own half")
 	s.NoError(config.Live("nobody/unknown"), "routing refuses it in its own words")
@@ -248,7 +250,7 @@ func (s *RoutingSuite) TestALiveCallPinnedToABatchModelIsToldTheVendorsLiveModel
 	config.Aliases["en-recorded"] = Alias{Title: "Recorded", Languages: []string{"en"}, RequireRecorded: true}
 
 	s.EqualError(config.Live("quick/offline"),
-		"routing: quick/offline is a batch model for recordings, not live calls; for a live call name quick/en or quick/multi or en-low-latency")
+		`the model "quick/offline" is a batch model for recordings: for a live call, use "quick/en" or "quick/multi" or "en-low-latency"`)
 }
 
 func (s *RoutingSuite) TestALiveCallOnAShortcutWithOnlyBatchCandidatesIsRefusedNamingTheLiveShortcuts() {
@@ -261,7 +263,7 @@ func (s *RoutingSuite) TestALiveCallOnAShortcutWithOnlyBatchCandidatesIsRefusedN
 
 	err := config.Live("en-recorded")
 	s.Require().ErrorIs(err, ErrRequest, "the caller's to change")
-	s.EqualError(err, "routing: en-recorded is a shortcut for recordings, not live calls; for a live call name en-low-latency")
+	s.EqualError(err, `the shortcut "en-recorded" is for recordings: for a live call, use "en-low-latency"`)
 	s.ErrorIs(config.Live("offline"), ErrRequest, "every candidate is a batch model, whatever the shortcut requires")
 }
 
@@ -279,7 +281,8 @@ func (s *RoutingSuite) TestARecordingPinnedToALiveOnlyModelIsRefusedAndToABatchO
 	config.Aliases["en-recorded"] = Alias{Languages: []string{"en"}, RequireRecorded: true}
 
 	_, err := config.Recorded("quick/en", nil)
-	s.EqualError(err, "routing: quick/en is a model for live calls; send a recording to en-recorded, or name a batch model")
+	s.EqualError(err, `the model "quick/en" is for live calls: for a recording, use "en-recorded" or a batch model`)
+	s.ErrorIs(err, ErrRequest)
 	target, err := config.Recorded("batchy/offline-en", nil)
 	s.Require().NoError(err)
 	s.Equal("batchy/offline-en", target)
@@ -330,7 +333,7 @@ func (s *RoutingSuite) shipped(modality Modality) *Router[*stubProvider] {
 	for _, provider := range config[modality].Providers {
 		registry.Register(provider.Provider, func(spec Spec) (*stubProvider, error) {
 			return &stubProvider{model: spec.Model}, nil
-		})
+		}, OverrideAPIKey, OverrideBaseURL)
 	}
 
 	router, err := New(Options[*stubProvider]{
@@ -350,31 +353,37 @@ func (s *RoutingSuite) TestABaseGroupResolvesToTheModelsVisionAgentsPicked() {
 	})
 	s.Require().NoError(err)
 
-	s.Equal("deepgram/flux-general-en", names(candidates)[0],
+	usCandidates, err := regional(candidates, pricing.RegionUS)
+	s.Require().NoError(err)
+	s.Equal("deepgram/flux-general-en", names(usCandidates)[0],
 		"the pinned model heads the group while it is up")
 	s.ElementsMatch([]string{
 		"deepgram/flux-general-en",
 		"deepgram/flux-general-multi",
+		"assemblyai/assemblyai-stt-3-7-realtime-agent",
 		"cartesia/ink-2",
 		"inworld/inworld-stt-1",
 		"together-nemotron/nvidia/nemotron-3-asr-streaming-0.6b",
-	}, names(candidates),
+	}, names(usCandidates),
 		"a group is the list it names and nothing else, so a model joining the router does not join it")
 }
 
-func (s *RoutingSuite) TestTheConversationalGroupLeadsWithGemmaAndKeepsLunaToFailOverTo() {
+func (s *RoutingSuite) TestTheConversationalGroupLeadsWithGemmaAndKeepsEmberAndLunaToFailOverTo() {
 	candidates, err := s.shipped(LLM).resolveChain(s.ctx, Request{
 		Providers: []string{"llm-conversational"},
 	})
 	s.Require().NoError(err)
 
-	s.Equal("gemma/gemma-4-26B-A4B-it", names(candidates)[0],
+	usCandidates, err := regional(candidates, pricing.RegionUS)
+	s.Require().NoError(err)
+	s.Equal("gemma/gemma-4-26B-A4B-it", names(usCandidates)[0],
 		"the cheapest model that holds a short turn heads the group while it is up")
 	s.ElementsMatch([]string{
 		"gemma/gemma-4-26B-A4B-it",
+		"meta/muse-ember-1.0",
 		"openai/gpt-5.6-luna",
-	}, names(candidates),
-		"Luna stays in the group, so a turn still has a model when Gemma is down")
+	}, names(usCandidates),
+		"Ember and Luna stay in the group, so a turn still has a model when Gemma is down")
 }
 
 func (s *RoutingSuite) TestTheFlowGroupLeadsWithGemmaAndLunaCatchesItBeingDown() {
@@ -389,20 +398,23 @@ func (s *RoutingSuite) TestTheFlowGroupLeadsWithGemmaAndLunaCatchesItBeingDown()
 		"the rest of the fast tier, Luna with it, still catches Gemma being down")
 }
 
-func (s *RoutingSuite) TestTheAccurateBaseGroupLeadsWithTheModelThatNamesTheVoice() {
+func (s *RoutingSuite) TestTheAccurateBaseGroupLeadsWithScribeV3Live() {
 	candidates, err := s.shipped(STT).resolveChain(s.ctx, Request{
 		Providers: []string{"stt-accurate"},
 	})
 	s.Require().NoError(err)
 
-	s.Equal("muse/muse-voice-transcribe-1.0", names(candidates)[0],
-		"a config that goes on to ask for diarize should narrow to the model this group already starts with")
+	usCandidates, err := regional(candidates, pricing.RegionUS)
+	s.Require().NoError(err)
+	s.Equal("elevenlabs/scribe_v3_live", names(usCandidates)[0],
+		"the quick model that hears best heads the group while it is up")
 	s.ElementsMatch([]string{
+		"elevenlabs/scribe_v3_live",
+		"microsoft/MAI-Transcribe-2-Streaming",
 		"muse/muse-voice-transcribe-1.0",
-		"elevenlabs/scribe_v2_realtime",
 		"cartesia/ink-2",
 		"together-nemotron/nvidia/nemotron-3-asr-streaming-0.6b",
-	}, names(candidates))
+	}, names(usCandidates))
 }
 
 func (s *RoutingSuite) TestABaseGroupIsALiveGroupOnly() {
@@ -412,14 +424,14 @@ func (s *RoutingSuite) TestABaseGroupIsALiveGroupOnly() {
 		Realtime:  &batch,
 	})
 
-	s.ErrorContains(err, "nothing in the priority list stt-accurate",
+	s.ErrorContains(err, `no model in the priority list "stt-accurate"`,
 		"a recording belongs at en-recorded, where the batch models are")
 }
 
 func (s *RoutingSuite) TestABaseGroupNarrowsToWhatCanServeTheTermsAsked() {
 	// The whole of what these groups do not carry: naming one asks for its models, not for
 	// its options. Of the accurate group only Muse declares diarize, so a config that names
-	// the group and then asks to be told who spoke gets that one rather than all four.
+	// the group and then asks to be told who spoke gets that one rather than all five.
 	candidates, err := s.shipped(STT).resolveChain(s.ctx, Request{
 		Providers: []string{"stt-accurate"},
 	})
@@ -438,7 +450,7 @@ func (s *RoutingSuite) TestAShortcutLeftWithOneModelStillRefusesAsNoProvider() {
 
 	_, err := serving(only, []options.Term{options.Keyterms}, "multilingual-low-latency")
 
-	s.EqualError(err, "routing: no provider can express keyterms")
+	s.EqualError(err, `no model for the request accepts "keyterms"`)
 }
 
 func (s *RoutingSuite) TestDefaultConfigDeclaresAContextWindowForEveryTextModel() {
@@ -710,7 +722,7 @@ func (s *RoutingSuite) TestConcreteTargetResolvesToItself() {
 
 func (s *RoutingSuite) TestUnknownTargetIsRejected() {
 	_, err := s.newRouter().Resolve(s.ctx, "quick/does-not-exist", nil)
-	s.ErrorContains(err, `unknown target "quick/does-not-exist"`)
+	s.ErrorContains(err, `the target "quick/does-not-exist" does not exist`)
 }
 
 func (s *RoutingSuite) TestARetiredTargetSaysWhatToAskForInstead() {
@@ -723,7 +735,69 @@ func (s *RoutingSuite) TestARetiredTargetSaysWhatToAskForInstead() {
 	}).Resolve(s.ctx, "quick/old", nil)
 
 	s.ErrorIs(err, ErrRequest)
-	s.EqualError(err, "routing: quick/old is retired; ask for quick/en instead")
+	s.EqualError(err, `the target "quick/old" is retired: use "quick/en"`)
+}
+
+func (s *RoutingSuite) TestAProviderModelIsAKnownTarget() {
+	s.NoError(s.config().CheckTarget("quick/en"))
+}
+
+func (s *RoutingSuite) TestAShortcutIsAKnownTarget() {
+	s.NoError(s.config().CheckTarget("en-low-latency"))
+}
+
+func (s *RoutingSuite) TestAnEmptyTargetIsLeftToTheRouter() {
+	s.NoError(s.config().CheckTarget(""))
+}
+
+// madeUpSTT is a target that names no model or shortcut of the suite's config.
+const madeUpSTT = "live-chat-stt"
+
+func (s *RoutingSuite) TestAMadeUpTargetDoesNotExist() {
+	err := s.config().CheckTarget(madeUpSTT)
+
+	s.ErrorIs(err, ErrRequest)
+	unknown, ok := errors.AsType[*UnknownTargetError](err)
+	s.Require().True(ok, "%v", err)
+	s.Equal(UnknownTargetError{Target: madeUpSTT}, *unknown)
+	s.EqualError(err, `the target "`+madeUpSTT+`" does not exist`)
+}
+
+func (s *RoutingSuite) TestARetiredTargetIsUnknownAndSaysWhatToUseInstead() {
+	config := s.config()
+	config.Retired = map[string]string{"quick/old": "quick/en"}
+
+	err := config.CheckTarget("quick/old")
+
+	unknown, ok := errors.AsType[*UnknownTargetError](err)
+	s.Require().True(ok, "%v", err)
+	s.Equal(UnknownTargetError{Target: "quick/old", Instead: "quick/en"}, *unknown)
+	s.EqualError(err, `the target "quick/old" is retired: use "quick/en"`)
+}
+
+func (s *RoutingSuite) TestAVendorAloneIsNoTargetThoughAPriorityListMayNameIt() {
+	config := s.config()
+
+	s.True(config.Names("quick"), "a priority list may hold a vendor")
+	s.EqualError(config.CheckTarget("quick"), `the target "quick" does not exist`)
+	_, err := s.newRouter().Resolve(s.ctx, "quick", nil)
+	s.EqualError(err, `the target "quick" does not exist`, "as Resolve refuses it")
+}
+
+// A priority list holding a vendor routes to its models that are not explicit_only, so a
+// vendor with no other model is refused when the list is saved, not left to fail on every
+// request. Its models stay reachable by name, and an overwrite may still name the vendor.
+func (s *RoutingSuite) TestAVendorWhoseEveryModelIsReachedOnlyByNameIsNoListEntry() {
+	config := s.config()
+	config.Providers = append(config.Providers, ProviderConfig{Provider: "solo", Model: "preview", ExplicitOnly: true})
+
+	s.False(config.Names("solo"))
+	s.True(config.Names("solo/preview"))
+	s.True(config.Declares("solo"))
+}
+
+func (s *RoutingSuite) TestACustomModelIsNoTarget() {
+	s.EqualError(s.config().CheckTarget("custom/mine"), `the target "custom/mine" does not exist`)
 }
 
 func (s *RoutingSuite) TestConfigRejectsARetiredTargetThatIsStillDeclared() {
@@ -742,7 +816,7 @@ func (s *RoutingSuite) TestConfigRejectsARetiredTargetWhoseReplacementIsNotDecla
 
 func (s *RoutingSuite) TestEmptyTargetIsRejected() {
 	_, err := s.newRouter().Resolve(s.ctx, "", nil)
-	s.ErrorContains(err, "target is required")
+	s.ErrorContains(err, "the target must not be empty")
 }
 
 func (s *RoutingSuite) TestRealtimeAliasExcludesOfflineModels() {
@@ -786,6 +860,44 @@ func (s *RoutingSuite) TestMultilingualAliasExcludesSingleLanguageModels() {
 	s.Equal([]string{"quick/multi"}, names(candidates), "an English-only model is not multilingual")
 }
 
+func (s *RoutingSuite) TestExplicitOnlyModelSkipsShortcutsUnlessNamedInOnly() {
+	config := s.config()
+	config.Providers = append(config.Providers, ProviderConfig{
+		Provider: "vendor", Model: "explicit-model", Languages: []string{"en"}, Realtime: true, ExplicitOnly: true,
+	})
+	config.Aliases["pinned-explicit"] = Alias{Only: []string{"vendor/explicit-model"}}
+	router := s.newRouterWithConfig(config, nil)
+
+	byName, err := router.Resolve(s.ctx, "vendor/explicit-model", nil)
+	s.Require().NoError(err)
+	s.Equal([]string{"vendor/explicit-model"}, names(byName))
+
+	general, err := router.Resolve(s.ctx, "en-high-accuracy", nil)
+	s.Require().NoError(err)
+	s.NotContains(names(general), "vendor/explicit-model")
+
+	pinned, err := router.Resolve(s.ctx, "pinned-explicit", nil)
+	s.Require().NoError(err)
+	s.Equal([]string{"vendor/explicit-model"}, names(pinned))
+}
+
+func (s *RoutingSuite) TestABareVendorInAPriorityListLeavesItsExplicitOnlyModelsOut() {
+	config := s.config()
+	config.Providers = append(config.Providers, ProviderConfig{
+		Provider: "quick", Model: "explicit-model", Languages: []string{"en"}, Realtime: true, ExplicitOnly: true,
+	})
+	router := s.newRouterWithConfig(config, nil)
+
+	vendor, err := router.resolveEntry(s.ctx, "acme", "quick", nil)
+	s.Require().NoError(err)
+	s.NotEmpty(vendor)
+	s.NotContains(names(vendor), "quick/explicit-model", "the vendor's name alone does not name the model")
+
+	byName, err := router.resolveEntry(s.ctx, "acme", "quick/explicit-model", nil)
+	s.Require().NoError(err)
+	s.Equal([]string{"quick/explicit-model"}, names(byName))
+}
+
 func (s *RoutingSuite) TestLanguageHintsNarrowTheCandidates() {
 	candidates, err := s.newRouter().Resolve(s.ctx, "en-high-accuracy", []string{"de"})
 	s.Require().NoError(err)
@@ -802,7 +914,7 @@ func (s *RoutingSuite) TestLanguageHintsAreCaseInsensitive() {
 
 func (s *RoutingSuite) TestUnservableLanguageIsRejected() {
 	_, err := s.newRouter().Resolve(s.ctx, "en-low-latency", []string{"ja"})
-	s.ErrorContains(err, `no provider satisfies "en-low-latency" for languages ja`)
+	s.ErrorContains(err, `the target "en-low-latency" has no model for the languages "ja"`)
 }
 
 func (s *RoutingSuite) TestSelectRequiresACustomer() {
@@ -816,7 +928,7 @@ func (s *RoutingSuite) TestSelectRejectsTagsTheRollupsCannotCarry() {
 		Target:     "en-low-latency",
 		Tags:       Tags{"not a key": "moderation"},
 	})
-	s.ErrorContains(err, "tag key")
+	s.ErrorContains(err, `the tag key "not a key" must have 1 to 64 characters`)
 }
 
 func (s *RoutingSuite) TestTagsAcceptWhateverKeysTheCustomerChooses() {
@@ -825,15 +937,15 @@ func (s *RoutingSuite) TestTagsAcceptWhateverKeysTheCustomerChooses() {
 
 func (s *RoutingSuite) TestTagsRejectTooManyLabels() {
 	tags := Tags{}
-	for i := range tagLimit + 1 {
+	for i := range TagLimit + 1 {
 		tags[fmt.Sprintf("key%d", i)] = "value"
 	}
-	s.ErrorContains(tags.Validate(), "at most 16 tags")
+	s.ErrorContains(tags.Validate(), "the number of tags must be 16 or fewer")
 }
 
 func (s *RoutingSuite) TestTagsRejectAnOversizedValue() {
 	s.ErrorContains(Tags{"project": strings.Repeat("x", tagValueLimit+1)}.Validate(),
-		`tag "project" is longer than 256 characters`)
+		`the value of the tag "project" must have 256 bytes or fewer`)
 }
 
 func (s *RoutingSuite) TestSelectReturnsTheBestCandidate() {
@@ -993,9 +1105,9 @@ func (s *RoutingSuite) TestAPriorityListFallsOverToTheNextEntry() {
 func (s *RoutingSuite) TestAPriorityListReportsWhatItCouldNotResolve() {
 	_, err := s.newRouter().resolveChain(s.ctx, Request{Providers: []string{"nobody", "nothing"}})
 
-	s.ErrorContains(err, "nothing in the priority list nobody, nothing")
-	s.ErrorContains(err, `unknown target "nobody"`)
-	s.ErrorContains(err, `unknown target "nothing"`)
+	s.ErrorContains(err, `no model in the priority list "nobody, nothing"`)
+	s.ErrorContains(err, `the target "nobody" does not exist`)
+	s.ErrorContains(err, `the target "nothing" does not exist`)
 }
 
 func (s *RoutingSuite) TestAPriorityListKeepsABatchModelOffTheLivePath() {
@@ -1007,9 +1119,9 @@ func (s *RoutingSuite) TestAPriorityListKeepsABatchModelOffTheLivePath() {
 		Realtime:  &live,
 	})
 
-	s.ErrorContains(err, "nothing in the priority list batchy")
+	s.ErrorContains(err, `no model in the priority list "batchy"`)
 	s.NotContains(err.Error(), "%!w", "no refusal is wrapped when every entry resolved")
-	s.NotContains(err.Error(), "can serve this request:", "nothing follows the sentence")
+	s.NotContains(err.Error(), "can serve the request:", "nothing follows the sentence")
 }
 
 func (s *RoutingSuite) TestAPriorityListKeepsALiveModelOffTheRecordedPath() {
@@ -1091,7 +1203,7 @@ func (s *RoutingSuite) TestTheirOwnVoiceIsRefusedWhereNoVoicesAreResolvedAtAll()
 	_, _, err := s.newRouter().Select(s.ctx,
 		Request{CustomerID: "acme", Target: "quick/en", Voice: options.OwnVoicePrefix + "founder"})
 
-	s.ErrorContains(err, "no voices of its own",
+	s.ErrorContains(err, `this deployment cannot use the custom voice "custom:founder"`,
 		"handing the prefix to a provider would ask its library for a voice called custom:founder")
 }
 
@@ -1141,7 +1253,7 @@ func (s *RoutingSuite) TestAnOverwriteTheCandidateHasNoFieldForIsRefusedRatherTh
 
 	s.Require().ErrorIs(err, ErrOverwrite)
 	s.ErrorContains(err, "quick/en", "the caller is told whose block it was")
-	s.ErrorContains(err, "moode", "and which field")
+	s.ErrorContains(err, `the overwrites have no field "moode"`, "and which field")
 	s.Equal([]string{"en"}, built, "lush is never handed a request whose overwrite was dropped")
 }
 
@@ -1156,7 +1268,7 @@ func (s *RoutingSuite) TestAnOverwriteOfTheWrongTypeIsRefusedRatherThanRoutedAro
 	})
 
 	s.Require().ErrorIs(err, ErrOverwrite)
-	s.ErrorContains(err, "mode")
+	s.ErrorContains(err, `the field "mode" of the overwrites has the wrong type`)
 	s.Equal([]string{"en"}, built)
 }
 
@@ -1181,7 +1293,7 @@ func (s *RoutingSuite) TestABuildFailureThatIsNotAnOverwriteStillFailsOver() {
 // writing to them.
 func (s *RoutingSuite) capturingStats(router *Router[*stubProvider]) *Writer {
 	router.recorder.Close()
-	writer := &Writer{live: &live.Client{}, queue: make(chan queued, 16)}
+	writer := &Writer{live: &live.Client{}, queue: make(chan *queued, 16)}
 	router.recorder = &Recorder{pricer: router.recorder.pricer, writer: writer}
 	return writer
 }
@@ -1231,7 +1343,7 @@ func (s *RoutingSuite) TestARefusalIsWhatTheCallerIsToldWhenNothingServes() {
 	_, _, err := router.Select(s.ctx, Request{CustomerID: "acme", Providers: []string{"quick/en", "lush/multi"}})
 
 	s.Require().ErrorIs(err, ErrRequest)
-	s.ErrorContains(err, "quick/en: quick: stability 1.5 is outside 0 to 1")
+	s.ErrorContains(err, `for the model "quick/en", quick: stability 1.5 is outside 0 to 1`)
 	s.NotContains(err.Error(), "every candidate", "the caller's mistake is not an outage")
 }
 
@@ -1365,7 +1477,7 @@ func (s *RoutingSuite) TestAProviderNotVouchedForIsNeverHandedTheVoiceWhateverIt
 	})
 
 	s.Require().ErrorIs(err, ErrRequest)
-	s.EqualError(err, `lush/multi: lush has no voice "nova"`, "the refusal, not every candidate failing")
+	s.EqualError(err, `for the model "lush/multi", lush has no voice "nova"`, "the refusal, not every candidate failing")
 	s.Empty(built)
 	s.Equal([]string{"quick", "lush"}, asked, "each provider is asked about once")
 }
@@ -1383,6 +1495,35 @@ func (s *RoutingSuite) TestAProviderWhoseOverwriteNamesAVoiceIsNotAskedAboutTheR
 	s.Require().NoError(err, "quick speaks the voice its overwrite names")
 	s.Equal("quick/en", config.Name())
 	s.Equal([]string{"lush"}, asked)
+}
+
+// An overwrite is handed to the provider as written, so it is no back door to a voice the
+// resolver would refuse as the request's.
+func (s *RoutingSuite) TestAVoiceOnlyAnOverwriteNamesIsRefusedAsTheRequestsWouldBe() {
+	var built []string
+	router := s.newRouterResolving(refusing("theirs"), func(spec Spec) (*stubProvider, error) {
+		built = append(built, spec.Model)
+		return &stubProvider{model: spec.Model}, nil
+	})
+
+	_, _, err := router.Select(s.ctx, Request{
+		CustomerID: "acme", Providers: []string{"quick/en"},
+		TTS: options.TTS{Overwrites: map[string]json.RawMessage{"quick": json.RawMessage(`{"voice_id":"theirs"}`)}},
+	})
+
+	s.Require().ErrorIs(err, ErrRequest)
+	s.Contains(err.Error(), `"theirs" is not one of this customer's voices`)
+	s.Empty(built)
+}
+
+// refusing is a resolver that refuses one voice as another customer's.
+type refusing string
+
+func (r refusing) ResolveVoice(_ context.Context, _, _, voice string) (string, error) {
+	if voice == string(r) {
+		return "", Refused(fmt.Errorf("%q is not one of this customer's voices", voice))
+	}
+	return voice, nil
 }
 
 func (s *RoutingSuite) TestARequestWithNoVoiceIsNotVetted() {
@@ -1459,9 +1600,9 @@ func (s *RoutingSuite) TestADataPolicyNothingMeetsNamesWhatWentUnmet() {
 		options.DataPolicy{AllowTraining: &no, Retention: "1h"},
 	)
 
-	s.ErrorContains(err, "no provider meets your data policy")
-	s.ErrorContains(err, "not training on what it is sent")
-	s.ErrorContains(err, "a retention of 1h or less")
+	s.ErrorContains(err, "no model for the request meets the data policy")
+	s.ErrorContains(err, "allow_training false")
+	s.ErrorContains(err, `retention "1h"`)
 }
 
 func (s *RoutingSuite) TestADataPolicyReportsOnlyTheHalfNothingOffered() {
@@ -1471,8 +1612,8 @@ func (s *RoutingSuite) TestADataPolicyReportsOnlyTheHalfNothingOffered() {
 		options.DataPolicy{AllowTraining: &no, Retention: options.RetentionNone},
 	)
 
-	s.ErrorContains(err, "keeping nothing at all")
-	s.NotContains(err.Error(), "not training",
+	s.ErrorContains(err, `retention "none"`)
+	s.NotContains(err.Error(), "allow_training",
 		"this provider does not train, so saying nothing offers that would be wrong")
 }
 
@@ -1484,7 +1625,7 @@ func (s *RoutingSuite) TestSelectRefusesADataPolicyNoProviderMeets() {
 		DataPolicy: options.DataPolicy{AllowTraining: &no},
 	})
 
-	s.ErrorContains(err, "no provider meets your data policy")
+	s.ErrorContains(err, "no model for the request meets the data policy")
 	s.ErrorIs(err, ErrRequest, "the customer's to change, not a provider's failure")
 }
 
@@ -1632,20 +1773,75 @@ func (s *RoutingSuite) TestSeeingDropsModelsThatCannotTakeAnImage() {
 	s.Equal([]string{"lush/vision"}, names(kept))
 
 	_, err = seeing(candidates[:1], []string{"image"})
-	s.ErrorContains(err, "no provider accepts image input")
+	s.ErrorContains(err, "no model for the request accepts image input")
 	s.ErrorIs(err, ErrRequest, "the caller's to change, not a provider's failure")
 }
 
-func (s *RoutingSuite) TestDefaultConfigDeclaresVisionOnOpenAIGeminiAnthropicMetaXAIMoondreamAndNemotronVL() {
+func (s *RoutingSuite) TestDefaultConfigDeclaresVisionOnOpenAIGeminiAnthropicMetaXAIMoondreamNemotronVLAndDeepSeekV41Flash() {
 	config, err := DefaultConfig()
 	s.Require().NoError(err)
 
 	for _, provider := range config[LLM].Providers {
-		if provider.Provider == "openai" || provider.Provider == "gemini" || provider.Provider == "anthropic" || provider.Provider == "meta" || provider.Provider == "xai" || provider.Provider == "moondream" || provider.Model == "nvidia/NVIDIA-Nemotron-3.5-Super-VL" {
+		if provider.Provider == "openai" || provider.Provider == "gemini" || provider.Provider == "anthropic" || provider.Provider == "meta" || provider.Provider == "xai" || provider.Provider == "mistral" || provider.Provider == "moondream" || provider.Model == "nvidia/NVIDIA-Nemotron-3.5-Super-VL" ||
+			provider.Provider == "deepseek" && strings.Contains(provider.Model, "V4.1-Flash") {
 			s.Containsf(provider.InputModalities, "image", "%s should accept images", provider.Name())
 			continue
 		}
 		s.Emptyf(provider.InputModalities, "%s is text-only", provider.Name())
+	}
+}
+
+func (s *RoutingSuite) TestAModelThatSeesOnlyWhenNamedLeavesTheShortcutsAsTheyWere() {
+	config, err := DefaultConfig()
+	s.Require().NoError(err)
+	llm := config[LLM]
+	router := s.shipped(LLM)
+	flagged := []string{"deepseek/DeepSeek-V4.1-Flash", "deepseek/DeepSeek-V4.1-Flash-1017", "deepseek/DeepSeek-V4.1-Flash-1214"}
+	for _, name := range flagged {
+		provider, ok := llm.Provider(name)
+		s.Require().True(ok, name)
+		s.Truef(provider.SeesOnlyWhenNamed, "%s sees only when named", name)
+		named, err := router.Resolve(s.ctx, name, nil)
+		s.Require().NoError(err)
+		s.Truef(named[0].Config.Sees([]string{"image"}), "%s named takes images", name)
+	}
+
+	// The vlm candidates are the models that declared vision before any model saw only when
+	// named, and no more.
+	var before []string
+	for _, provider := range llm.Providers {
+		if !provider.SeesOnlyWhenNamed && llm.Aliases["vlm"].matches(provider) {
+			before = append(before, provider.Name())
+		}
+	}
+	vlm, err := router.Resolve(s.ctx, "vlm", nil)
+	s.Require().NoError(err)
+	var now []string
+	for _, candidate := range vlm {
+		now = append(now, candidate.Config.Name())
+	}
+	s.ElementsMatch(before, now)
+	for _, name := range flagged {
+		s.NotContains(now, name)
+	}
+
+	for alias := range llm.Aliases {
+		candidates, err := router.Resolve(s.ctx, alias, nil)
+		s.Require().NoError(err, alias)
+		for _, candidate := range candidates {
+			s.Falsef(candidate.Config.SeesOnlyWhenNamed && candidate.Config.Sees([]string{"image"}),
+				"%s takes images through %s", candidate.Config.Name(), alias)
+		}
+	}
+	fast, err := router.Resolve(s.ctx, "llm-fast", nil)
+	s.Require().NoError(err)
+	s.True(slices.ContainsFunc(fast, func(candidate Candidate) bool { return candidate.Config.Name() == flagged[2] }),
+		"text still routes to it through a shortcut")
+
+	vendor, err := router.resolveEntry(s.ctx, "", "deepseek", nil)
+	s.Require().NoError(err)
+	for _, candidate := range vendor {
+		s.Falsef(candidate.Config.Sees([]string{"image"}), "%s takes images by its vendor's name", candidate.Config.Name())
 	}
 }
 
@@ -1715,20 +1911,31 @@ func (s *RoutingSuite) TestAWalkEveryCandidateFailsInUseNamesEachInTheOrderMet()
 	config, err := router.Walk(s.ctx, Request{CustomerID: "acme", Providers: []string{"quick/en", "lush/multi"}},
 		failingUse(&asked, map[string]error{"quick/en": errors.New("quick: 500"), "lush/multi": errors.New("lush: 429")}))
 
-	s.EqualError(err, "quick/en: quick: 500\nlush/multi: lush: 429")
+	s.EqualError(err, `for the model "quick/en", quick: 500; for the model "lush/multi", lush: 429`)
 	s.NotErrorIs(err, ErrRequest)
 	s.Equal(ProviderConfig{}, config, "nobody served it")
 }
 
-func (s *RoutingSuite) TestAWalkWithARefusalAmongItsFailuresIsTheCallersToChangeAndSaysBoth() {
+func (s *RoutingSuite) TestAWalkWithARefusalAmongItsFailuresIsNotTheCallersToChangeAndSaysBoth() {
 	router := s.newRouter()
 	var asked []string
 
 	_, err := router.Walk(s.ctx, Request{CustomerID: "acme", Providers: []string{"quick/en", "lush/multi"}},
 		failingUse(&asked, map[string]error{"quick/en": Refused(errors.New("quick: too long")), "lush/multi": errors.New("lush: 429")}))
 
+	s.Require().NotErrorIs(err, ErrRequest, "lush failed at its vendor")
+	s.EqualError(err, `for the model "quick/en", quick: too long; for the model "lush/multi", lush: 429`)
+}
+
+func (s *RoutingSuite) TestAWalkEveryCandidateRefusesInUseIsTheCallersToChange() {
+	router := s.newRouter()
+	var asked []string
+
+	_, err := router.Walk(s.ctx, Request{CustomerID: "acme", Providers: []string{"quick/en", "lush/multi"}},
+		failingUse(&asked, map[string]error{"quick/en": Refused(errors.New("quick: too long")), "lush/multi": Refused(errors.New("lush: too long"))}))
+
 	s.Require().ErrorIs(err, ErrRequest)
-	s.EqualError(err, "quick/en: quick: too long\nlush/multi: lush: 429")
+	s.EqualError(err, `for the model "quick/en", quick: too long; for the model "lush/multi", lush: too long`)
 }
 
 func (s *RoutingSuite) TestAWalkWhoseCallerHasGoneAsksNoFurtherCandidate() {
@@ -1793,9 +2000,95 @@ func (s *RoutingSuite) TestAWalkNeverServesAnOverwriteOnAnotherVendorAfterItsOwn
 		STT:        options.STT{Overwrites: map[string]json.RawMessage{"quick": json.RawMessage(`{"backend":"b2"}`)}},
 	}, failingUse(&asked, map[string]error{"quick/multi": errors.New("quick: 500")}))
 
-	s.Require().ErrorIs(err, ErrOverwrite)
-	s.ErrorContains(err, "quick/multi: quick: 500")
+	s.Require().NotErrorIs(err, ErrRequest, "quick/multi failed at its vendor")
+	s.ErrorContains(err, `for the model "quick/multi", quick: 500`)
 	s.Equal(ProviderConfig{}, config, "nobody served it")
 	s.Equal([]string{"quick/multi"}, asked)
 	s.Equal([]string{"quick/en", "quick/multi"}, built, "lush is handed its own block, so it would drop quick's")
+}
+
+func (s *RoutingSuite) TestDefaultConfigDeclaresVoicesForEverySTSModel() {
+	config, err := DefaultConfig()
+	s.Require().NoError(err)
+
+	byName := map[string][]ModelVoice{}
+	for _, provider := range config[STS].Providers {
+		s.NotEmpty(provider.Voices, "%s must list its built-in voices", provider.Name())
+		byName[provider.Name()] = provider.Voices
+	}
+
+	voiceIDs := func(name string) []string {
+		ids := make([]string, 0, len(byName[name]))
+		for _, v := range byName[name] {
+			ids = append(ids, v.ID)
+		}
+		return ids
+	}
+	defaultVoice := func(name string) string {
+		for _, v := range byName[name] {
+			if v.Default {
+				return v.ID
+			}
+		}
+		return ""
+	}
+
+	s.Contains(voiceIDs("gemini/gemini-3.8-live"), "Kore")
+	s.Contains(voiceIDs("gemini/gemini-3.8-live"), "Zephyr")
+	s.Contains(voiceIDs("gemini/gemini-3.8-live"), "Sulafat")
+	s.Equal("Sulafat", defaultVoice("gemini/gemini-3.8-live"))
+	s.Equal("Sulafat", defaultVoice("gemini/gemini-4-live"))
+	s.Equal("Sulafat", defaultVoice("gemini/gemini-live-1"))
+
+	s.Contains(voiceIDs("gemini/gemini-live-duplex-1"), "Fola")
+	s.Equal("Fola", defaultVoice("gemini/gemini-live-duplex-1"))
+
+	s.Contains(voiceIDs("openai/gpt-realtime-2.1"), "marin")
+	s.NotContains(voiceIDs("openai/gpt-realtime-2.1"), "quartz", "GPT-Live voices do not belong on GPT-Realtime")
+	s.Equal("alloy", defaultVoice("openai/gpt-realtime-2.1"))
+	s.Equal("alloy", defaultVoice("openai/gpt-realtime-2"))
+
+	s.Contains(voiceIDs("openai/gpt-live-1.2"), "quartz")
+	s.Contains(voiceIDs("openai/gpt-live-1.2"), "gleam")
+	for _, voice := range []string{"tanyang", "bailin", "senda", "lino", "yaz", "orkun", "sandeul", "aabha", "yomna", "nader"} {
+		s.Contains(voiceIDs("openai/gpt-live-1.2"), voice)
+	}
+	s.Equal("marin", defaultVoice("openai/gpt-live-1.2"))
+
+	s.Contains(voiceIDs("openai/gpt-live-1"), "quartz")
+	s.Contains(voiceIDs("openai/gpt-live-1"), "gleam")
+	s.Equal("marin", defaultVoice("openai/gpt-live-1"))
+
+	s.Equal([]string{"eve", "ara", "rex", "sal", "leo"}, voiceIDs("xai/grok-voice-3.0"))
+	s.Equal("eve", defaultVoice("xai/grok-voice-3.0"))
+	s.Equal("eve", defaultVoice("xai/grok-voice-think-fast-2.0"))
+
+	s.Contains(voiceIDs("qwen/qwen3.5-omni-plus-realtime"), "Tina")
+	s.NotContains(voiceIDs("qwen/qwen3.5-omni-plus-realtime"), "Cherry", "Cherry is Qwen3-Omni only")
+	s.Equal("Tina", defaultVoice("qwen/qwen3.5-omni-plus-realtime"))
+
+	s.Contains(voiceIDs("qwen/qwen-audio-3.1-realtime-plus"), "longanqian_v3.1")
+	s.Contains(voiceIDs("qwen/qwen-audio-3.1-realtime-plus"), "beth_v3.1")
+	s.Equal("longanqian_v3.1", defaultVoice("qwen/qwen-audio-3.1-realtime-plus"))
+}
+
+func (s *RoutingSuite) TestModalityConfigRejectsInvalidVoiceDeclarations() {
+	base := func(voices []ModelVoice) ModalityConfig {
+		return ModalityConfig{
+			Providers: []ProviderConfig{{
+				Provider: "stub", Model: "m", Languages: []string{"en"}, Realtime: true, Voices: voices,
+			}},
+		}
+	}
+
+	s.ErrorContains(base([]ModelVoice{{ID: "", Name: "Nameless"}}).validate(), "without both id and name")
+	s.ErrorContains(base([]ModelVoice{{ID: "alpha", Name: ""}}).validate(), "without both id and name")
+	s.ErrorContains(base([]ModelVoice{
+		{ID: "alpha", Name: "Alpha"},
+		{ID: "alpha", Name: "Alpha 2"},
+	}).validate(), `declares voice "alpha" twice`)
+	s.ErrorContains(base([]ModelVoice{
+		{ID: "alpha", Name: "Alpha", Default: true},
+		{ID: "beta", Name: "Beta", Default: true},
+	}).validate(), "at most one is allowed")
 }

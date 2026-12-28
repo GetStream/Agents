@@ -1,0 +1,63 @@
+{
+  "durationMilliseconds": 4320,
+  "combinedPhrases": [
+    {
+      "channel": 0,
+      "text": "Good afternoon. Hi there."
+    }
+  ],
+  "phrases": [
+    {
+      "channel": 0,
+      "speaker": 1,
+      "offsetMilliseconds": 200,
+      "durationMilliseconds": 900,
+      "text": "Good afternoon.",
+      "locale": "en-US",
+      "confidence": 0.94,
+      "words": [
+        {
+          "text": "Good",
+          "offsetMilliseconds": 200,
+          "durationMilliseconds": 300
+        },
+        {
+          "text": "afternoon.",
+          "offsetMilliseconds": 500,
+          "durationMilliseconds": 600
+        }
+      ]
+    },
+    {
+      "channel": 0,
+      "speaker": 2,
+      "offsetMilliseconds": 1400,
+      "durationMilliseconds": 750,
+      "text": "Hi there.",
+      "locale": "en-US",
+      "confidence": 0.91,
+      "words": [
+        {
+          "text": "Hi",
+          "offsetMilliseconds": 1400,
+          "durationMilliseconds": 250
+        },
+        {
+          "text": "there.",
+          "offsetMilliseconds": 1650,
+          "durationMilliseconds": 500
+        }
+      ]
+    },
+    {
+      "channel": 0,
+      "speaker": 1,
+      "offsetMilliseconds": 2500,
+      "durationMilliseconds": 400,
+      "text": "Thanks.",
+      "locale": "en-US",
+      "confidence": 0.96,
+      "words": []
+    }
+  ]
+}

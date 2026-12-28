@@ -3,6 +3,7 @@ package inworld
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 )
 
@@ -207,7 +209,7 @@ func (s *RecorderSuite) TestATextOverTwoThousandUTF16CodeUnitsIsRefusedNamingThe
 	_, err := s.newRecorder(RecorderOptions{}).Record(context.Background(), tts.Recording{Text: text})
 
 	s.ErrorIs(err, ErrTextTooLong)
-	s.ErrorContains(err, "2001 UTF-16 code units, at most 2000")
+	s.EqualError(err, "text must have 2000 UTF-16 code units or fewer for this model")
 	s.False(s.arrived(), "nothing is sent, and no part of it recorded")
 }
 
@@ -217,6 +219,16 @@ func (s *RecorderSuite) TestInworldsRefusalIsPassedOnInItsOwnWords() {
 	_, err := s.newRecorder(RecorderOptions{}).Record(context.Background(), tts.Recording{Text: "hello"})
 
 	s.EqualError(err, `inworld: record: 400 Bad Request: {"code":5,"message":"Unknown voice: John not found!","details":[]}`)
+}
+
+// Defect: a failed recording job says that the router failed when Inworld refused the text.
+func (s *RecorderSuite) TestInworldsRefusalIsAFailureOfTheVendor() {
+	s.status, s.answer = http.StatusInternalServerError, `{"code":13,"message":"internal"}`
+
+	_, err := s.newRecorder(RecorderOptions{}).Record(context.Background(), tts.Recording{Text: "hello"})
+
+	_, vendor := errors.AsType[*providerfailure.Error](err)
+	s.True(vendor, "the error is %v", err)
 }
 
 func (s *RecorderSuite) TestAudioThatIsNotBase64FailsTheRecording() {
@@ -230,7 +242,7 @@ func (s *RecorderSuite) TestAudioThatIsNotBase64FailsTheRecording() {
 func (s *RecorderSuite) TestNothingToSayIsRefusedBeforeTheCall() {
 	_, err := s.newRecorder(RecorderOptions{}).Record(context.Background(), tts.Recording{Text: "  "})
 
-	s.ErrorContains(err, "there is nothing to say")
+	s.EqualError(err, "text must not be empty")
 	s.False(s.arrived(), "nothing is sent")
 }
 

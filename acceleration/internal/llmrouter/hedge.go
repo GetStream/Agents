@@ -2,10 +2,12 @@ package llmrouter
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -19,17 +21,19 @@ const replyPurpose = "reply"
 const flowPurpose = "flow"
 
 // lateAfter is how long a request may say nothing before it is asked a second time, zero for
-// one that never is. Only what somebody is waiting on is: a reply, and the decision before it.
+// one that never is. Only what somebody is waiting on is: a reply, the decision before it, and
+// the answer to whether a person refuses a warm transfer. That answer is as short as the decision,
+// so it gets the same time. The conversation's model gets as long as for a reply (LateAsReply).
 // A response that continues from one the provider holds cannot be asked of another provider,
 // which is also why it is never failed over.
 func (s *Session) lateAfter(params llm.ResponseParams) time.Duration {
 	if s.hedge == nil || params.PreviousResponseID != "" || params.Conversation != "" {
 		return 0
 	}
-	switch params.Purpose {
-	case replyPurpose:
+	switch {
+	case params.Purpose == replyPurpose || params.LateAsReply:
 		return s.hedgeAfter
-	case flowPurpose:
+	case params.Purpose == flowPurpose || params.Purpose == llm.PurposeTransfer:
 		return s.flowHedgeAfter
 	}
 	return 0
@@ -47,7 +51,11 @@ func (s *Session) hedges(params llm.ResponseParams) bool {
 // A request that fails, or ends without saying anything, leaves the race and the other goes on
 // alone, so a hedge that errors costs the original nothing. When both are out, the original's
 // outcome stands: what a request that was never hedged would have had.
-func (s *Session) hedged(ctx context.Context, params llm.ResponseParams) (*llm.Stream, error) {
+//
+// params is what this session's model is sent and caller is what the caller sent. The other
+// candidate is sent caller, fitted to its own model, since the output cap in params was fitted
+// to this one.
+func (s *Session) hedged(ctx context.Context, params, caller llm.ResponseParams) (*llm.Stream, error) {
 	asked := &hedging{id: params.ID}
 	first, second := &hedgeAttempt{hedging: asked, late: true}, &hedgeAttempt{hedging: asked}
 	original := race(ctx, func(ctx context.Context) (*llm.Stream, func(), error) {
@@ -68,7 +76,7 @@ func (s *Session) hedged(ctx context.Context, params llm.ResponseParams) (*llm.S
 		case <-tick:
 			tick = nil
 			hedge = race(ctx, func(ctx context.Context) (*llm.Stream, func(), error) {
-				return s.askAnother(ctx, params, second)
+				return s.askAnother(ctx, caller, second)
 			})
 			hedgeDone = hedge.done
 		case <-originalDone:
@@ -84,6 +92,11 @@ func (s *Session) hedged(ctx context.Context, params llm.ResponseParams) (*llm.S
 			if hedge.content {
 				asked.keep(second)
 				original.abandon()
+				// An original that failed before the hedge answered had the response moved off
+				// it, as a fallback would have.
+				if originalDone == nil && original.err != nil {
+					routing.CountHandover(routing.LLM, s.config, original.err)
+				}
 				return hedge.outcome()
 			}
 			// It is out, so it is read out to its end while the original goes on alone.
@@ -165,9 +178,14 @@ func (s *Session) askAnother(ctx context.Context, params llm.ResponseParams, hed
 	if err != nil {
 		return nil, nil, err
 	}
+	fitted, room := child.fittedChild(params, admissionOf(ctx))
+	if !room {
+		s.releaseChild(child)
+		return nil, nil, errors.New("llmrouter: no room under the per-request limit to hedge on")
+	}
 	// Only now is the request asked twice: with no other candidate it never was.
 	hedge.hedging.again()
-	stream, err := child.attempt(ctx, params, hedge)
+	stream, err := child.attempt(ctx, fitted, hedge)
 	if err != nil {
 		s.releaseChild(child)
 		return nil, nil, err
@@ -199,6 +217,8 @@ func hedgeCandidates(candidates []routing.Candidate, asked routing.ProviderConfi
 // attempt is one request in a race. It runs on a goroutine of its own, because asking for a
 // response can take as long as the answer does.
 type attempt struct {
+	// ctx is the context of the request. The goroutines of the attempt start under it.
+	ctx    context.Context
 	cancel context.CancelFunc
 	// done is closed once the request has failed, or its response has said something or
 	// ended without.
@@ -224,8 +244,8 @@ type opener func(context.Context) (stream *llm.Stream, release func(), err error
 // race starts an attempt.
 func race(ctx context.Context, open opener) *attempt {
 	ctx, cancel := context.WithCancel(ctx)
-	a := &attempt{cancel: cancel, done: make(chan struct{})}
-	go func() {
+	a := &attempt{ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	goroutine.Go(ctx, func() {
 		defer close(a.done)
 		stream, release, err := open(ctx)
 		a.release, a.err = release, err
@@ -243,7 +263,7 @@ func race(ctx context.Context, open opener) *attempt {
 		a.mu.Lock()
 		a.content, a.ended = content, !content
 		a.mu.Unlock()
-	}()
+	})
 	return a
 }
 
@@ -282,14 +302,14 @@ func (a *attempt) abandon() {
 	if stream != nil && !ended {
 		stream.Close()
 	}
-	go func() {
+	goroutine.Go(a.ctx, func() {
 		<-a.done
 		if a.stream != nil {
 			for a.stream.Next() {
 			}
 		}
 		a.finish()
-	}()
+	})
 }
 
 // finish lets go of what the attempt held.

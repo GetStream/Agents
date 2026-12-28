@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge"
 )
 
 // linqURL is Linq's partner API.
@@ -39,16 +41,16 @@ func (p *linqProvider) Kind() Kind { return IMessage }
 func (p *linqProvider) Verify(account Account, header http.Header, body []byte, now time.Time) error {
 	key, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(account.Signing, "whsec_"))
 	if err != nil || len(key) == 0 {
-		return fmt.Errorf("%w: this line has no usable webhook secret", ErrUnsigned)
+		return fmt.Errorf("%w: the line has no valid webhook secret", ErrUnsigned)
 	}
 	delivery := header.Get(webhookIDHeader)
 	stamp := header.Get(webhookTimestampHeader)
 	seconds, err := strconv.ParseInt(stamp, 10, 64)
 	if delivery == "" || err != nil {
-		return fmt.Errorf("%w: the delivery carries no id and timestamp", ErrUnsigned)
+		return fmt.Errorf("%w: the delivery must have an ID and a timestamp", ErrUnsigned)
 	}
 	if !fresh(time.Unix(seconds, 0), now) {
-		return fmt.Errorf("%w: the delivery is too old to act on", ErrUnsigned)
+		return fmt.Errorf("%w: the timestamp of the delivery is not near the current time", ErrUnsigned)
 	}
 
 	mac := hmac.New(sha256.New, key)
@@ -93,7 +95,7 @@ type linqDelivery struct {
 func (p *linqProvider) Parse(body []byte) ([]Message, error) {
 	var delivered linqDelivery
 	if err := json.Unmarshal(body, &delivered); err != nil {
-		return nil, fmt.Errorf("channels: that is not a Linq delivery: %w", err)
+		return nil, fmt.Errorf("the body is not a valid iMessage delivery")
 	}
 	data := delivered.Data
 	if delivered.EventType != "message.received" || data.Direction != "inbound" {
@@ -114,16 +116,27 @@ func (p *linqProvider) Parse(body []byte) ([]Message, error) {
 		ID:   data.ID,
 		From: data.SenderHandle.Handle,
 		To:   data.Chat.OwnerHandle.Handle,
-		// A reply is posted to the chat rather than to a person, which is also what makes a
-		// group chat answerable.
+		// A reply is posted to the chat rather than to a person, so in a group it reaches
+		// everyone in it.
 		Thread: data.Chat.ID,
+		Group:  !channelbridge.LinqOneToOne(body),
 		Name:   data.SenderHandle.Name,
 		Text:   text,
 	}}, nil
 }
 
-// Send writes the reply back as one message of several parts: the text, then each file.
-// iMessage previews a URL, so a login goes in the text.
+// Send writes the reply as one message of several parts: a text part, then a media part for
+// each file. A connector login has no button on iMessage, so its URL goes at the end of the
+// text part.
+//
+// Linq has no field that turns a link preview off: none of its message fields (parts,
+// reply_to, effect, idempotency_key and the others) does. The router never sends a "link"
+// part, which asks for a rich card, and always puts a URL in a text part. Linq's own pages
+// disagree on whether a text part gets a preview. The guide says iMessage previews the URL inline
+// (https://docs.linqapp.com/channel/imessage/guides/messaging/rich-link-previews/index.md),
+// and the OpenAPI spec says a text part sends a URL with no preview card
+// (https://cdn.linqapp.com/openapi/linq-api-v3.yaml, "To send a URL without a preview card,
+// include it in a `text` part instead"). Both were opened on November 29, 2026.
 func (p *linqProvider) Send(ctx context.Context, account Account, thread string, reply Reply) (Sent, error) {
 	text := reply.Text
 	if link := reply.Link; link != nil {

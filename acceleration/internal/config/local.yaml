@@ -1,5 +1,10 @@
 # A router on a laptop, against the Postgres and Redis that compose.yaml starts.
 # Anything already set, by .env or the shell, wins over this file.
+#
+# Async tasks inherit Defaults() (backend: asynq, concurrency: 32, scheduler on)
+# because hosted deployments leave ROUTER_ENV unset and load this file. When no
+# Redis is configured, `router serve` automatically falls back to `in_process`.
+# Override locally with ROUTER_ASYNC_BACKEND=in_process if desired.
 addr: ":8080"
 postgres:
   dsn: postgres://postgres:postgres@localhost:55432/model_router?sslmode=disable

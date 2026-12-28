@@ -37,18 +37,20 @@ Open `https://local.getstream.io:3011/organization/<orgId>/<appId>/agents/` (not
 the dev proxy sets, with Volt's
 CORS origin. Rebuild the router after pulling router changes.
 
-Set `ROUTER_AUTH_KEK` (single-quoted) and `ROUTER_PUBLIC_URL=http://localhost:8080` in the
+Set `ROUTER_DEV_KEK` (single-quoted) and `ROUTER_PUBLIC_URL=http://localhost:8080` in the
 repo-root `.env`, which compose hands the router. Without the KEK no plugin client secret can be
-saved, and changing it leaves the stored ones unreadable. Local dev keeps the plain KEK: Cloud KMS
-(`ROUTER_AUTH_KMS_KEY`) is for hosted deployments.
+saved, and changing it leaves the stored ones unreadable. Local dev keeps the plain KEK in
+`ROUTER_DEV_KEK`: Cloud KMS (`ROUTER_AUTH_KMS_KEY`) is for hosted deployments, and the router
+refuses the two together. An `.env` that still sets `ROUTER_AUTH_KEK` is refused: rename it.
 
 ## How Agents is wired
 
 - Dev-only. `src/api/agents.ts` throws outside `import.meta.env.DEV`.
 - Browser calls `/__agents/<orgId>/<appId>/v1/...`; `scripts/agents-dev-proxy.ts` (mounted in
-  `vite.config.ts`) strips credentials, sets `X-Customer-Id` = app id, and forwards to
-  `AGENTS_ROUTER_URL`. Configs under `examples` in the router won't show up; they live under
-  the numeric app id.
+  `vite.config.ts`) strips credentials, injects `X-Organization-Id` / `X-Customer-Id`, and
+  forwards to `AGENTS_ROUTER_URL`. Configs under `examples` in the router won't show up; they
+  live under the numeric app id. (Note: once the router auth rebuild ships, `agents-dev-proxy.ts`
+  and `compose.volt.yaml` must be updated to sign HS256 proxy JWTs with `ROUTER_AUTH_SIGNING_KEYS`.)
 - Requests go through `agentRequest` / `agentQueryOptions` (`src/queries/agents/`). Don't
   call `fetch` directly.
 - Types: `src/types/agents.ts` re-exports from `src/gen/agents/` (generated). Never edit `src/gen/`.

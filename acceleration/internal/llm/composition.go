@@ -43,8 +43,19 @@ func ToolTokens(tool Tool) int64 {
 	return textTokens(tool.Name) + textTokens(tool.Description) + textTokens(string(schema))
 }
 
+// ToolUseTokens estimates what one call puts in front of the model: its name, the
+// arguments it was given and the result it returned.
+func ToolUseTokens(name, arguments, result string) int64 {
+	return textTokens(name) + textTokens(arguments) + textTokens(result)
+}
+
 // Compose estimates what a request's prompt is made of.
 func Compose(params ResponseParams) Composition {
+	return ComposeWith(params, roughImageTokens)
+}
+
+// ComposeWith is Compose, but the function you pass sets how many tokens each image or video frame counts for.
+func ComposeWith(params ResponseParams, tokensFor func(ImagePart) int64) Composition {
 	composed := Composition{Instructions: textTokens(params.Instructions)}
 	for _, tool := range params.Tools {
 		composed.ToolDefinitions += ToolTokens(tool)
@@ -60,10 +71,7 @@ func Compose(params ResponseParams) Composition {
 			if part.Image == nil {
 				continue
 			}
-			cost := int64(imageTokens)
-			if part.Image.Detail == "low" {
-				cost = lowDetailImageTokens
-			}
+			cost := tokensFor(*part.Image)
 			if part.Image.Video {
 				composed.Video += cost
 			} else {
@@ -75,6 +83,13 @@ func Compose(params ResponseParams) Composition {
 		}
 	}
 	return composed
+}
+
+func roughImageTokens(image ImagePart) int64 {
+	if image.Detail == "low" {
+		return lowDetailImageTokens
+	}
+	return imageTokens
 }
 
 // Total is every part summed.

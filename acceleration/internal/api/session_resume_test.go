@@ -3,9 +3,11 @@
 package api
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,6 +66,28 @@ func (s *SessionResumeSuite) TestASocketThatComesBackIsSentWhatItMissed() {
 	s.NotEmpty(s.await(again, "responded")["cursor"], "the answer given while nobody watched is sent again")
 }
 
+// The replay keeps an approval that reached nothing with only the start of its long ids.
+func (s *SessionResumeSuite) TestTheReplayKeepsNoMoreThanTheStartOfALongIDAWatcherSent() {
+	opened := s.inWriting()
+	watching := s.serverClient.opens(s.events(opened.Id, "resumable=true"))
+	last := s.await(watching, "resumed")["cursor"].(string)
+	s.Require().NoError(watching.Close())
+	sender := s.serverClient.opens(s.events(opened.Id, ""))
+	long := strings.Repeat("x", 1<<20)
+	s.Require().NoError(sender.WriteJSON(map[string]any{
+		"type": "tool_approval", "allowed": true, "tool_call_id": long, "request_id": long, "turn_id": long,
+	}))
+	s.await(sender, "tool_approval_ignored")
+
+	again := s.serverClient.opens(s.events(opened.Id, "cursor="+url.QueryEscape(last)))
+
+	s.Equal(true, s.await(again, "resumed")["complete"])
+	replayed := s.await(again, "tool_approval_ignored")
+	s.Equal(strings.Repeat("x", 128), replayed["tool_call_id"])
+	s.Equal(strings.Repeat("x", 128), replayed["request_id"])
+	s.Equal(strings.Repeat("x", 128), replayed["turn_id"])
+}
+
 func (s *SessionResumeSuite) TestACursorNoRouterHandedOutIsRefused() {
 	opened := s.inWriting()
 
@@ -116,6 +140,32 @@ func (s *SessionResumeSuite) TestAConversationIsFollowedThroughTheRouterHoldingI
 	s.Require().NotNil(resumed["command"], "the command the socket waited on is reported")
 	s.Equal("interrupted", resumed["command"].(map[string]any)["state"],
 		"a reply the router stopped is told apart from one somebody cancelled")
+}
+
+// cmd/router closes the server before it ends the sessions still held, so the end of a
+// session is told to a socket on another node after the server's background work is gone.
+func (s *SessionResumeSuite) TestASocketElsewhereIsToldTheRouterIsRestartingAfterItsServerIsClosed() {
+	stopping, server, sessions := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler))
+	request := textSession(nil)
+	request.Llm = pointerTo("stuck/stuck-model")
+	opened := s.serverClient.on(stopping).createSession(request)
+	watching := s.serverClient.opens(s.events(opened.Id, "resumable=true"))
+	s.await(watching, "resumed")
+
+	ctx, cancel := context.WithTimeout(context.Background(), settleFor)
+	defer cancel()
+	s.Require().NoError(server.Close(ctx))
+	s.Require().NoError(sessions.Shutdown())
+
+	s.Require().NoError(watching.SetReadDeadline(time.Now().Add(2 * settleFor)))
+	for {
+		var received map[string]any
+		if err := watching.ReadJSON(&received); err != nil {
+			s.True(websocket.IsCloseError(err, websocket.CloseServiceRestart),
+				"a resumable socket on another node is told the router is restarting: %v", err)
+			return
+		}
+	}
 }
 
 // inWriting opens a conversation that keeps no transcript, the cheapest session with an

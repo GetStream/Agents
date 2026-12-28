@@ -18,6 +18,10 @@ type Attribution struct {
 	// OrganizationTier is the organization's tier as the request carried it, an opaque string.
 	// The gate's, when it knows one, replaces it on the row: it is the newest Stream sent.
 	OrganizationTier string
+	// OrganizationKYC is the KYC state the request carried. It is not stored on the usage row,
+	// because only the phone service uses it, to decide whether the organization may buy a
+	// number.
+	OrganizationKYC string
 	// APIKey is the public key the work was started with, never its secret, or the origin of
 	// work no key started (OriginHookChat and the rest). A row without one is a site that
 	// forgot to say, written as Unattributed.
@@ -69,7 +73,7 @@ const (
 
 // JobOrigin is the origin of work one of the router's own jobs did, such as
 // job:episode_summary. A campaign or a scheduled task created before their scheduler was kept
-// reads back job:campaign or job:scheduled_task (20261111120000_usage_identity.sql).
+// reads back job:campaign or job:scheduled_task.
 func JobOrigin(name string) string { return "job:" + name }
 
 // CLIOrigin is the origin of work one of the router's own commands did on an operator's

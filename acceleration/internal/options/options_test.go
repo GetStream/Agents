@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/suite"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/voiceid"
 )
 
 type OptionsSuite struct {
@@ -122,28 +124,28 @@ func (s *OptionsSuite) TestAProfanityFilterIsOnlyATermWhenItIsOn() {
 }
 
 func (s *OptionsSuite) TestValidateRejectsAModeNobodyRecognises() {
-	s.ErrorContains(STT{Mode: "clean"}.Validate(), `not "clean"`)
+	s.ErrorContains(STT{Mode: "clean"}.Validate(), `mode "clean" must be`)
 }
 
 func (s *OptionsSuite) TestValidateRefusesSmartWithDiarization() {
-	s.ErrorContains(STT{Mode: ModeSmart, Diarize: yes()}.Validate(), "cannot diarize")
-	s.ErrorContains(STT{Mode: ModeSmart, MaxSpeakers: intOf(2)}.Validate(), "cannot diarize")
+	s.ErrorContains(STT{Mode: ModeSmart, Diarize: yes()}.Validate(), "diarize must not be true")
+	s.ErrorContains(STT{Mode: ModeSmart, MaxSpeakers: intOf(2)}.Validate(), "max_speakers must not be set")
 	s.NoError(STT{Mode: ModeVerbatim, Diarize: yes()}.Validate())
 }
 
 func (s *OptionsSuite) TestValidateRefusesSmartWithWordTimings() {
-	s.ErrorContains(STT{Mode: ModeSmart, Words: yes()}.Validate(), "no word timings")
+	s.ErrorContains(STT{Mode: ModeSmart, Words: yes()}.Validate(), "words must not be true")
 }
 
 func (s *OptionsSuite) TestValidateRejectsARetentionItCannotCompare() {
-	s.ErrorContains(STT{DataPolicy: DataPolicy{Retention: "ages"}}.Validate(), "not \"ages\"")
+	s.ErrorContains(STT{DataPolicy: DataPolicy{Retention: "ages"}}.Validate(), "retention \"ages\"")
 	s.NoError(STT{DataPolicy: DataPolicy{Retention: "30d"}}.Validate())
 }
 
 func (s *OptionsSuite) TestValidateRejectsAnOverwriteWithNoProvider() {
 	s.ErrorContains(
 		STT{Overwrites: map[string]json.RawMessage{"": json.RawMessage(`{}`)}}.Validate(),
-		"has to name the provider",
+		"each key of overwrites must be the name of a provider",
 	)
 }
 
@@ -216,15 +218,39 @@ func (s *OptionsSuite) TestAVoiceMergeOverwritesOneProviderAtATime() {
 }
 
 func (s *OptionsSuite) TestAVoiceValidateRejectsARetentionItCannotCompare() {
-	s.ErrorContains(TTS{DataPolicy: DataPolicy{Retention: "ages"}}.Validate(), "not \"ages\"")
+	s.ErrorContains(TTS{DataPolicy: DataPolicy{Retention: "ages"}}.Validate(), "retention \"ages\"")
 	s.NoError(TTS{DataPolicy: DataPolicy{Retention: "30d"}}.Validate())
 }
 
 func (s *OptionsSuite) TestAVoiceValidateRejectsAnOverwriteWithNoProvider() {
 	s.ErrorContains(
 		TTS{Overwrites: map[string]json.RawMessage{"": json.RawMessage(`{}`)}}.Validate(),
-		"has to name the provider",
+		"each key of overwrites must be the name of a provider",
 	)
+}
+
+func (s *OptionsSuite) TestAVoiceValidateRejectsAnOverwriteVoiceIdThatIsNotTheVendors() {
+	for provider, block := range map[string]string{
+		"elevenlabs": `{"voice_id":"a/../../v1/user"}`,
+		"cartesia":   `{"voice_id":"a0e99841438c4a64b679ae501e7d6091"}`,
+	} {
+		err := TTS{Overwrites: map[string]json.RawMessage{provider: json.RawMessage(block)}}.Validate()
+		s.ErrorIs(err, voiceid.ErrInvalid, provider)
+		s.ErrorContains(err, "overwrites."+provider+".voice_id", "it names the field")
+	}
+	for provider, block := range map[string]string{
+		"elevenlabs": `{"voice_id":"21m00Tcm4TlvDq8ikWAM"}`,
+		"cartesia":   `{"voice_id":"A0E99841-438C-4A64-B679-AE501E7D6091"}`,
+		// A vendor with no rule, a block with no voice and a voice_id of another type are
+		// left as the base left them.
+		"inworld":   `{"voice_id":"a/b"}`,
+		"gemini":    `{"temperature":1}`,
+		"speechify": `{"voice_id":7}`,
+	} {
+		s.NoError(TTS{Overwrites: map[string]json.RawMessage{provider: json.RawMessage(block)}}.Validate(), provider)
+	}
+	s.NoError(TTS{Overwrites: map[string]json.RawMessage{"elevenlabs": json.RawMessage(`{"voice_id":""}`)}}.Validate(),
+		"an empty voice_id names no voice")
 }
 
 func (s *OptionsSuite) TestADataPolicyIsNotSomethingAVoiceHasToExpress() {
@@ -259,7 +285,7 @@ func (s *OptionsSuite) TestARegionCountsAsAsking() {
 }
 
 func (s *OptionsSuite) TestARegionOfAnotherFormIsRefused() {
-	s.ErrorContains(STT{DataPolicy: DataPolicy{Region: "EU West"}}.Validate(), `region is a letter`)
+	s.ErrorContains(STT{DataPolicy: DataPolicy{Region: "EU West"}}.Validate(), `region "EU West" must start with a-z`)
 	s.NoError(TTS{DataPolicy: DataPolicy{Region: "eu"}}.Validate())
 }
 

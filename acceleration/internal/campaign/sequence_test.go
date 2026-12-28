@@ -53,6 +53,17 @@ func (s *SequenceSuite) TestAStepWithElevenAttemptsIsRefused() {
 	s.ErrorContains(seq.Validate(), "attempts")
 }
 
+// A delay up to 30 days is kept, and one past it refused before it could overflow the
+// duration it is made into.
+func (s *SequenceSuite) TestADelayIsAtMostThirtyDays() {
+	seq := DefaultSequence("cfg")
+	seq.Steps[0].Attempts = []Attempt{{DelayMinutes: 0}, {DelayMinutes: 43200}}
+	s.NoError(seq.Validate())
+
+	seq.Steps[0].Attempts[1].DelayMinutes = 43201
+	s.ErrorContains(seq.Validate(), "delay_minutes of attempt 2 must be 43200 or lower")
+}
+
 func (s *SequenceSuite) TestAStepNeedsAFirstAttemptRightAwayAndLaterOnesAfterADelay() {
 	seq := DefaultSequence("cfg")
 	seq.Steps[0].Attempts = []Attempt{{DelayMinutes: 5}}
@@ -71,7 +82,7 @@ func (s *SequenceSuite) TestBranchingToAnotherStepIsRefusedForNow() {
 	seq := DefaultSequence("cfg")
 	seq.Steps[0].Outcomes[0].Next = Next{Step: "step_2"}
 
-	s.ErrorContains(seq.Validate(), "branching")
+	s.ErrorContains(seq.Validate(), "next.step")
 }
 
 func (s *SequenceSuite) TestEveryRouteMustEndSomewhere() {
@@ -116,7 +127,7 @@ func (s *SequenceSuite) TestOtherAndNoResponseCannotBeCustomOutcomes() {
 func (s *SequenceSuite) TestOutcomeIDsMustBeUniqueAndWellFormed() {
 	seq := DefaultSequence("cfg")
 	seq.Steps[0].Outcomes = append(seq.Steps[0].Outcomes, seq.Steps[0].Outcomes[0])
-	s.ErrorContains(seq.Validate(), "twice")
+	s.ErrorContains(seq.Validate(), "not unique")
 
 	for _, bad := range []string{"", "Won", "1won", "has space", "a-b"} {
 		seq = DefaultSequence("cfg")
@@ -129,7 +140,7 @@ func (s *SequenceSuite) TestNoResponseCannotEndSuccessfully() {
 	seq := DefaultSequence("cfg")
 	seq.Steps[0].NoResponse.Next = Next{End: EndSuccessful}
 
-	s.ErrorContains(seq.Validate(), "no response")
+	s.ErrorContains(seq.Validate(), "no_response")
 }
 
 func (s *SequenceSuite) TestASequenceHasExactlyOneStepCalledStepOne() {
