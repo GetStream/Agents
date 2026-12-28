@@ -42,14 +42,15 @@ def leaderboard() -> list[dict[str, Any]]:
     for value in flight("leaderboards/models"):
         for d in dicts(value):
             index = d.get("intelligenceIndex")
-            if not isinstance(index, float) or d.get("slug") in seen:
+            if not isinstance(index, float) or d["id"] in seen:
                 continue
-            seen.add(d["slug"])
-            speed = d.get("medianOutputTokensPerSecond")
+            seen.add(d["id"])
+            release = d.get("release")
+            speed = d.get("outputSpeed")
             rows.append(
                 {
                     "name": d["name"],
-                    "slug": d["slug"],
+                    "slug": release["slug"] if isinstance(release, dict) else None,
                     "intelligence": round(index),
                     "output_tokens_per_second": round(speed)
                     if isinstance(speed, float)

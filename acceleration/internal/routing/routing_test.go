@@ -660,6 +660,17 @@ func (s *RoutingSuite) TestConfigRejectsAPreferredModelTheAliasWouldNotPick() {
 	s.ErrorContains(config.Validate(), "does not meet its own requirements")
 }
 
+func (s *RoutingSuite) TestConfigRejectsANextPreferredModelThatIsNotDeclared() {
+	config := s.config()
+	config.Aliases["en-low-latency"] = Alias{
+		Languages: []string{"en"}, RequireRealtime: true, Tier: LowLatency,
+		PreferNext: "quick/does-not-exist",
+	}
+
+	s.ErrorContains(config.Validate(),
+		"alias en-low-latency prefers quick/does-not-exist, which is not declared")
+}
+
 func (s *RoutingSuite) TestNamingCandidatesLeavesOutTheOnesNotNamed() {
 	config := s.config()
 	config.Aliases["en-low-latency"] = Alias{
