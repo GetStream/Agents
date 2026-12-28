@@ -22,7 +22,9 @@ const ProviderName = "minimax"
 // apiKeyEnvVars hold the credentials when Options does not, in order.
 var apiKeyEnvVars = []string{"MINIMAX_API_KEY", "MINIMAX"}
 
-// baseURLEnvVar overrides the endpoint, for MiniMax's mainland host.
+// baseURLEnvVar overrides the endpoint, for MiniMax's mainland host. The prices in
+// prices/vendor.json are for defaultBaseURL: MiniMax's US-hosted endpoint
+// (api-us.minimax.io) bills M4 at 1.5 times them, so change the price with the host.
 const baseURLEnvVar = "MINIMAX_BASE_URL"
 
 const defaultBaseURL = "https://api.minimax.io/v1"

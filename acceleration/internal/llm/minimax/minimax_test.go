@@ -66,7 +66,7 @@ func (s *MiniMaxSuite) TestMiniMaxM4Capabilities() {
 
 func (s *MiniMaxSuite) TestUnsupportedEffortsAndToolChoicesAreRefusedBeforeNetworkAccess() {
 	_, err := New(Options{APIKey: "k", Model: "MiniMax-M4", ReasoningEffort: "none"})
-	s.ErrorContains(err, "reasoning effort")
+	s.ErrorContains(err, "reasoning_effort")
 
 	provider, err := New(Options{APIKey: "k", Model: "MiniMax-M4", BaseURL: "http://127.0.0.1:1"})
 	s.Require().NoError(err)
@@ -76,13 +76,13 @@ func (s *MiniMaxSuite) TestUnsupportedEffortsAndToolChoicesAreRefusedBeforeNetwo
 			Input:     []llm.Message{{Role: llm.User, Content: "hi"}},
 			Reasoning: llm.ReasoningParams{Effort: effort},
 		})
-		s.ErrorContains(err, "reasoning effort", effort)
+		s.ErrorContains(err, "reasoning_effort", effort)
 	}
 	for _, choice := range []string{"required", "none"} {
 		_, err := provider.Create(s.T().Context(), llm.ResponseParams{
 			Input:      []llm.Message{{Role: llm.User, Content: "hi"}},
 			ToolChoice: choice,
 		})
-		s.ErrorContains(err, "tool choice", choice)
+		s.ErrorContains(err, "tool_choice", choice)
 	}
 }

@@ -3829,12 +3829,14 @@ llm:
     #
     # $0.80 in, $0.05 cached and $3.10 out per 1M tokens, flat across the 1M context with no
     # cache-write surcharge or service tiers (platform.minimax.io/docs/pricing/overview, read
-    # 2026-12-03). MiniMax's Open Platform Terms of Service (effective 2026-03-30) reserve the
-    # right to use input and generated content to develop and improve their services, with no
-    # published opt-out or fixed retention window.
+    # 2026-12-28). That is api.minimax.io, the host we call; US hosting on api-us.minimax.io is
+    # $1.20, $0.075 and $4.65. MiniMax's Open Platform Terms of Service (effective 2026-12-20)
+    # let it use input and generated content to develop and improve its services, and name no
+    # opt-out or fixed retention window.
     - provider: minimax
       model: MiniMax-M4
       description: "MiniMax M4 on MiniMax's API, a 2.74T flagship with 66B active. Reads images, and thinks adaptively at low effort unless told."
+      benchmark: { intelligence_index: 38, output_tokens_per_second: 79 }
       context_window: 1000000
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
       realtime: true
