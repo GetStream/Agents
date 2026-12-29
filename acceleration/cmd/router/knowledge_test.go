@@ -31,7 +31,7 @@ func (s *KnowledgeLimitsSuite) TestTwoRegionsKeptInOneTurbopufferRegionAreRefuse
 	s.T().Setenv("TURBOPUFFER_API_KEY", "tpuf-test")
 	s.settings.Knowledge.Regions = map[string]string{"us": "aws-eu-central-1", "eu": "aws-eu-central-1"}
 
-	_, err := knowledgeBackends(s.settings.Knowledge, 0, nil, slog.New(slog.DiscardHandler))
+	_, err := knowledgeBackends(s.settings.Knowledge, 0, knowledgeHybrid{}, slog.New(slog.DiscardHandler))
 	s.ErrorContains(err, "keeps eu and us in one turbopuffer region, aws-eu-central-1",
 		"its knowledge bases would be listed under both, and their storage billed twice")
 }
@@ -41,11 +41,11 @@ func (s *KnowledgeLimitsSuite) TestARegionKeptWhereTheDefaultRegionIsIsRefused()
 	s.T().Setenv("TURBOPUFFER_REGION", "gcp-us-east4")
 	s.settings.Knowledge.Regions = map[string]string{"eu": "gcp-us-east4"}
 
-	_, err := knowledgeBackends(s.settings.Knowledge, 0, nil, slog.New(slog.DiscardHandler))
+	_, err := knowledgeBackends(s.settings.Knowledge, 0, knowledgeHybrid{}, slog.New(slog.DiscardHandler))
 	s.ErrorContains(err, "keeps eu and us in one turbopuffer region, gcp-us-east4")
 
 	s.settings.Knowledge.Regions = map[string]string{"eu": "aws-eu-central-1"}
-	backends, err := knowledgeBackends(s.settings.Knowledge, 0, nil, slog.New(slog.DiscardHandler))
+	backends, err := knowledgeBackends(s.settings.Knowledge, 0, knowledgeHybrid{}, slog.New(slog.DiscardHandler))
 	s.Require().NoError(err)
 	s.Len(backends, 2)
 }

@@ -2612,6 +2612,15 @@ func queueRedis(redis config.Redis, shared rueidis.Client) asynq.RedisConnOpt {
 	return asynq.RedisClientOpt{Addr: redis.Addr, Username: redis.Username, Password: redis.Password}
 }
 
+// knowledgeHybrid carries the shared hybrid-search dependencies handed to both the
+// deployment's regional stores and per-call customer BYOK stores so vectorless-namespace
+// caching and degraded-mode warning throttling persist across calls.
+type knowledgeHybrid struct {
+	embedder   knowledge.Embedder
+	vectorless *turbopuffer.VectorlessCache
+	warnLogs   *quota.Throttle
+}
+
 // newKnowledge is the knowledge base every lookup and write goes through, a backend in each
 // region the settings map, recorded by recorder, each read and write admitted by gate, and the place
 // each base is kept recorded in pgStore: its region, and the customer's own account there when
@@ -2619,8 +2628,12 @@ func queueRedis(redis config.Redis, shared rueidis.Client) asynq.RedisConnOpt {
 // turbopuffer key of the deployment's.
 func newKnowledge(settings config.Config, recorder *routing.Recorder, gate routing.Gate, pgStore *store.Store,
 	keys routing.CustomerKeys, logger *slog.Logger) *metered.Knowledge {
-	embedder := knowledgeEmbedder(logger)
-	backends, err := knowledgeBackends(settings.Knowledge, 0, embedder, logger)
+	hybrid := knowledgeHybrid{
+		embedder:   knowledgeEmbedder(logger),
+		vectorless: turbopuffer.NewVectorlessCache(),
+		warnLogs:   &quota.Throttle{},
+	}
+	backends, err := knowledgeBackends(settings.Knowledge, 0, hybrid, logger)
 	if err != nil {
 		logger.Debug("nothing will be looked up or written down", "error", err)
 		return nil
@@ -2632,7 +2645,7 @@ func newKnowledge(settings config.Config, recorder *routing.Recorder, gate routi
 	}
 	base := metered.NewRegionalKnowledge(backends, recorder, gate, places)
 	if keys != nil {
-		base.WithCustomerAccounts(keys, knowledgeAccounts(settings.Knowledge, 0, embedder, logger))
+		base.WithCustomerAccounts(keys, knowledgeAccounts(settings.Knowledge, 0, hybrid, logger))
 	}
 	return base
 }
@@ -2656,9 +2669,17 @@ func knowledgeEmbedder(logger *slog.Logger) knowledge.Embedder {
 // settings map, on their key, at the turbopuffer region the deployment's own store there is at.
 // Each is built for one call, which costs nothing: it holds no connection of its own, every
 // store dialling through the default transport.
-func knowledgeAccounts(settings config.Knowledge, timeout time.Duration, embedder knowledge.Embedder, logger *slog.Logger) metered.AccountBackend {
+func knowledgeAccounts(settings config.Knowledge, timeout time.Duration, hybrid knowledgeHybrid, logger *slog.Logger) metered.AccountBackend {
 	return func(region, key string) (knowledge.Backend, error) {
-		return turbopuffer.New(turbopuffer.Options{APIKey: key, Region: settings.Regions[region], Timeout: timeout, Embedder: embedder, Logger: logger})
+		return turbopuffer.New(turbopuffer.Options{
+			APIKey:          key,
+			Region:          settings.Regions[region],
+			Timeout:         timeout,
+			Embedder:        hybrid.embedder,
+			VectorlessCache: hybrid.vectorless,
+			WarnThrottle:    hybrid.warnLogs,
+			Logger:          logger,
+		})
 	}
 }
 
@@ -2667,14 +2688,22 @@ func knowledgeAccounts(settings config.Knowledge, timeout time.Duration, embedde
 // always served: where the setting names none for it, at TURBOPUFFER_REGION, then
 // gcp-us-central1, as before regions. One key, TURBOPUFFER_API_KEY, is the organization's in
 // every turbopuffer region.
-func knowledgeBackends(settings config.Knowledge, timeout time.Duration, embedder knowledge.Embedder, logger *slog.Logger) (map[string]knowledge.Backend, error) {
+func knowledgeBackends(settings config.Knowledge, timeout time.Duration, hybrid knowledgeHybrid, logger *slog.Logger) (map[string]knowledge.Backend, error) {
 	mapped := knowledgeRegions(settings)
 	if err := knowledgeRegionsApart(mapped); err != nil {
 		return nil, err
 	}
 	backends := make(map[string]knowledge.Backend, len(mapped))
 	for region, theirs := range mapped {
-		backend, err := turbopuffer.New(turbopuffer.Options{Cost: knowledgeCost(settings), Region: theirs, Timeout: timeout, Embedder: embedder, Logger: logger})
+		backend, err := turbopuffer.New(turbopuffer.Options{
+			Cost:            knowledgeCost(settings),
+			Region:          theirs,
+			Timeout:         timeout,
+			Embedder:        hybrid.embedder,
+			VectorlessCache: hybrid.vectorless,
+			WarnThrottle:    hybrid.warnLogs,
+			Logger:          logger,
+		})
 		if err != nil {
 			return nil, err
 		}

@@ -29,6 +29,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
@@ -65,6 +66,12 @@ const (
 	// maxVectorlessNamespaces bounds the cache of pre-existing namespaces known to reject
 	// vector queries and writes so memory stays capped on long-lived processes.
 	maxVectorlessNamespaces = 4096
+	// vectorlessTTL bounds how long a namespace stays cached as vectorless before a pod
+	// re-probes it, so a base dropped and re-indexed with vectors on another pod resumes
+	// hybrid search and vector writes without waiting for a restart.
+	vectorlessTTL = 5 * time.Minute
+	// warnThrottleEvery caps repeated degraded-mode warning logs per key.
+	warnThrottleEvery = time.Minute
 )
 
 // errorBodyLimit caps how much of a failed response is read into an error message.
@@ -141,22 +148,103 @@ type Options struct {
 	// Embedder turns passages and questions into vectors for semantic search alongside BM25.
 	// Nil keeps BM25 full-text search alone.
 	Embedder knowledge.Embedder
-	Logger   *slog.Logger
+	// VectorlessCache shares the bounded TTL cache of namespaces known to reject vectors across
+	// stores (for example, per-call customer BYOK stores). Nil creates a per-store cache.
+	VectorlessCache *VectorlessCache
+	// WarnThrottle shares degraded-mode warning throttling across stores so per-call customer
+	// stores do not bypass the per-minute log cap. Nil creates a per-store throttle.
+	WarnThrottle *quota.Throttle
+	Logger       *slog.Logger
+}
+
+// VectorlessCache is a concurrency-safe, bounded TTL cache of endpoint+namespace keys known
+// to reject vector queries and writes. Sharing one instance across stores lets per-call
+// customer-account stores remember vectorless namespaces across lookups while expiring
+// entries after vectorlessTTL so a base re-indexed on another pod resumes hybrid search.
+type VectorlessCache struct {
+	mu      sync.Mutex
+	entries map[string]time.Time
+}
+
+// NewVectorlessCache returns an empty VectorlessCache.
+func NewVectorlessCache() *VectorlessCache {
+	return &VectorlessCache{entries: map[string]time.Time{}}
+}
+
+// Has reports whether key is cached as vectorless at now. Expired entries are removed so
+// the caller re-probes the namespace.
+func (c *VectorlessCache) Has(key string, now time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	markedAt, ok := c.entries[key]
+	if !ok {
+		return false
+	}
+	if now.Sub(markedAt) >= vectorlessTTL {
+		delete(c.entries, key)
+		return false
+	}
+	return true
+}
+
+// Mark records key as vectorless at now and reports whether it was newly marked (either
+// absent or previously expired). When full, expired entries are evicted before dropping the
+// oldest live entry.
+func (c *VectorlessCache) Mark(key string, now time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = map[string]time.Time{}
+	}
+	if markedAt, exists := c.entries[key]; exists && now.Sub(markedAt) < vectorlessTTL {
+		return false
+	}
+	if _, exists := c.entries[key]; !exists && len(c.entries) >= maxVectorlessNamespaces {
+		for k, markedAt := range c.entries {
+			if now.Sub(markedAt) >= vectorlessTTL {
+				delete(c.entries, k)
+			}
+		}
+		if len(c.entries) >= maxVectorlessNamespaces {
+			var oldestKey string
+			var oldestTime time.Time
+			first := true
+			for k, markedAt := range c.entries {
+				if first || markedAt.Before(oldestTime) {
+					oldestKey = k
+					oldestTime = markedAt
+					first = false
+				}
+			}
+			if !first {
+				delete(c.entries, oldestKey)
+			}
+		}
+	}
+	c.entries[key] = now
+	return true
+}
+
+// Clear removes key from the cache so subsequent operations probe vectors immediately.
+func (c *VectorlessCache) Clear(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.entries, key)
 }
 
 // Store is a turbopuffer knowledge base. It satisfies knowledge.Backend: every call says what
 // turbopuffer billed it, read from the response's billing object.
 type Store struct {
-	apiKey   string
-	baseURL  string
-	cost     Cost
-	timeout  time.Duration
-	client   *http.Client
-	embedder knowledge.Embedder
-	logger   *slog.Logger
-
-	mu         sync.Mutex
-	vectorless map[string]struct{}
+	apiKey     string
+	baseURL    string
+	cost       Cost
+	timeout    time.Duration
+	client     *http.Client
+	embedder   knowledge.Embedder
+	logger     *slog.Logger
+	vectorless *VectorlessCache
+	warnLogs   *quota.Throttle
+	now        func() time.Time
 }
 
 // Region is the turbopuffer region a Store given region reaches: region, else
@@ -182,6 +270,14 @@ func New(options Options) (*Store, error) {
 	if options.Logger == nil {
 		options.Logger = slog.Default()
 	}
+	vectorless := options.VectorlessCache
+	if vectorless == nil {
+		vectorless = NewVectorlessCache()
+	}
+	warnLogs := options.WarnThrottle
+	if warnLogs == nil {
+		warnLogs = &quota.Throttle{}
+	}
 
 	return &Store{
 		apiKey:     options.APIKey,
@@ -191,42 +287,49 @@ func New(options Options) (*Store, error) {
 		client:     keys.WrapClient(options.HTTPClient, keypool.Bearer),
 		embedder:   options.Embedder,
 		logger:     options.Logger,
-		vectorless: map[string]struct{}{},
+		vectorless: vectorless,
+		warnLogs:   warnLogs,
+		now:        time.Now,
 	}, nil
 }
 
+func (s *Store) currentTime() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
+}
+
+func (s *Store) vectorlessKey(namespace string) string {
+	return s.baseURL + "\x00" + namespace
+}
+
 func (s *Store) isVectorless(namespace string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, ok := s.vectorless[namespace]
-	return ok
+	return s.vectorless.Has(s.vectorlessKey(namespace), s.currentTime())
 }
 
 // markVectorless records a namespace that rejected vectors and reports whether it was newly
-// added, so callers log the degradation once and subsequent lookups skip embedding.
+// marked, so callers log the degradation once per TTL window and subsequent lookups skip embedding.
 func (s *Store) markVectorless(namespace string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.vectorless == nil {
-		s.vectorless = map[string]struct{}{}
-	}
-	if _, exists := s.vectorless[namespace]; exists {
-		return false
-	}
-	if len(s.vectorless) >= maxVectorlessNamespaces {
-		for oldest := range s.vectorless {
-			delete(s.vectorless, oldest)
-			break
-		}
-	}
-	s.vectorless[namespace] = struct{}{}
-	return true
+	return s.vectorless.Mark(s.vectorlessKey(namespace), s.currentTime())
 }
 
 func (s *Store) clearVectorless(namespace string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.vectorless, namespace)
+	s.vectorless.Clear(s.vectorlessKey(namespace))
+}
+
+// warnDue reports whether a degraded-mode warning of kind for namespace may be logged now.
+// Customer-scoped namespaces ("<customerID>__<base>") are keyed by customer so the throttle
+// map does not grow with caller-chosen base names.
+func (s *Store) warnDue(kind, namespace string) bool {
+	return s.warnLogs.Due(throttleKey(kind, namespace), warnThrottleEvery)
+}
+
+func throttleKey(kind, namespace string) string {
+	if customer, _, scoped := strings.Cut(namespace, "__"); scoped && customer != "" {
+		return kind + "\x00" + customer
+	}
+	return kind + "\x00" + namespace
 }
 
 // Search returns the passages that bear on the question, most relevant first, and what
@@ -266,7 +369,7 @@ func (s *Store) Search(ctx context.Context, query knowledge.Query) (knowledge.Fo
 			if err != nil {
 				return knowledge.Found{}, err
 			}
-			if s.markVectorless(query.Namespace) {
+			if s.markVectorless(query.Namespace) && s.warnDue("vectorless_search", query.Namespace) {
 				s.logger.Warn("hybrid knowledge query rejected by namespace, falling back to keyword search",
 					"namespace", query.Namespace, "status", rejectedStatus)
 			}
@@ -290,13 +393,17 @@ func (s *Store) embedQuery(ctx context.Context, namespace, text string) ([]float
 		}
 		// Degrade to BM25 when the embedding provider has a transient error or times out
 		// because keyword lookup can still answer a live turn.
-		s.logger.Warn("could not embed knowledge query, falling back to keyword search",
-			"namespace", namespace, "error", err)
+		if s.warnDue("embed_query", namespace) {
+			s.logger.Warn("could not embed knowledge query, falling back to keyword search",
+				"namespace", namespace, "error", err)
+		}
 		return nil, false, nil
 	}
 	if len(vectors) != 1 || len(vectors[0]) == 0 {
-		s.logger.Warn("embedding provider returned no vector for query, falling back to keyword search",
-			"namespace", namespace)
+		if s.warnDue("embed_query_empty", namespace) {
+			s.logger.Warn("embedding provider returned no vector for query, falling back to keyword search",
+				"namespace", namespace)
+		}
 		return nil, false, nil
 	}
 	return vectors[0], true, nil
@@ -546,7 +653,7 @@ func (s *Store) Upsert(ctx context.Context, namespace string, documents []knowle
 				fallbackResponse, fallbackErr := s.writeBatch(ctx, path, namespace, batch, nil)
 				if fallbackErr == nil {
 					vectorless = true
-					if s.markVectorless(namespace) {
+					if s.markVectorless(namespace) && s.warnDue("vectorless_upsert", namespace) {
 						s.logger.Warn("existing knowledge namespace rejected vectors, writing full-text only",
 							"namespace", namespace, "status", statusErr.statusCode)
 					}
@@ -839,11 +946,11 @@ func rowDistance(row map[string]json.RawMessage) (float64, bool) {
 	if !ok {
 		return 0, false
 	}
-	var dist float64
-	if err := json.Unmarshal(raw, &dist); err != nil {
+	var dist *float64
+	if err := json.Unmarshal(raw, &dist); err != nil || dist == nil {
 		return 0, false
 	}
-	return dist, true
+	return *dist, true
 }
 
 // score is the row's BM25 relevance, where turbopuffer reported one.

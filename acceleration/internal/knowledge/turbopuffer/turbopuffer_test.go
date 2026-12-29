@@ -12,10 +12,12 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 )
 
 // search stands in for turbopuffer's API so the wire contract can be tested without a key.
@@ -652,14 +654,241 @@ func (s *TurbopufferSuite) TestVectorlessNamespaceCachesFallbackAcrossSearchesAn
 }
 
 func (s *TurbopufferSuite) TestVectorlessNamespaceCacheStaysBounded() {
-	for i := range maxVectorlessNamespaces + 25 {
-		s.store.markVectorless("ns-" + strconv.Itoa(i))
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	cache := NewVectorlessCache()
+
+	// Fill cache to capacity with staggered timestamps so ns-0 is oldest.
+	for i := range maxVectorlessNamespaces {
+		cache.Mark("ep\x00ns-"+strconv.Itoa(i), base.Add(time.Duration(i)*time.Millisecond))
+	}
+	s.Len(cache.entries, maxVectorlessNamespaces)
+
+	// Adding one more live entry evicts the oldest entry (ns-0) and stays within bound.
+	s.True(cache.Mark("ep\x00ns-extra", base.Add(time.Minute)))
+	s.Len(cache.entries, maxVectorlessNamespaces)
+	s.False(cache.Has("ep\x00ns-0", base.Add(time.Minute)), "oldest live entry must be evicted when full")
+	s.True(cache.Has("ep\x00ns-extra", base.Add(time.Minute)))
+
+	// When entries expire, inserting a new entry purges expired entries instead of evicting live ones.
+	expiredCheck := base.Add(vectorlessTTL + 10*time.Millisecond)
+	s.True(cache.Mark("ep\x00ns-fresh", expiredCheck))
+	s.LessOrEqual(len(cache.entries), maxVectorlessNamespaces)
+	s.True(cache.Has("ep\x00ns-extra", expiredCheck), "still-live entry must survive when expired entries exist")
+	s.True(cache.Has("ep\x00ns-fresh", expiredCheck))
+}
+
+func (s *TurbopufferSuite) TestVectorlessCacheSharedAcrossStoresAndIsolatedByEndpoint() {
+	sharedCache := NewVectorlessCache()
+	sharedThrottle := &quota.Throttle{}
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+	embedCalls := 0
+	embedder := stubEmbedder{embed: func(_ context.Context, texts []string) ([][]float32, error) {
+		embedCalls++
+		out := make([][]float32, len(texts))
+		for i := range texts {
+			out[i] = []float32{1, 0}
+		}
+		return out, nil
+	}}
+
+	// Endpoint A has a pre-existing vectorless namespace.
+	endpointAMultiQueries := 0
+	s.search.handler = func(w http.ResponseWriter, body map[string]any) {
+		if _, isMulti := body["queries"]; isMulti {
+			endpointAMultiQueries++
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"status":"error","error":"attribute vector does not exist"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"rows":[{"id":"legacy_0","$dist":2.4,"text":"Delivery is free over $50.","source":"shipping.md"}]}`))
 	}
 
-	s.store.mu.Lock()
-	size := len(s.store.vectorless)
-	s.store.mu.Unlock()
-	s.LessOrEqual(size, maxVectorlessNamespaces)
+	// Endpoint B has a vector-enabled namespace with the exact same name.
+	endpointB := newSearch()
+	s.T().Cleanup(endpointB.server.Close)
+	endpointBMultiQueries := 0
+	endpointB.handler = func(w http.ResponseWriter, body map[string]any) {
+		if _, isMulti := body["queries"]; isMulti {
+			endpointBMultiQueries++
+			_, _ = w.Write([]byte(`{"results":[{"rows":[{"id":"vec_0","$dist":0.1,"text":"Refunds take 5 days.","source":"returns.md"}]},{"rows":[]}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"rows":[]}`))
+	}
+
+	newPerCallStore := func(baseURL string) *Store {
+		store, err := New(Options{
+			APIKey:          "customer-key",
+			BaseURL:         baseURL,
+			Embedder:        embedder,
+			VectorlessCache: sharedCache,
+			WarnThrottle:    sharedThrottle,
+			Logger:          logger,
+		})
+		s.Require().NoError(err)
+		return store
+	}
+
+	// First per-call BYOK store on endpoint A discovers the namespace is vectorless.
+	first, err := newPerCallStore(s.search.server.URL).Search(s.ctx, knowledge.Query{Namespace: "cust__docs", Text: "delivery"})
+	s.Require().NoError(err)
+	s.Require().Len(first.Documents, 1)
+	s.Equal("legacy_0", first.Documents[0].ID)
+	s.Equal(1, embedCalls)
+	s.Equal(1, endpointAMultiQueries)
+
+	// Second distinct per-call BYOK store on endpoint A reuses the shared cache: skips embedding
+	// and goes straight to BM25.
+	second, err := newPerCallStore(s.search.server.URL).Search(s.ctx, knowledge.Query{Namespace: "cust__docs", Text: "delivery"})
+	s.Require().NoError(err)
+	s.Require().Len(second.Documents, 1)
+	s.Equal("legacy_0", second.Documents[0].ID)
+	s.Equal(1, embedCalls, "second per-call BYOK store must reuse shared vectorless cache and skip embedding")
+	s.Equal(1, endpointAMultiQueries, "second per-call BYOK store must skip rejected multi-query")
+
+	// A store on endpoint B with the same namespace is isolated and still runs hybrid search.
+	otherEndpoint, err := newPerCallStore(endpointB.server.URL).Search(s.ctx, knowledge.Query{Namespace: "cust__docs", Text: "money back"})
+	s.Require().NoError(err)
+	s.Require().Len(otherEndpoint.Documents, 1)
+	s.Equal("vec_0", otherEndpoint.Documents[0].ID)
+	s.Equal(2, embedCalls, "different endpoint must be isolated in VectorlessCache")
+	s.Equal(1, endpointBMultiQueries)
+}
+
+func (s *TurbopufferSuite) TestVectorlessCacheExpiresAfterTTLAndReprobesRecreatedNamespace() {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	embedCalls := 0
+	store, err := New(Options{
+		APIKey:  "test-key",
+		BaseURL: s.search.server.URL,
+		Embedder: stubEmbedder{embed: func(_ context.Context, texts []string) ([][]float32, error) {
+			embedCalls++
+			out := make([][]float32, len(texts))
+			for i := range texts {
+				out[i] = []float32{1, 0}
+			}
+			return out, nil
+		}},
+		Logger: slog.New(slog.DiscardHandler),
+	})
+	s.Require().NoError(err)
+	store.now = func() time.Time { return now }
+
+	hasVectors := false
+	multiQueries := 0
+	s.search.handler = func(w http.ResponseWriter, body map[string]any) {
+		if strings.HasSuffix(s.search.path, "/query") {
+			if _, isMulti := body["queries"]; isMulti {
+				multiQueries++
+				if !hasVectors {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = w.Write([]byte(`{"status":"error","error":"attribute vector does not exist"}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"results":[{"rows":[{"id":"rebuilt_0","$dist":0.12,"text":"Refunds take 5 days.","source":"returns.md"}]},{"rows":[]}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"rows":[{"id":"legacy_0","$dist":2.4,"text":"Delivery is free over $50.","source":"shipping.md"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"rows_upserted":1,"billing":{"billable_logical_bytes_written":64}}`))
+	}
+
+	// T=0: discovers vectorless namespace and caches it.
+	found, err := store.Search(s.ctx, knowledge.Query{Namespace: "shared-base", Text: "delivery"})
+	s.Require().NoError(err)
+	s.Equal("legacy_0", found.Documents[0].ID)
+	s.Equal(1, embedCalls)
+	s.Equal(1, multiQueries)
+
+	// Another pod drops and recreates the namespace with vectors, so this pod never sees Drop.
+	hasVectors = true
+
+	// Just before TTL expires, this pod still serves BM25 from cache without embedding.
+	now = now.Add(vectorlessTTL - time.Second)
+	found, err = store.Search(s.ctx, knowledge.Query{Namespace: "shared-base", Text: "delivery"})
+	s.Require().NoError(err)
+	s.Equal("legacy_0", found.Documents[0].ID)
+	s.Equal(1, embedCalls, "entry must remain cached before TTL elapses")
+	s.Equal(1, multiQueries)
+
+	// Once the 5-minute TTL elapses, this pod re-probes and picks up the recreated vector base.
+	now = now.Add(time.Second)
+	found, err = store.Search(s.ctx, knowledge.Query{Namespace: "shared-base", Text: "money back"})
+	s.Require().NoError(err)
+	s.Require().Len(found.Documents, 1)
+	s.Equal("rebuilt_0", found.Documents[0].ID)
+	s.Equal(2, embedCalls, "expired vectorless entry must re-probe with embedding")
+	s.Equal(2, multiQueries, "re-probe must run hybrid multi-query and switch back to hybrid search")
+
+	// Subsequent upserts on this pod also write vectors instead of vectorless rows.
+	_, err = store.Upsert(s.ctx, "shared-base", []knowledge.Document{{ID: "rebuilt_1", Text: "Warranty is two years."}})
+	s.Require().NoError(err)
+	s.Equal(3, embedCalls)
+	s.Equal("cosine_distance", s.search.body["distance_metric"])
+}
+
+func (s *TurbopufferSuite) TestEmbedFailureWarningIsThrottledAcrossLookupsAndSharedStores() {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	sharedThrottle := &quota.Throttle{}
+	failingEmbedder := stubEmbedder{embed: func(context.Context, []string) ([][]float32, error) {
+		return nil, errors.New("openai 429 rate limited")
+	}}
+
+	s.search.respond = `{"rows":[{"id":"shipping_0","$dist":3.1,"text":"Delivery is free over $50.","source":"shipping.md"}]}`
+
+	newStore := func() *Store {
+		store, err := New(Options{
+			APIKey:       "test-key",
+			BaseURL:      s.search.server.URL,
+			Embedder:     failingEmbedder,
+			WarnThrottle: sharedThrottle,
+			Logger:       logger,
+		})
+		s.Require().NoError(err)
+		return store
+	}
+
+	// Multiple lookups across the same store and a second per-call store sharing the throttle
+	// (including different bases of the same customer) warn only once within the minute window.
+	store1 := newStore()
+	for range 3 {
+		found, err := store1.Search(s.ctx, knowledge.Query{Namespace: "app-1__docs", Text: "delivery"})
+		s.Require().NoError(err)
+		s.Require().Len(found.Documents, 1)
+	}
+	found, err := newStore().Search(s.ctx, knowledge.Query{Namespace: "app-1__faq", Text: "delivery"})
+	s.Require().NoError(err)
+	s.Require().Len(found.Documents, 1)
+	s.Equal(1, strings.Count(logs.String(), "could not embed knowledge query"),
+		"repeated embed failures for the same customer must log at most once per throttle window")
+
+	// A different customer gets its own throttle slot and logs once.
+	found, err = newStore().Search(s.ctx, knowledge.Query{Namespace: "app-2__docs", Text: "delivery"})
+	s.Require().NoError(err)
+	s.Require().Len(found.Documents, 1)
+	s.Equal(2, strings.Count(logs.String(), "could not embed knowledge query"))
+}
+
+func (s *TurbopufferSuite) TestHybridSearchDropsNullOrMissingDistanceANNRows() {
+	store := s.hybridStore(fixedEmbedder([]float32{1, 0}))
+	s.search.respond = `{"results":[
+		{"rows":[
+			{"id":"null_dist","$dist":null,"text":"Null distance row.","source":"a.md"},
+			{"id":"missing_dist","text":"Missing distance row.","source":"b.md"},
+			{"id":"exact_match","$dist":0,"text":"Exact match.","source":"c.md"}
+		]},
+		{"rows":[]}
+	]}`
+
+	found, err := store.Search(s.ctx, knowledge.Query{Namespace: "handbook", Text: "exact", Limit: 5})
+
+	s.Require().NoError(err)
+	s.Require().Len(found.Documents, 1)
+	s.Equal("exact_match", found.Documents[0].ID)
 }
 
 func (s *TurbopufferSuite) TestHybridSearchDropsDistantANNRowsSoUnrelatedQueriesReturnEmpty() {
