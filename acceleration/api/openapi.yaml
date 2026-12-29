@@ -804,7 +804,7 @@ components:
         harness:
           $ref: '#/components/schemas/Harness'
         hipaa:
-          description: 'If true, the router sends the data of the agent only to providers that have a signed business associate agreement (BAA) with this deployment. For health data that HIPAA protects, set it to true. It applies to each model of the agent and of its subagents: llm, subagent, stt, tts, sts, search, image and the guardrail. The router refuses the change if one of them has no model of such a provider. The same applies to the providers of knowledge bases, sandboxes and memory: the agent cannot use one whose provider has no signed BAA. If the app policy sets data_policy.hipaa, it is true for every agent of the app, and false is refused. It does not apply to connectors, webhooks and your own tools. '
+          description: 'If true, the router sends the data of the agent only to providers that have a signed business associate agreement (BAA) with this deployment. For health data that HIPAA protects, set it to true. It applies to each model of the agent and of its subagents: llm, subagent, stt, tts, sts, search, image and the guardrail. The router refuses the change if one of them has no model of such a provider. The same applies to the providers of knowledge bases, sandboxes and memory: the agent cannot use one whose provider has no signed BAA. If the app policy sets data_policy.hipaa, it is true for every agent of the app, and false is refused. It does not apply to connectors, webhooks and your own tools.'
           type: boolean
         identity:
           $ref: '#/components/schemas/AgentIdentity'

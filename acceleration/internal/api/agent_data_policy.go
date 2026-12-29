@@ -174,7 +174,7 @@ type brokenRule struct{ field, path, problem string }
 func refusalOf(broken *brokenRule, byApp bool) APIError {
 	problem := broken.problem
 	if byApp {
-		problem += ". The app policy sets hipaa for every agent of the app"
+		problem += ": the app policy sets data_policy.hipaa for every agent of the app"
 	}
 	return modelRefusal(modelTarget{field: broken.field, path: broken.path}, problem)
 }
@@ -200,8 +200,8 @@ func (s *Server) brokenDataRule(ctx context.Context, config, prior store.AgentCo
 		return nil, nil
 	}
 	owner := routing.Owner{CustomerID: config.CustomerID, Region: region, Attribution: routing.Attribution{HIPAA: true}}
-	if config.KnowledgeNamespace != "" && s.knowledge != nil {
-		err := s.knowledge.For(owner).Covered(ctx, config.KnowledgeNamespace)
+	if namespace := strings.TrimSpace(config.KnowledgeNamespace); namespace != "" && s.knowledge != nil {
+		err := s.knowledge.For(owner).Covered(ctx, namespace)
 		if errors.Is(err, metered.ErrNoBAA) {
 			return &brokenRule{field: "knowledge", path: "knowledge_namespace", problem: err.Error()}, nil
 		}

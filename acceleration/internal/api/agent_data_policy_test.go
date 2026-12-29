@@ -39,6 +39,7 @@ func (s *DataRulesSuite) SetupSuite() {
 		{Provider: "undeclared", Model: "undeclared-model", Languages: []string{"la"}},
 		{Provider: "asking", Model: "covered-model", Languages: []string{"en"}, DataPolicy: discards, BAA: true},
 		{Provider: "signed", Model: "signed-model", Languages: []string{"la"}, DataPolicy: discards, BAA: true},
+		{Provider: "signed", Model: "signed-model", Languages: []string{"la"}, DataPolicy: discards, Region: pricing.RegionEU, BAA: true, HIPAAOnly: true},
 	}
 	s.llmAliases = map[string]routing.Alias{
 		"mixed":  {Languages: []string{"la"}, Only: []string{"keeping/keeping-model", "discarding/discarding-model"}, Prefer: "keeping/keeping-model"},
@@ -360,8 +361,18 @@ func (s *DataRulesSuite) TestASyncIsRefusedWhatNoVendorWithABAAProvidesWhenItsAp
 		detail := s.refusedSync(settings)
 
 		s.Contains(detail.ExceptionFields, field, detail.Message)
-		s.Contains(detail.Message, "The app policy sets hipaa for every agent of the app", field)
+		s.Contains(detail.Message, ": the app policy sets data_policy.hipaa for every agent of the app", field)
 	}
+}
+
+// A shortcut whose only regional model is hipaa_only still serves an agent held to hipaa by its app.
+func (s *DataRulesSuite) TestARegionalHIPAAOnlyModelServesAnAgentHeldToHipaaByItsApp() {
+	s.setAppHipaa(true)
+
+	saved := s.synced(map[string]any{"region": "eu", "llm": "clinic"})
+
+	s.Equal("eu", saved.Region)
+	s.True(saved.Hipaa)
 }
 
 // A process that syncs as it starts would otherwise be told nothing until a session fails.

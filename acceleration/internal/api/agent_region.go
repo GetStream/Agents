@@ -49,6 +49,12 @@ func (s *Server) regionComplaint(ctx context.Context, config store.AgentConfig, 
 	if err != nil {
 		return APIError{}, false, err
 	}
+	hipaa := config.HIPAA
+	if !hipaa {
+		if hipaa, err = s.appRequiresBAA(ctx, config.CustomerID); err != nil {
+			return APIError{}, false, err
+		}
+	}
 	var unmet []string
 	// billed is the work in the region the agent's save asks about, each named by its setting,
 	// which must have a price: work with none is recorded at nothing and reserves nothing.
@@ -90,9 +96,9 @@ func (s *Server) regionComplaint(ctx context.Context, config store.AgentConfig, 
 			continue
 		}
 		served, err := router.InRegion(ctx, model.target, region, nil)
-		if err == nil && !served && config.HIPAA {
+		if err == nil && !served && hipaa {
 			// A shortcut can have a model in the region that only an agent with hipaa reaches.
-			served, err = router.Meets(ctx, config.CustomerID, model.target, region, options.DataPolicy{HIPAA: &config.HIPAA})
+			served, err = router.Meets(ctx, config.CustomerID, model.target, region, options.DataPolicy{HIPAA: &hipaa})
 		}
 		switch {
 		case err != nil && model.modality != routing.Image:

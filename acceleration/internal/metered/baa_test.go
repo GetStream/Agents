@@ -81,3 +81,20 @@ func (s *BAASuite) TestTheVendorsAreNamedAsTheRoutersConfigNamesThem() {
 	s.Equal("turbopuffer", (&turbopuffer.Store{}).Provider())
 	s.Equal("daytona", daytona.Provider)
 }
+
+// An app that turns hipaa on while a sandbox is already open stops it on the next admission.
+func (s *BAASuite) TestAnOpenedSandboxIsRefusedOnceItsAppSetsHipaa() {
+	yes := true
+	policies := &appPolicies{}
+	sandboxes := NewSandboxes(SandboxesOptions{}).WithBAAs(BAAs{Policies: policies})
+	admit := sandboxes.admit(routing.Owner{CustomerID: "acme"}, routing.ProviderConfig{}, false)
+	s.Require().NotNil(admit)
+
+	s.NoError(admit(context.Background(), false))
+
+	policies.policy = options.DataPolicy{HIPAA: &yes}
+	err := admit(context.Background(), true)
+
+	s.ErrorIs(err, ErrNoBAA)
+	s.ErrorIs(err, routing.ErrRequest)
+}

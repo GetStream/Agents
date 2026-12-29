@@ -347,16 +347,16 @@ func (s *Server) fillKnowledge(
 	}
 	if s.store == nil {
 		if err := writer.Upsert(ctx, namespace, toKnowledgeDocuments(written)); err != nil {
-			return 0, 0, nil, err
+			return 0, 0, nil, knowledgeRefusal(err)
 		}
 		return read, cut, changes, nil
 	}
 	// Refused before any row is written, so a refused ingest leaves nothing listed.
 	if err := writer.Admit(ctx); err != nil {
-		return 0, 0, nil, err
+		return 0, 0, nil, knowledgeRefusal(err)
 	}
 	if err := writer.Keep(ctx, namespace); err != nil {
-		return 0, 0, nil, err
+		return 0, 0, nil, knowledgeRefusal(err)
 	}
 
 	agentID := s.agentOfKnowledge(ctx, customerID, namespace)
@@ -369,7 +369,7 @@ func (s *Server) fillKnowledge(
 	for range postAttempts {
 		unfinished, err = s.writeKnowledge(ctx, writer, agentID, namespace, unfinished, before)
 		if err != nil {
-			return 0, 0, nil, err
+			return 0, 0, nil, knowledgeRefusal(err)
 		}
 		if len(unfinished) == 0 {
 			return read, cut, changes, nil
@@ -382,7 +382,10 @@ func (s *Server) fillKnowledge(
 // knowledgeCovered refuses a write into a knowledge base whose vendor has no business associate
 // agreement, when the app's policy asks for one.
 func knowledgeCovered(ctx context.Context, writer metered.OwnedKnowledge, namespace string) error {
-	err := writer.Covered(ctx, namespace)
+	return knowledgeRefusal(writer.Covered(ctx, namespace))
+}
+
+func knowledgeRefusal(err error) error {
 	if errors.Is(err, metered.ErrNoBAA) {
 		return invalidRequest(err.Error())
 	}

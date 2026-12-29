@@ -661,7 +661,7 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 		// A page is read later, by work naming no region, which writes where the base is kept.
 		if s.knowledge != nil {
 			if err := s.knowledgeFor(ctx, customerID, config.Region).Keep(ctx, namespace); err != nil {
-				return nil, err
+				return nil, knowledgeRefusal(err)
 			}
 		}
 		subscribed, err := s.pages.List(ctx, customerID, namespace)
