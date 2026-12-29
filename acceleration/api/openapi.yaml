@@ -21254,7 +21254,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-          description: Gone
+          description: The conversation expired or the messages of the branch were deleted
         "500":
           $ref: '#/components/responses/InternalError'
         "503":

@@ -345,7 +345,7 @@ func (s *Server) registerBranches(route *apirouting.Router) {
 			"410": errorResponse("The conversation expired or the messages of the branch were deleted"),
 			"503": errorResponse("The router cannot write the queued messages of the conversation to Stream Chat now"),
 		},
-		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone},
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.activateResponse))
 }
 
