@@ -113,42 +113,7 @@ for await (const text of response.stream()) {
 Also note how the agent is referenced by use case. IE "support" and not the name of the model.
 The design here is that it should be trivial to switch from a frontier model to open or your own.
 
-### React and React Native
-
-The [JavaScript SDKs](https://github.com/GetStream/stream-agents-js) come with drop-in chat and voice views, on top of the client above:
-
-| Package | What it provides |
-| --- | --- |
-| [`@stream-io/stream-agents`](https://github.com/GetStream/stream-agents-js/tree/main/packages/core) | The client, sessions, tools and conversation state, without UI. Also the Node server SDK |
-| [`@stream-io/stream-agents-react`](https://github.com/GetStream/stream-agents-js/tree/main/packages/react-sdk) | React views for chat, dictation, voice, tool approvals, connector sign-in and generative UI (OpenUI, A2UI) |
-| [`@stream-io/stream-agents-react-native`](https://github.com/GetStream/stream-agents-js/tree/main/packages/react-native-sdk) | The same for iOS and Android, with generative UI in A2UI |
-
-For React 18 or later:
-
-```bash
-npm install @stream-io/stream-agents @stream-io/stream-agents-react
-```
-
-```tsx
-import { StreamAgents } from "@stream-io/stream-agents";
-import { AgentSessionView, useAgentSessionState } from "@stream-io/stream-agents-react";
-import "@stream-io/stream-agents-react/styles.css";
-
-const api = new StreamAgents({ apiKey: "your_api_key" });
-
-// Render this once `await api.setUser("jlahey", userToken)` has resolved
-export function SupportChat() {
-  const state = useAgentSessionState(api.agent("support"));
-  if (!state) return null;
-  return <AgentSessionView state={state} suggestions={["Do I have any open support cases?"]} />;
-}
-```
-
-In React Native, import the views from `@stream-io/stream-agents-react-native`, without the stylesheet. It needs React Native 0.80 or later, a few native libraries, and `GestureHandlerRootView` and `KeyboardProvider` at the app's root: see its [installation](https://github.com/GetStream/stream-agents-js/tree/main/packages/react-native-sdk#installation). An Expo app needs a development build, since Expo Go can't run it.
-
-To theme the views or build your own, see the UI docs for [React](https://getstream.io/agents/docs/ui/?client=react) and [React Native](https://getstream.io/agents/docs/ui/?client=react-native).
-
-### Sample apps
+For React and React Native, [stream-agents-js](https://github.com/GetStream/stream-agents-js) has drop-in chat and voice views. See the UI docs for [React](https://getstream.io/agents/docs/ui/?client=react) and [React Native](https://getstream.io/agents/docs/ui/?client=react-native).
 
 Full apps with chat, voice and tools, one per client SDK:
 
