@@ -295,7 +295,9 @@ func (r *ChannelThreads) MarkInbound(ctx context.Context, customerID string, thr
 	return nil
 }
 
-// Get returns the external thread linked to a thread channel, or ErrNoChannelThread.
+// Get returns the external thread linked to a thread channel, or ErrNoChannelThread. A closed
+// thread's LastInboundAt is the person's last inbound on any row of its key: a provider's reply
+// window is the person's, and it goes on in the channel they moved to.
 func (r *ChannelThreads) Get(ctx context.Context, channelID string) (ChannelThread, error) {
 	if channelID == "" {
 		return ChannelThread{}, stack.Wrap(errors.New("store: a channel id is required"))
@@ -307,6 +309,21 @@ func (r *ChannelThreads) Get(ctx context.Context, channelID string) (ChannelThre
 	}
 	if err != nil {
 		return ChannelThread{}, stack.Wrap(fmt.Errorf("store: channel thread: %w", err))
+	}
+	if !thread.ClosedAt.IsZero() {
+		// Why: a task scheduled in an agent channel the person moved on from (RetireAgentThread)
+		// is otherwise sent as a template, or not at all, while they write in the new channel.
+		var latest time.Time
+		err := r.store.global.NewSelect().Model((*ChannelThread)(nil)).ColumnExpr("max(last_inbound_at)").
+			Where("customer_id = ? AND connector_id = ? AND provider_unit_id = ? AND thread_key = ?",
+				thread.CustomerID, thread.ConnectorID, thread.ProviderUnitID, thread.ThreadKey).
+			Scan(ctx, &latest)
+		if err != nil {
+			return ChannelThread{}, stack.Wrap(fmt.Errorf("store: channel thread latest inbound: %w", err))
+		}
+		if latest.After(thread.LastInboundAt) {
+			thread.LastInboundAt = latest
+		}
 	}
 	return thread, nil
 }

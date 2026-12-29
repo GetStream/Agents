@@ -197,8 +197,12 @@ func (b *Bridge) ApplyStatus(ctx context.Context, status bridgetasks.Status) err
 		return err
 	}
 	// Why: Chat froze or deleted the message's channel since it was sent, so staff no longer
-	// write there and Chat may refuse a notice or mark into it; the status is recorded above.
+	// write there and Chat may refuse a notice or mark into it; the status is recorded above. A
+	// failure still marks the message itself (DeliveryField), as the worker marks one it drops.
 	if !thread.ClosedAt.IsZero() {
+		if status.Status == "failed" {
+			b.MarkUndelivered(ctx, thread, message.ChatMessageID, strconv.Itoa(status.ErrorCode))
+		}
 		count("closed")
 		return nil
 	}

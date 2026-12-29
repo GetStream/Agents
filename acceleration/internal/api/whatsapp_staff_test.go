@@ -1022,7 +1022,8 @@ func (s *WhatsAppChannelSuite) TestAMessageDeliveredAgainAfterItsChannelClosedIs
 
 // Catches a status of a staff message sent before its channel closed acting on the channel the
 // thread opened after, or written into the closed one, which Chat may refuse: the failure is
-// recorded on the message, and no notice is written into either channel.
+// recorded on the message and marks it not delivered, and no notice is written into either
+// channel. Also catches a failure that leaves the message unmarked.
 func (s *WhatsAppChannelSuite) TestAStatusOfAMessageSentBeforeItsChannelClosedIsOnlyRecorded() {
 	ctx := context.Background()
 	thread, _ := s.staffThread()
@@ -1051,6 +1052,8 @@ func (s *WhatsAppChannelSuite) TestAStatusOfAMessageSentBeforeItsChannelClosedIs
 	}
 	s.Zero(quoting(thread.ChannelID))
 	s.Zero(quoting(next))
+	s.Equal(map[string]any{"status": "not_delivered", "reason": "131026"}, s.bridgeDelivery(thread, id),
+		"the message itself says WhatsApp did not deliver it")
 }
 
 // A delivered or read status of a message whose channel froze sets no read or delivered mark: not
@@ -1106,6 +1109,7 @@ func (s *WhatsAppChannelSuite) TestAFailedStatusOfARowWithoutAChannelInAClosedCh
 	stored, err := s.store.BridgeMessages.Get(ctx, thread.CustomerID, wamid)
 	s.Require().NoError(err)
 	s.Equal("failed", stored.Status)
+	s.Equal(map[string]any{"status": "not_delivered", "reason": "131026"}, s.bridgeDelivery(thread, id))
 }
 
 // A STOP after the person's channel closed is announced in their open channel alone: staff no

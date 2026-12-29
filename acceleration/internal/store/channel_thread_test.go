@@ -505,3 +505,30 @@ func (s *StoreSuite) TestAClaimIsFoundElsewhereOnlyWhileItIsKept() {
 	s.Require().NoError(err)
 	s.Empty(found, "the channel left out")
 }
+
+// Defect: after the person's thread moved to a new channel, the closed row kept its own last
+// inbound, so a task scheduled in the old channel found the reply window closed while the person
+// wrote in the new one. A closed row reads the person's latest inbound; an open row its own.
+func (s *StoreSuite) TestAClosedThreadReadsItsPersonsLatestInbound() {
+	link := func(channelID string) {
+		_, err := s.store.ChannelThreads.Link(s.ctx, &ChannelThread{ChannelID: channelID, CustomerID: "acme-app",
+			ConnectorID: WhatsAppConnector, ProviderUnitID: "PNID", ThreadKey: "15550005", ConnectionID: "connection-one"})
+		s.Require().NoError(err)
+	}
+	link("thread-inbound-old")
+	_, err := s.store.global.ExecContext(s.ctx,
+		"UPDATE channel_threads SET last_inbound_at = now() - interval '25 hours' WHERE channel_id = 'thread-inbound-old'")
+	s.Require().NoError(err)
+	s.Require().NoError(s.store.ChannelThreads.SetState(s.ctx, "thread-inbound-old", ChannelFrozen, time.Now()))
+	link("thread-inbound-new")
+	open, err := s.store.ChannelThreads.Get(s.ctx, "thread-inbound-new")
+	s.Require().NoError(err)
+
+	old, err := s.store.ChannelThreads.Get(s.ctx, "thread-inbound-old")
+
+	s.Require().NoError(err)
+	s.WithinDuration(open.LastInboundAt, old.LastInboundAt, time.Millisecond)
+	other, err := s.store.ChannelThreads.Get(s.ctx, "thread-inbound-new")
+	s.Require().NoError(err)
+	s.Equal(open.LastInboundAt, other.LastInboundAt)
+}
