@@ -979,7 +979,7 @@ func (s *WhatsAppChannelSuite) TestAPersonWritingAfterTheirChannelClosedGetsANew
 	for _, message := range s.chat.Stored(first) {
 		s.NotEqual("Hello again", message["text"])
 	}
-	s.Require().NoError(s.store.ChannelThreads.SetState(ctx, first, store.ChannelOpen, closedAt.Add(time.Second)))
+	s.Require().ErrorIs(s.store.ChannelThreads.SetState(ctx, first, store.ChannelOpen, closedAt.Add(time.Second)), store.ErrOpenElsewhere)
 	s.Equal(second, s.threadChannel(person))
 }
 
@@ -1110,6 +1110,28 @@ func (s *WhatsAppChannelSuite) TestARefusedLateReplyAnnouncesNothingInAClosedCha
 	})
 
 	s.NotContains(s.noticeTexts(first), optedOutNotice)
+}
+
+// An agent's reply to a message of a channel that froze, refused because its window closed,
+// writes no window notice into the frozen channel. Catches a closed check on the opt-out notice
+// alone.
+func (s *WhatsAppChannelSuite) TestAReplyPastTheWindowAnnouncesNothingInAClosedChannel() {
+	ctx := context.Background()
+	person := s.digits()
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "Hi")))
+	first := s.threadChannel(person)
+	s.Require().NoError(s.store.ChannelThreads.SetState(ctx, first, store.ChannelFrozen, time.Now()))
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "Hello again")))
+	s.settled()
+	s.pastTheWindow(first)
+	closed, err := s.store.ChannelThreads.Get(ctx, first)
+	s.Require().NoError(err)
+
+	_ = s.bridge.(*channelbridge.Bridge).Send(conversation.FinishedReply{
+		Customer: s.customerID(), CID: closed.CID(), MessageID: s.utils.uuid(), Text: "Here is your answer.",
+	})
+
+	s.NotContains(s.noticeTexts(first), windowClosedNotice)
 }
 
 // Defect: Chat never learned when the person's 24-hour window ends, so staff could not see it.
