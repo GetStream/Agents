@@ -755,6 +755,10 @@ func (b *Bridge) outbound(parent context.Context, thread store.ChannelThread, me
 		b.announceRefusal(ctx, thread, ErrOutsideWindow)
 		return stack.Wrap(ErrOutsideWindow)
 	}
+	// A claim taken is a send under way or done, so this one ends as sent.
+	// shortcut: a send whose router stalled past its 6-minute outbox lease (a send is bounded at
+	// about 2) and then fails after the next drain found its claim is lost with no notice; leave
+	// the event to the claim's owner if stalled routers are ever seen.
 	fresh, err := b.store.ChannelThreadMessages.Claim(ctx, thread.ChannelID, store.ClaimReply, messageID)
 	if err != nil || !fresh {
 		return err

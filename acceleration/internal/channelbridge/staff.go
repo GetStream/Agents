@@ -160,7 +160,7 @@ func (b *Bridge) SendStaffMessage(ctx context.Context, thread store.ChannelThrea
 	}
 	if sentPart {
 		if err != nil {
-			b.logger.Warn("a later part of a staff message was not sent", "app_id", thread.CustomerID,
+			b.logger.Warn("a staff message the customer already has part of was not sent again", "app_id", thread.CustomerID,
 				"channel", thread.ChannelID, "message", message.ID, "error", err)
 		}
 		return taskOutcome(err)

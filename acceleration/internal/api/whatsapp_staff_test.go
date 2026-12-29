@@ -283,6 +283,23 @@ func (s *WhatsAppChannelSuite) TestAStaffMessageDeletedBeforeItsSendIsNotSent() 
 }
 
 // Catches a send to a channel Chat froze after the event was queued.
+// A staff message Chat wrote before the freeze, which the worker takes after it, is still sent:
+// the worker passes when Chat wrote it. Catches a worker that leaves WrittenAt out, which the
+// fake sender of the chatbridge tests never reads.
+func (s *WhatsAppChannelSuite) TestAStaffMessageWrittenBeforeTheFreezeIsSentAfterIt() {
+	thread, _ := s.staffThread()
+	frozenAt := time.Now()
+	s.Require().NoError(s.store.ChannelThreads.SetState(context.Background(), thread.ChannelID, store.ChannelFrozen, frozenAt))
+	one := s.utils.uuid()
+	req := staffMessage(&bridgev1.MessageNew{MessageId: one, Text: "Goodbye"})
+	req.OccurredAtMs = frozenAt.Add(-500 * time.Millisecond).UnixMilli()
+
+	s.Require().NoError(s.handled(thread, req))
+
+	s.JSONEq(`{"messaging_product": "whatsapp", "recipient_type": "individual", "to": "+`+thread.ThreadKey+`",
+		"type": "text", "text": {"body": "Goodbye"}}`, s.sentBody(1))
+}
+
 // A staff message Chat wrote after the freeze (UseFrozenChannel) is not sent, and it says so on
 // itself, as a refused one does.
 func (s *WhatsAppChannelSuite) TestAStaffMessageInAFrozenChannelIsNotSent() {

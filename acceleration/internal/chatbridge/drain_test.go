@@ -232,6 +232,35 @@ func (s *DeliverSuite) TestAMessageWrittenBeforeAFreezeThatArrivesAfterItIsSent(
 	s.ElementsMatch([]string{"message:goodbye", "undelivered channel_closed:late"}, s.events.of(channelOf(cid)))
 }
 
+// The give-up is 50 minutes: a failing head received 49 minutes ago is tried again, with nothing
+// dropped, and one received 51 minutes ago is dropped and announced. Catches a changed
+// store.ChatBridgeGiveUpAfter, which the test below reads and so cannot.
+func (s *DeliverSuite) TestAFailingHeadIsDroppedAfterFiftyMinutesNotBefore() {
+	ctx := s.T().Context()
+	for _, c := range []struct {
+		age     time.Duration
+		dropped bool
+	}{{49 * time.Minute, false}, {51 * time.Minute, true}} {
+		cid := s.linked(servedApp)
+		reqs, _ := staffMessages(cid, 1)
+		s.deliverAll(reqs)
+		s.events.fail = func(string) error { return errors.New("meta unreachable") }
+		_, err := s.Store.GlobalDB().ExecContext(ctx, "UPDATE chat_bridge_outbox SET received_at = now() - ?::interval WHERE channel_id = ?",
+			c.age.String(), channelOf(cid))
+		s.Require().NoError(err)
+
+		err = s.worker().HandleChatBridgeDelivery(ctx, s.taskOf(reqs[0]))
+
+		if c.dropped {
+			s.NoError(err, "%v old", c.age)
+			s.Equal([]string{"not sent:" + reqs[0].GetMessageNew().GetMessageId()}, s.events.of(channelOf(cid)), "%v old", c.age)
+		} else {
+			s.Error(err, "%v old: tried again", c.age)
+			s.Empty(s.events.of(channelOf(cid)), "%v old", c.age)
+		}
+	}
+}
+
 // Defect: only an event's own task counted its tries, and the task of an event behind a failing
 // head spent its tries on that head, so after a Meta outage longer than a task's retries the later
 // events stayed queued with no notice. Past store.ChatBridgeGiveUpAfter, any task's try of an event
