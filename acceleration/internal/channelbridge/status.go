@@ -202,18 +202,20 @@ func (b *Bridge) ApplyStatus(ctx context.Context, status bridgetasks.Status) err
 	if !thread.ClosedAt.IsZero() {
 		outcome := "closed"
 		if status.Status == "failed" {
-			// Why: a retry after a failed mark would log the same account failure again.
-			if accountFailures[status.ErrorCode] && retried == 0 {
+			// Why: with no notice in a closed channel the mark is staff's only sign; a Chat error
+			// is retried (a retry gets past the stale check above), a refusal for good is not.
+			err := b.markUndelivered(ctx, thread, message.ChatMessageID, strconv.Itoa(status.ErrorCode))
+			limit, _ := tasks.MaxRetry(ctx)
+			// Logged once, on the attempt that ends the status, whatever attempts failed before.
+			if accountFailures[status.ErrorCode] && (err == nil || refusedForGood(err) || retried >= limit) {
 				b.logger.Error("WhatsApp refused a staff message for a reason that fails the whole business account",
 					"app_id", thread.CustomerID, "channel", thread.ChannelID, "message", message.ChatMessageID, "code", status.ErrorCode)
 			}
+			if err != nil {
+				return chatOutcome(err)
+			}
 			if accountFailures[status.ErrorCode] {
 				outcome = "account"
-			}
-			// Why: with no notice in a closed channel the mark is staff's only sign; a Chat error
-			// is retried (a retry gets past the stale check above), a refusal for good is not.
-			if err := b.markUndelivered(ctx, thread, message.ChatMessageID, strconv.Itoa(status.ErrorCode)); err != nil {
-				return chatOutcome(err)
 			}
 		}
 		count(outcome)

@@ -621,7 +621,8 @@ func (s *WhatsAppChannelSuite) TestAnAccountFailureInAClosedChannelIsLogged() {
 
 	s.Eventually(func() bool {
 		for _, line := range strings.Split(s.logged.String(), "\n") {
-			if strings.Contains(line, "level=ERROR") && strings.Contains(line, "fails the whole business account") {
+			if strings.Contains(line, "level=ERROR") && strings.Contains(line, "fails the whole business account") &&
+				strings.Contains(line, "message="+id) {
 				return true
 			}
 		}
@@ -650,4 +651,30 @@ func (s *WhatsAppChannelSuite) TestAnAccountFailureInAClosedChannelIsLoggedOnceA
 	s.Require().True(ran)
 	s.NoError(second.Err)
 	s.Equal(1, strings.Count(logged.String(), "fails the whole business account"))
+}
+
+// An account failure is logged even when the attempt that applies it is a retry: here the status
+// came before its wamid was recorded, so its first attempt ended before the closed check.
+func (s *WhatsAppChannelSuite) TestAnAccountFailureAppliedOnARetryIsLogged() {
+	logged := &lockedLog{}
+	bridge, runner := s.queuedBridgeLogging(slog.New(slog.NewTextHandler(logged, nil)))
+	thread, _ := s.staffThread()
+	id := s.staffWritten(thread, "We ship it in blue.")
+	s.Require().NoError(s.store.ChannelThreads.SetState(context.Background(), thread.ChannelID, store.ChannelFrozen, time.Now()))
+
+	s.Require().NoError(bridge.Statuses(context.Background(), s.customerID(), s.statusOf("wamid.account", "failed", 131031)))
+	first, ran := runner.RunNext(context.Background())
+	s.Require().True(ran)
+	s.Require().ErrorIs(first.Err, store.ErrNoBridgeMessage)
+	s.Require().NoError(s.store.BridgeMessages.Insert(context.Background(), &store.BridgeMessage{
+		WAMID: "wamid.account", CustomerID: thread.CustomerID, ChatMessageID: id, PhoneNumberID: thread.ProviderUnitID,
+		Recipient: "+" + thread.ThreadKey, ChannelID: thread.ChannelID,
+	}))
+	runner.Advance(bridgetasks.StatusPendingWait)
+	second, ran := runner.RunNext(context.Background())
+
+	s.Require().True(ran)
+	s.NoError(second.Err)
+	s.Equal(1, strings.Count(logged.String(), "fails the whole business account"))
+	s.Equal(map[string]any{"status": "not_delivered", "reason": "131031"}, s.bridgeDelivery(thread, id))
 }
