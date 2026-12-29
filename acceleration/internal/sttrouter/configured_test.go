@@ -14,6 +14,8 @@ var configuration = map[string]string{
 	"ASSEMBLYAI_API_KEY": "key",
 	"AZURE_MAI_API_KEY":  "key",
 	"BASETEN_API_KEY":    "key",
+	"BYTEDANCE_API_KEY":  "key",
+	"BYTEDANCE_APP_KEY":  "app",
 	"CARTESIA_API_KEY":   "key",
 	"DEEPGRAM_API_KEY":   "key",
 	"ELEVENLABS_API_KEY": "key",
