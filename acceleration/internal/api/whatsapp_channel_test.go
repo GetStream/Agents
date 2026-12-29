@@ -2324,6 +2324,37 @@ func (s *WhatsAppChannelSuite) TestALinkedThreadsMessageIsTakenWhileStreamCannot
 	s.took(2) // the reply to it leaves before the next test's provider is in place
 }
 
+// Defect: a WhatsApp thread linked to an agent channel before its app was bridged stayed there,
+// and Chat sends no staff events of an agent channel, so staff could never reach the person.
+// Once its 24-hour window has closed, the person's next message opens a bridge channel; inside
+// the window the conversation stays where it is.
+func (s *WhatsAppChannelSuite) TestALegacyAgentThreadMovesToABridgeChannelAfterItsWindow() {
+	ctx := context.Background()
+	link := func(person string) string {
+		channel := "thread-" + s.utils.uuid()
+		_, err := s.store.ChannelThreads.Link(ctx, &store.ChannelThread{
+			ChannelID: channel, CustomerID: s.customerID(), ConnectorID: store.WhatsAppConnector, ProviderUnitID: s.unit,
+			ThreadKey: person, ConnectionID: s.connection.ID, StreamAppPK: 1, Type: streamapp.AgentChannelType,
+		})
+		s.Require().NoError(err)
+		return channel
+	}
+	quiet, active := s.digits(), s.digits()
+	old := link(quiet)
+	s.pastTheWindow(old)
+	kept := link(active)
+
+	s.Equal(http.StatusOK, s.deliver(s.received(s.unit, quiet, "hello again")))
+	s.Equal(http.StatusOK, s.deliver(s.received(s.unit, active, "one more thing")))
+	s.settled()
+
+	moved, err := s.store.ChannelThreads.Get(ctx, s.threadChannel(quiet))
+	s.Require().NoError(err)
+	s.NotEqual(old, moved.ChannelID)
+	s.Equal(store.BridgeChannelType, moved.ChannelType())
+	s.Equal(kept, s.threadChannel(active), "inside its window the conversation stays")
+}
+
 // Catches a new WhatsApp thread written into a bridge channel on a deployment without ChatBridge
 // (chat.bridge_addr): nothing there creates that channel type or sends its staff events, so an
 // app without a safe bridge type would stop being answered. The thread stays in an agent channel.

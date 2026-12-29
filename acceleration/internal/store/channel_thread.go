@@ -237,6 +237,23 @@ type ChannelThreadKey struct {
 	ConnectorID, ProviderUnitID, ThreadKey string
 }
 
+// RetireAgentThread closes the open agent channel of a customer's external thread whose last
+// inbound message came before before, so Link opens a new channel of the thread's own type.
+// retired is whether it closed one.
+func (r *ChannelThreads) RetireAgentThread(ctx context.Context, customerID string, key ChannelThreadKey, before time.Time) (retired bool, err error) {
+	result, err := r.store.global.NewUpdate().Model((*ChannelThread)(nil)).
+		Set("closed_at = ?", time.Now().UTC()).
+		Where("ct.customer_id = ? AND ct.connector_id = ? AND ct.provider_unit_id = ? AND ct.thread_key = ?",
+			customerID, key.ConnectorID, key.ProviderUnitID, key.ThreadKey).
+		Where("ct.closed_at IS NULL AND ct.channel_type = ? AND ct.last_inbound_at < ?", agentChannelType, before.UTC()).
+		Exec(ctx)
+	if err != nil {
+		return false, stack.Wrap(fmt.Errorf("store: retire agent thread: %w", err))
+	}
+	n, err := result.RowsAffected()
+	return n > 0, stack.Wrap(err)
+}
+
 // MarkInbound records a message on each of a customer's external threads as the thread's last
 // inbound one, as Link does, in one statement. It links nothing: a thread with no channel stays
 // without one.
