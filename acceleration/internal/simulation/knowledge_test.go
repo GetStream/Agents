@@ -271,6 +271,108 @@ func (s *KnowledgeSimulationSuite) TestParaphrasedQuestionsMissTheKnowledgeBaseW
 	s.False(ruled.Passed, "without semantic search, zero-keyword-overlap paraphrases must miss the handbook")
 }
 
+func (s *KnowledgeSimulationSuite) TestUnrelatedQuestionReturnsNoPassagesAndAgentAbstainsWithHybridSearch() {
+	logger := slog.New(slog.DiscardHandler)
+	backend, err := turbopuffer.New(turbopuffer.Options{
+		APIKey:   "test-key",
+		BaseURL:  s.server.URL,
+		Embedder: topicEmbedder{},
+		Logger:   logger,
+	})
+	s.Require().NoError(err)
+
+	kb := metered.NewKnowledge(backend, nil, nil)
+	owner := routing.Owner{CustomerID: "acme"}
+	s.Require().NoError(kb.For(owner).Upsert(s.ctx, "handbook", []knowledge.Document{
+		{ID: "returns.md#0", Text: "Refunds reach the original payment method in 5 to 7 business days.", Source: "returns.md"},
+		{ID: "warranty.md#0", Text: "Every backpack carries a 24-month warranty against manufacturing defects.", Source: "warranty.md"},
+		{ID: "shipping.md#0", Text: "Orders ship within 48 hours and arrive free over $50.", Source: "shipping.md"},
+	}))
+
+	// Orthogonal vector with zero keyword overlap must return no passages rather than
+	// filling limit with unrelated handbook entries.
+	found, err := kb.For(owner).Search(s.ctx, knowledge.Query{
+		Namespace: "handbook", Text: "What is the weather in Tokyo?",
+	})
+	s.Require().NoError(err)
+	s.Empty(found)
+
+	agentLLMRegistry := llmrouter.NewRegistry()
+	agentLLMRegistry.Register("scripted", func(routing.Spec) (llmrouter.Provider, error) {
+		return &lookupAgentModel{}, nil
+	})
+	agentLLM, err := llmrouter.New(llmrouter.Options{
+		Config: scriptedConfig(), Registry: agentLLMRegistry, Logger: logger,
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(agentLLM.Close)
+
+	transcription := sttrouter.NewRegistry()
+	transcription.Register("scripted", func(routing.Spec) (stt.STT, error) {
+		return &deafSTT{emitter: stt.NewEmitter(64)}, nil
+	})
+	transcriber, err := sttrouter.New(sttrouter.Options{Config: scriptedConfig(), Registry: transcription, Logger: logger})
+	s.Require().NoError(err)
+	s.T().Cleanup(transcriber.Close)
+
+	speech := ttsrouter.NewRegistry()
+	speech.Register("scripted", func(routing.Spec) (tts.TTS, error) {
+		return &mutedTTS{emitter: tts.NewEmitter(64)}, nil
+	})
+	speaker, err := ttsrouter.New(ttsrouter.Options{Config: scriptedConfig(), Registry: speech, Logger: logger})
+	s.Require().NoError(err)
+	s.T().Cleanup(speaker.Close)
+
+	manager, err := session.NewManager(session.ManagerOptions{
+		Permissions: testPermissions,
+		LLM:         agentLLM, STT: transcriber, TTS: speaker, Knowledge: kb, Logger: logger,
+		Edge: func(context.Context, session.Spec, streamapp.Bound, *slog.Logger) (agent.Edge, error) {
+			return nil, errors.New("there is no call to join")
+		},
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = manager.Shutdown() })
+
+	simScript := &judgingScript{caller: []string{
+		`{"say": "What is the weather in Tokyo?", "done": false}`,
+		`{"say": "", "done": true}`,
+	}}
+	simLLMRegistry := llmrouter.NewRegistry()
+	simLLMRegistry.Register("scripted", func(routing.Spec) (llmrouter.Provider, error) {
+		return simScript, nil
+	})
+	simLLM, err := llmrouter.New(llmrouter.Options{
+		Config: scriptedConfig(), Registry: simLLMRegistry, Logger: logger,
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(simLLM.Close)
+
+	runner := &Runner{sessions: manager, llm: simLLM, logger: logger}
+	over, err := runner.speak(s.ctx, session.Spec{
+		Origin:             session.OriginBackend,
+		Text:               true,
+		CustomerID:         "acme",
+		KnowledgeNamespace: "handbook",
+		LLMTarget:          "scripted/scripted-model",
+		SubagentTarget:     "scripted/scripted-model",
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = over.Close() })
+	over.(*written).within = 5 * time.Second
+
+	persona, err := newCaller(s.ctx, simLLM, llmrouter.Request{
+		CustomerID: "acme", Target: "scripted/scripted-model",
+	}, "Ask about the weather in Tokyo.")
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = persona.Close() })
+
+	transcript, why, err := exchange(s.ctx, persona, over, 4)
+	s.Require().NoError(err)
+	s.Equal(store.EndedComplete, why)
+	s.Require().Len(transcript, 2)
+	s.Contains(transcript[1].Text, "could not find that in the knowledge base")
+}
+
 func (s *KnowledgeSimulationSuite) TestHybridKnowledgeSearchIsolatesNamespacesPerCustomer() {
 	logger := slog.New(slog.DiscardHandler)
 	backend, err := turbopuffer.New(turbopuffer.Options{

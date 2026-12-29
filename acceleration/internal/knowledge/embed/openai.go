@@ -11,7 +11,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
@@ -29,12 +28,16 @@ const (
 
 	// DefaultOpenAIModel is the OpenAI embedding model used when none is named.
 	DefaultOpenAIModel = "text-embedding-3-small"
-	// defaultBatchSize keeps each embedding request well under OpenAI's 2,048-input and
-	// 300,000-token batch caps so an ingest batch of 256 passages finishes in two requests.
+	// defaultBatchSize caps how many inputs go in one request, keeping ingestion well under
+	// OpenAI's 2,048-input batch cap.
 	defaultBatchSize = 128
-	// maxInputBytes trims an unusually large single passage (for example a long fenced code
-	// block kept whole by the splitter) so it stays inside the model's 8,191-token limit.
-	maxInputBytes = 16_000
+	// maxInputTokens caps each trimmed input below OpenAI's 8,191-token single-input limit.
+	// Byte-level BPE (cl100k_base) emits at most one token per UTF-8 byte, so trimming to at
+	// most 7,500 UTF-8 bytes keeps dense code, base64, and multi-byte CJK safely in range.
+	maxInputTokens = 7_500
+	// maxBatchTokens caps estimated tokens per embeddings request below OpenAI's 300,000-token
+	// per-request limit, splitting even sub-128 batches of large passages across requests.
+	maxBatchTokens = 250_000
 	// defaultTimeout bounds one outbound embedding request so a stalled call cannot hang
 	// ingestion; callers on the live lookup path set a tighter context deadline.
 	defaultTimeout = 15 * time.Second
@@ -133,7 +136,7 @@ func endpointURL(base string) string {
 }
 
 // Embed returns one embedding vector per text in the same order, splitting large inputs
-// into batches of at most BatchSize texts.
+// into batches that stay within both BatchSize and OpenAI's per-request token budget.
 func (o *OpenAI) Embed(ctx context.Context, texts []string) ([][]float32, error) {
 	if len(texts) == 0 {
 		return nil, nil
@@ -144,11 +147,11 @@ func (o *OpenAI) Embed(ctx context.Context, texts []string) ([][]float32, error)
 		if trimmed == "" {
 			return nil, stack.Wrap(errors.New("embed: every text must be non-empty"))
 		}
-		prepared[i] = quote.CutAtRune(trimmed, maxInputBytes)
+		prepared[i] = quote.CutAtRune(trimmed, maxInputTokens)
 	}
 
 	vectors := make([][]float32, 0, len(prepared))
-	for batch := range slices.Chunk(prepared, o.batchSize) {
+	for _, batch := range splitBatches(prepared, o.batchSize, maxBatchTokens) {
 		embedded, err := o.embedBatch(ctx, batch)
 		if err != nil {
 			return nil, err
@@ -156,6 +159,32 @@ func (o *OpenAI) Embed(ctx context.Context, texts []string) ([][]float32, error)
 		vectors = append(vectors, embedded...)
 	}
 	return vectors, nil
+}
+
+// estimateTokens returns a conservative upper bound on OpenAI BPE tokens for text. Every
+// byte-level BPE token consumes at least one UTF-8 byte, so len(text) never underestimates
+// dense ASCII code, base64, or multi-byte CJK/emoji.
+func estimateTokens(text string) int { return len(text) }
+
+// splitBatches partitions prepared texts so every batch stays within maxCount inputs and
+// maxTokens estimated tokens while preserving input order.
+func splitBatches(texts []string, maxCount, maxTokens int) [][]string {
+	var batches [][]string
+	start := 0
+	batchTokens := 0
+	for i, text := range texts {
+		tokens := estimateTokens(text)
+		if i > start && (i-start >= maxCount || batchTokens+tokens > maxTokens) {
+			batches = append(batches, texts[start:i])
+			start = i
+			batchTokens = 0
+		}
+		batchTokens += tokens
+	}
+	if start < len(texts) {
+		batches = append(batches, texts[start:])
+	}
+	return batches
 }
 
 type embedRequest struct {

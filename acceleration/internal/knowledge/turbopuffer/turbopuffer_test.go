@@ -1,6 +1,7 @@
 package turbopuffer
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -564,4 +565,140 @@ func (s *TurbopufferSuite) TestHybridSearchMatchesParaphrasedMeaningWithoutShare
 	s.Require().NoError(err)
 	s.Require().NotEmpty(skuFound.Documents)
 	s.Equal("sku.md#0", skuFound.Documents[0].ID)
+}
+
+func (s *TurbopufferSuite) TestVectorlessNamespaceCachesFallbackAcrossSearchesAndResetsAfterDrop() {
+	var logs bytes.Buffer
+	embedCalls := 0
+	store, err := New(Options{
+		APIKey:  "test-key",
+		BaseURL: s.search.server.URL,
+		Embedder: stubEmbedder{embed: func(_ context.Context, texts []string) ([][]float32, error) {
+			embedCalls++
+			out := make([][]float32, len(texts))
+			for i := range texts {
+				out[i] = []float32{1, 0}
+			}
+			return out, nil
+		}},
+		Logger: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})),
+	})
+	s.Require().NoError(err)
+
+	hasVectors := false
+	multiQueries := 0
+	s.search.handler = func(w http.ResponseWriter, body map[string]any) {
+		switch s.search.method {
+		case http.MethodDelete:
+			hasVectors = false
+			_, _ = w.Write([]byte(`{"status":"OK"}`))
+		case http.MethodPost:
+			if strings.HasSuffix(s.search.path, "/query") {
+				if _, isMulti := body["queries"]; isMulti {
+					multiQueries++
+					if !hasVectors {
+						w.WriteHeader(http.StatusBadRequest)
+						_, _ = w.Write([]byte(`{"status":"error","error":"attribute vector does not exist"}`))
+						return
+					}
+					_, _ = w.Write([]byte(`{"results":[{"rows":[{"id":"rebuilt_0","$dist":0.1,"text":"Refunds take 5 days.","source":"returns.md"}]},{"rows":[]}]}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"rows":[{"id":"legacy_0","$dist":2.4,"text":"Delivery is free over $50.","source":"shipping.md"}]}`))
+				return
+			}
+			if _, hasMetric := body["distance_metric"]; hasMetric {
+				hasVectors = true
+			}
+			_, _ = w.Write([]byte(`{"rows_upserted":1,"billing":{"billable_logical_bytes_written":64}}`))
+		}
+	}
+
+	// Three consecutive searches on the vectorless namespace embed only once, issue only one
+	// rejected multi-query, and warn once.
+	for range 3 {
+		found, searchErr := store.Search(s.ctx, knowledge.Query{Namespace: "legacy", Text: "delivery"})
+		s.Require().NoError(searchErr)
+		s.Require().Len(found.Documents, 1)
+		s.Equal("legacy_0", found.Documents[0].ID)
+	}
+	s.Equal(1, embedCalls, "cached vectorless namespace must skip embedding on subsequent lookups")
+	s.Equal(1, multiQueries, "cached vectorless namespace must skip rejected multi-queries")
+	s.Equal(1, strings.Count(logs.String(), "hybrid knowledge query rejected by namespace"))
+
+	// Upserting into the already-known vectorless namespace also skips embedding.
+	_, err = store.Upsert(s.ctx, "legacy", []knowledge.Document{{ID: "legacy_1", Text: "More text."}})
+	s.Require().NoError(err)
+	s.Equal(1, embedCalls, "upsert to cached vectorless namespace must skip embedding")
+	s.NotContains(s.search.body, "distance_metric")
+
+	// Dropping the namespace clears the cache so a recreated namespace indexes and searches
+	// with vectors again.
+	dropped, err := store.Drop(s.ctx, "legacy")
+	s.Require().NoError(err)
+	s.True(dropped.Existed)
+
+	_, err = store.Upsert(s.ctx, "legacy", []knowledge.Document{{ID: "rebuilt_0", Text: "Refunds take 5 days.", Source: "returns.md"}})
+	s.Require().NoError(err)
+	s.Equal(2, embedCalls, "recreated namespace after Drop must embed on upsert")
+	s.Equal("cosine_distance", s.search.body["distance_metric"])
+
+	found, err := store.Search(s.ctx, knowledge.Query{Namespace: "legacy", Text: "money back"})
+	s.Require().NoError(err)
+	s.Equal(3, embedCalls, "recreated namespace after Drop must embed on search")
+	s.Equal(2, multiQueries, "recreated namespace after Drop must resume hybrid multi-query")
+	s.Require().Len(found.Documents, 1)
+	s.Equal("rebuilt_0", found.Documents[0].ID)
+}
+
+func (s *TurbopufferSuite) TestVectorlessNamespaceCacheStaysBounded() {
+	for i := range maxVectorlessNamespaces + 25 {
+		s.store.markVectorless("ns-" + strconv.Itoa(i))
+	}
+
+	s.store.mu.Lock()
+	size := len(s.store.vectorless)
+	s.store.mu.Unlock()
+	s.LessOrEqual(size, maxVectorlessNamespaces)
+}
+
+func (s *TurbopufferSuite) TestHybridSearchDropsDistantANNRowsSoUnrelatedQueriesReturnEmpty() {
+	store := s.hybridStore(fixedEmbedder([]float32{0, 0, 0, 1}))
+	s.search.respond = `{"results":[
+		{"rows":[
+			{"id":"returns_0","$dist":0.92,"text":"Refunds take 5 to 7 business days.","source":"returns.md"},
+			{"id":"shipping_0","$dist":1.0,"text":"Delivery is free over $50.","source":"shipping.md"}
+		]},
+		{"rows":[]}
+	]}`
+
+	found, err := store.Search(s.ctx, knowledge.Query{
+		Namespace: "handbook", Text: "what is the weather in tokyo", Limit: 3,
+	})
+
+	s.Require().NoError(err)
+	s.Empty(found.Documents, "distant ANN neighbors with no BM25 match must return empty so the agent can abstain")
+	s.Zero(found.Billed.Results)
+}
+
+func (s *TurbopufferSuite) TestHybridSearchKeepsNearANNRowsAndBM25MatchesWhenANNIsDistant() {
+	store := s.hybridStore(fixedEmbedder([]float32{1, 0}))
+	s.search.respond = `{"results":[
+		{"rows":[
+			{"id":"near_ann","$dist":0.40,"text":"Refunds take 5 to 7 business days.","source":"returns.md"},
+			{"id":"far_ann","$dist":0.90,"text":"Our store opens at 9am.","source":"hours.md"}
+		]},
+		{"rows":[
+			{"id":"keyword_only","$dist":3.5,"text":"Part SKU-9941-XZ replaces the buckle.","source":"parts.md"}
+		]}
+	]}`
+
+	found, err := store.Search(s.ctx, knowledge.Query{
+		Namespace: "handbook", Text: "SKU-9941-XZ refund", Limit: 5,
+	})
+
+	s.Require().NoError(err)
+	s.Require().Len(found.Documents, 2)
+	ids := []string{found.Documents[0].ID, found.Documents[1].ID}
+	s.ElementsMatch([]string{"near_ann", "keyword_only"}, ids)
 }

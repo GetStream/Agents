@@ -473,6 +473,9 @@ func (s *IntegrationSuite) TestAnAgentAnswersParaphrasedQuestionsFromAKnowledgeB
 
 	logger := slog.New(slog.DiscardHandler)
 	embedder, err := embed.NewOpenAI(embed.OpenAIOptions{Timeout: 30 * time.Second})
+	if errors.Is(err, embed.ErrNoAPIKey) {
+		s.T().Skip("OPENAI_API_KEY not set")
+	}
 	s.Require().NoError(err)
 	backend, err := turbopuffer.New(turbopuffer.Options{
 		Timeout:  30 * time.Second,

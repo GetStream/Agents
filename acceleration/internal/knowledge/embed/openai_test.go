@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/suite"
 )
@@ -179,12 +180,75 @@ func (s *OpenAISuite) TestOversizedPassageIsTrimmedToFitTheModelsTokenLimit() {
 	})
 	s.Require().NoError(err)
 
-	huge := strings.Repeat("a", maxInputBytes+500)
+	huge := strings.Repeat("a", maxInputTokens+500)
 	_, err = client.Embed(s.ctx, []string{huge})
 
 	s.Require().NoError(err)
 	sent := s.stub.requests[0]["input"].([]any)[0].(string)
-	s.LessOrEqual(len(sent), maxInputBytes)
+	s.LessOrEqual(estimateTokens(sent), maxInputTokens)
+}
+
+func (s *OpenAISuite) TestDenseCJKInputIsTrimmedAtRuneBoundaryWithinTokenBudget() {
+	client, err := NewOpenAI(OpenAIOptions{
+		APIKey:  "sk-test",
+		BaseURL: s.stub.server.URL,
+	})
+	s.Require().NoError(err)
+
+	// 4,000 CJK characters occupy 12,000 UTF-8 bytes and can exceed OpenAI's 8,191-token
+	// single-input limit if only capped at 16 KB.
+	denseCJK := strings.Repeat("退", 4000)
+	_, err = client.Embed(s.ctx, []string{denseCJK})
+
+	s.Require().NoError(err)
+	sent := s.stub.requests[0]["input"].([]any)[0].(string)
+	s.True(utf8.ValidString(sent), "trimmed multi-byte CJK input must remain valid UTF-8")
+	s.LessOrEqual(estimateTokens(sent), maxInputTokens)
+	s.NotEmpty(sent)
+}
+
+func (s *OpenAISuite) TestLargeInputsBelowBatchCountAreSplitByRequestTokenBudget() {
+	s.stub.handler = func(w http.ResponseWriter, body map[string]any) {
+		inputs := body["input"].([]any)
+		data := make([]map[string]any, len(inputs))
+		for i, raw := range inputs {
+			text := raw.(string)
+			data[i] = map[string]any{
+				"index":     i,
+				"embedding": []float32{float32(text[0])},
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+	}
+	client, err := NewOpenAI(OpenAIOptions{
+		APIKey:  "sk-test",
+		BaseURL: s.stub.server.URL,
+	})
+	s.Require().NoError(err)
+
+	// 40 inputs is well below defaultBatchSize (128), but 40 * 7,500 = 300,000 estimated
+	// tokens exceeds maxBatchTokens (250,000), forcing a split into two requests.
+	inputs := make([]string, 40)
+	for i := range inputs {
+		prefix := string(rune('A' + (i % 26)))
+		inputs[i] = prefix + strings.Repeat("x", maxInputTokens-1)
+	}
+
+	vectors, err := client.Embed(s.ctx, inputs)
+
+	s.Require().NoError(err)
+	s.Require().Len(vectors, len(inputs))
+	s.Require().Len(s.stub.requests, 2, "batch must split by token budget even with fewer than 128 inputs")
+	for _, req := range s.stub.requests {
+		batchTokens := 0
+		for _, raw := range req["input"].([]any) {
+			batchTokens += estimateTokens(raw.(string))
+		}
+		s.LessOrEqual(batchTokens, maxBatchTokens)
+	}
+	for i, vec := range vectors {
+		s.Equal([]float32{float32(inputs[i][0])}, vec)
+	}
 }
 
 func (s *OpenAISuite) TestAnHTTPErrorReturnsStatusError() {

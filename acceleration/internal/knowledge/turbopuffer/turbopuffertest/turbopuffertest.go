@@ -104,6 +104,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		s.query(w, r, strings.TrimSuffix(strings.TrimPrefix(path, "/v2/namespaces/"), "/query"))
 	case r.Method == http.MethodPost && strings.HasPrefix(path, "/v2/namespaces/"):
 		s.write(w, r, strings.TrimPrefix(path, "/v2/namespaces/"))
+	case r.Method == http.MethodDelete && strings.HasPrefix(path, "/v2/namespaces/"):
+		s.drop(w, strings.TrimPrefix(path, "/v2/namespaces/"))
 	default:
 		http.NotFound(w, r)
 	}
@@ -444,6 +446,18 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request, namespace string)
 		response["rows_deleted"] = deleted
 	}
 	answer(w, response)
+}
+
+func (s *Server) drop(w http.ResponseWriter, namespace string) {
+	if _, ok := s.namespaces[namespace]; !ok {
+		http.Error(w, `{"status":"error","error":"namespace not found"}`, http.StatusNotFound)
+		return
+	}
+	delete(s.namespaces, namespace)
+	delete(s.hasVectors, namespace)
+	delete(s.sizes, namespace)
+	delete(s.unreadable, namespace)
+	answer(w, map[string]string{"status": "OK"})
 }
 
 func answer(w http.ResponseWriter, body any) {
