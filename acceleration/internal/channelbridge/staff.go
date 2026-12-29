@@ -68,6 +68,7 @@ func (b *Bridge) SendStaffMessage(ctx context.Context, thread store.ChannelThrea
 	// with no written time), or wrote the message after a close or while the channel was frozen.
 	if !thread.ClosedAt.IsZero() && (message.WrittenAt.IsZero() || message.Send > 0) ||
 		!message.WrittenAt.IsZero() && thread.Ignores(message.WrittenAt) {
+		b.MarkUndelivered(ctx, thread, message.ID, ReasonChannelClosed)
 		return nil
 	}
 	files := make([]sandbox.Attachment, len(message.Files))
@@ -174,20 +175,20 @@ func (b *Bridge) SendStaffMessage(ctx context.Context, thread store.ChannelThrea
 			b.logger.Error("could not tell staff a staff message was not sent", "channel", thread.ChannelID, "error", err)
 		}
 	case errors.Is(err, ErrOptedOut):
-		b.markUndelivered(ctx, thread, message.ID, "opted_out")
+		b.MarkUndelivered(ctx, thread, message.ID, "opted_out")
 	case errors.Is(err, ErrOutsideWindow):
-		b.markUndelivered(ctx, thread, message.ID, "window_closed")
+		b.MarkUndelivered(ctx, thread, message.ID, "window_closed")
 	case errors.Is(err, ErrHeldBack):
-		b.markUndelivered(ctx, thread, message.ID, "held_back")
+		b.MarkUndelivered(ctx, thread, message.ID, "held_back")
 	case errors.Is(err, dlc.ErrUnpaid):
-		b.markUndelivered(ctx, thread, message.ID, "unpaid")
+		b.MarkUndelivered(ctx, thread, message.ID, "unpaid")
 	case errors.As(err, &refused):
 		// Told as a failed status of the message is (failed), under an id of the message.
 		sum := sha256.Sum256([]byte(message.ID))
 		if err := b.post(ctx, thread, "whatsapp-refused-"+hex.EncodeToString(sum[:16]), failureText(refused.code), false, message.ID); err != nil {
 			return chatOutcome(err)
 		}
-		b.markUndelivered(ctx, thread, message.ID, strconv.Itoa(refused.code))
+		b.MarkUndelivered(ctx, thread, message.ID, strconv.Itoa(refused.code))
 	}
 	return taskOutcome(err)
 }
@@ -208,15 +209,19 @@ func (b *Bridge) sentBefore(ctx context.Context, thread store.ChannelThread, mes
 
 // DeliveryField is the custom field of a staff message the bridge did not deliver: {"status":
 // "not_delivered", "reason": ...}, the reason being opted_out, window_closed, held_back (the
-// gate refused it, as past a sandbox's daily limit), unpaid, not_sent (NoticeNotSent) or Meta's
-// error code. Chat marks the channel read as the person later, which also covers a message that never
-// left, so the message itself says it.
+// gate refused it, as past a sandbox's daily limit), unpaid, not_sent (NoticeNotSent),
+// channel_closed (ReasonChannelClosed) or Meta's error code. Chat marks the channel read as the
+// person later, which also covers a message that never left, so the message itself says it.
 const DeliveryField = "bridge_delivery"
 
-// markUndelivered sets DeliveryField on a staff message, as its own author: Chat refuses a
+// ReasonChannelClosed is DeliveryField's reason for a staff message not sent because Chat froze
+// or deleted its channel first, or wrote it while the channel was frozen.
+const ReasonChannelClosed = "channel_closed"
+
+// MarkUndelivered sets DeliveryField on a staff message, as its own author: Chat refuses a
 // server-side partial update that names no user. A failure costs the mark, not the notice the
 // refusal posts, so it is logged.
-func (b *Bridge) markUndelivered(ctx context.Context, thread store.ChannelThread, chatMessageID, reason string) {
+func (b *Bridge) MarkUndelivered(ctx context.Context, thread store.ChannelThread, chatMessageID, reason string) {
 	bound, err := b.stream.ForApp(ctx, thread.CustomerID, thread.StreamAppPK)
 	if err == nil {
 		var got *getstream.StreamResponse[getstream.GetMessageResponse]
@@ -261,7 +266,7 @@ func (b *Bridge) NoticeStaffChange(ctx context.Context, thread store.ChannelThre
 		return err
 	}
 	// The customer never got a failed message, so its edit or delete changes nothing they see.
-	// (Chat hands over an edit only when the text changed, so markUndelivered's custom field
+	// (Chat hands over an edit only when the text changed, so MarkUndelivered's custom field
 	// write never comes back here.)
 	if sent.Status == "failed" {
 		return nil

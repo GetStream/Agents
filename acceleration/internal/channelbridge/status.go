@@ -244,7 +244,7 @@ func (b *Bridge) failed(ctx context.Context, thread store.ChannelThread, message
 	log := b.logger.With("app_id", thread.CustomerID, "channel", thread.ChannelID, "message", message.ChatMessageID, "code", status.ErrorCode)
 	if accountFailures[status.ErrorCode] {
 		log.Error("WhatsApp refused a staff message for a reason that fails the whole business account")
-		b.markUndelivered(ctx, thread, message.ChatMessageID, strconv.Itoa(status.ErrorCode))
+		b.MarkUndelivered(ctx, thread, message.ChatMessageID, strconv.Itoa(status.ErrorCode))
 		count("account")
 		return nil
 	}
@@ -272,7 +272,7 @@ func (b *Bridge) failed(ctx context.Context, thread store.ChannelThread, message
 	if err := b.post(ctx, thread, "whatsapp-failed-"+hex.EncodeToString(sum[:16]), text, false, message.ChatMessageID); err != nil {
 		return chatOutcome(err)
 	}
-	b.markUndelivered(ctx, thread, message.ChatMessageID, strconv.Itoa(status.ErrorCode))
+	b.MarkUndelivered(ctx, thread, message.ChatMessageID, strconv.Itoa(status.ErrorCode))
 	log.Info("posted a notice of a staff message WhatsApp did not deliver")
 	count("notice")
 	return nil
@@ -300,10 +300,22 @@ func (b *Bridge) NoticeNotSent(ctx context.Context, thread store.ChannelThread, 
 	}
 	// A message the person got part of is not marked: it was delivered, in part.
 	if err == nil && !partly {
-		b.markUndelivered(ctx, thread, messageID, "not_sent")
+		b.MarkUndelivered(ctx, thread, messageID, "not_sent")
 	}
 	return nil
 }
+
+// NoticeOpenElsewhere tells staff in a thread channel Chat unfroze that it stays closed: the
+// person wrote again while it was frozen, which opened a new thread channel, and the external
+// thread has one open channel at a time (store.ErrOpenElsewhere). It is written once per unfreeze.
+func (b *Bridge) NoticeOpenElsewhere(ctx context.Context, thread store.ChannelThread, unfrozenAt time.Time) error {
+	sum := sha256.Sum256([]byte(thread.ChannelID + "\x00" + strconv.FormatInt(unfrozenAt.UnixMilli(), 10)))
+	return b.post(ctx, thread, "whatsapp-elsewhere-"+hex.EncodeToString(sum[:16]), openElsewhereText, false, "")
+}
+
+// openElsewhereText is NoticeOpenElsewhere's notice.
+const openElsewhereText = "This conversation continues in a newer channel: the customer wrote again while this one " +
+	"was frozen. Messages written here are not sent to WhatsApp."
 
 // notSentText and partSentText are NoticeNotSent's notices.
 const (

@@ -445,6 +445,7 @@ TABLE channel_threads
     customer_id text NOT NULL
     deleted boolean NOT NULL DEFAULT false
     frozen_at timestamp with time zone
+    last_frozen_at timestamp with time zone
     last_inbound_at timestamp with time zone NOT NULL
     notice_seq bigint NOT NULL DEFAULT 0
     notices smallint NOT NULL DEFAULT 0

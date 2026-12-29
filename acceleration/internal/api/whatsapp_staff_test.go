@@ -271,14 +271,17 @@ func (s *WhatsAppChannelSuite) TestAStaffMessageDeletedBeforeItsSendIsNotSent() 
 }
 
 // Catches a send to a channel Chat froze after the event was queued.
+// A staff message Chat wrote after the freeze (UseFrozenChannel) is not sent, and it says so on
+// itself, as a refused one does.
 func (s *WhatsAppChannelSuite) TestAStaffMessageInAFrozenChannelIsNotSent() {
-	one := s.utils.uuid()
 	thread, _ := s.staffThread()
 	s.Require().NoError(s.store.ChannelThreads.SetState(context.Background(), thread.ChannelID, store.ChannelFrozen, time.Now()))
+	one := s.staffWritten(thread, "Closed")
 
 	s.Require().NoError(s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: one, Text: "Closed"})))
 
 	s.Never(func() bool { return len(s.meta.sent()) > 1 }, dropped, 20*time.Millisecond)
+	s.Equal(map[string]any{"status": "not_delivered", "reason": "channel_closed"}, s.bridgeDelivery(thread, one))
 }
 
 // Meta refuses free text past the 24-hour window, so it is not sent, and the task ends.

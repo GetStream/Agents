@@ -3,6 +3,8 @@
 package store
 
 import (
+	"fmt"
+	"slices"
 	"sync"
 	"time"
 )
@@ -344,4 +346,56 @@ func (s *StoreSuite) TestAThreadLinkedAfterItsChannelClosedKeepsItWhileTheFullIn
 	threads, err := s.store.ChannelThreads.ByThreadKey(s.ctx, "acme-app", "acme", "C0000CHAN:1")
 	s.Require().NoError(err)
 	s.Len(threads, 1)
+}
+
+// orders are every order of the events 0 to n-1.
+func orders(n int) [][]int {
+	if n == 0 {
+		return [][]int{{}}
+	}
+	var all [][]int
+	for _, order := range orders(n - 1) {
+		for i := 0; i <= len(order); i++ {
+			all = append(all, slices.Concat(order[:i], []int{n - 1}, order[i:]))
+		}
+	}
+	return all
+}
+
+// Chat freezes and unfreezes a channel in turn, the freezes at 10 s, 30 s and 50 s and the
+// unfreezes at 20 s and 40 s, and the router can get them in any order. Once all have arrived, a
+// message written while the channel was open is never ignored, and one written in the latest
+// freeze is. One written in an earlier freeze may be sent (Ignores' shortcut).
+func (s *StoreSuite) TestEveryArrivalOrderOfFreezesKeepsTheOpenStretchesAndTheLatestWindow() {
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	at := func(seconds int) time.Time { return start.Add(time.Duration(seconds) * time.Second) }
+	channel := 0
+	for n := 1; n <= 5; n++ {
+		latest := (n - 1) &^ 1 // the index of the last freeze
+		for _, order := range orders(n) {
+			channel++
+			id := fmt.Sprintf("window-%d-%s", channel, s.T().Name())
+			_, err := s.store.ChannelThreads.Link(s.ctx, thread(id, fmt.Sprintf("window:%d", channel)))
+			s.Require().NoError(err)
+			for _, event := range order {
+				state := ChannelFrozen
+				if event%2 == 1 {
+					state = ChannelOpen
+				}
+				s.Require().NoError(s.store.ChannelThreads.SetState(s.ctx, id, state, at((event+1)*10)))
+			}
+			got, err := s.store.ChannelThreads.Get(s.ctx, id)
+			s.Require().NoError(err)
+			for written := 5; written <= n*10+5; written += 10 {
+				frozen := written > 10 && min(written/10-1, n-1)%2 == 0 // the last event before it is a freeze
+				inLatest := written > (latest+1)*10 && (latest == n-1 || written < (latest+2)*10)
+				switch {
+				case !frozen:
+					s.False(got.Ignores(at(written)), "arrival %v: a message written at %d s, while open, is sent", order, written)
+				case inLatest:
+					s.True(got.Ignores(at(written)), "arrival %v: a message written at %d s, in the latest freeze, is ignored", order, written)
+				}
+			}
+		}
+	}
 }

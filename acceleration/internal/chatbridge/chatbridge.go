@@ -120,6 +120,10 @@ type Sender interface {
 	// NoticeNotSent tells staff in the thread channel that a staff message was not sent.
 	NoticeNotSent(ctx context.Context, thread store.ChannelThread, messageID string) error
 	NoticeStaffChange(ctx context.Context, thread store.ChannelThread, messageID string, deleted bool) error
+	// NoticeOpenElsewhere tells staff a channel Chat unfroze stays closed (store.ErrOpenElsewhere).
+	NoticeOpenElsewhere(ctx context.Context, thread store.ChannelThread, unfrozenAt time.Time) error
+	// MarkUndelivered marks a staff message not delivered, for reason (channelbridge.DeliveryField).
+	MarkUndelivered(ctx context.Context, thread store.ChannelThread, messageID, reason string)
 }
 
 // Outbox orders each channel's events by when Chat wrote them (store.ChatBridgeOutbox).
@@ -142,7 +146,8 @@ type Options struct {
 	Outbox  Outbox
 	// Hold is how long a channel's event waits in Outbox before its task runs; 0 sends at once.
 	Hold time.Duration
-	// Sender sends typing indicators; nil sends none.
+	// Sender sends typing indicators and marks a staff message IGNORED for its closed or frozen
+	// channel not delivered; nil does neither.
 	Sender Sender
 	Tasks  tasks.Manager
 	// Callers are the SPIFFE ids of the Chat shards that may call (chat.bridge_callers). A call
@@ -415,7 +420,12 @@ func (s *Server) onChannel(ctx context.Context, appID int64, thread store.Channe
 		if !event.ChannelFrozen.GetFrozen() {
 			state = store.ChannelOpen
 		}
-		return bridgev1.DeliverResponse_STATUS_ACCEPTED, true, s.options.Threads.SetState(ctx, thread.ChannelID, state, at)
+		err := s.options.Threads.SetState(ctx, thread.ChannelID, state, at)
+		if errors.Is(err, store.ErrOpenElsewhere) {
+			s.noticeOpenElsewhere(ctx, thread, at)
+			err = nil
+		}
+		return bridgev1.DeliverResponse_STATUS_ACCEPTED, true, err
 	case *bridgev1.DeliverRequest_ChannelDeleted:
 		return bridgev1.DeliverResponse_STATUS_ACCEPTED, true, s.options.Threads.SetState(ctx, thread.ChannelID, store.ChannelDeleted, at)
 	}
@@ -428,6 +438,9 @@ func (s *Server) onChannel(ctx context.Context, appID int64, thread store.Channe
 		if event, ok := req.GetEvent().(*bridgev1.DeliverRequest_MessageDeleted); ok {
 			_, err := s.options.Seen.First(ctx, store.DeliveryScopeChatBridgeDeleted, deletedKey(appID, event.MessageDeleted.GetMessageId()))
 			return bridgev1.DeliverResponse_STATUS_IGNORED, true, err
+		}
+		if event, ok := req.GetEvent().(*bridgev1.DeliverRequest_MessageNew); ok {
+			s.markIgnored(ctx, thread, event.MessageNew.GetMessageId())
 		}
 		return bridgev1.DeliverResponse_STATUS_IGNORED, true, nil
 	}
@@ -529,6 +542,38 @@ func (s *Server) bridged(ctx context.Context, app App, cid string) (store.Channe
 	// A thread stored with no app is in the deployment's own.
 	return thread, thread.CID() == cid && (thread.StreamAppPK == app.ID || (thread.StreamAppPK == 0 && app.Deployment)), nil
 }
+
+// markIgnored marks a staff message IGNORED for its closed or frozen channel not delivered, as the
+// proto promises a refused one, off the call: Chat waits for the answer, and the mark is best
+// effort (MarkUndelivered logs a failure). A router stopping meanwhile loses the mark.
+func (s *Server) markIgnored(ctx context.Context, thread store.ChannelThread, messageID string) {
+	if s.options.Sender == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), markTimeout)
+		defer cancel()
+		s.options.Sender.MarkUndelivered(ctx, thread, messageID, channelbridge.ReasonChannelClosed)
+	}()
+}
+
+// noticeOpenElsewhere tells staff, off the call as markIgnored marks, that the channel Chat
+// unfroze stays closed. A failure costs the notice; each message staff write there is still marked.
+func (s *Server) noticeOpenElsewhere(ctx context.Context, thread store.ChannelThread, at time.Time) {
+	if s.options.Sender == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), markTimeout)
+		defer cancel()
+		if err := s.options.Sender.NoticeOpenElsewhere(ctx, thread, at); err != nil {
+			s.options.Logger.WarnContext(ctx, "could not tell staff an unfrozen channel stays closed", "channel", thread.ChannelID, "error", err)
+		}
+	}()
+}
+
+// markTimeout bounds markIgnored's two Chat calls.
+const markTimeout = 10 * time.Second
 
 // errUnknownEvent is a DeliverRequest with no event this router's contract knows: one added
 // after it was built arrives as an unknown field.

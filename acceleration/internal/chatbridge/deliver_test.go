@@ -5,6 +5,7 @@ package chatbridge_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -78,6 +79,7 @@ func (s *DeliverSuite) SetupTest() {
 		Outbox:  s.Store.ChatBridgeOutbox,
 		Hold:    chatbridge.DefaultHold,
 		Tasks:   s.queue,
+		Sender:  s.events,
 	})
 	s.bridge = bridgev1.NewChatBridgeClient(conn)
 }
@@ -345,6 +347,8 @@ func channelEvent(cid string, event any) *bridgev1.DeliverRequest {
 		req.Event = &bridgev1.DeliverRequest_ChannelDeleted{ChannelDeleted: event}
 	case *bridgev1.MessageDeleted:
 		req.Event = &bridgev1.DeliverRequest_MessageDeleted{MessageDeleted: event}
+	case *bridgev1.MessageNew:
+		req.Event = &bridgev1.DeliverRequest_MessageNew{MessageNew: event}
 	}
 	return req
 }
@@ -608,12 +612,17 @@ func (s *DeliverSuite) TestAnUnfreezeArrivingAfterTheLastKeepsTheOpenStretch() {
 	last := s.at(cid, &bridgev1.ChannelFrozen{Frozen: false}, first, 3000)
 	whileOpen := messageNew(cid, uuid.NewString())
 	whileOpen.OccurredAtMs = first.OccurredAtMs + 1500
+	whileFrozen := messageNew(cid, uuid.NewString())
+	whileFrozen.OccurredAtMs = first.OccurredAtMs + 2500
 	s.deliverInTurn(first, second, last, open)
 
 	answer, err := s.deliver(whileOpen)
+	frozenAnswer, frozenErr := s.deliver(whileFrozen)
 
 	s.Require().NoError(err)
 	s.Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, answer)
+	s.Require().NoError(frozenErr)
+	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, frozenAnswer, "written in the latest freeze")
 }
 
 // Two freeze windows delivered in order, then the first freeze retried: a message written while
@@ -704,3 +713,31 @@ func (s *DeliverSuite) TestADeleteAfterItsMessageIsRecorded() {
 	s.True(recorded)
 	s.Len(s.queued(), 2, "the message and its delete")
 }
+
+// Defect: a staff message Chat wrote in a frozen channel (UseFrozenChannel) was IGNORED with no
+// mark, though the proto promises bridge_delivery on a refused one. It is IGNORED and marked,
+// whether the freeze arrived before it or during its hold.
+func (s *DeliverSuite) TestAStaffMessageWrittenWhileFrozenIsMarkedNotDelivered() {
+	cid := s.linked(servedApp)
+	_, channel, _ := strings.Cut(cid, ":")
+	freeze := channelEvent(cid, &bridgev1.ChannelFrozen{Frozen: true})
+	early, late := uuid.NewString(), uuid.NewString()
+	held := s.at(cid, &bridgev1.MessageNew{MessageId: late}, freeze, 1000)
+	answer, err := s.deliver(held)
+	s.Require().NoError(err)
+	s.Require().Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, answer, "queued before its freeze arrived")
+	s.deliverInTurn(freeze)
+	written := s.at(cid, &bridgev1.MessageNew{MessageId: early}, freeze, 500)
+
+	answer, err = s.deliver(written)
+	s.work(s.Ctx, s.worker())
+
+	s.Require().NoError(err)
+	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, answer)
+	s.Eventually(func() bool {
+		return slices.Contains(s.events.of(channel), "undelivered channel_closed:"+early) &&
+			slices.Contains(s.events.of(channel), "undelivered channel_closed:"+late)
+	}, 5*time.Second, 10*time.Millisecond, "%v", s.events.of(channel))
+	s.NotContains(s.events.of(channel), "message:"+late, "written after its freeze, so not sent")
+}
+

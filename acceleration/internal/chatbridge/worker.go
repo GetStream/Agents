@@ -111,6 +111,9 @@ func (w Worker) channelEvent(ctx context.Context, appID int64, req *bridgev1.Del
 	// Chat froze or deleted the channel after it wrote the event, or wrote it while the channel
 	// was frozen. An event it wrote before, still in its hold when the freeze arrived, is sent.
 	if thread.Ignores(occurredAt(req)) {
+		if event, ok := req.GetEvent().(*bridgev1.DeliverRequest_MessageNew); ok {
+			w.Sender.MarkUndelivered(ctx, thread, event.MessageNew.GetMessageId(), channelbridge.ReasonChannelClosed)
+		}
 		return nil
 	}
 	switch event := req.GetEvent().(type) {

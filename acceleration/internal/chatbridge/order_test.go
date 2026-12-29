@@ -87,6 +87,19 @@ func (e *sentEvents) NoticeNotSent(_ context.Context, thread store.ChannelThread
 	return nil
 }
 
+func (e *sentEvents) NoticeOpenElsewhere(_ context.Context, thread store.ChannelThread, _ time.Time) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.sent[thread.ChannelID] = append(e.sent[thread.ChannelID], "open elsewhere")
+	return nil
+}
+
+func (e *sentEvents) MarkUndelivered(_ context.Context, thread store.ChannelThread, messageID, reason string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.sent[thread.ChannelID] = append(e.sent[thread.ChannelID], "undelivered "+reason+":"+messageID)
+}
+
 func (e *sentEvents) NoticeStaffChange(ctx context.Context, thread store.ChannelThread, messageID string, deleted bool) error {
 	if deleted {
 		return e.record(ctx, thread, "deleted", messageID)

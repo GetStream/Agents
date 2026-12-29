@@ -179,7 +179,7 @@ func (s *DeliverSuite) TestAMessageWrittenWhileFrozenIsNotSentAfterTheUnfreeze()
 
 	s.work(s.T().Context(), s.worker())
 
-	s.Empty(s.events.of(channelOf(cid)))
+	s.Equal([]string{"undelivered channel_closed:while-frozen"}, s.events.of(channelOf(cid)), "marked, not sent")
 }
 
 // Defect: a task that found its channel held by another drain ended with nil, so its event went
@@ -228,7 +228,8 @@ func (s *DeliverSuite) TestAMessageWrittenBeforeAFreezeThatArrivesAfterItIsSent(
 	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, answer)
 	s.work(s.T().Context(), s.worker())
 
-	s.Equal([]string{"message:goodbye"}, s.events.of(channelOf(cid)))
+	s.Eventually(func() bool { return len(s.events.of(channelOf(cid))) == 2 }, 5*time.Second, 10*time.Millisecond)
+	s.ElementsMatch([]string{"message:goodbye", "undelivered channel_closed:late"}, s.events.of(channelOf(cid)))
 }
 
 // Defect: only an event's own task counted its tries, and the task of an event behind a failing
