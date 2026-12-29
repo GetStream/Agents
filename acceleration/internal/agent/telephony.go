@@ -1097,7 +1097,7 @@ func (a *Agent) promptLate(call llm.ToolCall, result string) {
 		}
 	}
 	session := a.speech()
-	if err := a.Prompt(a.ctx, fmt.Sprintf(lateResult, call.Name, call.ID)+"\n"+result); err != nil && !deliveredUnpaidRefusal(session, err) {
+	if err := a.promptSession(session, fmt.Sprintf(lateResult, call.Name, call.ID)+"\n"+result); err != nil && !deliveredUnpaidRefusal(session, err) {
 		a.fail(err, "sts")
 	}
 }

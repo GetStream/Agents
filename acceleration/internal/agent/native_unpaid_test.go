@@ -63,13 +63,28 @@ func (s *AgentSuite) TestLoseNativeWriteSkipsRetryOnNonTransientMoneyOrQuotaRefu
 		s.T().Cleanup(func() { _ = session.Close() })
 
 		pipe := &pipeline{}
+		emitter := NewEmitter(4)
+		s.T().Cleanup(emitter.Close)
 		a := &Agent{
-			logger: slog.New(slog.DiscardHandler),
-			sts:    session,
-			pipe:   pipe,
+			logger:  slog.New(slog.DiscardHandler),
+			emitter: emitter,
+			sts:     session,
+			pipe:    pipe,
 		}
 		a.loseNativeWrite(session, tc.err)
 		s.Equal(tc.wantRetry, pipe.writeFailed.Load(), tc.name)
+		if !tc.wantRetry {
+			// Because session was not closed by unpaid(), loseNativeWrite must still report
+			// the refusal via a.fail instead of silently dropping it.
+			select {
+			case ev := <-emitter.Events():
+				reported, ok := ev.(Error)
+				s.Require().True(ok, "%s: expected agent.Error, got %T", tc.name, ev)
+				s.ErrorIs(reported.Err, tc.err, tc.name)
+			default:
+				s.FailNowf("missing agent.Error", "%s: undelivered refusal was dropped", tc.name)
+			}
+		}
 	}
 }
 

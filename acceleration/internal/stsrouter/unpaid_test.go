@@ -160,3 +160,19 @@ func (s *STSRouterSuite) TestCloseBeforeUnpaidDoesNotEmitASpuriousRefusalEvent()
 
 	s.Empty(s.drain(session), "an unpaid turn after Close must not inject a refusal onto a normally closed session")
 }
+
+func (s *STSRouterSuite) TestProviderClosingEventsBeforeUnpaidLeavesClosedUnpaidFalse() {
+	session, provider := s.newSession()
+	session.mu.Lock()
+	session.spent = stack.Wrap(quota.ErrExhausted)
+	session.mu.Unlock()
+
+	// Simulate a provider closing its own event stream (e.g. after emitting Disconnected)
+	// before unpaid() ever runs.
+	provider.emitter.Close()
+	s.Empty(s.drain(session))
+
+	err := session.Prompt("Hello!")
+	s.Require().ErrorIs(err, quota.ErrExhausted)
+	s.False(session.ClosedUnpaid(), "ClosedUnpaid must be false when forward already exited without emitting a refusal")
+}

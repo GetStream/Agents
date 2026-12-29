@@ -57,7 +57,10 @@ func (a *Agent) speech() *stsrouter.Session {
 // Prompt asks a native model to speak now, guided by the text. It is what a greeting is
 // on a native call: the model says what it makes of the words rather than the words.
 func (a *Agent) Prompt(ctx context.Context, text string) error {
-	session := a.speech()
+	return a.promptSession(a.speech(), text)
+}
+
+func (a *Agent) promptSession(session *stsrouter.Session, text string) error {
 	if session == nil {
 		if a.native() {
 			return stack.Wrap(errors.New("agent: not joined"))
@@ -87,10 +90,13 @@ var errNotJoined = errors.New("agent: not joined")
 // its own business, and a typed turn is words. Whether a scheduled task fired it is kept
 // for the work the model hands over until the caller is next heard.
 func (a *Agent) respondNative(ctx context.Context, text string, images []llm.ImagePart, caller stt.Participant) error {
+	return a.respondNativeSession(ctx, a.speech(), text, images, caller)
+}
+
+func (a *Agent) respondNativeSession(ctx context.Context, session *stsrouter.Session, text string, images []llm.ImagePart, caller stt.Participant) error {
 	if len(images) > 0 {
 		return stack.Wrap(errNativeTakesNoImages)
 	}
-	session := a.speech()
 	if session == nil {
 		return stack.Wrap(errNotJoined)
 	}
@@ -182,8 +188,11 @@ func deliveredUnpaidRefusal(session *stsrouter.Session, err error) bool {
 func (a *Agent) loseNativeWrite(session *stsrouter.Session, err error) {
 	a.logger.Warn("could not send data to the speech-to-speech session", "error", err)
 	if unpaidNativeRefusal(err) {
-		// The router already closed the session and emitted the refusal on its event
-		// stream; marking writeFailed would trigger a pointless reconnect retry.
+		// Never mark writeFailed for a credit or quota refusal (retrying is pointless);
+		// report it via a.fail if the session did not emit it on Events().
+		if !deliveredUnpaidRefusal(session, err) {
+			a.fail(err, "sts")
+		}
 		return
 	}
 	a.mu.Lock()

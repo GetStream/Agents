@@ -88,8 +88,11 @@ type Session struct {
 	spent error
 	// closedErr is the non-transient policy or quota refusal that made unpaid close the
 	// session. forward emits it as one non-fatal sts.Error before closing events so the
-	// caller knows why the session ended rather than seeing a silent close.
-	closedErr error
+	// caller knows why the session ended rather than seeing a silent close. eventsClosed
+	// records that forward already exited without emitting a refusal, so a late unpaid
+	// close cannot claim ClosedUnpaid when nothing will deliver the event.
+	closedErr    error
+	eventsClosed bool
 	// timing is what the session's "speech-to-speech timing" line says of it.
 	timing timing
 
@@ -369,13 +372,16 @@ func (s *Session) ClosedUnpaid() bool {
 }
 
 // closeFor ends the session once, recording cause when unpaid initiated the close so a
-// later unpaid call cannot inject a refusal onto a session closed for another reason.
+// later unpaid call cannot inject a refusal onto a session closed for another reason, and
+// only while forward has not already exited without emitting a refusal.
 func (s *Session) closeFor(cause error) error {
 	var err error
 	s.closeOnce.Do(func() {
 		if cause != nil {
 			s.mu.Lock()
-			s.closedErr = cause
+			if !s.eventsClosed {
+				s.closedErr = cause
+			}
 			s.mu.Unlock()
 		}
 		err = s.provider.Close()
@@ -394,6 +400,9 @@ func (s *Session) forward() {
 	}
 	s.mu.Lock()
 	closedErr := s.closedErr
+	if closedErr == nil {
+		s.eventsClosed = true
+	}
 	s.mu.Unlock()
 	if closedErr != nil {
 		// Sent directly rather than through relay/observe: a customer credit or daily-limit
