@@ -1860,6 +1860,64 @@ tts:
         trains_on_data: "no"
         retention: unspecified
 
+    # AssemblyAI-TTS-1.1, the default of AssemblyAI's two TTS models and the one that speaks
+    # all 25 languages, the six of AssemblyAI-TTS-1 and 19 more
+    # (assemblyai.com/docs/tts/getting-started/select-the-model, read 2026-12-24). Served
+    # on the streaming socket wss://tts.us.assemblyai.com/v1/ws: Generate frames of text, a
+    # Flush per sentence, base64 PCM back at 24 kHz natively, a Cancel for barge-in
+    # (assemblyai.com/docs/tts/api-reference/websocket-api, read 2026-12-24). The server
+    # waits for a Flush before it speaks a short sentence, so the provider takes a sentence
+    # per request. 85 to 212 ms to first audio from the Flush on the US host, most runs 95
+    # to 120 ms, measured live on 2026-12-24. No benchmark line: no Artificial Analysis
+    # figure for 1.1 was found.
+    #
+    # $15 per million input characters, the same for both models and for cloned voices
+    # (assemblyai.com/pricing, read 2026-12-24).
+    - provider: assemblyai
+      model: assemblyai-tts-1-1
+      description: "AssemblyAI's TTS 1.1: 25 languages, around 100 ms to first audio on a sentence."
+      languages:
+        [
+          af,
+          ar,
+          ca,
+          da,
+          de,
+          en,
+          es,
+          fi,
+          fr,
+          he,
+          hi,
+          it,
+          ja,
+          ko,
+          nl,
+          no,
+          nb,
+          pt,
+          ro,
+          ru,
+          sv,
+          tr,
+          ur,
+          vi,
+          yue,
+          zh,
+        ]
+      realtime: true
+      tier: low-latency
+      # A new vendor and voice in default failover should be opted into, not joined by every key.
+      explicit_only: true
+      # The same account as AssemblyAI's speech-to-text entries. Their retention page offers
+      # zero data retention "of audio and transcripts for our TTS product" only to an
+      # account that opted out of model training, and says nothing more about the text sent
+      # (assemblyai.com/docs/data-retention-and-model-training, read 2026-12-24). This is the
+      # self-serve default, and an opted-out deployment edits it to "no" and none.
+      data_policy:
+        trains_on_data: "yes"
+        retention: unspecified
+
     # Voxtral Mini TTS 3.1, Mistral's voice, at $13 per 1M characters
     # (https://docs.mistral.ai/inference/pricing, read 2026-12-24). A whole sentence goes up
     # per request to /v1/audio/speech and float32 PCM at 24 kHz streams back as server-sent
@@ -2864,6 +2922,54 @@ tts:
         trains_on_data: "yes"
         retention: unspecified
 
+    # AssemblyAI's EU host (eu-north-1, Stockholm) serves the same model on the same socket
+    # and key, verified live on 2026-12-24. The text and the audio are processed in the EU;
+    # account and usage data stay in the United States, and staff outside the EU, or a US
+    # subprocessor, may access text or audio to debug a support request
+    # (assemblyai.com/docs/tts/endpoints-and-data-zones, read 2026-12-24). The pricing page
+    # says EU processing costs the same as US.
+    - provider: assemblyai
+      model: assemblyai-tts-1-1
+      region: eu
+      endpoint: https://tts.eu.assemblyai.com
+      description: "AssemblyAI's TTS 1.1: 25 languages, around 100 ms to first audio on a sentence."
+      languages:
+        [
+          af,
+          ar,
+          ca,
+          da,
+          de,
+          en,
+          es,
+          fi,
+          fr,
+          he,
+          hi,
+          it,
+          ja,
+          ko,
+          nl,
+          no,
+          nb,
+          pt,
+          ro,
+          ru,
+          sv,
+          tr,
+          ur,
+          vi,
+          yue,
+          zh,
+        ]
+      realtime: true
+      tier: low-latency
+      # A new vendor and voice in default failover should be opted into, not joined by every key.
+      explicit_only: true
+      data_policy:
+        trains_on_data: "yes"
+        retention: unspecified
+
   aliases:
     # Fast: the whole live tier, with Sonic pinned because it is the quickest of them to
     # first audio. Health orders the rest behind it.
@@ -3552,6 +3658,39 @@ sts:
     - provider: qwen
       model: qwen-audio-3.1-realtime-plus
       description: "Alibaba's Qwen-Audio. Calls tools, takes typed turns and has a semantic turn detector, but cannot see."
+      languages: [de, en, es, fr, id, it, ja, ko, pt, ru, zh]
+      voices:
+        - { id: longanqian_v3.1, name: "Longanqian v3.1", description: "Warm, natural", gender: female, default: true }
+        - { id: longanhuan_v3.1, name: "Longanhuan v3.1", description: "Bright, lively", gender: female }
+        - { id: longanlingxin_v3.1, name: "Longanlingxin v3.1", description: "Clear, gentle", gender: female }
+        - { id: longanfengyue_v3.1, name: "Longanfengyue v3.1", description: "Warm, calm", gender: male }
+        - { id: xunanchuan_v3.1, name: "Xunanchuan v3.1", description: "Steady, expressive", gender: male }
+        - { id: beth_v3.1, name: "Beth v3.1", description: "English, friendly", gender: female }
+        - { id: betty_v3.1, name: "Betty v3.1", description: "English, warm", gender: female }
+        - { id: cally_v3.1, name: "Cally v3.1", description: "English, clear", gender: female }
+        - { id: longanqian, name: Longanqian, description: "Warm, conversational", gender: female }
+        - { id: longanlingxin, name: Longanlingxin, description: "Gentle, steady", gender: female }
+        - { id: longanlingxi, name: Longanlingxi, description: "Soft, natural", gender: female }
+        - { id: longanxiaoxin, name: Longanxiaoxin, description: "Youthful, bright", gender: female }
+        - { id: longanlufeng, name: Longanlufeng, description: "Clear, resonant", gender: male }
+      realtime: true
+      tier: high-quality
+      supports: [semantic_turns, endpointing, tools, text, input_transcript, output_transcript]
+      data_policy:
+        trains_on_data: "no"
+        retention: unspecified
+
+    # Alibaba's Qwen-Audio 3.1 Flash (2026-12-25), the cheaper sibling of 3.1 Plus on the
+    # same Singapore socket and dialect. Scores 85 on Artificial Analysis' Speech-to-Speech
+    # Index at 2.09s TTFA, so it sits in high-quality rather than low-latency. Priced on
+    # Model Studio International at $0.23 text in, $0.93 audio in, $0.70 text out and $1.87
+    # audio out per million tokens (read 2026-12-28); like Plus it reports no usage, so
+    # turns are priced by the caller's audio at 12.5 tokens/s ($0.04185/hr), which
+    # undercounts its own speech at $1.87 per million. Alibaba say they never train on Model
+    # Studio data and publish no retention window.
+    - provider: qwen
+      model: qwen-audio-3.1-realtime-flash
+      description: "Alibaba's Qwen-Audio Flash: cheaper sibling of 3.1 Plus with tools, typed turns and semantic turn detection. Cannot see."
       languages: [de, en, es, fr, id, it, ja, ko, pt, ru, zh]
       voices:
         - { id: longanqian_v3.1, name: "Longanqian v3.1", description: "Warm, natural", gender: female, default: true }
@@ -5622,14 +5761,25 @@ decision_model:
       multilingual: true
       tier: high-quality
 
-    # The shorthand a guardrail gets when nobody said which model should judge. A
-    # judgement on the live path is wanted quickly above all else, and every threshold in
-    # use was tuned against Jev, so Jev goes first for as long as it is up; the rest of
-    # the fast tier catches it being down.
+    # The shorthand a guardrail gets when nobody said which model should judge. Every
+    # threshold in use was tuned against Jev, so failover stays on Jev across its two hosts
+    # rather than switching to another model whose probabilities sit on a different scale.
+    classify-guardrail:
+      require_realtime: true
+      tier: low-latency
+      only:
+        - typesafe/jev-latest
+        - openrouter/typesafe/jev-1.13
+      prefer: typesafe/jev-latest
+      prefer_next: openrouter/typesafe/jev-1.13
+
+    # The fast tier for classification, preferring Jev across both of its hosts before
+    # falling back to the rest of the low-latency tier.
     classify-fast:
       require_realtime: true
       tier: low-latency
       prefer: typesafe/jev-latest
+      prefer_next: openrouter/typesafe/jev-1.13
 
 # Pictures drawn from a prompt, returned as bytes rather than links and kept by nobody.
 # Every model here is off the live path: a picture takes seconds, not a turn.

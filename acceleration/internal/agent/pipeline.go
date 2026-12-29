@@ -242,10 +242,7 @@ func (a *Agent) SetTools(ctx context.Context, tools harness.Tools, changed func(
 	switch {
 	case a.native() && speech != nil:
 		// A native model has a harness only for the work it delegates.
-		var offered []llm.Tool
-		if offered, err = a.nativeTools(conversation != nil); err == nil {
-			err = speech.SetTools(offered)
-		}
+		err = speech.SetTools(a.nativeTools(conversation != nil))
 	case conversation != nil:
 		err = conversation.SetTools(a.availableTools())
 	}
@@ -622,6 +619,9 @@ func (a *Agent) stopPipeline(keepHarness bool) []error {
 		a.harness, a.harnessDrained = nil, nil
 	}
 	a.llm, a.tts, a.sts, a.replies, a.pipe = nil, nil, nil, nil, nil
+	// Clear cascade voiced state so a later swap to native does not mistake a finished cascade
+	// turn for active audio and suppress late cut drops.
+	a.voiced, a.voicedAt, a.voicedPausedAt = "", time.Time{}, 0
 	a.mu.Unlock()
 	if p != nil {
 		p.running.Wait()
@@ -817,10 +817,7 @@ func (a *Agent) openNative(s Settings) (*prepared, error) {
 // the model said back are what the history, the chat log, the review and memory are all
 // built on, so a model that cannot write them down is not a candidate.
 func (a *Agent) openSpeech(ctx context.Context, s Settings, delegating bool, failed ...string) (*stsrouter.Session, error) {
-	tools, err := a.nativeTools(delegating)
-	if err != nil {
-		return nil, err
-	}
+	tools := a.nativeTools(delegating)
 	a.mu.Lock()
 	instructions := a.nativeInstructions(delegating) + transcript(a.history, a.nativeCalls)
 	a.mu.Unlock()

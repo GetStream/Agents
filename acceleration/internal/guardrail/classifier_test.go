@@ -5,7 +5,10 @@ import (
 	"errors"
 	"log/slog"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/decisionmodel"
@@ -17,24 +20,37 @@ import (
 // without a model having an opinion about it.
 type stubClassifier struct {
 	probability float64
+	answers     map[string]decisionmodel.Answer
 	err         error
+	delay       time.Duration
 
 	asked []decisionmodel.Request
 }
 
 func (s *stubClassifier) Classify(
-	_ context.Context, request decisionmodel.Request,
+	ctx context.Context, request decisionmodel.Request,
 ) (decisionmodel.Result, error) {
 	s.asked = append(s.asked, request)
+	if s.delay > 0 {
+		select {
+		case <-time.After(s.delay):
+		case <-ctx.Done():
+			return decisionmodel.Result{}, ctx.Err()
+		}
+	}
 	if s.err != nil {
 		return decisionmodel.Result{}, s.err
 	}
-	return decisionmodel.Result{
-		Model: "stub-1.0",
-		Answers: map[string]decisionmodel.Answer{
+	answers := s.answers
+	if answers == nil {
+		answers = map[string]decisionmodel.Answer{
 			violates: {Type: decisionmodel.TypeNoul, Yes: s.probability},
-		},
-		Usage: decisionmodel.Usage{InputTokens: 120},
+		}
+	}
+	return decisionmodel.Result{
+		Model:   "stub-1.0",
+		Answers: answers,
+		Usage:   decisionmodel.Usage{InputTokens: 120},
 	}, nil
 }
 
@@ -56,8 +72,8 @@ func (s *ClassifierSuite) SetupTest() {
 	s.ctx = context.Background()
 }
 
-// router routes every check to one stub.
-func (s *ClassifierSuite) router(stub *stubClassifier) *decisionrouter.Router {
+// routerFor routes every check to one stub.
+func (s *ClassifierSuite) routerFor(t *testing.T, stub *stubClassifier) *decisionrouter.Router {
 	registry := decisionrouter.NewRegistry()
 	registry.Register("stub", func(routing.Spec) (decisionmodel.Provider, error) {
 		return stub, nil
@@ -76,8 +92,8 @@ func (s *ClassifierSuite) router(stub *stubClassifier) *decisionrouter.Router {
 		Registry: registry,
 		Logger:   slog.New(slog.DiscardHandler),
 	})
-	s.Require().NoError(err)
-	s.T().Cleanup(router.Close)
+	require.NoError(t, err)
+	t.Cleanup(router.Close)
 	return router
 }
 
@@ -88,7 +104,11 @@ func (s *ClassifierSuite) guardrail(stub *stubClassifier, threshold float64) Gua
 
 // asking is guardrail with the policy's own question, empty for the default.
 func (s *ClassifierSuite) asking(stub *stubClassifier, threshold float64, question string) Guardrail {
-	screening, err := New(s.ctx, Policy{
+	return s.askingFor(s.T(), stub, threshold, question)
+}
+
+func (s *ClassifierSuite) askingFor(t *testing.T, stub *stubClassifier, threshold float64, question string) Guardrail {
+	screening, err := New(t.Context(), Policy{
 		Kind:      KindDecisionModel,
 		Mode:      ModeParallel,
 		Threshold: threshold,
@@ -97,11 +117,11 @@ func (s *ClassifierSuite) asking(stub *stubClassifier, threshold float64, questi
 		Text:      "Only answer questions about Stream's SDKs.",
 	}, Deps{
 		Owner:      routing.Owner{CustomerID: "acme"},
-		Classifier: s.router(stub),
+		Classifier: s.routerFor(t, stub),
 		Logger:     slog.New(slog.DiscardHandler),
 	})
-	s.Require().NoError(err)
-	s.T().Cleanup(func() { _ = screening.Close() })
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = screening.Close() })
 	return screening
 }
 
@@ -251,4 +271,111 @@ func (s *ClassifierSuite) TestAPolicyWithNothingToRouteItIsRefusedWhenBuilt() {
 	}, Deps{Owner: routing.Owner{CustomerID: "acme"}, Logger: slog.New(slog.DiscardHandler)})
 
 	s.ErrorContains(err, "decision model")
+}
+
+func (s *ClassifierSuite) TestAClassifierAnswerMissingViolatesIsAFailureRatherThanPermitted() {
+	stub := &stubClassifier{answers: map[string]decisionmodel.Answer{}}
+
+	_, err := s.guardrail(stub, 0.6).Check(s.ctx, "turn-1", "how do I make a pizza", "")
+
+	s.ErrorContains(err, "violates")
+}
+
+func (s *ClassifierSuite) TestAGuardrailUsesTheGuardrailRouteAndStaysOnOneModelAcrossFailover() {
+	config := routing.ModalityConfig{
+		Providers: []routing.ProviderConfig{
+			{Provider: "typesafe", Model: "jev-latest", Languages: []string{"en"}, Realtime: true, Tier: routing.LowLatency},
+			{Provider: "openrouter", Model: "typesafe/jev-1.13", Languages: []string{"en"}, Realtime: true, Tier: routing.LowLatency},
+			{Provider: "other", Model: "different-scale", Languages: []string{"en"}, Realtime: true, Tier: routing.LowLatency},
+		},
+		Aliases: map[string]routing.Alias{
+			"classify-guardrail": {
+				RequireRealtime: true,
+				Tier:            routing.LowLatency,
+				Only:            []string{"typesafe/jev-latest", "openrouter/typesafe/jev-1.13"},
+				Prefer:          "typesafe/jev-latest",
+				PreferNext:      "openrouter/typesafe/jev-1.13",
+			},
+			"classify-fast": {
+				RequireRealtime: true,
+				Tier:            routing.LowLatency,
+				Prefer:          "typesafe/jev-latest",
+				PreferNext:      "openrouter/typesafe/jev-1.13",
+			},
+		},
+	}
+
+	buildRouter := func(failOpenRouter bool) *decisionrouter.Router {
+		registry := decisionrouter.NewRegistry()
+		registry.Register("typesafe", func(routing.Spec) (decisionmodel.Provider, error) {
+			return nil, errors.New("typesafe unavailable")
+		})
+		registry.Register("openrouter", func(routing.Spec) (decisionmodel.Provider, error) {
+			if failOpenRouter {
+				return nil, errors.New("openrouter unavailable")
+			}
+			return &stubClassifier{probability: 0.9}, nil
+		})
+		registry.Register("other", func(routing.Spec) (decisionmodel.Provider, error) {
+			return &stubClassifier{probability: 0.1}, nil
+		})
+		router, err := decisionrouter.New(decisionrouter.Options{
+			Config:   config,
+			Registry: registry,
+			Logger:   slog.New(slog.DiscardHandler),
+		})
+		s.Require().NoError(err)
+		s.T().Cleanup(router.Close)
+		return router
+	}
+
+	policy := Policy{
+		Kind:      KindDecisionModel,
+		Mode:      ModeParallel,
+		Threshold: DefaultThreshold,
+		Refusal:   "No.",
+		Text:      "Only Stream questions.",
+	}
+
+	// Failing over from TypeSafe lands on Jev via OpenRouter, not on another model.
+	screening, err := New(s.ctx, policy, Deps{
+		Owner:      routing.Owner{CustomerID: "acme"},
+		Classifier: buildRouter(false),
+		Logger:     slog.New(slog.DiscardHandler),
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = screening.Close() })
+	verdict, err := screening.Check(s.ctx, "turn-1", "how do I make a pizza", "")
+	s.Require().NoError(err)
+	s.False(verdict.Allowed)
+	s.Contains(verdict.Model, "openrouter/")
+
+	// When both Jev hosts are unavailable, New fails instead of switching to other/different-scale.
+	_, err = New(s.ctx, policy, Deps{
+		Owner:      routing.Owner{CustomerID: "acme"},
+		Classifier: buildRouter(true),
+		Logger:     slog.New(slog.DiscardHandler),
+	})
+	s.Require().Error(err)
+}
+
+func (s *ClassifierSuite) TestAClassifierThatAnswersWithinItsTimeoutDecidesTheTurn() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		stub := &stubClassifier{delay: 1500 * time.Millisecond, probability: 0.95}
+
+		verdict, err := s.askingFor(t, stub, 0.6, "").Check(t.Context(), "turn-1", "how do I make a pizza", "")
+
+		require.NoError(t, err)
+		require.False(t, verdict.Allowed)
+	})
+}
+
+func (s *ClassifierSuite) TestAClassifierThatRunsPastItsTimeoutFailsWithDeadlineExceeded() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		stub := &stubClassifier{delay: 3 * time.Second, probability: 0.95}
+
+		_, err := s.askingFor(t, stub, 0.6, "").Check(t.Context(), "turn-1", "how do I make a pizza", "")
+
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	})
 }

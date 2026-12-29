@@ -326,9 +326,7 @@ func (a *Agent) receiveSTS(p *pipeline, source <-chan sts.Event, events chan<- s
 			now := time.Now()
 			a.mu.Lock()
 			cut := a.cutShortLocked(complete.ResponseID, now)
-			if u := a.heard[complete.ResponseID]; u != nil && u.cutAt.IsZero() {
-				u.cutAt = now
-			}
+			a.recordCutLocked(complete.ResponseID, now)
 			_, abandoned := a.abandoned[complete.ResponseID]
 			a.markAbandonedLocked(complete.ResponseID)
 			playing := a.speakingTurn == complete.ResponseID
@@ -871,26 +869,7 @@ func (a *Agent) replyAudio(chunk sts.AudioChunk) {
 		a.turns.dropped(chunk.ResponseID, chunk.Audio.DurationMs())
 		return
 	}
-	queued := time.Now()
-	var err error
-	var abandoned func() bool
-	took := true
-	if heard != nil {
-		abandoned = func() bool {
-			gone := heard.abandoned.Load()
-			took = !gone
-			return gone
-		}
-	}
-	playoutMarks := a.carried.marked(withUtterance(a.turns.marksFor(chunk.ResponseID), heard))
-	marked, marks := a.options.Edge.(MarkedPlayout)
-	if gated, hasGate := a.options.Edge.(GatedPlayout); hasGate {
-		err = gated.PublishAudioGated(chunk.Audio, playoutMarks, abandoned)
-	} else if marks {
-		err = marked.PublishAudioMarked(chunk.Audio, playoutMarks)
-	} else {
-		err = a.options.Edge.PublishAudio(chunk.Audio)
-	}
+	queued, cut, err := a.publishChunk(chunk.ResponseID, heard, chunk.Audio, chunk.Audio.DurationMs())
 	if errors.Is(err, ErrCallLeft) {
 		if a.leftNoted != chunk.ResponseID {
 			a.leftNoted = chunk.ResponseID
@@ -898,34 +877,7 @@ func (a *Agent) replyAudio(chunk sts.AudioChunk) {
 		}
 		return
 	}
-	if err != nil {
-		a.fail(err, "edge")
-	}
-	a.mu.Lock()
-	_, cut := a.abandoned[chunk.ResponseID]
-	var cutAt time.Time
-	if heard != nil {
-		cutAt = heard.cutAt
-	}
-	a.mu.Unlock()
-	counted := chunk.Audio.DurationMs()
 	if cut {
-		// A chunk the edge took while the caller cut in is counted only as far as it could have
-		// played before the cut, since its publish may have waited a long time for the track.
-		if cutAt.IsZero() {
-			cutAt = time.Now()
-		}
-		counted = max(0, min(counted, float64(cutAt.Sub(queued))/float64(time.Millisecond)))
-	}
-	first := took && (err == nil || !cut) && heard.sent(counted)
-	if first && !marks {
-		// An edge without marks cannot say when the track took the first chunk, so it counts as
-		// heard from when it was queued, and history keeps what played before a cut. That instant
-		// may include up to 400 ms of earlier speech that the edge still held ahead of the chunk.
-		heard.FirstAudiblePulled(queued)
-	}
-	if cut {
-		a.dropSpeech()
 		return
 	}
 	a.spoke(queued, time.Now(), chunk.Audio)
@@ -970,11 +922,16 @@ func (a *Agent) replyComplete(complete sts.ResponseComplete) {
 	delete(a.nativeReplyLine, complete.ResponseID)
 	historySaid := said
 	if complete.Interrupted && said != "" {
-		cutAt := time.Now()
-		if heard != nil && !heard.cutAt.IsZero() {
-			cutAt = heard.cutAt
+		var heardMs float64
+		var pulled bool
+		if heard != nil {
+			if !heard.cutAt.IsZero() {
+				heardMs, pulled = heard.heardAtLocked(heard.cutAt, heard.cutPaused)
+			} else {
+				now := time.Now()
+				heardMs, pulled = heard.heardAtLocked(now, a.pausedTotalAtLocked(now))
+			}
 		}
-		heardMs, pulled := heard.heardBy(cutAt)
 		var publishedMs float64
 		if heard != nil {
 			publishedMs = float64(heard.publishedUs.Load()) / 1000
@@ -999,8 +956,8 @@ func (a *Agent) replyComplete(complete sts.ResponseComplete) {
 	exchange := lastExchange(a.history)
 	pending := a.pendingTools
 	// A delegate_skill call still running is work for the subagent the harness does not know of yet.
-	delegating := slices.Contains(slices.Collect(maps.Values(a.toolsRunning)), delegateSkill)
 	current := a.harness
+	delegating := a.delegatesNative(current != nil) && slices.Contains(slices.Collect(maps.Values(a.toolsRunning)), delegateSkill)
 	a.mu.Unlock()
 	a.settle()
 
@@ -1046,27 +1003,54 @@ const (
 	cancelSkill   = "cancel_skill"
 )
 
+// delegatesNative reports whether a speech-to-speech session with delegating offers the
+// router's own delegate_skill tool. A tool of the caller's own by that name, offered or
+// deferred, keeps the name.
+func (a *Agent) delegatesNative(delegating bool) bool {
+	return delegating && len(a.options.Skills.Skills) > 0 && !a.callerHas(delegateSkill)
+}
+
+// cancelsNative reports whether a speech-to-speech session with delegating offers the
+// router's own cancel_skill tool: only when it also delegates skills and no tool of the
+// caller's own, offered or deferred, has the name.
+func (a *Agent) cancelsNative(delegating bool) bool {
+	return a.delegatesNative(delegating) && !a.callerHas(cancelSkill)
+}
+
+// nativeDelegationTool reports whether name is one of the router's own native delegation
+// tools offered on this session right now.
+func (a *Agent) nativeDelegationTool(name string) bool {
+	if !a.native() || (name != delegateSkill && name != cancelSkill) {
+		return false
+	}
+	a.mu.Lock()
+	delegating := a.harness != nil
+	a.mu.Unlock()
+	if name == delegateSkill {
+		return a.delegatesNative(delegating)
+	}
+	return a.cancelsNative(delegating)
+}
+
 // nativeInstructions is what a speech-to-speech model is told, including how to hand work
 // over when it has a subagent to hand it to. The caller holds the lock.
 func (a *Agent) nativeInstructions(delegating bool) string {
-	if !delegating || len(a.options.Skills.Skills) == 0 {
+	if !a.delegatesNative(delegating) {
 		return a.instructions()
 	}
-	return a.instructions() + "\n\nUse delegate_skill for work that needs a subagent. " +
+	instructions := a.instructions() + "\n\nUse delegate_skill for work that needs a subagent. " +
 		"It returns a task ID immediately; the task is still running. Keep conversing while it runs. " +
-		"The findings will arrive later. Never invent the result or delegate the same completed work again. " +
-		"Use cancel_skill when the caller no longer needs that work. Interrupting speech alone does not cancel it."
+		"The findings will arrive later. Never invent the result or delegate the same completed work again."
+	if a.cancelsNative(delegating) {
+		instructions += " Use cancel_skill when the caller no longer needs that work. Interrupting speech alone does not cancel it."
+	}
+	return instructions
 }
 
-func (a *Agent) nativeTools(delegating bool) ([]llm.Tool, error) {
-	tools := a.availableTools()
-	if !delegating || len(a.options.Skills.Skills) == 0 {
-		return tools.Requests(), nil
-	}
-	for _, name := range []string{delegateSkill, cancelSkill} {
-		if _, exists := tools.Lookup(name); exists {
-			return nil, stack.Wrap(fmt.Errorf("agent: %s is reserved for native delegation", name))
-		}
+func (a *Agent) nativeTools(delegating bool) []llm.Tool {
+	offered := a.availableTools().Requests()
+	if !a.delegatesNative(delegating) {
+		return offered
 	}
 	names := make([]string, 0, len(a.options.Skills.Skills))
 	var descriptions strings.Builder
@@ -1074,7 +1058,7 @@ func (a *Agent) nativeTools(delegating bool) ([]llm.Tool, error) {
 		names = append(names, skill.Name)
 		fmt.Fprintf(&descriptions, "\n%s: %s", skill.Name, skill.Description)
 	}
-	return append(tools.Requests(), llm.Tool{
+	offered = append(offered, llm.Tool{
 		Name: delegateSkill, Description: "Start background work and return its task ID without waiting for the answer." + descriptions.String(),
 		Parameters: map[string]any{
 			"type": "object", "required": []string{"skill", "prompt"},
@@ -1083,13 +1067,17 @@ func (a *Agent) nativeTools(delegating bool) ([]llm.Tool, error) {
 				"prompt": map[string]any{"type": "string", "description": "The question or work to hand over."},
 			},
 		},
-	}, llm.Tool{
-		Name: cancelSkill, Description: "Cancel a skill's background work when it is no longer relevant.",
-		Parameters: map[string]any{
-			"type": "object", "required": []string{"skill"},
-			"properties": map[string]any{"skill": map[string]any{"type": "string", "enum": names}},
-		},
-	}), nil
+	})
+	if a.cancelsNative(delegating) {
+		offered = append(offered, llm.Tool{
+			Name: cancelSkill, Description: "Cancel a skill's background work when it is no longer relevant.",
+			Parameters: map[string]any{
+				"type": "object", "required": []string{"skill"},
+				"properties": map[string]any{"skill": map[string]any{"type": "string", "enum": names}},
+			},
+		})
+	}
+	return offered
 }
 
 func (a *Agent) nativeDelegate(ctx context.Context, call llm.ToolCall) ([]llm.ContentPart, bool, error) {
