@@ -3,11 +3,13 @@ package turbopuffer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
@@ -28,6 +30,8 @@ type search struct {
 	// several.
 	bodies  []map[string]any
 	respond string
+	// handler overrides the static status/respond when a test needs multi-step responses.
+	handler func(w http.ResponseWriter, body map[string]any)
 }
 
 func newSearch() *search {
@@ -43,10 +47,33 @@ func newSearch() *search {
 		stub.bodies = append(stub.bodies, stub.body)
 
 		w.Header().Set("Content-Type", "application/json")
+		if stub.handler != nil {
+			stub.handler(w, stub.body)
+			return
+		}
 		w.WriteHeader(stub.status)
 		_, _ = w.Write([]byte(stub.respond))
 	}))
 	return stub
+}
+
+// stubEmbedder returns deterministic vectors or a configured error for testing hybrid search.
+type stubEmbedder struct {
+	embed func(ctx context.Context, texts []string) ([][]float32, error)
+}
+
+func (e stubEmbedder) Embed(ctx context.Context, texts []string) ([][]float32, error) {
+	return e.embed(ctx, texts)
+}
+
+func fixedEmbedder(vec []float32) stubEmbedder {
+	return stubEmbedder{embed: func(_ context.Context, texts []string) ([][]float32, error) {
+		out := make([][]float32, len(texts))
+		for i := range texts {
+			out[i] = vec
+		}
+		return out, nil
+	}}
 }
 
 type TurbopufferSuite struct {
@@ -255,4 +282,286 @@ func (s *TurbopufferSuite) TestAFailureCarriesWhatTheServiceSaid() {
 
 	s.ErrorContains(err, "422")
 	s.ErrorContains(err, "full-text search")
+}
+
+func (s *TurbopufferSuite) hybridStore(embedder knowledge.Embedder) *Store {
+	store, err := New(Options{
+		APIKey:   "test-key",
+		BaseURL:  s.search.server.URL,
+		Embedder: embedder,
+		Logger:   slog.New(slog.DiscardHandler),
+	})
+	s.Require().NoError(err)
+	return store
+}
+
+func (s *TurbopufferSuite) TestHybridUpsertWritesVectorsDistanceMetricAndStemmedSchema() {
+	store := s.hybridStore(fixedEmbedder([]float32{0.5, 0.25}))
+
+	_, err := store.Upsert(s.ctx, "handbook", []knowledge.Document{
+		{ID: "returns_0", Text: "Refunds reach the original payment method in 5 to 7 business days.", Source: "returns.md"},
+	})
+	s.Require().NoError(err)
+
+	s.Equal("cosine_distance", s.search.body["distance_metric"])
+	rows := s.search.body["upsert_rows"].([]any)
+	s.Require().Len(rows, 1)
+	s.Equal(map[string]any{
+		"id":     "returns_0",
+		"vector": []any{0.5, 0.25},
+		"text":   "Refunds reach the original payment method in 5 to 7 business days.",
+		"source": "returns.md",
+	}, rows[0])
+	s.Contains(s.search.body, "schema")
+}
+
+func (s *TurbopufferSuite) TestHybridSearchSendsANNAndBM25MultiQueryAndFusesWithRRF() {
+	store := s.hybridStore(fixedEmbedder([]float32{1, 0}))
+	s.search.respond = `{"results":[
+		{"rows":[
+			{"id":"semantic_only","$dist":0.10,"text":"Refunds reach the original payment method in 5 to 7 business days.","source":"returns.md"},
+			{"id":"both_legs","$dist":0.25,"text":"Orders cancelled before shipping are refunded in full.","source":"orders.md"}
+		]},
+		{"rows":[
+			{"id":"both_legs","$dist":4.2,"text":"Orders cancelled before shipping are refunded in full.","source":"orders.md"},
+			{"id":"keyword_only","$dist":1.8,"text":"SKU-42-RT requires a return label.","source":"labels.md"}
+		]}
+	]}`
+
+	found, err := store.Search(s.ctx, knowledge.Query{
+		Namespace: "handbook", Text: "how long until my money comes back", Limit: 3,
+	})
+	s.Require().NoError(err)
+
+	queries, ok := s.search.body["queries"].([]any)
+	s.Require().True(ok, "hybrid search must use multi-query")
+	s.Require().Len(queries, 2)
+	ann := queries[0].(map[string]any)
+	bm25 := queries[1].(map[string]any)
+	s.Equal([]any{"vector", "ANN", []any{float64(1), float64(0)}}, ann["rank_by"])
+	s.Equal([]any{"text", "BM25", "how long until my money comes back"}, bm25["rank_by"])
+	s.Equal(float64(9), ann["limit"], "each leg fetches limit*3 candidates before fusion")
+	s.Equal(float64(9), bm25["limit"])
+
+	// both_legs appears in ANN rank 2 and BM25 rank 1 so its RRF score beats single-leg hits.
+	s.Require().Len(found.Documents, 3)
+	s.Equal("both_legs", found.Documents[0].ID)
+	s.Equal("keyword_only", found.Documents[2].ID)
+	s.Equal("semantic_only", found.Documents[1].ID)
+	s.Greater(found.Documents[0].Score, found.Documents[1].Score)
+	s.Greater(found.Documents[1].Score, found.Documents[2].Score)
+}
+
+func (s *TurbopufferSuite) TestHybridSearchFallsBackToBM25WhenEmbedderFails() {
+	store := s.hybridStore(stubEmbedder{embed: func(context.Context, []string) ([][]float32, error) {
+		return nil, errors.New("openai 503")
+	}})
+	s.search.respond = `{"rows":[{"id":"shipping_0","$dist":3.1,"text":"Delivery is free over $50.","source":"shipping.md"}]}`
+
+	found, err := store.Search(s.ctx, knowledge.Query{Namespace: "handbook", Text: "delivery"})
+
+	s.Require().NoError(err)
+	s.Require().Len(found.Documents, 1)
+	s.Equal("shipping_0", found.Documents[0].ID)
+	s.Equal([]any{"text", "BM25", "delivery"}, s.search.body["rank_by"])
+}
+
+func (s *TurbopufferSuite) TestHybridSearchStopsWithoutFallbackWhenCallerCancelsDuringEmbed() {
+	ctx, cancel := context.WithCancel(s.ctx)
+	store := s.hybridStore(stubEmbedder{embed: func(context.Context, []string) ([][]float32, error) {
+		cancel()
+		return nil, context.Canceled
+	}})
+
+	_, err := store.Search(ctx, knowledge.Query{Namespace: "handbook", Text: "delivery"})
+
+	s.ErrorIs(err, context.Canceled)
+	s.Empty(s.search.bodies, "a cancelled lookup must not issue a fallback network call")
+}
+
+func (s *TurbopufferSuite) TestHybridSearchFallsBackToBM25OnExistingVectorlessNamespace() {
+	store := s.hybridStore(fixedEmbedder([]float32{1, 0}))
+	s.search.handler = func(w http.ResponseWriter, body map[string]any) {
+		if _, isMulti := body["queries"]; isMulti {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"status":"error","error":"attribute vector does not exist"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"rows":[{"id":"legacy_0","$dist":2.4,"text":"Delivery is free over $50.","source":"shipping.md"}]}`))
+	}
+
+	found, err := store.Search(s.ctx, knowledge.Query{Namespace: "legacy", Text: "delivery"})
+
+	s.Require().NoError(err)
+	s.Require().Len(found.Documents, 1)
+	s.Equal("legacy_0", found.Documents[0].ID)
+	s.Len(s.search.bodies, 2, "first hybrid multi-query, then BM25 fallback")
+}
+
+func (s *TurbopufferSuite) TestHybridSearchDoesNotMaskRealErrorWhenFallbackAlsoFails() {
+	store := s.hybridStore(fixedEmbedder([]float32{1, 0}))
+	s.search.status = http.StatusUnprocessableEntity
+	s.search.respond = `{"error":"text is not indexed for full-text search"}`
+
+	_, err := store.Search(s.ctx, knowledge.Query{Namespace: "broken", Text: "anything"})
+
+	s.ErrorContains(err, "422")
+	s.ErrorContains(err, "full-text search")
+}
+
+func (s *TurbopufferSuite) TestHybridUpsertFallsBackToFullTextOnExistingVectorlessNamespace() {
+	embedCalls := 0
+	store := s.hybridStore(stubEmbedder{embed: func(_ context.Context, texts []string) ([][]float32, error) {
+		embedCalls++
+		out := make([][]float32, len(texts))
+		for i := range texts {
+			out[i] = []float32{0.1, 0.2}
+		}
+		return out, nil
+	}})
+	s.search.handler = func(w http.ResponseWriter, body map[string]any) {
+		if _, hasMetric := body["distance_metric"]; hasMetric {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"status":"error","error":"cannot add distance_metric to existing namespace"}`))
+			return
+		}
+		rows := body["upsert_rows"].([]any)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"rows_upserted": len(rows),
+			"billing":       map[string]int64{"billable_logical_bytes_written": 100},
+		})
+	}
+
+	documents := make([]knowledge.Document, upsertBatch+1)
+	for i := range documents {
+		documents[i] = knowledge.Document{ID: strconv.Itoa(i), Text: "a passage"}
+	}
+
+	billed, err := store.Upsert(s.ctx, "legacy", documents)
+
+	s.Require().NoError(err)
+	s.EqualValues(2, billed.Requests)
+	s.Equal(1, embedCalls, "once a namespace rejects vectors, remaining batches skip embedding")
+	s.Len(s.search.bodies, 3, "batch 1 with vectors (400), batch 1 fallback, batch 2 directly full-text")
+	s.NotContains(s.search.bodies[1], "distance_metric")
+	s.NotContains(s.search.bodies[2], "distance_metric")
+	row0 := s.search.bodies[1]["upsert_rows"].([]any)[0].(map[string]any)
+	s.NotContains(row0, "vector")
+}
+
+func (s *TurbopufferSuite) TestHybridUpsertDoesNotEmbedWhenAPassageIsInvalid() {
+	embedCalls := 0
+	store := s.hybridStore(stubEmbedder{embed: func(_ context.Context, texts []string) ([][]float32, error) {
+		embedCalls++
+		return make([][]float32, len(texts)), nil
+	}})
+
+	_, err := store.Upsert(s.ctx, "handbook", []knowledge.Document{
+		{ID: "ok", Text: "valid"},
+		{ID: "bad", Text: "   "},
+	})
+
+	s.ErrorContains(err, "something to read")
+	s.Zero(embedCalls)
+	s.Empty(s.search.bodies)
+}
+
+func (s *TurbopufferSuite) TestHybridUpsertFailsWhenEmbedderErrors() {
+	store := s.hybridStore(stubEmbedder{embed: func(context.Context, []string) ([][]float32, error) {
+		return nil, errors.New("quota exceeded")
+	}})
+
+	_, err := store.Upsert(s.ctx, "handbook", []knowledge.Document{
+		{ID: "p0", Text: "Delivery is free over $50."},
+	})
+
+	s.ErrorContains(err, "quota exceeded")
+	s.Empty(s.search.bodies, "a failed embedding must not silently write unembedded passages")
+}
+
+func (s *TurbopufferSuite) TestHybridSearchMatchesParaphrasedMeaningWithoutSharedWords() {
+	// Deterministic semantic vectors: dim 0 = refunds/money-back, dim 1 = warranty/repairs,
+	// dim 2 = shipping/delivery, dim 3 = product codes/SKUs.
+	semantic := stubEmbedder{embed: func(_ context.Context, texts []string) ([][]float32, error) {
+		out := make([][]float32, len(texts))
+		for i, text := range texts {
+			lower := strings.ToLower(text)
+			switch {
+			case strings.Contains(lower, "refund") || strings.Contains(lower, "money comes back"):
+				out[i] = []float32{1, 0, 0, 0}
+			case strings.Contains(lower, "warranty") || strings.Contains(lower, "zipper breaks"):
+				out[i] = []float32{0, 1, 0, 0}
+			case strings.Contains(lower, "delivery") || strings.Contains(lower, "shipping"):
+				out[i] = []float32{0, 0, 1, 0}
+			default:
+				out[i] = []float32{0, 0, 0, 1}
+			}
+		}
+		return out, nil
+	}}
+
+	// Exercise real cosine distance + BM25 multi-query against an in-process stub.
+	vectors := map[string][]float32{}
+	texts := map[string]string{}
+	s.search.handler = func(w http.ResponseWriter, body map[string]any) {
+		if rows, ok := body["upsert_rows"].([]any); ok {
+			for _, raw := range rows {
+				r := raw.(map[string]any)
+				id := r["id"].(string)
+				texts[id] = r["text"].(string)
+				rawVec := r["vector"].([]any)
+				vec := make([]float32, len(rawVec))
+				for i, v := range rawVec {
+					vec[i] = float32(v.(float64))
+				}
+				vectors[id] = vec
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"rows_upserted": len(rows)})
+			return
+		}
+		queries := body["queries"].([]any)
+		annVec := queries[0].(map[string]any)["rank_by"].([]any)[2].([]any)
+		bm25Query := strings.ToLower(queries[1].(map[string]any)["rank_by"].([]any)[2].(string))
+
+		var annRows, bm25Rows []map[string]any
+		for id, txt := range texts {
+			vec := vectors[id]
+			var dot float64
+			for i := range vec {
+				dot += float64(vec[i]) * annVec[i].(float64)
+			}
+			if dot > 0.5 {
+				annRows = append(annRows, map[string]any{"id": id, "$dist": 1 - dot, "text": txt, "source": id})
+			}
+			for _, word := range strings.Fields(bm25Query) {
+				if strings.Contains(strings.ToLower(txt), word) {
+					bm25Rows = append(bm25Rows, map[string]any{"id": id, "$dist": 2.0, "text": txt, "source": id})
+					break
+				}
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"results": []map[string]any{{"rows": annRows}, {"rows": bm25Rows}},
+		})
+	}
+
+	store := s.hybridStore(semantic)
+	_, err := store.Upsert(s.ctx, "handbook", []knowledge.Document{
+		{ID: "returns.md#0", Text: "Refunds reach the original payment method in 5 to 7 business days.", Source: "returns.md"},
+		{ID: "warranty.md#0", Text: "Every backpack carries a two-year warranty against manufacturing defects.", Source: "warranty.md"},
+		{ID: "sku.md#0", Text: "Part SKU-9941-XZ replaces the sternum strap buckle.", Source: "sku.md"},
+	})
+	s.Require().NoError(err)
+
+	// Paraphrased question with zero keyword overlap matches via ANN.
+	refundFound, err := store.Search(s.ctx, knowledge.Query{Namespace: "handbook", Text: "how long until my money comes back"})
+	s.Require().NoError(err)
+	s.Require().NotEmpty(refundFound.Documents)
+	s.Equal("returns.md#0", refundFound.Documents[0].ID)
+
+	// Exact SKU matches via BM25 + ANN.
+	skuFound, err := store.Search(s.ctx, knowledge.Query{Namespace: "handbook", Text: "SKU-9941-XZ"})
+	s.Require().NoError(err)
+	s.Require().NotEmpty(skuFound.Documents)
+	s.Equal("sku.md#0", skuFound.Documents[0].ID)
 }

@@ -65,6 +65,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/imagejobs"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/imagerouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/embed"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/extract"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/files"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/ingest"
@@ -2618,7 +2619,8 @@ func queueRedis(redis config.Redis, shared rueidis.Client) asynq.RedisConnOpt {
 // turbopuffer key of the deployment's.
 func newKnowledge(settings config.Config, recorder *routing.Recorder, gate routing.Gate, pgStore *store.Store,
 	keys routing.CustomerKeys, logger *slog.Logger) *metered.Knowledge {
-	backends, err := knowledgeBackends(settings.Knowledge, 0, logger)
+	embedder := knowledgeEmbedder(logger)
+	backends, err := knowledgeBackends(settings.Knowledge, 0, embedder, logger)
 	if err != nil {
 		logger.Debug("nothing will be looked up or written down", "error", err)
 		return nil
@@ -2630,18 +2632,33 @@ func newKnowledge(settings config.Config, recorder *routing.Recorder, gate routi
 	}
 	base := metered.NewRegionalKnowledge(backends, recorder, gate, places)
 	if keys != nil {
-		base.WithCustomerAccounts(keys, knowledgeAccounts(settings.Knowledge, 0, logger))
+		base.WithCustomerAccounts(keys, knowledgeAccounts(settings.Knowledge, 0, embedder, logger))
 	}
 	return base
+}
+
+// knowledgeEmbedder returns the OpenAI embedder for hybrid knowledge search, or nil when
+// OPENAI_API_KEY is not configured so deployments without OpenAI keep BM25 lookup working.
+func knowledgeEmbedder(logger *slog.Logger) knowledge.Embedder {
+	embedder, err := embed.NewOpenAI(embed.OpenAIOptions{})
+	if errors.Is(err, embed.ErrNoAPIKey) {
+		logger.Debug("knowledge search runs without semantic embeddings", "error", err)
+		return nil
+	}
+	if err != nil {
+		logger.Warn("knowledge search runs without semantic embeddings", "error", err)
+		return nil
+	}
+	return embedder
 }
 
 // knowledgeAccounts builds the turbopuffer store of a customer's own account in a region the
 // settings map, on their key, at the turbopuffer region the deployment's own store there is at.
 // Each is built for one call, which costs nothing: it holds no connection of its own, every
 // store dialling through the default transport.
-func knowledgeAccounts(settings config.Knowledge, timeout time.Duration, logger *slog.Logger) metered.AccountBackend {
+func knowledgeAccounts(settings config.Knowledge, timeout time.Duration, embedder knowledge.Embedder, logger *slog.Logger) metered.AccountBackend {
 	return func(region, key string) (knowledge.Backend, error) {
-		return turbopuffer.New(turbopuffer.Options{APIKey: key, Region: settings.Regions[region], Timeout: timeout, Logger: logger})
+		return turbopuffer.New(turbopuffer.Options{APIKey: key, Region: settings.Regions[region], Timeout: timeout, Embedder: embedder, Logger: logger})
 	}
 }
 
@@ -2650,14 +2667,14 @@ func knowledgeAccounts(settings config.Knowledge, timeout time.Duration, logger 
 // always served: where the setting names none for it, at TURBOPUFFER_REGION, then
 // gcp-us-central1, as before regions. One key, TURBOPUFFER_API_KEY, is the organization's in
 // every turbopuffer region.
-func knowledgeBackends(settings config.Knowledge, timeout time.Duration, logger *slog.Logger) (map[string]knowledge.Backend, error) {
+func knowledgeBackends(settings config.Knowledge, timeout time.Duration, embedder knowledge.Embedder, logger *slog.Logger) (map[string]knowledge.Backend, error) {
 	mapped := knowledgeRegions(settings)
 	if err := knowledgeRegionsApart(mapped); err != nil {
 		return nil, err
 	}
 	backends := make(map[string]knowledge.Backend, len(mapped))
 	for region, theirs := range mapped {
-		backend, err := turbopuffer.New(turbopuffer.Options{Cost: knowledgeCost(settings), Region: theirs, Timeout: timeout, Logger: logger})
+		backend, err := turbopuffer.New(turbopuffer.Options{Cost: knowledgeCost(settings), Region: theirs, Timeout: timeout, Embedder: embedder, Logger: logger})
 		if err != nil {
 			return nil, err
 		}
