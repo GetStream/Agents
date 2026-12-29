@@ -29,31 +29,15 @@ func (s *Server) syncChatRetentionForApp(ctx context.Context, customerID string)
 	}
 }
 
-// syncChatRetentionForOrg synchronizes Stream Chat's agent retention rule for every app in the
-// organization after an organization policy changes conversation_retention.
+// syncChatRetentionForOrg synchronizes Stream Chat's agent retention rule for the calling app
+// inline after an organization policy changes conversation_retention; sibling apps in the
+// organization are reconciled by the hourly SyncAllChatRetention task so policy writes stay
+// bounded to one Stream round trip.
 func (s *Server) syncChatRetentionForOrg(ctx context.Context, organizationID, callingAppID string) {
-	if s.store == nil || s.stream == nil || organizationID == "" {
+	if s.store == nil || s.stream == nil || organizationID == "" || callingAppID == "" {
 		return
 	}
-	appIDs, err := s.store.AppsForOrganization(ctx, organizationID)
-	if err != nil {
-		s.logger.WarnContext(ctx, "could not list organization apps for Chat retention sync",
-			"organization_id", organizationID, "error", err)
-		if callingAppID != "" {
-			s.syncChatRetentionForApp(ctx, callingAppID)
-		}
-		return
-	}
-	seenCalling := false
-	for _, appID := range appIDs {
-		if appID == callingAppID {
-			seenCalling = true
-		}
-		s.syncChatRetentionForApp(ctx, appID)
-	}
-	if callingAppID != "" && !seenCalling {
-		s.syncChatRetentionForApp(ctx, callingAppID)
-	}
+	s.syncChatRetentionForApp(ctx, callingAppID)
 }
 
 // syncAppChatRetention resolves customerID's effective conversation_retention and applies it to
@@ -61,6 +45,21 @@ func (s *Server) syncChatRetentionForOrg(ctx context.Context, organizationID, ca
 // Stream app credential and the "agent" channel type exists.
 func (s *Server) syncAppChatRetention(ctx context.Context, customerID string) (bool, error) {
 	if s.store == nil || s.stream == nil {
+		return false, nil
+	}
+	// Check where the app writes without acting first so apps falling back to the shared
+	// deployment Stream app are skipped without recording fallback writes or refreshing tokens.
+	pin, err := s.stream.Placed(ctx, customerID)
+	if err != nil {
+		if errors.Is(err, streamapp.ErrReadOnly) ||
+			errors.Is(err, streamapp.ErrStreamAppDisconnected) ||
+			errors.Is(err, streamapp.ErrStreamAppMoved) ||
+			errors.Is(err, streamapp.ErrDeploymentAppUnknown) {
+			return false, nil
+		}
+		return false, err
+	}
+	if s.writesInto(customerID, streamapp.Identity{StreamApp: pin}) != WritesIntoThisApp {
 		return false, nil
 	}
 	bound, ok, err := s.streamFor(ctx, customerID)
@@ -76,8 +75,7 @@ func (s *Server) syncAppChatRetention(ctx context.Context, customerID string) (b
 	if !ok {
 		return false, nil
 	}
-	// Never let an app falling back to the shared deployment Stream app overwrite the shared
-	// deployment app's channel retention rule.
+	// Double-check after resolving in case placement changed between Placed and For.
 	if s.writesInto(customerID, bound.Identity) != WritesIntoThisApp {
 		return false, nil
 	}

@@ -1092,11 +1092,6 @@ func (s *Store) EffectiveConversationRetention(ctx context.Context, customerID s
 	return window, enabled, nil
 }
 
-// AppsForOrganization returns every app ID registered under organizationID in ascending ID order.
-func (s *Store) AppsForOrganization(ctx context.Context, organizationID string) ([]string, error) {
-	return s.Apps.Members(ctx, organizationID)
-}
-
 // ListAppIDs returns up to limit app IDs strictly greater than after, ordered by ID ascending.
 func (s *Store) ListAppIDs(ctx context.Context, after string, limit int) ([]string, error) {
 	if limit <= 0 {
