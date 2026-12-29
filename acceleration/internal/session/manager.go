@@ -2639,7 +2639,11 @@ func (m *Manager) Delete(ctx context.Context, id string, owner Owner) error {
 	var row store.AgentSession
 	var hasRow bool
 	if m.options.Store != nil {
-		if found, err := m.options.Store.Sessions.Get(ctx, owner.CustomerID, id); err == nil {
+		found, err := m.options.Store.Sessions.Get(ctx, owner.CustomerID, id)
+		if err != nil && !errors.Is(err, store.ErrNoSession) {
+			return err
+		}
+		if err == nil {
 			row, hasRow = found, true
 		}
 	}
@@ -2685,7 +2689,9 @@ func mayRememberRow(row store.AgentSession, hasRow bool) bool {
 }
 
 // deletePlaygroundChannel hard-deletes the router-created Stream Chat channel of an unowned
-// ephemeral session. A missing channel (404 or 400) is treated as already deleted.
+// ephemeral session. Permanent non-resolvable app states (no Stream identity, moved/disconnected/
+// read-only app) and missing/permanently refused channels (400/401/403/404) are treated as
+// nothing reachable to delete so the session row is not stuck forever.
 func (m *Manager) deletePlaygroundChannel(ctx context.Context, customerID string, streamAppPK int64, sessionID string) error {
 	if m.options.Stream == nil {
 		return nil
@@ -2694,6 +2700,13 @@ func (m *Manager) deletePlaygroundChannel(ctx context.Context, customerID string
 	defer cancel()
 	bound, err := m.options.Stream.ForApp(deleteCtx, customerID, streamAppPK)
 	if err != nil {
+		if errors.Is(err, streamapp.ErrNoIdentity) ||
+			errors.Is(err, streamapp.ErrStreamAppMoved) ||
+			errors.Is(err, streamapp.ErrStreamAppDisconnected) ||
+			errors.Is(err, streamapp.ErrReadOnly) ||
+			errors.Is(err, streamapp.ErrDeploymentAppMismatch) {
+			return nil
+		}
 		return err
 	}
 	hard := true
@@ -2704,7 +2717,8 @@ func (m *Manager) deletePlaygroundChannel(ctx context.Context, customerID string
 		return nil
 	}
 	if refused, ok := errors.AsType[*getstream.StreamError](err); ok {
-		if refused.StatusCode == http.StatusNotFound || refused.StatusCode == http.StatusBadRequest {
+		switch refused.StatusCode {
+		case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
 			return nil
 		}
 		return stack.Wrap(fmt.Errorf("stream chat delete channel: status %d (code %d): %s", refused.StatusCode, refused.Code, refused.Message))
