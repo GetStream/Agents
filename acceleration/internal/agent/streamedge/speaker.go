@@ -228,6 +228,10 @@ func (s *speaker) queueGated(pcm audio.PcmData, marks agent.PlayoutMarks, abando
 	if abandoned != nil && abandoned() {
 		return time.Time{}, true, nil
 	}
+	if s.gopusEnc != nil && s.quiet > 0 && encoderRate(pcm.SampleRate) != s.encRate {
+		// Re-open the encoder when a rate switch lands during a quiet gap so speech encodes natively instead of resampling.
+		s.releaseEncoderLocked()
+	}
 	if s.gopusEnc == nil {
 		if err := s.initEncoder(pcm.SampleRate); err != nil {
 			return time.Time{}, false, err
@@ -668,8 +672,12 @@ func (s *speaker) next() (webrtcmedia.Sample, agent.PlayoutMarks, time.Time, ech
 		// the rounding of the frames: it went out with the last of them, and the utterance
 		// is over.
 		s.voice, s.voiceAt, s.keeping = s.voice[:0], 0, false
-		s.releaseEncoderLocked()
-		return s.silenceSampleLocked(), nil, time.Time{}, echoRelease
+		sample := s.silenceSampleLocked()
+		// Keep the encoder warm across brief mid-utterance chunk gaps, because releasing on the first empty frame forces a cold restart.
+		if s.quiet >= silenceRefreshFrames {
+			s.releaseEncoderLocked()
+		}
+		return sample, nil, time.Time{}, echoRelease
 	}
 	s.quiet = 0
 

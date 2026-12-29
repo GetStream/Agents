@@ -291,3 +291,61 @@ func (s *AgentSuite) TestShortenTailPauseCheckDoesNotHammerDecide() {
 		s.eventually(func() bool { return freeChecks.Load() > freeBefore }, "standsOver did not recheck once shortenTail ended")
 	})
 }
+
+func (s *AgentSuite) TestSoftBargeInDoesNotRePauseAfterConfirmedEchoOnSameTurn() {
+	s.onFakeClock(func() {
+		var edge *pausableTestEdge
+		s.edgeFactory = func(base *loopbackEdge) Edge {
+			edge = &pausableTestEdge{loopbackEdge: base}
+			return edge
+		}
+		s.actsOnChorusASR()
+		s.join(true)
+
+		alice := stt.Participant{ID: "alice"}
+		bob := stt.Participant{ID: "bob"}
+		s.speak(alice)
+		s.eventually(s.agent.actsOnChorusASR, "chorus-asr never heard caller")
+		said := s.sayQuietly("Here is the full weather forecast for Lisbon tomorrow.")
+		edge.holdSpeech(true)
+		s.synthesises(said.TurnID)
+		s.replyWentOut()
+		now := time.Now()
+		s.agent.mu.Lock()
+		s.agent.voiceOut.from = now.Add(-5 * time.Second)
+		s.agent.voiceOut.to = now.Add(5 * time.Second)
+		s.agent.saying = "Here is the full weather forecast for Lisbon tomorrow."
+		s.agent.mu.Unlock()
+
+		// First onset pauses playout; confirmed echo resumes and suppresses repeat pauses on this turn.
+		pauseAsker{s.agent}.PausePlayout(alice.ID)
+		s.Require().True(edge.paused.Load())
+		acted := pauseAsker{s.agent}.Overheard(alice, audiofloor.Ruled{
+			Check: audiofloor.Check{Ruling: harness.Decided{Disposition: harness.Respond, Floor: harness.Stop}},
+			Words: "full weather forecast", AudioMs: 600, WordsMs: 20,
+		})
+		s.False(acted)
+		s.False(edge.paused.Load())
+
+		pauseAsker{s.agent}.PausePlayout(alice.ID)
+		s.False(edge.paused.Load(), "confirmed echo must suppress repeat soft pauses for the same participant and turn")
+
+		// Another participant on the same turn is not suppressed.
+		pauseAsker{s.agent}.PausePlayout(bob.ID)
+		s.True(edge.paused.Load())
+		pauseAsker{s.agent}.ResumePlayout(bob.ID)
+		s.False(edge.paused.Load())
+
+		// Non-echo barge-in words from Alice still clear suppression and interrupt immediately.
+		acted = pauseAsker{s.agent}.Overheard(alice, audiofloor.Ruled{
+			Check: audiofloor.Check{Ruling: harness.Decided{Disposition: harness.Respond, Floor: harness.Stop}},
+			Words: "Actually stop right now.", AudioMs: 600, WordsMs: 20,
+		})
+		s.True(acted)
+		s.eventually(func() bool { return edge.drops.Load() > 0 }, "real barge-in after echo suppression did not drop")
+		s.agent.mu.Lock()
+		_, suppressed := s.agent.playoutEchoSuppressed[alice.ID]
+		s.agent.mu.Unlock()
+		s.False(suppressed)
+	})
+}
