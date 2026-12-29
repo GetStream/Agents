@@ -2603,7 +2603,12 @@ func (m *Manager) FlushRecords(ctx context.Context) error {
 	return m.records.Flush(ctx)
 }
 
-// PlaygroundRetention is how long an unowned playground or CLI test session and its
+// ErrChannelDeleteFailed is returned by Delete when hard-deleting the Stream Chat transcript
+// channel of an unowned ephemeral session fails transiently; the session row is kept so a retry
+// or the hourly 24-hour sweep can finish cleanup without orphaning the channel.
+var ErrChannelDeleteFailed = errors.New("session: could not delete transcript channel")
+
+// PlaygroundRetention is how long an unowned ephemeral (playground/CLI test) session and its
 // router-created transcript channel are kept if the caller exits without calling DeleteSession.
 const PlaygroundRetention = 24 * time.Hour
 
@@ -2614,11 +2619,11 @@ const (
 )
 
 // Delete stops a session if it is running and deletes it: its row, its turns, its scheduled
-// tasks, and what it taught the memory store. For an unowned playground session (custom.origin
-// == "playground" with no owner), it also hard-deletes the router-created agent:<id> Stream Chat
-// channel so throwaway CLI/playground runs do not leave orphaned channels behind. Whoever asks
-// has to have checked the session is the owner's, since one that ended is no longer here to
-// check against.
+// tasks, and what it taught the memory store. For an unowned ephemeral session (ephemeral: true
+// with no owning user), it also hard-deletes the router-created agent:<id> Stream Chat channel
+// before removing the row so throwaway CLI/playground runs do not leave orphaned channels
+// behind. Whoever asks has to have checked the session is the owner's, since one that ended is
+// no longer here to check against.
 func (m *Manager) Delete(ctx context.Context, id string, owner Owner) error {
 	started := time.Now()
 	if _, err := m.Close(id, owner); err != nil {
@@ -2639,7 +2644,7 @@ func (m *Manager) Delete(ctx context.Context, id string, owner Owner) error {
 		}
 	}
 	// The memories go before the row, so a store that fails keeps the session to delete again.
-	if m.options.Memory != nil && (!hasRow || row.Remembers == nil || *row.Remembers) {
+	if m.options.Memory != nil && mayRememberRow(row, hasRow) {
 		// Why: a deletion forwarded to the node running the session is given 30 s by the node
 		// it reached first (forwardTimeout in internal/api), and closing the session can take
 		// most of it. The store waits for what it is still extracting only within what is left;
@@ -2651,10 +2656,12 @@ func (m *Manager) Delete(ctx context.Context, id string, owner Owner) error {
 			return memoryFailed(ctx, err)
 		}
 	}
-	if hasRow && store.IsUnownedPlayground(row) && row.ConversationID == streamapp.AgentChannelType+":"+id {
+	// The channel also goes before the row for unowned ephemeral sessions, so a transient Chat
+	// failure keeps the row for the caller's retry or the hourly 24-hour sweep rather than
+	// orphaning the channel.
+	if hasRow && store.IsUnownedEphemeral(row) && row.ConversationID == streamapp.AgentChannelType+":"+id {
 		if err := m.deletePlaygroundChannel(ctx, row); err != nil {
-			m.logger.WarnContext(ctx, "could not delete playground transcript channel",
-				"session", id, "app_id", row.CustomerID, "error", err)
+			return fmt.Errorf("%w: %w", ErrChannelDeleteFailed, err)
 		}
 	}
 	if m.options.Store == nil {
@@ -2668,8 +2675,17 @@ func (m *Manager) Delete(ctx context.Context, id string, owner Owner) error {
 	return m.options.Store.Sessions.Delete(ctx, owner.CustomerID, id)
 }
 
+// mayRememberRow reports whether a session could have taught the memory store anything. Only a
+// stored row explicitly saying it was opened without a memory user id says no: asking the store
+// to forget is a no-op when it has nothing, whereas a row made before remembers was recorded
+// (nil), or a session whose row could not be read, must still be forgotten rather than risk
+// leaving memories behind.
+func mayRememberRow(row store.AgentSession, hasRow bool) bool {
+	return !hasRow || row.Remembers == nil || *row.Remembers
+}
+
 // deletePlaygroundChannel hard-deletes the router-created Stream Chat channel of an unowned
-// playground session. A missing channel (404 or 400) is treated as already deleted.
+// ephemeral session. A missing channel (404 or 400) is treated as already deleted.
 func (m *Manager) deletePlaygroundChannel(ctx context.Context, row store.AgentSession) error {
 	if m.options.Stream == nil {
 		return nil
@@ -2690,10 +2706,11 @@ func (m *Manager) deletePlaygroundChannel(ctx context.Context, row store.AgentSe
 	return stack.Wrap(err)
 }
 
-// PrunePlaygroundSessions sweeps unowned playground sessions on this shard that have been
-// inactive for longer than PlaygroundRetention (24h). It hard-deletes the router-created Stream
-// Chat channel before removing the Postgres row; if Chat fails transiently, the row is kept so
-// the next hourly sweep retries without orphaning the channel.
+// PrunePlaygroundSessions sweeps unowned ephemeral (playground/CLI test) sessions on this shard
+// that have been inactive for longer than PlaygroundRetention (24h). It forgets memories and
+// hard-deletes the router-created Stream Chat channel before removing the Postgres row; if
+// either fails transiently, the row is kept so the next hourly sweep retries without orphaning
+// data.
 func (m *Manager) PrunePlaygroundSessions(ctx context.Context, now time.Time) (int, error) {
 	if m.options.Store == nil {
 		return 0, nil
@@ -2713,6 +2730,19 @@ func (m *Manager) PrunePlaygroundSessions(ctx context.Context, now time.Time) (i
 		for _, row := range rows {
 			if m.isLive(row.CustomerID, row.ID) {
 				continue
+			}
+			if m.options.Memory != nil && mayRememberRow(row, true) {
+				forgetCtx, cancel := context.WithTimeout(ctx, deleteWithin)
+				_, err := m.options.Memory.For(forgetting(ctx, row.CustomerID)).ForgetRun(forgetCtx, row.CustomerID, row.ID)
+				cancel()
+				if err != nil {
+					m.logger.WarnContext(ctx, "could not forget expired ephemeral session memories; keeping session row to retry",
+						"session", row.ID, "app_id", row.CustomerID, "error", err)
+					if firstErr == nil {
+						firstErr = err
+					}
+					continue
+				}
 			}
 			if row.ConversationID == streamapp.AgentChannelType+":"+row.ID {
 				if err := m.deletePlaygroundChannel(ctx, row); err != nil {
