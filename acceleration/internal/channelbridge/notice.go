@@ -147,7 +147,7 @@ func (b *Bridge) post(ctx context.Context, thread store.ChannelThread, id, text 
 // see. A failure costs the notice or the field, not the message, so it is logged.
 func (b *Bridge) reopenWindow(ctx context.Context, target streamThread, thread store.ChannelThread, log *slog.Logger) {
 	window := episodeSources[thread.ConnectorID].window
-	if !b.chatBridge || window == 0 {
+	if !b.staffed(thread) || window == 0 {
 		return
 	}
 	end := thread.LastInboundAt.Add(window).UTC().Format(time.RFC3339Nano)
@@ -202,8 +202,9 @@ func (b *Bridge) CloseWindow(ctx context.Context, channelID string) error {
 	if errors.Is(err, store.ErrNoChannelThread) {
 		return nil
 	}
-	// A thread channel Chat froze or deleted is one staff no longer write in.
-	if err != nil || !thread.ClosedAt.IsZero() {
+	// A thread channel Chat froze or deleted is one staff no longer write in, and an agent
+	// channel one they never do (staffed).
+	if err != nil || !thread.ClosedAt.IsZero() || !b.staffed(thread) {
 		return err
 	}
 	if thread.LastInboundAt.Add(episodeSources[thread.ConnectorID].window).After(time.Now()) {
@@ -235,6 +236,9 @@ func (b *Bridge) announceOptOuts(ctx context.Context, thread store.ChannelThread
 		return
 	}
 	for _, reached := range threads {
+		if !b.staffed(reached) {
+			continue
+		}
 		_, optedOut, err := b.optedOut(ctx, reached)
 		if err == nil {
 			err = b.announce(ctx, reached.ChannelID, noticeOptOut, optedOut)
@@ -245,11 +249,18 @@ func (b *Bridge) announceOptOuts(ctx context.Context, thread store.ChannelThread
 	}
 }
 
+// staffed is whether staff write in thread's channel through ChatBridge: a bridge channel where
+// ChatBridge runs. An agent channel, of an app without the bridge type or linked before ChatBridge
+// ran, holds only the agent, so it gets no staff notice or window field, as before ChatBridge.
+func (b *Bridge) staffed(thread store.ChannelThread) bool {
+	return b.chatBridge && thread.ChannelType() == store.BridgeChannelType
+}
+
 // announceRefusal announces the state a send on the shared send path (outbound: an agent's
 // reply or a staff message) was refused for, opted out or window closed, when the thread
 // channel does not show it yet. A failure costs the notice, not the refusal, so it is logged.
 func (b *Bridge) announceRefusal(ctx context.Context, thread store.ChannelThread, err error) {
-	if !b.chatBridge {
+	if !b.staffed(thread) {
 		return
 	}
 	n := noticeWindow

@@ -959,9 +959,15 @@ func (b *Bridge) take(ctx context.Context, app store.ConnectorOAuthClient, messa
 		ThreadParts:    read.ThreadParts,
 		StreamAppPK:    app.StreamAppPK,
 	}
-	// Why: only ChatBridge sends staff events of a bridge channel, and nothing here creates that
-	// channel type, so a deployment without it keeps new WhatsApp threads in agent channels.
-	if !b.chatBridge {
+	// Why: only ChatBridge sends staff events of a bridge channel, nothing here creates that
+	// channel type, and Chat turns ChatBridge on per app (chat.bridge_router_grpc), so a
+	// deployment without it, or an app without the type, keeps new WhatsApp threads in agent
+	// channels.
+	bridged, err := b.bridgesApp(ctx, thread)
+	if err != nil {
+		return store.ChannelThread{}, store.AgentConfig{}, nil, nil, err
+	}
+	if !bridged {
 		thread.Type = streamapp.AgentChannelType
 	}
 	_, err = b.store.ChannelThreads.Link(ctx, &thread)
@@ -1231,6 +1237,26 @@ func uploads(media []core.Media) []getstream.Attachment {
 		}
 	}
 	return attachments
+}
+
+// bridgesApp is whether a new thread of thread's app goes in a bridge channel: ChatBridge runs
+// and the app has the bridge channel type, which the operator makes when Chat's
+// chat.bridge_router_grpc is turned on for the app. Stream's answer is kept for a minute
+// (streamapp.Clients.ReadinessOf); an app Stream could not be asked about is an error, so the
+// message is tried again rather than linked to the wrong type for good.
+func (b *Bridge) bridgesApp(ctx context.Context, thread store.ChannelThread) (bool, error) {
+	if !b.chatBridge || thread.ChannelType() != store.BridgeChannelType {
+		return false, nil
+	}
+	bound, err := b.stream.ForApp(ctx, thread.CustomerID, thread.StreamAppPK)
+	if err != nil {
+		return false, err
+	}
+	readiness, err := b.stream.ReadinessOf(ctx, bound, store.BridgeChannelType)
+	if err != nil {
+		return false, err
+	}
+	return readiness.ChannelType != streamapp.TypeMissing, nil
 }
 
 // writeInto writes message into its thread channel as its author under the Stream message id

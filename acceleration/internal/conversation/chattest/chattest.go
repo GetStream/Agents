@@ -292,6 +292,17 @@ func (s *Server) RetentionRequests() []RetentionRequest {
 	return slices.Clone(s.db.retentionReqs)
 }
 
+// AppFor is what the app is when asked with apiKey now (SetApp, SetAppFor), for a test to put
+// back.
+func (s *Server) AppFor(apiKey string) App {
+	s.db.mu.Lock()
+	defer s.db.mu.Unlock()
+	if app, ok := s.db.keyed[apiKey]; ok {
+		return app
+	}
+	return s.db.app
+}
+
 // SetAppFor says what the app is when asked with one api key, so one server can stand in
 // for the deployment's app and a customer's at once. Every other key gets SetApp's.
 func (s *Server) SetAppFor(apiKey string, app App) {

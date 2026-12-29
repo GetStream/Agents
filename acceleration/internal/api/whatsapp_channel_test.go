@@ -2243,6 +2243,39 @@ func texts(messages []map[string]any) []string {
 	return found
 }
 
+// Defect: ChatBridge was a deployment switch, while Chat turns it on per app
+// (chat.bridge_router_grpc), so an app with it off got bridge channels nobody answers in. An app
+// without the bridge channel type keeps new WhatsApp threads in agent channels.
+func (s *WhatsAppChannelSuite) TestAnAppWithoutTheBridgeTypeGetsAnAgentChannel() {
+	bound, err := s.stream.ForApp(context.Background(), s.customerID(), 1)
+	s.Require().NoError(err)
+	key := bound.Identity.APIKey
+	app := s.chat.AppFor(key)
+	s.T().Cleanup(func() { s.chat.SetAppFor(key, app) })
+	without := app
+	without.ChannelTypes = maps.Clone(app.ChannelTypes)
+	delete(without.ChannelTypes, store.BridgeChannelType)
+	s.chat.SetAppFor(key, without)
+	// A bridge of its own, whose Stream clients have not kept what the app held before.
+	options := s.channelBridgeOptions(slog.New(slog.DiscardHandler))
+	options.Stream = streamapp.NewClients(s.apps, streamapp.ClientsOptions{})
+	fresh, err := channelbridge.New(options)
+	s.Require().NoError(err)
+	fresh.Start(context.Background(), s.router.AnswerQueued)
+	s.T().Cleanup(fresh.Close)
+	kept := s.router.channelBridge
+	s.router.channelBridge = fresh
+	s.T().Cleanup(func() { s.router.channelBridge = kept })
+	person := s.digits()
+
+	s.Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "hello")))
+
+	thread, err := s.store.ChannelThreads.Get(context.Background(), s.threadChannel(person))
+	s.Require().NoError(err)
+	s.Equal(streamapp.AgentChannelType+":"+thread.ChannelID, thread.CID())
+	s.took(1) // the agent's answer, sent before the test ends
+}
+
 // Catches a new WhatsApp thread written into a bridge channel on a deployment without ChatBridge
 // (chat.bridge_addr): nothing there creates that channel type or sends its staff events, so an
 // app without a safe bridge type would stop being answered. The thread stays in an agent channel.
