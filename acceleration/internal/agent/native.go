@@ -922,11 +922,16 @@ func (a *Agent) replyComplete(complete sts.ResponseComplete) {
 	delete(a.nativeReplyLine, complete.ResponseID)
 	historySaid := said
 	if complete.Interrupted && said != "" {
-		cutAt := time.Now()
-		if heard != nil && !heard.cutAt.IsZero() {
-			cutAt = heard.cutAt
+		var heardMs float64
+		var pulled bool
+		if heard != nil {
+			if !heard.cutAt.IsZero() {
+				heardMs, pulled = heard.heardAtLocked(heard.cutAt, heard.cutPaused)
+			} else {
+				now := time.Now()
+				heardMs, pulled = heard.heardAtLocked(now, a.pausedTotalAtLocked(now))
+			}
 		}
-		heardMs, pulled := heard.heardBy(cutAt)
 		var publishedMs float64
 		if heard != nil {
 			publishedMs = float64(heard.publishedUs.Load()) / 1000

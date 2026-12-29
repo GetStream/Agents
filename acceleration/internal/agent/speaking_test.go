@@ -1110,8 +1110,8 @@ func (s *AgentSuite) TestACascadeMultiSentenceCutRecordsCutInstantOnThePlayingSy
 	})
 }
 
-// A soft pause active during an in-flight chunk must be excluded from the heard time reported
-// when the caller cuts in.
+// A soft pause active during an in-flight chunk must be excluded from both the heard time
+// reported on cut and the published duration committed once the blocked publish unblocks.
 func (s *AgentSuite) TestAnInFlightChunkExcludesMutedPauseDuration() {
 	s.onFakeClock(func() {
 		var edge *heldPlayback
@@ -1130,9 +1130,7 @@ func (s *AgentSuite) TestAnInFlightChunkExcludesMutedPauseDuration() {
 		s.Require().Len(edge.heard(), 1, "the chunk never reached the edge")
 		time.Sleep(300 * time.Millisecond)
 		s.agent.mu.Lock()
-		s.agent.playoutPaused = true
-		s.agent.playoutPausedTurn = said.TurnID
-		s.agent.playoutPausedFrom = time.Now()
+		s.agent.startPlayoutPauseLocked(said.TurnID, time.Now())
 		s.agent.mu.Unlock()
 		time.Sleep(500 * time.Millisecond)
 		s.agent.Interrupt()
@@ -1141,5 +1139,228 @@ func (s *AgentSuite) TestAnInFlightChunkExcludesMutedPauseDuration() {
 		cut, _ := firstOf[Interrupted](s.reported())
 		s.Equal(said.TurnID, cut.SynthesisID)
 		s.InDelta(300, cut.HeardMs, 1, "500 ms muted pause must not count as heard")
+
+		s.eventually(func() bool {
+			s.agent.mu.Lock()
+			defer s.agent.mu.Unlock()
+			u := s.agent.heard[said.TurnID]
+			return u != nil && u.publishedUs.Load() > 0 && u.inflight.Load() == nil
+		}, "cut chunk never committed publishedUs")
+		s.agent.mu.Lock()
+		publishedMs := float64(s.agent.heard[said.TurnID].publishedUs.Load()) / 1000
+		s.agent.mu.Unlock()
+		s.InDelta(300, publishedMs, 1, "committed publishedUs must exclude the 500 ms muted pause")
+	})
+}
+
+// A soft pause that starts and resumes while a long chunk is still in flight must be excluded
+// from replyHeardLocked, Interrupted.HeardMs, and committed publishedUs when cut later.
+func (s *AgentSuite) TestAnInFlightChunkExcludesAMutedPauseThatResumedBeforeCut() {
+	s.onFakeClock(func() {
+		var edge *heldPlayback
+		s.edgeFactory = func(base *loopbackEdge) Edge {
+			edge = &heldPlayback{loopbackEdge: base, released: make(chan struct{})}
+			return edge
+		}
+		s.join(true)
+		line := "Tomorrow in Lisbon it will be sunny and warm with clear skies."
+		said := s.sayQuietly(line)
+		s.agent.mu.Lock()
+		s.agent.ratedVoice = s.agent.tts
+		s.agent.voicedChars, s.agent.voicedMs = 200, 10_000 // 20 chars/s -> 10 chars in 500 ms, 20 in 1000 ms
+		s.agent.mu.Unlock()
+
+		s.voice.emitter.Send(tts.AudioChunk{
+			SynthesisID: said.TurnID,
+			Audio:       audio.PcmData{Samples: loudFor(16_000, 4*time.Second), SampleRate: 16_000, Channels: 1},
+		})
+		synctest.Wait()
+		s.Require().Len(edge.heard(), 1, "the chunk never reached the edge")
+		time.Sleep(300 * time.Millisecond)
+		s.agent.mu.Lock()
+		s.agent.startPlayoutPauseLocked(said.TurnID, time.Now())
+		s.agent.mu.Unlock()
+		time.Sleep(500 * time.Millisecond)
+		s.agent.mu.Lock()
+		s.agent.clearPlayoutPauseLocked(time.Now())
+		s.agent.mu.Unlock()
+		time.Sleep(200 * time.Millisecond)
+
+		s.agent.mu.Lock()
+		heard, measured := s.agent.replyHeardLocked(line, time.Now())
+		s.agent.mu.Unlock()
+		s.True(measured)
+		s.Equal("Tomorrow", heard, "500 ms audible at 20 chars/s must exclude the resumed 500 ms pause")
+
+		s.agent.Interrupt()
+		s.eventually(func() bool { return countOf[Interrupted](s.reported()) == 1 }, "the line was never cut off")
+		cut, _ := firstOf[Interrupted](s.reported())
+		s.Equal(said.TurnID, cut.SynthesisID)
+		s.InDelta(500, cut.HeardMs, 1, "300 ms before pause plus 200 ms after resume must equal 500 ms")
+
+		s.eventually(func() bool {
+			s.agent.mu.Lock()
+			defer s.agent.mu.Unlock()
+			u := s.agent.heard[said.TurnID]
+			return u != nil && u.publishedUs.Load() > 0 && u.inflight.Load() == nil
+		}, "cut chunk never committed publishedUs")
+		s.agent.mu.Lock()
+		publishedMs := float64(s.agent.heard[said.TurnID].publishedUs.Load()) / 1000
+		s.agent.mu.Unlock()
+		s.InDelta(500, publishedMs, 1, "committed publishedUs must exclude the resumed 500 ms pause")
+	})
+}
+
+// On an unmarked edge, a soft pause that starts and resumes while the first chunk finishes
+// publishing normally must still be excluded when the caller interrupts later.
+func (s *AgentSuite) TestAnUnmarkedFirstChunkExcludesAMutedPauseThatResumedDuringItsPublish() {
+	s.onFakeClock(func() {
+		s.edgeFactory = func(base *loopbackEdge) Edge {
+			return &slowUnmarkedEdge{loopbackEdge: base, wait: 2 * time.Second}
+		}
+		s.join(true)
+		said := s.sayQuietly("Welcome to the clinic today.")
+
+		s.voice.emitter.Send(tts.AudioChunk{
+			SynthesisID: said.TurnID,
+			Audio:       audio.PcmData{Samples: loudFor(16_000, 4*time.Second), SampleRate: 16_000, Channels: 1},
+		})
+		time.Sleep(300 * time.Millisecond)
+		s.agent.mu.Lock()
+		s.agent.startPlayoutPauseLocked(said.TurnID, time.Now())
+		s.agent.mu.Unlock()
+		time.Sleep(500 * time.Millisecond)
+		s.agent.mu.Lock()
+		s.agent.clearPlayoutPauseLocked(time.Now())
+		s.agent.mu.Unlock()
+		time.Sleep(1200 * time.Millisecond)
+		synctest.Wait()
+		s.Require().Equal(1, countOf[Speaking](s.reported()), "Speaking was never emitted")
+
+		time.Sleep(500 * time.Millisecond)
+		s.agent.Interrupt()
+
+		s.eventually(func() bool { return countOf[Interrupted](s.reported()) == 1 }, "the line was never cut off")
+		cut, _ := firstOf[Interrupted](s.reported())
+		s.Equal(said.TurnID, cut.SynthesisID)
+		s.InDelta(2000, cut.HeardMs, 1, "2500 ms elapsed minus 500 ms resumed pause must equal 2000 ms")
+	})
+}
+
+// delayedReleaseEdge holds its first PublishAudio until releaseFirst is closed, independent of
+// DropSpeech, so a test can queue a newer turn before the old cut publish finishes returning.
+type delayedReleaseEdge struct {
+	*loopbackEdge
+	enteredFirst chan struct{}
+	releaseFirst chan struct{}
+	firstOnce    sync.Once
+	dropMu       sync.Mutex
+	drops        int
+}
+
+func (e *delayedReleaseEdge) PublishAudio(pcm audio.PcmData) error {
+	held := false
+	e.firstOnce.Do(func() {
+		held = true
+	})
+	if held {
+		close(e.enteredFirst)
+		<-e.releaseFirst
+	}
+	return e.loopbackEdge.PublishAudio(pcm)
+}
+
+func (e *delayedReleaseEdge) DropSpeech() {
+	e.dropMu.Lock()
+	e.drops++
+	e.dropMu.Unlock()
+	e.loopbackEdge.DropSpeech()
+}
+
+func (e *delayedReleaseEdge) dropCount() int {
+	e.dropMu.Lock()
+	defer e.dropMu.Unlock()
+	return e.drops
+}
+
+type delayedReleaseGatedEdge struct {
+	*delayedReleaseEdge
+}
+
+func (e delayedReleaseGatedEdge) PublishAudioGated(pcm audio.PcmData, _ PlayoutMarks, abandoned func() bool) error {
+	if abandoned != nil && abandoned() {
+		return nil
+	}
+	return e.PublishAudio(pcm)
+}
+
+// A late-returning cut publish on an ungated edge must not drop speech already queued for a
+// newer turn.
+func (s *AgentSuite) TestALateCutPublishOnAnUngatedEdgeDoesNotDropANewerTurnsAudio() {
+	s.onFakeClock(func() {
+		edge := &delayedReleaseEdge{
+			loopbackEdge: newLoopbackEdge(),
+			enteredFirst: make(chan struct{}),
+			releaseFirst: make(chan struct{}),
+		}
+		a := startNativeReply(s.T(), edge, "First reply.")
+		defer a.Close()
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			a.replyAudio(replySilence(2 * time.Second))
+		}()
+		<-edge.enteredFirst
+
+		a.Interrupt()
+		dropsBeforeNewTurn := edge.dropCount()
+
+		a.replyStarted(sts.ResponseStarted{ResponseID: "r2", Generation: 2})
+		a.saidNative(sts.OutputTranscript{ResponseID: "r2", Mode: stt.ModeDelta, Text: "Second reply."})
+		a.replyAudio(sts.AudioChunk{ResponseID: "r2", Audio: audio.PcmData{Samples: loudFor(24_000, 100*time.Millisecond), SampleRate: 24_000, Channels: 1}})
+		s.Require().Len(edge.heard(), 1, "newer turn's audio never reached the edge")
+
+		close(edge.releaseFirst)
+		<-done
+
+		s.Equal(dropsBeforeNewTurn, edge.dropCount(), "late cut publish must not drop speech once a newer turn has queued audio")
+		s.Len(edge.heard(), 2, "newer turn's audio must remain queued")
+	})
+}
+
+// A late-returning cut publish on a gated edge must not invoke DropSpeech again or drop
+// speech already queued for a newer turn.
+func (s *AgentSuite) TestALateCutPublishOnAGatedEdgeDoesNotDropANewerTurnsAudio() {
+	s.onFakeClock(func() {
+		base := &delayedReleaseEdge{
+			loopbackEdge: newLoopbackEdge(),
+			enteredFirst: make(chan struct{}),
+			releaseFirst: make(chan struct{}),
+		}
+		edge := delayedReleaseGatedEdge{delayedReleaseEdge: base}
+		a := startNativeReply(s.T(), edge, "First reply.")
+		defer a.Close()
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			a.replyAudio(replySilence(2 * time.Second))
+		}()
+		<-base.enteredFirst
+
+		a.Interrupt()
+		dropsBeforeNewTurn := base.dropCount()
+
+		a.replyStarted(sts.ResponseStarted{ResponseID: "r2", Generation: 2})
+		a.saidNative(sts.OutputTranscript{ResponseID: "r2", Mode: stt.ModeDelta, Text: "Second reply."})
+		a.replyAudio(sts.AudioChunk{ResponseID: "r2", Audio: audio.PcmData{Samples: loudFor(24_000, 100*time.Millisecond), SampleRate: 24_000, Channels: 1}})
+		s.Require().Len(base.heard(), 1, "newer turn's audio never reached the edge")
+
+		close(base.releaseFirst)
+		<-done
+
+		s.Equal(dropsBeforeNewTurn, base.dropCount(), "gated edge must not call DropSpeech on late cut return")
+		s.Len(base.heard(), 2, "newer turn's audio must remain queued")
 	})
 }

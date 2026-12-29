@@ -31,13 +31,15 @@ type MessageSpan struct {
 }
 
 // inflightChunk is an audio chunk whose edge publish has not returned yet. Holding its
-// base publishedUs alongside its queue instant lets a reader measure what could have played
-// before the cut without double-counting or dropping audio across the publish return.
+// base publishedUs alongside its queue instant and pause snapshot lets a reader measure
+// what could have played before the cut without double-counting or dropping audio across
+// the publish return.
 type inflightChunk struct {
-	baseUs     int64
-	queuedAt   time.Time
-	durationUs int64
-	unmarked   bool
+	baseUs        int64
+	queuedAt      time.Time
+	pausedAtQueue time.Duration
+	durationUs    int64
+	unmarked      bool
 }
 
 // utterance is one synthesis on its way to the caller, kept so that the moment it starts
@@ -54,10 +56,12 @@ type utterance struct {
 	timings []tts.WordTiming
 	// closed is set once a streaming voice was told the utterance is over. Agent.mu guards it.
 	closed bool
-	// cutAt records when the utterance was interrupted, so a chunk publish returning after
-	// the cut measures what was heard up to the cut rather than when the publish unblocked.
-	// Agent.mu guards it.
-	cutAt time.Time
+	// cutAt and cutPaused record when the utterance was interrupted and the cumulative
+	// soft-pause duration at that instant, so a chunk publish returning after the cut
+	// measures what was heard up to the cut even after dropSpeech clears an active pause.
+	// Agent.mu guards both.
+	cutAt     time.Time
+	cutPaused time.Duration
 	// published is set once any of its audio went to the edge.
 	published atomic.Bool
 	// abandoned is set once its turn is abandoned, checked lock-free under the edge queue lock
@@ -102,6 +106,28 @@ func (u *utterance) FirstAudiblePulled(at time.Time) {
 	goroutine.Go(u.agent.ctx, func() { u.agent.announce(u, at, 0) })
 }
 
+// firstAudiblePulledAt records the first audible instant for an unmarked edge whose first
+// chunk was queued at at, pairing it with the cumulative pause snapshot taken at queue time
+// because soft pauses may have started and resumed while the publish waited.
+func (u *utterance) firstAudiblePulledAt(at time.Time, pausedAtQueue time.Duration) {
+	if u == nil || u.pulledAt.Load() != 0 {
+		return
+	}
+	if u.agent == nil {
+		u.pulledAt.CompareAndSwap(0, at.UnixNano())
+		return
+	}
+	u.agent.mu.Lock()
+	if u.pulledAt.Load() != 0 {
+		u.agent.mu.Unlock()
+		return
+	}
+	u.pausedAtStart = pausedAtQueue
+	u.pulledAt.Store(at.UnixNano())
+	u.agent.mu.Unlock()
+	goroutine.Go(u.agent.ctx, func() { u.agent.announce(u, at, 0) })
+}
+
 // marks is what the edge is told to report the utterance's first frames to, nil once the
 // track has taken them.
 func (u *utterance) marks() PlayoutMarks {
@@ -121,18 +147,20 @@ func (u *utterance) sent(durationMs float64) (first bool) {
 	return !u.published.Swap(true)
 }
 
-// beginPublish marks a chunk of durationMs as accepted by the edge at queuedAt, so a cut
-// arriving while the publish waits for room counts what could have played of it. unmarked is
-// true when the edge reports no playout marks and queuedAt is also the first audible instant.
-func (u *utterance) beginPublish(queuedAt time.Time, durationMs float64, unmarked bool) {
+// beginPublish marks a chunk of durationMs as accepted by the edge at queuedAt with the
+// cumulative soft-pause snapshot pausedAtQueue, so a cut arriving while the publish waits
+// for room counts what could have played of it. unmarked is true when the edge reports no
+// playout marks and queuedAt is also the first audible instant.
+func (u *utterance) beginPublish(queuedAt time.Time, pausedAtQueue time.Duration, durationMs float64, unmarked bool) {
 	if u == nil {
 		return
 	}
 	u.inflight.Store(&inflightChunk{
-		baseUs:     u.publishedUs.Load(),
-		queuedAt:   queuedAt,
-		durationUs: int64(durationMs * 1000),
-		unmarked:   unmarked,
+		baseUs:        u.publishedUs.Load(),
+		queuedAt:      queuedAt,
+		pausedAtQueue: pausedAtQueue,
+		durationUs:    int64(durationMs * 1000),
+		unmarked:      unmarked,
 	})
 }
 
@@ -145,33 +173,40 @@ func (u *utterance) clearInflight() {
 	u.inflight.Store(nil)
 }
 
-// startedAt is when the caller could first hear u, in Unix nanoseconds, or 0 if not yet.
-// On an edge without playout marks whose first chunk is still publishing, it falls back to
-// that chunk's queue instant.
-func (u *utterance) startedAt() (pulled int64, fromInflight bool) {
+// startedAtLocked is when the caller could first hear u, in Unix nanoseconds, along with
+// the cumulative soft-pause duration at that instant and whether u has started. On an edge
+// without playout marks whose first chunk is still publishing, it falls back to that chunk's
+// queue instant and pause snapshot. Agent.mu must be held.
+func (u *utterance) startedAtLocked() (pulled int64, pausedAtStart time.Duration, ok bool) {
 	if u == nil {
-		return 0, false
+		return 0, 0, false
 	}
 	if pulled := u.pulledAt.Load(); pulled != 0 {
-		return pulled, false
+		return pulled, u.pausedAtStart, true
 	}
 	if cur := u.inflight.Load(); cur != nil && cur.unmarked {
-		return cur.queuedAt.UnixNano(), true
+		return cur.queuedAt.UnixNano(), cur.pausedAtQueue, true
 	}
-	return 0, false
+	// A concurrent publish without an agent can commit pulledAt and clear inflight between
+	// the two atomic loads above, so re-check pulledAt before concluding u has not started.
+	if pulled := u.pulledAt.Load(); pulled != 0 {
+		return pulled, u.pausedAtStart, true
+	}
+	return 0, 0, false
 }
 
-// publishedMsByLocked is how much of u's audio could have played by now, in milliseconds:
-// every completed publish, plus the part of an in-flight chunk that could have played
-// between its queuing and now, excluding muted pauses. Agent.mu must be held.
-func (u *utterance) publishedMsByLocked(now time.Time) float64 {
+// publishedMsAtLocked is how much of u's audio could have played by now, given the agent's
+// cumulative soft-pause duration pausedAtNow at that instant: every completed publish, plus
+// the part of an in-flight chunk that could have played between its queuing and now,
+// excluding muted pauses. Agent.mu must be held.
+func (u *utterance) publishedMsAtLocked(now time.Time, pausedAtNow time.Duration) float64 {
 	if u == nil {
 		return 0
 	}
 	if cur := u.inflight.Load(); cur != nil {
 		elapsed := now.Sub(cur.queuedAt)
 		if u.agent != nil {
-			elapsed -= u.agent.pausedSinceLocked(u.agent.pausedTotalAtLocked(cur.queuedAt), now)
+			elapsed -= max(0, pausedAtNow-cur.pausedAtQueue)
 		}
 		playedUs := max(int64(0), min(cur.durationUs, elapsed.Microseconds()))
 		return float64(cur.baseUs+playedUs) / 1000
@@ -179,29 +214,39 @@ func (u *utterance) publishedMsByLocked(now time.Time) float64 {
 	return float64(u.publishedUs.Load()) / 1000
 }
 
-// heardBy is how much of it had been heard by now, in milliseconds: from when the track
-// took its first audible frame, excluding any muted pause intervals, and never more than was
-// published or could have played of an in-flight chunk. False for one the track has not
-// started on. Agent.mu must be held.
+// heardBy is how much of u had been heard by now, in milliseconds, using the agent's live
+// cumulative soft-pause duration at now. Agent.mu must be held.
 func (u *utterance) heardBy(now time.Time) (float64, bool) {
 	if u == nil {
 		return 0, false
 	}
-	pulled, fromInflight := u.startedAt()
-	if pulled == 0 {
+	var pausedAtNow time.Duration
+	if u.agent != nil {
+		pausedAtNow = u.agent.pausedTotalAtLocked(now)
+	}
+	return u.heardAtLocked(now, pausedAtNow)
+}
+
+// heardAtLocked is how much of it had been heard by now, in milliseconds, given the agent's
+// cumulative soft-pause duration pausedAtNow at that instant: from when the track took its
+// first audible frame, excluding muted pause intervals, and never more than was published or
+// could have played of an in-flight chunk. False for one the track has not started on.
+// Agent.mu must be held.
+func (u *utterance) heardAtLocked(now time.Time, pausedAtNow time.Duration) (float64, bool) {
+	if u == nil {
+		return 0, false
+	}
+	pulled, pausedAtStart, ok := u.startedAtLocked()
+	if !ok {
 		return 0, false
 	}
 	pulledAt := time.Unix(0, pulled)
 	elapsed := now.Sub(pulledAt)
 	if u.agent != nil {
-		pausedAtStart := u.pausedAtStart
-		if fromInflight {
-			pausedAtStart = u.agent.pausedTotalAtLocked(pulledAt)
-		}
-		elapsed -= u.agent.pausedSinceLocked(pausedAtStart, now)
+		elapsed -= max(0, pausedAtNow-pausedAtStart)
 	}
 	heard := float64(elapsed) / 1e6
-	return max(0, min(heard, u.publishedMsByLocked(now))), true
+	return max(0, min(heard, u.publishedMsAtLocked(now, pausedAtNow))), true
 }
 
 // publishChunk sends pcm of heard's turn to the edge, tracking it while the publish waits so
@@ -210,6 +255,7 @@ func (u *utterance) heardBy(now time.Time) (float64, bool) {
 // edge error. ErrCallLeft is returned without failing the agent or counting the chunk.
 func (a *Agent) publishChunk(turnID string, heard *utterance, pcm audio.PcmData, durationMs float64) (queued time.Time, cut bool, err error) {
 	queued = time.Now()
+	pausedAtQueue := a.pausedTotalSnapshotAt(queued)
 	marked, marks := a.options.Edge.(MarkedPlayout)
 	gated, hasGate := a.options.Edge.(GatedPlayout)
 	playoutMarks := a.carried.marked(withUtterance(a.turns.marksFor(turnID), heard))
@@ -222,14 +268,15 @@ func (a *Agent) publishChunk(turnID string, heard *utterance, pcm audio.PcmData,
 				took = !gone
 				if !gone {
 					queued = time.Now()
-					heard.beginPublish(queued, durationMs, !marks)
+					pausedAtQueue = a.pausedTotalSnapshotAt(queued)
+					heard.beginPublish(queued, pausedAtQueue, durationMs, !marks)
 				}
 				return gone
 			}
 		}
 		err = gated.PublishAudioGated(pcm, playoutMarks, abandoned)
 	} else {
-		heard.beginPublish(queued, durationMs, !marks)
+		heard.beginPublish(queued, pausedAtQueue, durationMs, !marks)
 		if marks {
 			err = marked.PublishAudioMarked(pcm, playoutMarks)
 		} else {
@@ -248,13 +295,15 @@ func (a *Agent) publishChunk(turnID string, heard *utterance, pcm audio.PcmData,
 	var cutAt time.Time
 	var paused time.Duration
 	if cut {
-		if heard != nil {
+		var cutPaused time.Duration
+		if heard != nil && !heard.cutAt.IsZero() {
 			cutAt = heard.cutAt
-		}
-		if cutAt.IsZero() {
+			cutPaused = heard.cutPaused
+		} else {
 			cutAt = time.Now()
+			cutPaused = a.pausedTotalAtLocked(cutAt)
 		}
-		paused = a.pausedSinceLocked(a.pausedTotalAtLocked(queued), cutAt)
+		paused = max(0, cutPaused-pausedAtQueue)
 	}
 	a.mu.Unlock()
 	counted := durationMs
@@ -268,13 +317,15 @@ func (a *Agent) publishChunk(turnID string, heard *utterance, pcm audio.PcmData,
 		// An edge without marks cannot say when the track took the first chunk, so it counts as
 		// heard from when it was queued, and cuts during or right after its publish match what
 		// played. That instant may include up to 400 ms of earlier speech still held ahead.
-		heard.FirstAudiblePulled(queued)
+		heard.firstAudiblePulledAt(queued, pausedAtQueue)
 	}
-	// Clear inflight only after sent and FirstAudiblePulled have committed so a concurrent
+	// Clear inflight only after sent and firstAudiblePulledAt have committed so a concurrent
 	// reader never sees a window where neither inflight nor publishedUs reflects the chunk.
 	heard.clearInflight()
-	if cut {
-		a.dropSpeech()
+	// A gated edge checks abandonment under its own queue lock before enqueuing, so only an
+	// ungated edge or an unknown reply without an utterance can leave a late cut chunk queued.
+	if cut && took && (!hasGate || heard == nil) {
+		a.dropCutSpeech()
 	}
 	return queued, cut, err
 }
@@ -395,12 +446,15 @@ func (a *Agent) sendingLocked(turnID, synthesisID, text string, message MessageS
 	heard.message.End = max(heard.message.End, message.End)
 }
 
-// recordCutLocked stamps cutAt on every open utterance of turnID that does not have one yet,
-// so a chunk publish returning after the cut measures what played up to now. Agent.mu must be held.
+// recordCutLocked stamps cutAt and cutPaused on every open utterance of turnID that does not
+// have one yet, so a chunk publish returning after the cut measures what played up to now.
+// Agent.mu must be held.
 func (a *Agent) recordCutLocked(turnID string, now time.Time) {
+	cutPaused := a.pausedTotalAtLocked(now)
 	for _, heard := range a.heard {
 		if heard.turnID == turnID && heard.cutAt.IsZero() {
 			heard.cutAt = now
+			heard.cutPaused = cutPaused
 		}
 	}
 }
@@ -577,7 +631,7 @@ func (a *Agent) cutShortLocked(turnID string, now time.Time) cutShort {
 			if heard.turnID != turnID {
 				continue
 			}
-			pulled, _ := heard.startedAt()
+			pulled, _, _ := heard.startedAtLocked()
 			if pulled > latest || (pulled > 0 && pulled == latest && (cut == nil || heard.message.End > cut.message.End)) {
 				cut, latest = heard, pulled
 			}
@@ -622,7 +676,7 @@ func (a *Agent) replyHeardLocked(reply string, now time.Time) (string, bool) {
 			if start < 0 || heard.message.Start < start {
 				start = heard.message.Start
 			}
-			pulled, _ := heard.startedAt()
+			pulled, _, _ := heard.startedAtLocked()
 			if pulled > latest || (pulled > 0 && pulled == latest && (playing == nil || heard.message.End > playing.message.End)) {
 				playing, playingFromTail, latest = heard, tail, pulled
 			}

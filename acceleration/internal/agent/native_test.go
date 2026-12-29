@@ -2701,3 +2701,43 @@ func (s *AgentSuite) TestANativeChunkDroppedByGateAfterCutDoesNotInflateInterrup
 		s.Equal([]llm.Message{{Role: llm.Assistant, Content: thirdOfTheLateReply}}, a.History())
 	})
 }
+
+// A native reply soft-paused 300 ms into a 4 s chunk and cut 500 ms later must exclude the
+// muted pause consistently across Interrupted.HeardMs, model.Interrupt, and history truncation.
+func (s *AgentSuite) TestANativeReplyPausedThenCutDuringLongChunkKeepsHeardMsModelAndHistoryAligned() {
+	s.onFakeClock(func() {
+		edge := &heldPlayback{loopbackEdge: newLoopbackEdge(), released: make(chan struct{})}
+		a, model, events := s.startNativeWithStubSTS(edge)
+		defer a.Close()
+		source, p := runNative(a)
+
+		words := make([]string, 40)
+		for i := range words {
+			words[i] = "w" + strconv.Itoa(10+i)
+		}
+		said := strings.Join(words, " ")
+		source <- sts.ResponseStarted{ResponseID: "r1", Generation: 1}
+		source <- sts.OutputTranscript{ResponseID: "r1", Mode: stt.ModeDelta, Text: said}
+		source <- replySilence(4 * time.Second)
+		synctest.Wait()
+		s.Require().Len(edge.heard(), 1, "the chunk never reached the edge")
+
+		time.Sleep(300 * time.Millisecond)
+		a.mu.Lock()
+		a.startPlayoutPauseLocked("r1", time.Now())
+		a.mu.Unlock()
+		time.Sleep(500 * time.Millisecond)
+		a.Interrupt()
+		source <- sts.ResponseComplete{ResponseID: "r1", Generation: 1, Interrupted: true, AudioDurationMs: 4000}
+		close(source)
+		p.running.Wait()
+		synctest.Wait()
+
+		cut, ok := firstOf[Interrupted](events.seen())
+		s.Require().True(ok, "no Interrupted event was emitted")
+		s.Equal("r1", cut.SynthesisID)
+		s.InDelta(300, cut.HeardMs, 1)
+		s.Equal([]int{300}, model.interruptedMs())
+		s.Equal([]llm.Message{{Role: llm.Assistant, Content: strings.Join(words[:3], " ")}}, a.History())
+	})
+}

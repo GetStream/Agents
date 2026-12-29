@@ -694,6 +694,7 @@ type Agent struct {
 	playoutPausedFrom time.Time
 	playoutHolds      map[string]struct{}
 	pausedTotal       time.Duration
+	pauseSnapshot     atomic.Pointer[pauseState]
 	voicedPausedAt    time.Duration
 	playoutPauseTimer *time.Timer
 	// The native agent's own state. A speech-to-speech model takes one stream, so bound
@@ -5841,11 +5842,21 @@ func (a *Agent) speechPending() bool {
 
 // dropSpeech throws away speech the agent has published but the caller has not heard yet,
 // which never goes out to be heard back as its echo either.
-func (a *Agent) dropSpeech() {
+func (a *Agent) dropSpeech() { a.dropSpeechIf(false) }
+
+// dropCutSpeech drops speech left on an ungated edge by a late cut publish unless a newer
+// non-abandoned turn has already queued or started publishing audio.
+func (a *Agent) dropCutSpeech() { a.dropSpeechIf(true) }
+
+func (a *Agent) dropSpeechIf(onlyIdle bool) {
 	a.playoutMu.Lock()
 	defer a.playoutMu.Unlock()
 	now := time.Now()
 	a.mu.Lock()
+	if onlyIdle && a.hasActiveAudioLocked() {
+		a.mu.Unlock()
+		return
+	}
 	paused, pausedFrom := a.clearPlayoutPauseLocked(now)
 	a.mu.Unlock()
 	if playout, ok := a.options.Edge.(Playout); ok {
@@ -5858,6 +5869,28 @@ func (a *Agent) dropSpeech() {
 		a.voiceOut.dropped(dropAt)
 		a.mu.Unlock()
 	}
+}
+
+// hasActiveAudioLocked reports whether any non-abandoned turn has already queued or started
+// publishing audio, so a late cut publish from an older turn does not drop it. Agent.mu must
+// be held.
+func (a *Agent) hasActiveAudioLocked() bool {
+	if a.voiced != "" {
+		if _, gone := a.abandoned[a.voiced]; !gone {
+			return true
+		}
+	}
+	for _, u := range a.heard {
+		if _, gone := a.abandoned[u.turnID]; !gone && (u.published.Load() || u.inflight.Load() != nil) {
+			return true
+		}
+	}
+	for _, u := range a.tailHeard {
+		if _, gone := a.abandoned[u.turnID]; !gone && u.published.Load() {
+			return true
+		}
+	}
+	return false
 }
 
 // speaking reports whether a turn is still the one the agent is on.
