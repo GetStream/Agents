@@ -51,7 +51,8 @@ func (s *Server) syncAppChatRetention(ctx context.Context, customerID string) (b
 	// deployment Stream app are skipped without recording fallback writes or refreshing tokens.
 	pin, err := s.stream.Placed(ctx, customerID)
 	if err != nil {
-		if errors.Is(err, streamapp.ErrReadOnly) ||
+		if errors.Is(err, streamapp.ErrNoIdentity) ||
+			errors.Is(err, streamapp.ErrReadOnly) ||
 			errors.Is(err, streamapp.ErrStreamAppDisconnected) ||
 			errors.Is(err, streamapp.ErrStreamAppMoved) ||
 			errors.Is(err, streamapp.ErrDeploymentAppUnknown) {

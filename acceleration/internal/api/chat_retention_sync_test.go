@@ -134,8 +134,9 @@ func (s *ChatRetentionSyncSuite) TestPolicyChangesUpdateDeleteAndRespectOrgCeili
 func (s *ChatRetentionSyncSuite) TestFallbackAppDoesNotMutateSharedDeploymentApp() {
 	// No giveApp call: this customer falls back to the shared deployment Stream app.
 	s.putAppPolicy("30d")
-	_, ok := s.chat.AgentRetentionRule(s.chat.Key)
+	_, ok := s.chat.AgentRetentionRule(suiteStreamKey)
 	s.False(ok, "a customer sharing the deployment Stream app must not overwrite its retention rule")
+	s.Empty(s.chat.RetentionRequests(), "a fallback customer must not send retention_policy requests to the deployment app")
 }
 
 func (s *ChatRetentionSyncSuite) TestMissingAgentChannelTypeAndTransientChatErrorsAreNonFatalAndReconciled() {
