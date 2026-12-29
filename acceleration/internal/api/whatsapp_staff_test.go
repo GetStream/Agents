@@ -201,15 +201,20 @@ func (s *WhatsAppChannelSuite) TestARemovedStaffReactionShowsTheOneLeft() {
 	}
 	react("staff-a", "love")
 	react("staff-b", "like")
+	react("staff-c", "wow")
 	react(thread.PersonUserID(), "haha")
 
 	unreact("staff-a", "love")
+	unreact("staff-c", "wow")
 	unreact("staff-b", "like")
 
-	s.JSONEq(`{"messaging_product": "whatsapp", "recipient_type": "individual", "to": "+`+thread.ThreadKey+`",
-		"type": "reaction", "reaction": {"message_id": "`+person+`", "emoji": "👍"}}`, s.sentBody(1))
-	s.JSONEq(`{"messaging_product": "whatsapp", "recipient_type": "individual", "to": "+`+thread.ThreadKey+`",
-		"type": "reaction", "reaction": {"message_id": "`+person+`", "emoji": ""}}`, s.sentBody(2))
+	shown := func(index int, emoji string) {
+		s.JSONEq(`{"messaging_product": "whatsapp", "recipient_type": "individual", "to": "+`+thread.ThreadKey+`",
+			"type": "reaction", "reaction": {"message_id": "`+person+`", "emoji": "`+emoji+`"}}`, s.sentBody(index))
+	}
+	shown(1, "😮") // the latest of the two left
+	shown(2, "👍")
+	shown(3, "")
 }
 
 // Chat's reaction types are words; WhatsApp takes an emoji, and refuses a word.

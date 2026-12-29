@@ -2276,6 +2276,34 @@ func (s *WhatsAppChannelSuite) TestAnAppWithoutTheBridgeTypeGetsAnAgentChannel()
 	s.took(1) // the agent's answer, sent before the test ends
 }
 
+// Defect: every inbound message asked Stream which channel types its app has, so a failed
+// GetApp answered 500 for a minute for every person of the app. A thread linked already keeps its
+// channel's type, and its messages are taken while Stream fails.
+func (s *WhatsAppChannelSuite) TestALinkedThreadsMessageIsTakenWhileStreamCannotSayTheTypes() {
+	person := s.digits()
+	s.Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "hello")))
+	s.settled()
+	linked := s.threadChannel(person)
+	s.Require().NotEmpty(linked)
+
+	options := s.channelBridgeOptions(slog.New(slog.DiscardHandler))
+	options.Stream = streamapp.NewClients(s.apps, streamapp.ClientsOptions{})
+	fresh, err := channelbridge.New(options)
+	s.Require().NoError(err)
+	fresh.Start(context.Background(), s.router.AnswerQueued)
+	s.T().Cleanup(fresh.Close)
+	kept := s.router.channelBridge
+	s.router.channelBridge = fresh
+	s.T().Cleanup(func() { s.router.channelBridge = kept })
+
+	s.chat.Fail(http.MethodGet, "/api/v2/app")
+	s.T().Cleanup(func() { s.chat.Heal(http.MethodGet, "/api/v2/app") })
+
+	s.Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "one more thing")), "taken while Stream's GetApp fails")
+	s.chat.Heal(http.MethodGet, "/api/v2/app")
+	s.took(2) // the reply to it leaves before the next test's provider is in place
+}
+
 // Catches a new WhatsApp thread written into a bridge channel on a deployment without ChatBridge
 // (chat.bridge_addr): nothing there creates that channel type or sends its staff events, so an
 // app without a safe bridge type would stop being answered. The thread stays in an agent channel.

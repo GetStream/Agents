@@ -1660,12 +1660,18 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 			return held["type"] == kind && held["user_id"] == user
 		})
 	case r.Method == http.MethodPost && parts[len(parts)-1] == "reactions":
-		// A query of a message's reactions, by the user_id its filter names.
+		// A query of a message's reactions, by the user_id its filter names, oldest first, or
+		// newest first for a sort on created_at with direction -1.
 		id, filter := parts[len(parts)-2], body["filter"].(map[string]any)
 		found := []map[string]any{}
 		for _, held := range db.reactions[id] {
 			if filter["user_id"] == nil || held["user_id"] == filter["user_id"] {
 				found = append(found, held)
+			}
+		}
+		if sort, _ := body["sort"].([]any); len(sort) > 0 {
+			if first, _ := sort[0].(map[string]any); first["field"] == "created_at" && first["direction"] == float64(-1) {
+				slices.Reverse(found)
 			}
 		}
 		result["reactions"] = found

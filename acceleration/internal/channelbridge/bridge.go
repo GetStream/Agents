@@ -963,9 +963,19 @@ func (b *Bridge) take(ctx context.Context, app store.ConnectorOAuthClient, messa
 	// channel type, and Chat turns ChatBridge on per app (chat.bridge_router_grpc), so a
 	// deployment without it, or an app without the type, keeps new WhatsApp threads in agent
 	// channels.
-	bridged, err := b.bridgesApp(ctx, thread)
-	if err != nil {
+	// A thread linked already keeps its channel's type (Link), so Stream is asked only for a new
+	// one: a Stream outage then holds back no message of a thread linked before.
+	key := store.ChannelThreadKey{ConnectorID: thread.ConnectorID, ProviderUnitID: thread.ProviderUnitID, ThreadKey: thread.ThreadKey}
+	existing, err := b.store.ChannelThreads.GetByKey(ctx, thread.CustomerID, key)
+	if err != nil && !errors.Is(err, store.ErrNoChannelThread) {
 		return store.ChannelThread{}, store.AgentConfig{}, nil, nil, err
+	}
+	linked := err == nil && existing.ClosedAt.IsZero()
+	bridged := false
+	if !linked {
+		if bridged, err = b.bridgesApp(ctx, thread); err != nil {
+			return store.ChannelThread{}, store.AgentConfig{}, nil, nil, err
+		}
 	}
 	if !bridged {
 		thread.Type = streamapp.AgentChannelType
