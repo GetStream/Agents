@@ -1,9 +1,11 @@
 // Package appliedcompute reaches open-weight models on Applied Compute's inference API.
 //
 // Applied Compute serves open-weight models and checkpoints its customers train on AC2,
-// behind one OpenAI-compatible chat completions endpoint. A request names the deployment
-// it goes to, as <project>/<name>, so the model id in a routing entry is that serving
-// name rather than the Hugging Face one.
+// behind one OpenAI-compatible chat completions endpoint. A dedicated deployment is
+// named <project>/<name> and a serverless model by its catalog slug, with no project
+// prefix, so the model id in a routing entry is Applied Compute's name rather than the
+// Hugging Face one. Serverless requests stay in the US when AC2_BASE_URL is
+// https://us.inference.appliedcompute.com/v1.
 package appliedcompute
 
 import (
