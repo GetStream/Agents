@@ -671,6 +671,7 @@ func (s *MeteringSuite) TestGeminiLiveDuplexBillsAudioAndVideoSecondsPlusThinkin
 		s.Zero(row.CostMicros, "ResponseComplete row must remain free for session-billed duplex")
 		s.Positive(row.InputTokens, "the reply keeps its tokens")
 		s.Zero(row.BaseCostMicros, "the token rows carry the vendor's cost of the reply's tokens")
+		s.Empty(row.Attributes[routing.AttributeFreeCostMicros], "not given away; billed on the token rows")
 	}
 
 	s.Positive(audioSecs, "audio-only seconds before the first video frame must bill at the audio rate")

@@ -234,10 +234,10 @@ func (s *RoutingSuite) TestGPTLiveCostsWhatOpenAIBills() {
 		minute := Stat{Meters: pricing.Quantities{pricing.SessionSeconds: 60}}
 		s.EqualValues(50_000, vendorCost(list, STS, live, minute), "%s: $0.05/min active audio session", model)
 
-		// The reply's row carries the caller's audio for its timing. The session's seconds
-		// already cover it, so a rate here would count the vendor's cost twice.
-		reply := Stat{Usage: Usage{AudioMs: 60_000}, Free: true}
-		s.Zero(vendorCost(list, STS, live, reply), "%s: the reply costs nothing beside the session", model)
+		// OpenAI bills the open session only, with no separate audio charge, so audio_ms
+		// carries no rate in vendor.json.
+		audio := Stat{Usage: Usage{AudioMs: 60_000}}
+		s.Zero(vendorCost(list, STS, live, audio), "%s: audio_ms has no separate rate", model)
 	}
 }
 
