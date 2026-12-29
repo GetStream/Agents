@@ -329,22 +329,24 @@ func (s *StreamEdgeSuite) TestSpeakerKeepsOpusEncoderWarmAcrossBriefChunkGapAndR
 	s.drain(talker)
 	talker.mu.Lock()
 	enc := talker.gopusEnc
-	s.Require().NotNil(enc, "encoder must stay warm after a single empty frame")
 	talker.mu.Unlock()
+	s.Require().NotNil(enc, "encoder must stay warm after a single empty frame")
 
 	for range silenceRefreshFrames - 2 {
 		_, err := talker.NextSample(s.ctx)
 		s.Require().NoError(err)
 	}
 	talker.mu.Lock()
-	s.Same(enc, talker.gopusEnc, "encoder must remain warm before silenceRefreshFrames")
+	warmEnc := talker.gopusEnc
 	talker.mu.Unlock()
+	s.Same(enc, warmEnc, "encoder must remain warm before silenceRefreshFrames")
 
 	_, err := talker.NextSample(s.ctx)
 	s.Require().NoError(err)
 	talker.mu.Lock()
-	s.Nil(talker.gopusEnc, "encoder must be released once continuous silence reaches silenceRefreshFrames")
+	releasedEnc := talker.gopusEnc
 	talker.mu.Unlock()
+	s.Nil(releasedEnc, "encoder must be released once continuous silence reaches silenceRefreshFrames")
 }
 
 func (s *StreamEdgeSuite) TestSpeakerReinitializesEncoderOnRateChangeAfterBriefGap() {
@@ -354,16 +356,20 @@ func (s *StreamEdgeSuite) TestSpeakerReinitializesEncoderOnRateChangeAfterBriefG
 	s.Require().NoError(talker.Write(speech(44_100, 40)))
 	s.Require().NoError(talker.Write(speech(44_100, 40)))
 	talker.mu.Lock()
-	s.Require().Equal(48_000, talker.encRate)
-	s.Require().NotNil(talker.resampler)
+	initialRate := talker.encRate
+	initialResampler := talker.resampler
 	talker.mu.Unlock()
+	s.Require().Equal(48_000, initialRate)
+	s.Require().NotNil(initialResampler)
 	s.drain(talker)
 
 	s.Require().NoError(talker.Write(speech(24_000, 40)))
 	talker.mu.Lock()
-	s.Equal(24_000, talker.encRate, "rate change during a quiet gap must reopen the encoder natively")
-	s.Nil(talker.resampler, "reopening the encoder after a quiet gap must clear the prior resampler")
+	reopenedRate := talker.encRate
+	reopenedResampler := talker.resampler
 	talker.mu.Unlock()
+	s.Equal(24_000, reopenedRate, "rate change during a quiet gap must reopen the encoder natively")
+	s.Nil(reopenedResampler, "reopening the encoder after a quiet gap must clear the prior resampler")
 }
 
 func (s *StreamEdgeSuite) TestSpeakerPreservesBufferedSpeechOnRateChangeWhilePaused() {
@@ -377,17 +383,22 @@ func (s *StreamEdgeSuite) TestSpeakerPreservesBufferedSpeechOnRateChangeWhilePau
 
 	talker.mu.Lock()
 	enc := talker.gopusEnc
-	s.Require().NotNil(enc)
-	s.Require().NotEmpty(talker.partial)
-	s.Require().True(talker.unflushed)
-	s.Require().Greater(talker.quiet, 0)
+	partialLen := len(talker.partial)
+	unflushed := talker.unflushed
+	quiet := talker.quiet
 	talker.mu.Unlock()
+	s.Require().NotNil(enc)
+	s.Require().Positive(partialLen)
+	s.Require().True(unflushed)
+	s.Require().Positive(quiet)
 
 	s.Require().NoError(talker.Write(speech(48_000, 40)))
 	talker.mu.Lock()
-	s.Same(enc, talker.gopusEnc, "rate change while paused must not release the encoder")
-	s.Equal(24_000, talker.encRate)
+	afterEnc := talker.gopusEnc
+	afterRate := talker.encRate
 	talker.mu.Unlock()
+	s.Same(enc, afterEnc, "rate change while paused must not release the encoder")
+	s.Equal(24_000, afterRate)
 
 	talker.resume()
 	s.NotEmpty(s.drain(talker))
@@ -404,23 +415,29 @@ func (s *StreamEdgeSuite) TestSpeakerPreservesBufferedSpeechOnRateChangeAfterIdl
 		s.Require().NoError(err)
 	}
 	talker.mu.Lock()
-	s.Require().Nil(talker.gopusEnc)
-	s.Require().GreaterOrEqual(talker.quiet, silenceRefreshFrames)
+	idleEnc := talker.gopusEnc
+	idleQuiet := talker.quiet
 	talker.mu.Unlock()
+	s.Require().Nil(idleEnc)
+	s.Require().GreaterOrEqual(idleQuiet, silenceRefreshFrames)
 
 	s.Require().NoError(talker.Write(speech(24_000, 10)))
 	talker.mu.Lock()
 	enc := talker.gopusEnc
-	s.Require().NotNil(enc)
-	s.Require().NotEmpty(talker.partial)
-	s.Require().True(talker.unflushed)
+	partialLen := len(talker.partial)
+	unflushed := talker.unflushed
 	talker.mu.Unlock()
+	s.Require().NotNil(enc)
+	s.Require().Positive(partialLen)
+	s.Require().True(unflushed)
 
 	s.Require().NoError(talker.Write(speech(48_000, 40)))
 	talker.mu.Lock()
-	s.Same(enc, talker.gopusEnc, "rate change with buffered partial speech after idle release must not release the encoder")
-	s.Equal(24_000, talker.encRate)
+	afterEnc := talker.gopusEnc
+	afterRate := talker.encRate
 	talker.mu.Unlock()
+	s.Same(enc, afterEnc, "rate change with buffered partial speech after idle release must not release the encoder")
+	s.Equal(24_000, afterRate)
 
 	s.NotEmpty(s.drain(talker))
 }

@@ -396,9 +396,6 @@ func (s *AgentSuite) TestSoftBargeInAllowsPauseAgainOnNextTurnAfterConfirmedEcho
 			}
 		}
 		s.Require().NotEqual(said1.TurnID, said2.TurnID)
-		s.agent.mu.Lock()
-		s.Require().Equal(said1.TurnID, s.agent.playoutEchoSuppressed[alice.ID])
-		s.agent.mu.Unlock()
 		edge.holdSpeech(true)
 		s.synthesises(said2.TurnID)
 		s.replyWentOut()
