@@ -4,11 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path"
 	"slices"
 	"strings"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/moderator"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -401,7 +401,7 @@ func inlineSubagentToolWarnings(config store.AgentConfig) []string {
 					}
 					if leftOut[alias] {
 						warnings = append(warnings, fmt.Sprintf("agents[%d].tools names %q for subagent %q, whose connector %q was left out of the sync: "+
-							"the subagent runs without it until that connector is bound in agent.yaml, or remove %q from agents[%d].tools",
+							"the subagent runs without it. Create the connector or connection in the app and sync again, or remove %q from agents[%d].tools",
 							i, quote.Value(tool), subagent, quote.Value(alias), quote.Value(tool), i))
 						continue
 					}
@@ -419,19 +419,18 @@ func inlineSubagentToolWarnings(config store.AgentConfig) []string {
 	return warnings
 }
 
-// bindingGrantsTool reports whether binding can offer a connector tool named name, either by
-// naming it in tools or by matching it with tool_patterns.
+// bindingGrantsTool reports whether binding can offer a connector tool named name: the login
+// tools of an optional session binding (session.IsConnectorLoginTool), a match against
+// tool_patterns when set (core.Offered), or a named grant in tools otherwise.
 func bindingGrantsTool(binding store.ConnectorBinding, name string) bool {
-	if len(binding.Tools) > 0 {
-		return slices.ContainsFunc(binding.Tools, func(grant store.ToolGrant) bool {
-			return grant.Name == name
-		})
+	if binding.Connection.Type == string(AgentConnectorSelectionTypeSession) && !binding.Required &&
+		session.IsConnectorLoginTool(name) {
+		return true
 	}
 	if binding.ToolPatterns != nil {
-		return slices.ContainsFunc(*binding.ToolPatterns, func(pattern string) bool {
-			matched, err := path.Match(pattern, name)
-			return err == nil && matched
-		})
+		return core.Offered(*binding.ToolPatterns, name)
 	}
-	return false
+	return slices.ContainsFunc(binding.Tools, func(grant store.ToolGrant) bool {
+		return grant.Name == name
+	})
 }

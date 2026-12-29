@@ -194,13 +194,93 @@ func (s *InlineSubagentToolWarningsSuite) TestConnectorToolOnSandboxOnlyBindingW
 	}, inlineSubagentToolWarnings(config))
 }
 
+func (s *InlineSubagentToolWarningsSuite) TestConnectorToolWithEmptyNonNilToolPatternsProducesNoWarning() {
+	empty := []string{}
+	config := inlineChildConfig("crm__any_tool")
+	config.Connectors = []store.ConnectorBinding{{
+		Name:         "crm",
+		ConnectorID:  "custom_crm",
+		ToolPatterns: &empty,
+	}}
+	s.Nil(inlineSubagentToolWarnings(config))
+}
+
+func (s *InlineSubagentToolWarningsSuite) TestConnectorToolPatternsTakePrecedenceOverTools() {
+	patterns := []string{"get_*"}
+	matched := inlineChildConfig("crm__get_ticket")
+	matched.Connectors = []store.ConnectorBinding{{
+		Name:         "crm",
+		ConnectorID:  "custom_crm",
+		ToolPatterns: &patterns,
+		Tools:        []store.ToolGrant{{Name: "delete_ticket"}},
+	}}
+	s.Nil(inlineSubagentToolWarnings(matched))
+
+	unmatched := inlineChildConfig("crm__delete_ticket")
+	unmatched.Connectors = matched.Connectors
+	s.Equal([]string{
+		`agents[0].tools names "crm__delete_ticket" for subagent "ask_helper", which connector "crm" does not grant: ` +
+			`the subagent runs without it. Grant "delete_ticket" on connector "crm" under connectors in agent.yaml, or remove "crm__delete_ticket" from agents[0].tools`,
+	}, inlineSubagentToolWarnings(unmatched))
+
+	empty := []string{}
+	openPatterns := inlineChildConfig("crm__delete_ticket")
+	openPatterns.Connectors = []store.ConnectorBinding{{
+		Name:         "crm",
+		ConnectorID:  "custom_crm",
+		ToolPatterns: &empty,
+		Tools:        []store.ToolGrant{{Name: "get_ticket"}},
+	}}
+	s.Nil(inlineSubagentToolWarnings(openPatterns))
+}
+
+func (s *InlineSubagentToolWarningsSuite) TestOptionalSessionConnectorLoginToolsProduceNoWarningWhileRequiredAndFixedWarn() {
+	optionalSession := inlineChildConfig("crm__list_tools", "crm__call_tool")
+	optionalSession.Connectors = []store.ConnectorBinding{{
+		Name:        "crm",
+		ConnectorID: "custom_crm",
+		Connection:  store.ConnectionBinding{Type: string(AgentConnectorSelectionTypeSession)},
+		Tools:       []store.ToolGrant{{Name: "get_ticket"}},
+	}}
+	s.Nil(inlineSubagentToolWarnings(optionalSession))
+
+	requiredSession := inlineChildConfig("crm__list_tools", "crm__call_tool")
+	requiredSession.Connectors = []store.ConnectorBinding{{
+		Name:        "crm",
+		ConnectorID: "custom_crm",
+		Connection:  store.ConnectionBinding{Type: string(AgentConnectorSelectionTypeSession)},
+		Required:    true,
+		Tools:       []store.ToolGrant{{Name: "get_ticket"}},
+	}}
+	s.Equal([]string{
+		`agents[0].tools names "crm__list_tools" for subagent "ask_helper", which connector "crm" does not grant: ` +
+			`the subagent runs without it. Grant "list_tools" on connector "crm" under connectors in agent.yaml, or remove "crm__list_tools" from agents[0].tools`,
+		`agents[0].tools names "crm__call_tool" for subagent "ask_helper", which connector "crm" does not grant: ` +
+			`the subagent runs without it. Grant "call_tool" on connector "crm" under connectors in agent.yaml, or remove "crm__call_tool" from agents[0].tools`,
+	}, inlineSubagentToolWarnings(requiredSession))
+
+	fixed := inlineChildConfig("crm__list_tools", "crm__call_tool")
+	fixed.Connectors = []store.ConnectorBinding{{
+		Name:        "crm",
+		ConnectorID: "custom_crm",
+		Connection:  store.ConnectionBinding{Type: string(AgentConnectorSelectionTypeFixed), ConnectionID: "conn_1"},
+		Tools:       []store.ToolGrant{{Name: "get_ticket"}},
+	}}
+	s.Equal([]string{
+		`agents[0].tools names "crm__list_tools" for subagent "ask_helper", which connector "crm" does not grant: ` +
+			`the subagent runs without it. Grant "list_tools" on connector "crm" under connectors in agent.yaml, or remove "crm__list_tools" from agents[0].tools`,
+		`agents[0].tools names "crm__call_tool" for subagent "ask_helper", which connector "crm" does not grant: ` +
+			`the subagent runs without it. Grant "call_tool" on connector "crm" under connectors in agent.yaml, or remove "crm__call_tool" from agents[0].tools`,
+	}, inlineSubagentToolWarnings(fixed))
+}
+
 func (s *InlineSubagentToolWarningsSuite) TestConnectorToolWhoseConnectorWasLeftOutWarns() {
 	config := inlineChildConfig("crm__get_ticket")
 	config.LeftOutConnectors = []store.LeftOutConnector{{Name: "crm", ConnectorID: "custom_crm", Connection: "prod"}}
 
 	s.Equal([]string{
 		`agents[0].tools names "crm__get_ticket" for subagent "ask_helper", whose connector "crm" was left out of the sync: ` +
-			`the subagent runs without it until that connector is bound in agent.yaml, or remove "crm__get_ticket" from agents[0].tools`,
+			`the subagent runs without it. Create the connector or connection in the app and sync again, or remove "crm__get_ticket" from agents[0].tools`,
 	}, inlineSubagentToolWarnings(config))
 }
 
