@@ -1715,11 +1715,15 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPut && parts[len(parts)-1] != "ephemeral" {
 			// Stream refuses a server-side partial update that names no user (seen in a real run on
 			// 2026-12-17).
-			if author, _ := body["user_id"].(string); author == "" && body["user"] == nil {
+			author, _ := body["user_id"].(string)
+			if user, _ := body["user"].(map[string]any); author == "" && user != nil {
+				author, _ = user["id"].(string)
+			}
+			if author == "" {
 				refuse(w, "UpdateMessagePartial failed with error: \"either user or user_id must be provided when using server side auth\"")
 				return
 			}
-			if author, _ := body["user_id"].(string); db.knownAuthors && db.users[author] == nil {
+			if db.knownAuthors && db.users[author] == nil {
 				refuse(w, "UpdateMessagePartial failed with error: \"the user "+author+" does not exist\"")
 				return
 			}

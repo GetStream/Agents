@@ -977,7 +977,11 @@ func (b *Bridge) take(ctx context.Context, app store.ConnectorOAuthClient, messa
 			return store.ChannelThread{}, store.AgentConfig{}, nil, nil, err
 		}
 	}
-	if !bridged {
+	switch {
+	case linked:
+		// Its own type, also for a new row should the thread close before Link.
+		thread.Type = existing.ChannelType()
+	case !bridged:
 		thread.Type = streamapp.AgentChannelType
 	}
 	_, err = b.store.ChannelThreads.Link(ctx, &thread)
