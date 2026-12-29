@@ -438,3 +438,59 @@ func (s *StoreSuite) TestOnlyAQuietOpenAgentThreadIsRetired() {
 	s.Require().NoError(err)
 	s.False(retired, "closed already")
 }
+
+// Defect: a thread whose channel closed got a new row with no retired salts, so erasing a user
+// the person wrote as before reached the new row only if the closed one was read first; and a
+// non-WhatsApp person lost their salt and wrote as the user they had moved away from.
+func (s *StoreSuite) TestAThreadOpenedAfterAClosedOneKeepsItsPersonsSalts() {
+	for _, connector := range []string{WhatsAppConnector, "telnyx"} {
+		s.Run(connector, func() {
+			link := func(channelID string) ChannelThread {
+				thread := &ChannelThread{ChannelID: channelID, CustomerID: "acme-app", ConnectorID: connector,
+					ProviderUnitID: "PNID", ThreadKey: "15550004", ConnectionID: "connection-one"}
+				_, err := s.store.ChannelThreads.Link(s.ctx, thread)
+				s.Require().NoError(err)
+				found, err := s.store.ChannelThreads.Get(s.ctx, thread.ChannelID)
+				s.Require().NoError(err)
+				return found
+			}
+			first := link("thread-salt-" + connector + "-1")
+			set, err := s.store.ChannelThreads.SetPersonSalt(s.ctx, first.ChannelID, first.PersonSalt, "moved")
+			s.Require().NoError(err)
+			s.Require().True(set)
+			s.Require().NoError(s.store.ChannelThreads.SetState(s.ctx, first.ChannelID, ChannelFrozen, time.Now()))
+
+			second := link("thread-salt-" + connector + "-2")
+
+			s.Equal("moved", second.PersonSalt)
+			s.Equal([]string{first.PersonSalt}, second.RetiredPersonSalts)
+		})
+	}
+}
+
+// ClaimedElsewhere finds a claim of the message in another channel of the thread only while Claim
+// keeps it, so a delivery a day later is taken again as in the open channel, not sent into a
+// closed one.
+func (s *StoreSuite) TestAClaimIsFoundElsewhereOnlyWhileItIsKept() {
+	closed := thread("thread-claimed-closed", "C0000CHAN:9")
+	_, err := s.store.ChannelThreads.Link(s.ctx, closed)
+	s.Require().NoError(err)
+	key := ChannelThreadKey{ConnectorID: closed.ConnectorID, ProviderUnitID: closed.ProviderUnitID, ThreadKey: closed.ThreadKey}
+	for _, id := range []string{"fresh", "old"} {
+		_, err := s.store.ChannelThreadMessages.Claim(s.ctx, closed.ChannelID, ClaimInbound, id)
+		s.Require().NoError(err)
+	}
+	_, err = s.store.global.ExecContext(s.ctx, `UPDATE channel_thread_messages SET created_at = now() - interval '25 hours'
+		WHERE channel_id = ? AND message_id = 'old'`, closed.ChannelID)
+	s.Require().NoError(err)
+
+	found, err := s.store.ChannelThreadMessages.ClaimedElsewhere(s.ctx, closed.CustomerID, key, ClaimInbound, "fresh", "")
+	s.Require().NoError(err)
+	s.Equal(closed.ChannelID, found)
+	found, err = s.store.ChannelThreadMessages.ClaimedElsewhere(s.ctx, closed.CustomerID, key, ClaimInbound, "old", "")
+	s.Require().NoError(err)
+	s.Empty(found, "past channelMessageKeep")
+	found, err = s.store.ChannelThreadMessages.ClaimedElsewhere(s.ctx, closed.CustomerID, key, ClaimInbound, "fresh", closed.ChannelID)
+	s.Require().NoError(err)
+	s.Empty(found, "the channel left out")
+}

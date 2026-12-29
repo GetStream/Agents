@@ -60,8 +60,9 @@ func (r *ChannelThreadMessages) Claim(ctx context.Context, channelID, kind, mess
 	return claimChannelThreadMessage(ctx, r.store.global, channelID, kind, messageID)
 }
 
-// ClaimedElsewhere is the channel of a customer's external thread, other than except, whose
-// claim of a message of kind is still kept, or "" when none is.
+// ClaimedElsewhere is the channel of a customer's external thread, other than except, that
+// claimed a message of kind within channelMessageKeep, or "" when none did: an older claim is
+// one Claim forgets, so the message is taken again, as in the channel open now.
 func (r *ChannelThreadMessages) ClaimedElsewhere(ctx context.Context, customerID string, key ChannelThreadKey, kind, messageID, except string) (string, error) {
 	var channels []string
 	err := r.store.global.NewSelect().Model((*channelThreadMessage)(nil)).Column("ctmsg.channel_id").
@@ -69,6 +70,7 @@ func (r *ChannelThreadMessages) ClaimedElsewhere(ctx context.Context, customerID
 		Where("ct.customer_id = ? AND ct.connector_id = ? AND ct.provider_unit_id = ? AND ct.thread_key = ?",
 			customerID, key.ConnectorID, key.ProviderUnitID, key.ThreadKey).
 		Where("ctmsg.kind = ? AND ctmsg.message_id = ? AND ctmsg.channel_id <> ?", kind, messageID, except).
+		Where("ctmsg.created_at >= ?", time.Now().UTC().Add(-channelMessageKeep)).
 		Limit(1).
 		Scan(ctx, &channels)
 	if err != nil {

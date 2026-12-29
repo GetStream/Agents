@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/uptrace/bun"
+	"github.com/uptrace/bun/dialect/pgdialect"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
@@ -185,12 +186,18 @@ func (r *ChannelThreads) Link(ctx context.Context, thread *ChannelThread) (creat
 		return false, stack.Wrap(err)
 	}
 	proposed := thread.ChannelID
-	if thread.ConnectorID == WhatsAppConnector && thread.PersonSalt == "" {
-		salt, err := r.personSaltOf(ctx, thread)
+	// Only an SMS or WhatsApp thread's key is its person (channelbridge personGone moves them to
+	// a salted user), so only theirs carry salts; any other Link stays one statement.
+	if thread.PersonSalt == "" && (thread.ConnectorID == WhatsAppConnector || thread.ConnectorID == "telnyx") {
+		salt, retired, err := r.personSaltOf(ctx, thread)
 		if err != nil {
 			return false, err
 		}
 		thread.PersonSalt = salt
+		if thread.RetiredPersonSalts == nil {
+			// So erasing a user the person wrote as before reaches the new row too (AuthorUserIDs).
+			thread.RetiredPersonSalts = retired
+		}
 	}
 	// An existing link keeps its type: returned below, an agent channel of a thread from before
 	// bridge channels stays its channel.
@@ -212,25 +219,27 @@ func (r *ChannelThreads) Link(ctx context.Context, thread *ChannelThread) (creat
 	return thread.ChannelID == proposed, nil
 }
 
-// personSaltOf is the salt a new thread of a WhatsApp person starts with: their latest earlier
-// thread's, so a person writing after their channel closed stays the same Chat user, or a new
-// random one for a person with none, such as one whose threads an erasure deleted, so the user
-// they become is not the erased one's (AuthorUserID). PR 2's routers keep a person's salt but
+// personSaltOf is the salt a new thread of a person starts with, and the salts it retired:
+// their latest earlier thread's, so a person writing after their channel closed stays the same
+// Chat user, or, for a WhatsApp person with none, a new random one, such as for one whose
+// threads an erasure deleted, so the user they become is not the erased one's (AuthorUserID). PR 2's routers keep a person's salt but
 // leave a person with no earlier row unsalted; while they still run during this release's
 // rollout, such a person may get an unsalted row from one of them, as before this release.
-func (r *ChannelThreads) personSaltOf(ctx context.Context, thread *ChannelThread) (string, error) {
-	var salt string
-	err := r.store.global.NewSelect().Model((*ChannelThread)(nil)).Column("person_salt").
+func (r *ChannelThreads) personSaltOf(ctx context.Context, thread *ChannelThread) (salt string, retired []string, err error) {
+	err = r.store.global.NewSelect().Model((*ChannelThread)(nil)).Column("person_salt", "retired_person_salts").
 		Where("customer_id = ? AND connector_id = ? AND provider_unit_id = ? AND thread_key = ?",
 			thread.CustomerID, thread.ConnectorID, thread.ProviderUnitID, thread.ThreadKey).
-		OrderExpr("created_at DESC").Limit(1).Scan(ctx, &salt)
+		OrderExpr("created_at DESC").Limit(1).Scan(ctx, &salt, pgdialect.Array(&retired))
 	if errors.Is(err, sql.ErrNoRows) {
-		return rand.Text(), nil
+		if thread.ConnectorID == WhatsAppConnector {
+			return rand.Text(), nil, nil
+		}
+		return "", nil, nil
 	}
 	if err != nil {
-		return "", stack.Wrap(fmt.Errorf("store: channel thread person salt: %w", err))
+		return "", nil, stack.Wrap(fmt.Errorf("store: channel thread person salt: %w", err))
 	}
-	return salt, nil
+	return salt, retired, nil
 }
 
 // ChannelThreadKey names an external thread of a customer: the connector, the provider unit
