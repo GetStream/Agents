@@ -94,6 +94,10 @@ type Stat struct {
 	// Free records the work given away: priced as usual, written at no cost and not billed,
 	// with what it would have cost in attributes.free_cost_micros.
 	Free bool
+	// CostElsewhere records work whose vendor cost other rows carry, such as a reply of a voice
+	// session billed by its seconds and tokens: its row has no base cost, so no sum of what
+	// vendors charge counts it twice.
+	CostElsewhere bool
 	// VendorTotalTokens is the vendor's own count of every token the work used, where it
 	// sent one. It is not stored: a row whose tokens do not add up to it is counted, either
 	// way, since the row is billed wrong and the adapter needs a fix.
@@ -481,6 +485,9 @@ func (r *Recorder) price(config ProviderConfig, entry Stat) (store.Request, pric
 			request.Attributes[AttributeFreeCostMicros] = strconv.FormatInt(request.CostMicros, 10)
 		}
 		request.CostMicros, request.OutputCostMicros, request.Billable = 0, 0, false
+	}
+	if entry.CostElsewhere {
+		request.BaseCostMicros = 0
 	}
 	return request, priced
 }
