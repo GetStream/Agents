@@ -117,6 +117,7 @@ func (r generateResponse) transcription() (stt.Transcription, error) {
 	}
 
 	var texts []string
+	var maxEndMs int64
 	for _, candidate := range r.Candidates {
 		if candidate.FinishReason != "" && candidate.FinishReason != "STOP" {
 			return stt.Transcription{}, stack.Wrap(providerfailure.Wrap(fmt.Errorf("gemini: transcribe: stopped: %s", candidate.FinishReason)))
@@ -134,14 +135,21 @@ func (r generateResponse) transcription() (stt.Transcription, error) {
 				transcription.Speakers = append(transcription.Speakers, speaker)
 			}
 			for _, word := range heard.Words {
+				endMs := parseOffsetMs(word.EndOffset)
+				if endMs > maxEndMs {
+					maxEndMs = endMs
+				}
 				transcription.Words = append(transcription.Words, stt.Word{
 					Text:    word.Word,
 					StartMs: parseOffsetMs(word.StartOffset),
-					EndMs:   parseOffsetMs(word.EndOffset),
+					EndMs:   endMs,
 					Speaker: speaker,
 				})
 			}
 		}
+	}
+	if transcription.AudioDurationMs == 0 && maxEndMs > 0 {
+		transcription.AudioDurationMs = maxEndMs
 	}
 	transcription.Text = strings.Join(texts, " ")
 	return transcription, nil

@@ -51,6 +51,7 @@ func (s *VertexSuite) TestAnyOtherHostIsNotGoogleCloud() {
 		"http://127.0.0.1:8080/v1",
 		"https://aiplatform.eu.rep.googleapis.com.example.com",
 		"https://aiplatform..rep.googleapis.com",
+		"https://evil.us-central1-aiplatform.googleapis.com",
 	} {
 		_, ok := Location(other)
 		s.False(ok, other)

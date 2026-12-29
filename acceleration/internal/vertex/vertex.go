@@ -53,7 +53,7 @@ func Location(rawURL string) (string, bool) {
 		return location, ok && location != "" && !strings.Contains(location, ".")
 	}
 	location, ok := strings.CutSuffix(host, "-aiplatform.googleapis.com")
-	return location, ok && location != ""
+	return location, ok && location != "" && !strings.Contains(location, ".")
 }
 
 // New is the endpoint at rawURL, in the project VERTEX_PROJECT_ID or GOOGLE_CLOUD_PROJECT names,

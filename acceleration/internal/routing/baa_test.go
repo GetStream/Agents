@@ -143,6 +143,16 @@ func (s *RoutingSuite) TestAShortcutOfOnlyHIPAAOnlyModelsIsRefusedToAnyOtherRequ
 	s.ErrorContains(err, "has only models for a request with hipaa")
 }
 
+func (s *RoutingSuite) TestAPriorityListOfOnlyHIPAAOnlyShortcutsIsRefusedToAnyOtherRequest() {
+	router, _, covered := s.withADearerRoute()
+	router.config.Aliases["held"] = Alias{Only: []string{covered + "/m"}}
+
+	_, _, err := router.Select(s.ctx, Request{CustomerID: "acme", Providers: []string{"held"}})
+
+	s.ErrorIs(err, ErrRequest)
+	s.ErrorContains(err, "has only models for a request with hipaa")
+}
+
 // What a save is told has to be what the session is then given.
 func (s *RoutingSuite) TestAShortcutMeetsWithAHIPAAOnlyModelOnlyWhatNeedsABAA() {
 	yes := true

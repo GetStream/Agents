@@ -93,3 +93,19 @@ func (s *GeminiPrerecordedSuite) TestARecordingGoogleCloudBlockedIsAFailure() {
 
 	s.ErrorContains(err, "blocked: PROHIBITED_CONTENT")
 }
+
+func (s *GeminiPrerecordedSuite) TestATranscriptWithoutAudioUsageFallsBackToLastWordEnd() {
+	transcription, _, err := s.generated(stt.Recording{Audio: []byte("RIFF")}, []byte(`{
+		"candidates": [{
+			"content": {"role": "model", "parts": [
+				{"text": "Hi.", "audioTranscription": {"text": "Hi.", "languageCode": "en", "words": [
+					{"word": "Hi.", "startOffset": "1.200s", "endOffset": "1.500s"}
+				]}}
+			]},
+			"finishReason": "STOP"
+		}]
+	}`))
+
+	s.Require().NoError(err)
+	s.EqualValues(1500, transcription.AudioDurationMs)
+}

@@ -1186,7 +1186,12 @@ func (r *Router[P]) resolveChain(ctx context.Context, request Request) ([]Candid
 			refusals = append(refusals, err)
 			continue
 		}
-		for _, candidate := range reached(found, target, request.needsBAA()) {
+		reachable := reached(found, target, request.needsBAA())
+		if len(found) > 0 && len(reachable) == 0 {
+			refusals = append(refusals, Refused(stack.Wrap(fmt.Errorf("the target %q has only models for a request with hipaa", quotes.Value(target)))))
+			continue
+		}
+		for _, candidate := range reachable {
 			if request.Realtime != nil && candidate.Config.Realtime != *request.Realtime {
 				continue
 			}
