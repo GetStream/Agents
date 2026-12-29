@@ -273,7 +273,6 @@ TABLE call_resources
     CONSTRAINT call_resources_pkey PRIMARY KEY (id)
     CREATE INDEX call_resources_call_idx ON public.call_resources USING btree (call_type, call_id)
     CREATE INDEX call_resources_created_idx ON public.call_resources USING btree (created_at)
-    CREATE INDEX call_resources_retention_idx ON public.call_resources USING btree (customer_id, created_at)
 
 TABLE calls
     agent_id text NOT NULL

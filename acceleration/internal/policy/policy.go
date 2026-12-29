@@ -260,10 +260,6 @@ type decision struct {
 	ownApp bool
 	// toolOutput is the longest a session keeps what its tools were given and gave back.
 	toolOutput options.Retention
-	// conversationRetention and conversationPrune are the resolved inactivity window and
-	// whether background conversation pruning is enabled for this app.
-	conversationRetention time.Duration
-	conversationPrune     bool
 	// resumeHistory is how the app's sessions are handed back a conversation they carry on.
 	resumeHistory store.ResumeHistory
 	// organization is the one the app is in, empty while it is not known.
@@ -593,21 +589,6 @@ func (e *Enforcer) ToolOutputRetention(ctx context.Context, customerID string) (
 	return decided.toolOutput, nil
 }
 
-// ConversationRetention returns how long an app's inactive conversations are kept before
-// background pruning and whether pruning is enabled. When neither the organization nor the app
-// policy sets conversation_retention, the 90-day default applies. When effective retention is
-// "none", enabled is false.
-func (e *Enforcer) ConversationRetention(ctx context.Context, customerID string) (window time.Duration, enabled bool, err error) {
-	if e == nil || customerID == "" {
-		return store.DefaultConversationRetention, true, nil
-	}
-	decided := e.decide(ctx, customerID)
-	if decided.unread != nil {
-		return store.DefaultConversationRetention, true, decided.unread
-	}
-	return decided.conversationRetention, decided.conversationPrune, nil
-}
-
 // ResumeHistory is how a customer's sessions are handed back a conversation they carry on,
 // as its app's and organization's policies set it; an agent config and a session may say
 // otherwise. A policy that could not be read is the router's default, except that it sets
@@ -824,8 +805,6 @@ func (e *Enforcer) configuration(ctx context.Context, appID string) (decision, e
 		balanceWarning: organization.BalanceWarningMicros,
 		toolOutput:     organization.ToolOutputRetention.Shorter(app.ToolOutputRetention),
 	}
-	decided.conversationRetention, decided.conversationPrune = store.ResolveConversationRetention(
-		organization.ConversationRetention, app.ConversationRetention)
 	decided.appQuota, decided.organizationQuota = app.Quota, organization.Quota
 	return decided, nil
 }

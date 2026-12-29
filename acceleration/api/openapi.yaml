@@ -8283,7 +8283,7 @@ components:
           description: 'Deprecated: use /v1/spend/limits. If you set it, the response is a 400 budget_moved.'
           type: object
         conversation_retention:
-          description: How long the router keeps inactive conversations, turns, documents, calls, and closed episodes before deleting them in the background. Defaults to 90d when neither the organization policy nor the app policy sets a value. With none, automatic pruning is disabled. Set a duration from 24h to 1825d, or up to 3650d in an enterprise organization policy. The shortest finite value of the organization policy and the app policy applies; an app cannot weaken a finite organization ceiling with none. Aggregated usage metrics and learned memories are not deleted.
+          description: How long the router keeps inactive conversations, turns, documents, calls, and closed episodes before deleting them in the background. Defaults to 90d when neither the organization policy nor the app policy sets a value. With none, automatic pruning is disabled. Set a duration from 24h to 1825d, or up to 3650d in an enterprise organization policy. The shortest finite value of the organization policy and the app policy applies; an app cannot weaken a finite organization ceiling with none. Pinned sessions, aggregated usage metrics, and learned memories are not deleted.
           example: 90d
           pattern: ^(|none|[1-9][0-9]*[hd])$
           patternDescription: none, a number of hours such as 24h, or a number of days such as 90d

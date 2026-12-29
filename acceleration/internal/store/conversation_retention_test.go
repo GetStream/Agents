@@ -136,7 +136,7 @@ func (s *StoreSuite) TestPruneShardConversationsRemovesExpiredRowsAcrossAllTable
 		CallType: "default", CallID: "c-recent", ParticipantSession: "p-recent",
 	}, recent))
 
-	// Call resources.
+	// Call resources are intentionally left untouched for phone.Service.SweepCallResources.
 	s.Require().NoError(s.store.CallResources.Insert(s.ctx, &CallResource{
 		CustomerID: app, CallType: "default", CallID: "c-old", TrunkID: "tr-old", RouteID: "rt-old", CreatedAt: old,
 	}))
@@ -154,12 +154,13 @@ func (s *StoreSuite) TestPruneShardConversationsRemovesExpiredRowsAcrossAllTable
 	_, err = s.store.shard.ExecContext(s.ctx, "UPDATE recordings SET created_at = ?, updated_at = ?, completed_at = ? WHERE id = ?", recent, recent, recent, recRecent.ID)
 	s.Require().NoError(err)
 
-	// Requests: old shipped (pruned), old unshipped (preserved!), recent shipped (preserved).
+	// Requests: use >400d so the shipped row is past the unhomed 400-day stats floor too.
+	oldReq := now.Add(-401 * 24 * time.Hour)
 	s.Require().NoError(insertRequest(s.ctx, s.store, &Request{
-		CustomerID: app, Modality: "llm", Provider: "openai", Model: "gpt", StartedAt: old, Success: true, ToShip: false,
+		CustomerID: app, Modality: "llm", Provider: "openai", Model: "gpt", StartedAt: oldReq, Success: true, ToShip: false,
 	}))
 	s.Require().NoError(insertRequest(s.ctx, s.store, &Request{
-		CustomerID: app, Modality: "llm", Provider: "openai", Model: "gpt", StartedAt: old, Success: true, ToShip: true,
+		CustomerID: app, Modality: "llm", Provider: "openai", Model: "gpt", StartedAt: oldReq, Success: true, ToShip: true,
 	}))
 	s.Require().NoError(insertRequest(s.ctx, s.store, &Request{
 		CustomerID: app, Modality: "llm", Provider: "openai", Model: "gpt", StartedAt: recent, Success: true, ToShip: false,
@@ -192,7 +193,6 @@ func (s *StoreSuite) TestPruneShardConversationsRemovesExpiredRowsAcrossAllTable
 	s.EqualValues(1, counts.CallBridges)
 	s.EqualValues(1, counts.CallLegs)
 	s.EqualValues(1, counts.CallParticipants)
-	s.EqualValues(1, counts.CallResources)
 	s.EqualValues(1, counts.Recordings)
 	s.EqualValues(1, counts.Requests)
 
@@ -219,7 +219,7 @@ func (s *StoreSuite) TestPruneShardConversationsRemovesExpiredRowsAcrossAllTable
 	s.Equal(1, s.shardRowCount("call_legs", "customer_id = ?", app))
 	s.Equal(1, s.shardRowCount("call_participants", "participant_session = ?", "p-recent"))
 	s.Equal(0, s.shardRowCount("call_participants", "participant_session = ?", "p-old"))
-	s.Equal(1, s.shardRowCount("call_resources", "customer_id = ?", app))
+	s.Equal(2, s.shardRowCount("call_resources", "customer_id = ?", app), "call_resources is left to SweepCallResources")
 	s.Equal(0, s.shardRowCount("recordings", "id = ?", recOld.ID))
 	s.Equal(1, s.shardRowCount("recordings", "id = ?", recRecent.ID))
 	// 2 requests remain: the recent one and the old unshipped one.
@@ -478,4 +478,188 @@ func (s *StoreSuite) TestPruneShardConversationsHonorsBatchBoundsAndRoundRobinFa
 	s.Require().NoError(err)
 	s.EqualValues(4, counts.Sessions)
 	s.Equal(0, s.shardRowCount("agent_sessions", "customer_id IN (?, ?)", appA, appB))
+}
+
+func (s *StoreSuite) TestPruneShardConversationsPreservesFreshHeartbeatsAndPinnedSessions() {
+	now := s.base
+	old := now.Add(-100 * 24 * time.Hour)
+	app := "ret-keep-app"
+
+	// 1. Old session with a fresh heartbeat -> preserved along with its heartbeat.
+	s.seedSessionWithChildren(app, "sess-live-hb", old)
+	s.Require().NoError(s.store.SessionHeartbeats.Beat(s.ctx, []SessionKey{{CustomerID: app, ID: "sess-live-hb"}}, now.Add(-2*time.Minute)))
+
+	// 2. Old session with an expired heartbeat -> pruned along with its heartbeat.
+	s.seedSessionWithChildren(app, "sess-expired-hb", old)
+
+	// 3. Old session with no heartbeat -> pruned.
+	s.seedSessionWithChildren(app, "sess-no-hb", old)
+	_, err := s.store.shard.ExecContext(s.ctx, "DELETE FROM session_heartbeats WHERE customer_id = ? AND session_id = ?", app, "sess-no-hb")
+	s.Require().NoError(err)
+
+	// 4. Old pinned session -> preserved despite inactivity past cutoff.
+	s.seedSessionWithChildren(app, "sess-pinned", old)
+	_, err = s.store.shard.ExecContext(s.ctx, "UPDATE agent_sessions SET pinned_at = ? WHERE customer_id = ? AND id = ?", old, app, "sess-pinned")
+	s.Require().NoError(err)
+
+	counts, err := s.store.PruneShardConversations(s.ctx, now, ConversationPruneOptions{})
+	s.Require().NoError(err)
+	s.EqualValues(2, counts.Sessions)
+
+	s.Equal(1, s.shardRowCount("agent_sessions", "id = ?", "sess-live-hb"), "fresh heartbeat keeps running session alive")
+	s.Equal(1, s.shardRowCount("session_heartbeats", "session_id = ?", "sess-live-hb"), "live session heartbeat is preserved")
+	s.Equal(1, s.shardRowCount("agent_sessions", "id = ?", "sess-pinned"), "pinned session is exempt from retention pruning")
+	s.Equal(0, s.shardRowCount("agent_sessions", "id = ?", "sess-expired-hb"), "expired heartbeat session is pruned")
+	s.Equal(0, s.shardRowCount("session_heartbeats", "session_id = ?", "sess-expired-hb"), "pruned session heartbeat is removed")
+	s.Equal(0, s.shardRowCount("agent_sessions", "id = ?", "sess-no-hb"), "unpinned session without heartbeat is pruned")
+}
+
+func (s *StoreSuite) TestPruneShardConversationsPreservesRejectedRequestsAndUnhomedStatsWindow() {
+	now := s.base
+	days91 := now.Add(-91 * 24 * time.Hour)
+	days401 := now.Add(-401 * 24 * time.Hour)
+	app := "ret-req-app"
+
+	// 1. 401d shipped row -> always pruned.
+	s.Require().NoError(insertRequest(s.ctx, s.store, &Request{
+		CustomerID: app, Modality: "llm", Provider: "openai", Model: "gpt",
+		StartedAt: days401, Success: true, ToShip: false, ShipError: "",
+	}))
+	// 2. 401d rejected billing row (to_ship=false, ship_error set) -> ALWAYS preserved for reship!
+	s.Require().NoError(insertRequest(s.ctx, s.store, &Request{
+		CustomerID: app, Modality: "llm", Provider: "openai", Model: "gpt",
+		StartedAt: days401, Success: true, ToShip: false, ShipError: "rejected",
+	}))
+	// 3. 91d shipped row -> preserved on unhomed (!StatsShipped, inside 400d stats window), pruned on sharded (StatsShipped).
+	s.Require().NoError(insertRequest(s.ctx, s.store, &Request{
+		CustomerID: app, Modality: "llm", Provider: "openai", Model: "gpt",
+		StartedAt: days91, Success: true, ToShip: false, ShipError: "",
+	}))
+
+	counts, err := s.store.PruneShardConversations(s.ctx, now, ConversationPruneOptions{})
+	s.Require().NoError(err)
+
+	s.Equal(1, s.shardRowCount("requests", "customer_id = ? AND ship_error = 'rejected'", app),
+		"rejected billing rows must be preserved until reshipped")
+	s.Equal(0, s.shardRowCount("requests", "customer_id = ? AND started_at = ? AND ship_error = ''", app, days401),
+		"shipped requests older than 400d are pruned")
+
+	if s.store.StatsShipped() {
+		s.EqualValues(2, counts.Requests)
+		s.Equal(0, s.shardRowCount("requests", "customer_id = ? AND started_at = ?", app, days91),
+			"sharded deployments prune shipped requests at the normal retention cutoff")
+	} else {
+		s.EqualValues(1, counts.Requests)
+		s.Equal(1, s.shardRowCount("requests", "customer_id = ? AND started_at = ?", app, days91),
+			"unhomed deployments preserve requests inside the 400-day stats window")
+	}
+}
+
+func (s *StoreSuite) TestPruneShardConversationsRotatesCursorAcrossCustomersBeyondMaxBatches() {
+	now := s.base
+	old := now.Add(-100 * 24 * time.Hour)
+	recent := now.Add(-5 * 24 * time.Hour)
+
+	// ret-rot-0 has only recent data (empty for pruning) and must not consume budget.
+	s.seedSessionWithChildren("ret-rot-0", "sess-rot-0", recent)
+	// ret-rot-1..4 each have 1 expired session; MaxBatches=2 can prune only 2 per tick.
+	for _, suffix := range []string{"1", "2", "3", "4"} {
+		s.seedSessionWithChildren("ret-rot-"+suffix, "sess-rot-"+suffix, old)
+	}
+
+	opts := ConversationPruneOptions{SessionBatchSize: 1, BatchSize: 10, MaxBatches: 2}
+
+	// Tick 1 prunes ret-rot-1 and ret-rot-2.
+	counts1, err := s.store.PruneShardConversations(s.ctx, now, opts)
+	s.Require().NoError(err)
+	s.EqualValues(2, counts1.Sessions)
+	s.Equal(0, s.shardRowCount("agent_sessions", "id IN ('sess-rot-1', 'sess-rot-2')"))
+	s.Equal(2, s.shardRowCount("agent_sessions", "id IN ('sess-rot-3', 'sess-rot-4')"))
+
+	// Tick 2 rotates past ret-rot-2 and prunes ret-rot-3 and ret-rot-4 instead of starving them.
+	counts2, err := s.store.PruneShardConversations(s.ctx, now, opts)
+	s.Require().NoError(err)
+	s.EqualValues(2, counts2.Sessions)
+	s.Equal(0, s.shardRowCount("agent_sessions", "id IN ('sess-rot-3', 'sess-rot-4')"))
+	s.Equal(1, s.shardRowCount("agent_sessions", "id = ?", "sess-rot-0"))
+}
+
+func (s *StoreSuite) TestPruneShardConversationsForgetsHiddenBranchMessageChanges() {
+	if s.store.Sharded() {
+		s.T().Skip("a shard's own tables record no changes (watchDataChanges)")
+	}
+	now := s.base
+	old := now.Add(-100 * 24 * time.Hour)
+	recent := now.Add(-5 * 24 * time.Hour)
+	app := "ret-changes-app"
+
+	s.Require().NoError(s.store.StartDataCapture(s.ctx, app, time.Hour, time.Second))
+
+	s.opened("sess-old-hidden", app, old, func(sess *AgentSession) {
+		sess.UpdatedAt = old
+		sess.LastResponseAt = &old
+	})
+	_, err := s.store.shard.ExecContext(s.ctx,
+		"UPDATE agent_sessions SET created_at = ?, updated_at = ?, last_response_at = ? WHERE id = ?",
+		old, old, old, "sess-old-hidden")
+	s.Require().NoError(err)
+	s.Require().NoError(s.store.BranchMessages.UpsertMany(s.ctx, []AgentBranchMessage{{
+		SessionID: "sess-old-hidden", OriginalMessageID: "msg-old-hidden", CustomerID: app,
+		SwitchID: "sw-old", ChatCreatedAt: old, AuthorID: "user-1",
+		Message: map[string]any{"text": "pruned-secret-words"},
+	}}))
+
+	s.opened("sess-new-hidden", app, recent, func(sess *AgentSession) {
+		sess.UpdatedAt = recent
+		sess.LastResponseAt = &recent
+	})
+	s.Require().NoError(s.store.BranchMessages.UpsertMany(s.ctx, []AgentBranchMessage{{
+		SessionID: "sess-new-hidden", OriginalMessageID: "msg-new-hidden", CustomerID: app,
+		SwitchID: "sw-new", ChatCreatedAt: recent, AuthorID: "user-1",
+		Message: map[string]any{"text": "kept-secret-words"},
+	}}))
+
+	s.Require().NotEmpty(s.payloadsNaming(app, "pruned-secret-words"), "hidden message insert was recorded in data_changes")
+
+	counts, err := s.store.PruneShardConversations(s.ctx, now, ConversationPruneOptions{})
+	s.Require().NoError(err)
+	s.EqualValues(1, counts.Sessions)
+
+	s.Empty(s.payloadsNaming(app, "pruned-secret-words"), "pruned session's hidden message payload must be forgotten from data_changes")
+	s.NotEmpty(s.payloadsNaming(app, "kept-secret-words"), "active session's hidden message payload stays recorded")
+}
+
+func (s *StoreSuite) TestPruneShardConversationsContinuesLaterTablesWhenEarlierTableErrors() {
+	now := s.base
+	old := now.Add(-100 * 24 * time.Hour)
+	app := "ret-err-app"
+
+	s.Require().NoError(s.store.Calls.Start(s.ctx, &Call{
+		ID: "call-fail", CustomerID: app, AgentID: "agent-1",
+		CallType: "default", CallID: "c-fail", StartedAt: old, EndedAt: &old,
+	}))
+	recOld := &Recording{CustomerID: app, Modality: "stt"}
+	s.Require().NoError(s.store.Recordings.Insert(s.ctx, recOld))
+	_, err := s.store.shard.ExecContext(s.ctx, "UPDATE recordings SET created_at = ?, updated_at = ?, completed_at = ? WHERE id = ?", old, old, old, recOld.ID)
+	s.Require().NoError(err)
+
+	_, err = s.store.shard.ExecContext(s.ctx, `
+		CREATE OR REPLACE FUNCTION fail_call_delete() RETURNS trigger AS $$
+		BEGIN
+			RAISE EXCEPTION 'simulated calls delete failure';
+		END;
+		$$ LANGUAGE plpgsql;
+		CREATE TRIGGER fail_call_delete_trg BEFORE DELETE ON calls FOR EACH ROW EXECUTE FUNCTION fail_call_delete();
+	`)
+	s.Require().NoError(err)
+	s.T().Cleanup(func() {
+		_, _ = s.store.shard.ExecContext(s.ctx, "DROP TRIGGER IF EXISTS fail_call_delete_trg ON calls; DROP FUNCTION IF EXISTS fail_call_delete();")
+	})
+
+	counts, err := s.store.PruneShardConversations(s.ctx, now, ConversationPruneOptions{})
+	s.Require().Error(err, "errors from failing tables must be surfaced, not silently dropped")
+	s.ErrorContains(err, "simulated calls delete failure")
+	s.EqualValues(0, counts.Calls)
+	s.EqualValues(1, counts.Recordings, "later tables must still be pruned when an earlier table fails")
+	s.Equal(0, s.shardRowCount("recordings", "id = ?", recOld.ID))
 }

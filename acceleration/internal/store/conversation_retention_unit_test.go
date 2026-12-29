@@ -1,6 +1,8 @@
 package store
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -82,4 +84,101 @@ func TestConversationPruneOptionsFillSafeDefaults(t *testing.T) {
 	require.Equal(t, defaultConversationSessionBatch, opts.SessionBatchSize)
 	require.Equal(t, defaultConversationBatch, opts.BatchSize)
 	require.Equal(t, defaultConversationMaxBatches, opts.MaxBatches)
+}
+
+func TestPruneCustomersInBatchesRotatesCursorSkipsEmptyAndIsolatesErrors(t *testing.T) {
+	now := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+	customers := []string{"app-1", "app-2", "app-3", "app-4", "app-5"}
+	remaining := map[string]int64{
+		"app-1": 0, // empty customer must not burn budget
+		"app-2": 2,
+		"app-3": 2,
+		"app-4": 2,
+		"app-5": 2,
+	}
+	errBoom := errors.New("boom")
+
+	// Tick 1: app-1 (empty) skipped without burning budget, app-2 & app-3 consume MaxBatches=2.
+	var visited1 []string
+	n1, cursor1, err := pruneCustomersInBatches(context.Background(), customers, "", retentionPlan{}, now, 1, 2,
+		func(_ context.Context, customerID string, _ time.Time, limit int) (int64, error) {
+			visited1 = append(visited1, customerID)
+			if remaining[customerID] == 0 {
+				return 0, nil
+			}
+			del := min(remaining[customerID], int64(limit))
+			remaining[customerID] -= del
+			return del, nil
+		})
+	require.NoError(t, err)
+	require.EqualValues(t, 2, n1)
+	require.Equal(t, []string{"app-1", "app-2", "app-3"}, visited1)
+	require.Equal(t, "app-3", cursor1)
+
+	// Tick 2: starts after app-3 -> visits app-4 (errors, isolated!) and app-5 & wraps to app-2.
+	var visited2 []string
+	n2, cursor2, err := pruneCustomersInBatches(context.Background(), customers, cursor1, retentionPlan{}, now, 1, 2,
+		func(_ context.Context, customerID string, _ time.Time, limit int) (int64, error) {
+			visited2 = append(visited2, customerID)
+			if customerID == "app-4" {
+				return 0, errBoom
+			}
+			if remaining[customerID] == 0 {
+				return 0, nil
+			}
+			del := min(remaining[customerID], int64(limit))
+			remaining[customerID] -= del
+			return del, nil
+		})
+	require.ErrorIs(t, err, errBoom)
+	require.EqualValues(t, 2, n2)
+	require.Equal(t, []string{"app-4", "app-5", "app-1", "app-2"}, visited2)
+	require.Equal(t, "app-2", cursor2)
+}
+
+func TestRunPruneStepsIsolatesErrorsAndSharesDeadlineAcrossTables(t *testing.T) {
+	errTable1 := errors.New("table-1 failed")
+	var ran []string
+
+	err := runPruneSteps(context.Background(), []pruneStep{
+		{run: func(_ context.Context) error {
+			ran = append(ran, "t1")
+			return errTable1
+		}},
+		{run: func(_ context.Context) error {
+			ran = append(ran, "t2")
+			return nil
+		}},
+	})
+	require.ErrorIs(t, err, errTable1)
+	require.Equal(t, []string{"t1", "t2"}, ran, "later tables still run after an earlier table fails")
+
+	// When step 1 blocks until its share of the parent deadline expires, step 2 still executes.
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	ran = nil
+	err = runPruneSteps(ctx, []pruneStep{
+		{run: func(stepCtx context.Context) error {
+			ran = append(ran, "slow-t1")
+			<-stepCtx.Done()
+			return stepCtx.Err()
+		}},
+		{run: func(stepCtx context.Context) error {
+			ran = append(ran, "t2")
+			return stepCtx.Err()
+		}},
+	})
+	require.NoError(t, err, "hitting one table's time share hands off cleanly without failing the sweep")
+	require.Equal(t, []string{"slow-t1", "t2"}, ran)
+
+	// A canceled parent context is surfaced immediately and not silently dropped.
+	canceled, stop := context.WithCancel(context.Background())
+	stop()
+	err = runPruneSteps(canceled, []pruneStep{
+		{run: func(_ context.Context) error {
+			t.Fatal("should not run after parent cancellation")
+			return nil
+		}},
+	})
+	require.ErrorIs(t, err, context.Canceled)
 }

@@ -423,8 +423,6 @@ var usageIndexes = []struct{ set, name, create string }{
 		"ON call_bridges (customer_id, GREATEST(created_at, expires_at))"},
 	{"shard", "call_legs_retention_idx", "CREATE INDEX CONCURRENTLY IF NOT EXISTS call_legs_retention_idx " +
 		"ON call_legs (customer_id, GREATEST(dialed_at, placed_at, started_at, ended_at, decided_at, outcome_ended_at))"},
-	{"shard", "call_resources_retention_idx", "CREATE INDEX CONCURRENTLY IF NOT EXISTS call_resources_retention_idx " +
-		"ON call_resources (customer_id, created_at)"},
 	{"shard", "recordings_retention_idx", "CREATE INDEX CONCURRENTLY IF NOT EXISTS recordings_retention_idx " +
 		"ON recordings (customer_id, GREATEST(created_at, updated_at, completed_at))"},
 	{"global", "episodes_retention_idx", "CREATE INDEX CONCURRENTLY IF NOT EXISTS episodes_retention_idx " +

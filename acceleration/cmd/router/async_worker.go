@@ -414,7 +414,6 @@ func pruneConversationsShardOnce(ctx context.Context, pgStore *store.Store, logg
 			"call_bridges", counts.CallBridges,
 			"call_legs", counts.CallLegs,
 			"call_participants", counts.CallParticipants,
-			"call_resources", counts.CallResources,
 			"recordings", counts.Recordings,
 			"requests", counts.Requests,
 		)

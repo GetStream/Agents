@@ -1388,39 +1388,3 @@ func (s *PolicySuite) TestAPolicyReadErrorKeepsNoToolOutput() {
 	s.Error(err)
 	s.Equal(options.RetentionNone, kept)
 }
-
-func (s *PolicySuite) TestConversationRetentionDefaultsToNinetyDaysWithoutAPolicy() {
-	window, enabled, err := s.enforcer.ConversationRetention(s.ctx, s.app)
-
-	s.Require().NoError(err)
-	s.True(enabled)
-	s.Equal(store.DefaultConversationRetention, window)
-}
-
-func (s *PolicySuite) TestConversationRetentionUsesTheShorterOfOrgAndAppAndHonorsNone() {
-	s.save(store.ScopeOrganization, s.org, store.PolicyDocument{ConversationRetention: "30d"})
-	s.save(store.ScopeApp, s.app, store.PolicyDocument{ConversationRetention: "180d"})
-
-	window, enabled, err := s.enforcer.ConversationRetention(s.ctx, s.app)
-	s.Require().NoError(err)
-	s.True(enabled)
-	s.Equal(30*24*time.Hour, window, "the organization ceiling cannot be lengthened by the app")
-
-	s.save(store.ScopeApp, s.app, store.PolicyDocument{ConversationRetention: options.RetentionNone})
-	window, enabled, err = s.enforcer.ConversationRetention(s.ctx, s.app)
-	s.Require().NoError(err)
-	s.True(enabled)
-	s.Equal(30*24*time.Hour, window, "an app cannot disable its organization's finite retention ceiling")
-
-	s.save(store.ScopeApp, s.app, store.PolicyDocument{ConversationRetention: "7d"})
-	window, enabled, err = s.enforcer.ConversationRetention(s.ctx, s.app)
-	s.Require().NoError(err)
-	s.True(enabled)
-	s.Equal(7*24*time.Hour, window, "an app can tighten its organization's retention")
-
-	s.save(store.ScopeOrganization, s.org, store.PolicyDocument{ConversationRetention: options.RetentionNone})
-	s.save(store.ScopeApp, s.app, store.PolicyDocument{})
-	_, enabled, err = s.enforcer.ConversationRetention(s.ctx, s.app)
-	s.Require().NoError(err)
-	s.False(enabled, "an organization setting none disables pruning for apps that set no window")
-}

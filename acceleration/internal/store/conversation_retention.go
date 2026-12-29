@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -29,6 +30,16 @@ const (
 	defaultConversationSessionBatch = 200
 	defaultConversationBatch        = 1000
 	defaultConversationMaxBatches   = 50
+
+	// unhomedStatsHistoryWindow matches api.maxDailyStatsDays (400 days): when StatsShipped() is
+	// false, stats endpoints query requests directly up to 400 days back, so requests inside this
+	// window are preserved on unhomed deployments.
+	unhomedStatsHistoryWindow = 400 * 24 * time.Hour
+
+	// Cascading session and thread deletes touch several child tables in one transaction and
+	// legitimately outlast the 8s serving statement limit.
+	sessionPruneStatementTimeout = 30 * time.Second
+	sessionPruneIdleTimeout      = 60 * time.Second
 )
 
 // ResolveConversationRetention returns the effective inactivity window and whether pruning is
@@ -106,7 +117,6 @@ type ShardConversationPruneCounts struct {
 	CallBridges           int64
 	CallLegs              int64
 	CallParticipants      int64
-	CallResources         int64
 	Recordings            int64
 	Requests              int64
 }
@@ -114,7 +124,7 @@ type ShardConversationPruneCounts struct {
 // Total returns the total number of top-level shard rows deleted.
 func (c ShardConversationPruneCounts) Total() int64 {
 	return c.Sessions + c.ConversationDocuments + c.Calls + c.CallBridges +
-		c.CallLegs + c.CallParticipants + c.CallResources + c.Recordings + c.Requests
+		c.CallLegs + c.CallParticipants + c.Recordings + c.Requests
 }
 
 // GlobalConversationPruneCounts reports how many rows a global retention sweep deleted per table.
@@ -211,9 +221,97 @@ func (s *Store) loadConversationRetentionPlan(ctx context.Context) (retentionPla
 	return plan, nil
 }
 
+func (s *Store) getPruneCursor(table string) string {
+	s.pruneCursorMu.Lock()
+	defer s.pruneCursorMu.Unlock()
+	return s.pruneCursor[table]
+}
+
+func (s *Store) setPruneCursor(table, customerID string) {
+	s.pruneCursorMu.Lock()
+	defer s.pruneCursorMu.Unlock()
+	if s.pruneCursor == nil {
+		s.pruneCursor = make(map[string]string)
+	}
+	if customerID == "" {
+		delete(s.pruneCursor, table)
+		return
+	}
+	s.pruneCursor[table] = customerID
+}
+
+type pruneStep struct {
+	run func(ctx context.Context) error
+}
+
+// stepDeadline gives a single table step an even share of the remaining parent context
+// deadline so one large backlog cannot exhaust the whole sweep timeout and starve later tables.
+func stepDeadline(ctx context.Context, remainingSteps int) (context.Context, context.CancelFunc) {
+	deadline, ok := ctx.Deadline()
+	if !ok || remainingSteps <= 1 {
+		return ctx, func() {}
+	}
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return ctx, func() {}
+	}
+	share := remaining / time.Duration(remainingSteps)
+	if share <= 0 {
+		share = remaining
+	}
+	return context.WithTimeout(ctx, share)
+}
+
+// runPruneSteps executes every table step independently, dividing remaining context time
+// across steps and collecting errors via errors.Join so one failing or slow table never
+// blocks later tables.
+func runPruneSteps(ctx context.Context, steps []pruneStep) error {
+	var errs []error
+	for i, step := range steps {
+		if err := ctx.Err(); err != nil {
+			errs = append(errs, stack.Wrap(err))
+			break
+		}
+		stepCtx, cancel := stepDeadline(ctx, len(steps)-i)
+		err := step.run(stepCtx)
+		stepTimedOut := errors.Is(stepCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+		cancel()
+		if err != nil {
+			if ctx.Err() != nil {
+				errs = append(errs, err)
+				break
+			}
+			// Reaching this table's share of the sweep budget is a clean handoff to later
+			// tables, not a fatal error; the rotating cursor resumes from where it stopped.
+			if stepTimedOut {
+				continue
+			}
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (s *Store) pruneTableCustomers(
+	ctx context.Context,
+	table string,
+	customers []string,
+	plan retentionPlan,
+	now time.Time,
+	batchSize, maxBatches int,
+	pruneOne func(ctx context.Context, customerID string, cutoff time.Time, limit int) (int64, error),
+) (int64, error) {
+	total, nextCursor, err := pruneCustomersInBatches(ctx, customers, s.getPruneCursor(table), plan, now, batchSize, maxBatches, pruneOne)
+	s.setPruneCursor(table, nextCursor)
+	return total, err
+}
+
 // PruneShardConversations deletes inactive conversation data past each app's effective
 // conversation_retention from this shard's Postgres tables in bounded batches, leaving
 // aggregated stats_* and turn_*_hourly tables untouched.
+//
+// call_resources is intentionally left to phone.Service.SweepCallResources so per-call Stream
+// trunks are unwired before their tracking rows are forgotten.
 func (s *Store) PruneShardConversations(ctx context.Context, now time.Time, opts ConversationPruneOptions) (ShardConversationPruneCounts, error) {
 	opts = opts.withDefaults()
 	if now.IsZero() {
@@ -228,102 +326,101 @@ func (s *Store) PruneShardConversations(ctx context.Context, now time.Time, opts
 	}
 
 	var counts ShardConversationPruneCounts
+	steps := []pruneStep{
+		// 1. Sessions (cascades to agent_responses, agent_response_items, agent_branch_messages,
+		// agent_branch_switches, agent_session_tools; sets calls.session_id = NULL; deletes
+		// conversation_documents and session_heartbeats explicitly).
+		{run: func(ctx context.Context) error {
+			customers, err := distinctCustomers(ctx, s.shard, "agent_sessions", "")
+			if err != nil {
+				return err
+			}
+			n, err := s.pruneTableCustomers(ctx, "agent_sessions", customers, plan, now, opts.SessionBatchSize, opts.MaxBatches,
+				func(ctx context.Context, customerID string, cutoff time.Time, limit int) (int64, error) {
+					deleted, docs, err := s.pruneSessionBatch(ctx, customerID, cutoff, limit)
+					counts.ConversationDocuments += docs
+					return deleted, err
+				})
+			counts.Sessions += n
+			return err
+		}},
+		// 2. Orphaned conversation_documents whose session is already gone.
+		{run: func(ctx context.Context) error {
+			customers, err := distinctCustomers(ctx, s.shard, "conversation_documents", "")
+			if err != nil {
+				return err
+			}
+			n, err := s.pruneTableCustomers(ctx, "conversation_documents", customers, plan, now, opts.BatchSize, opts.MaxBatches, s.pruneOrphanDocumentBatch)
+			counts.ConversationDocuments += n
+			return err
+		}},
+		// 3. Calls whose session is gone (or was never kept) and whose activity is past retention.
+		{run: func(ctx context.Context) error {
+			customers, err := distinctCustomers(ctx, s.shard, "calls", "")
+			if err != nil {
+				return err
+			}
+			n, err := s.pruneTableCustomers(ctx, "calls", customers, plan, now, opts.BatchSize, opts.MaxBatches, s.pruneCallBatch)
+			counts.Calls += n
+			return err
+		}},
+		// 4. Call bridges (DB-only parked tokens; no external Stream resources).
+		{run: func(ctx context.Context) error {
+			customers, err := distinctCustomers(ctx, s.shard, "call_bridges", "")
+			if err != nil {
+				return err
+			}
+			n, err := s.pruneTableCustomers(ctx, "call_bridges", customers, plan, now, opts.BatchSize, opts.MaxBatches, s.pruneCallBridgeBatch)
+			counts.CallBridges += n
+			return err
+		}},
+		// 5. Call legs.
+		{run: func(ctx context.Context) error {
+			customers, err := distinctCustomers(ctx, s.shard, "call_legs", "")
+			if err != nil {
+				return err
+			}
+			n, err := s.pruneTableCustomers(ctx, "call_legs", customers, plan, now, opts.BatchSize, opts.MaxBatches, s.pruneCallLegBatch)
+			counts.CallLegs += n
+			return err
+		}},
+		// 6. Call participants (ephemeral hook staging table with no customer_id and no external resources).
+		{run: func(ctx context.Context) error {
+			n, err := s.pruneCallParticipants(ctx, now.Add(-DefaultConversationRetention), opts.BatchSize, opts.MaxBatches)
+			counts.CallParticipants += n
+			return err
+		}},
+		// 7. Recordings.
+		{run: func(ctx context.Context) error {
+			customers, err := distinctCustomers(ctx, s.shard, "recordings", "")
+			if err != nil {
+				return err
+			}
+			n, err := s.pruneTableCustomers(ctx, "recordings", customers, plan, now, opts.BatchSize, opts.MaxBatches, s.pruneRecordingBatch)
+			counts.Recordings += n
+			return err
+		}},
+		// 8. Requests (only shipped, non-rejected rows; unhomed deployments also preserve the 400d stats window).
+		{run: func(ctx context.Context) error {
+			customers, err := distinctCustomers(ctx, s.shard, "requests", "")
+			if err != nil {
+				return err
+			}
+			n, err := s.pruneTableCustomers(ctx, "requests", customers, plan, now, opts.BatchSize, opts.MaxBatches,
+				func(ctx context.Context, customerID string, cutoff time.Time, limit int) (int64, error) {
+					if !s.StatsShipped() {
+						if statsFloor := now.Add(-unhomedStatsHistoryWindow); cutoff.After(statsFloor) {
+							cutoff = statsFloor
+						}
+					}
+					return s.pruneRequestBatch(ctx, customerID, cutoff, limit)
+				})
+			counts.Requests += n
+			return err
+		}},
+	}
 
-	// 1. Sessions (cascades to agent_responses, agent_response_items, agent_branch_messages,
-	// agent_branch_switches, agent_session_tools; sets calls.session_id = NULL; deletes
-	// conversation_documents and session_heartbeats explicitly).
-	sessionCustomers, err := distinctCustomers(ctx, s.shard, "agent_sessions", "")
-	if err != nil {
-		return counts, err
-	}
-	counts.Sessions, err = pruneCustomersInBatches(ctx, sessionCustomers, plan, now, opts.SessionBatchSize, opts.MaxBatches,
-		func(ctx context.Context, customerID string, cutoff time.Time, limit int) (int64, error) {
-			deleted, docs, err := s.pruneSessionBatch(ctx, customerID, cutoff, limit)
-			counts.ConversationDocuments += docs
-			return deleted, err
-		})
-	if err != nil {
-		return counts, err
-	}
-
-	// 2. Orphaned conversation_documents whose session is already gone.
-	docCustomers, err := distinctCustomers(ctx, s.shard, "conversation_documents", "")
-	if err != nil {
-		return counts, err
-	}
-	orphanDocs, err := pruneCustomersInBatches(ctx, docCustomers, plan, now, opts.BatchSize, opts.MaxBatches, s.pruneOrphanDocumentBatch)
-	counts.ConversationDocuments += orphanDocs
-	if err != nil {
-		return counts, err
-	}
-
-	// 3. Calls whose session is gone (or was never kept) and whose activity is past retention.
-	callCustomers, err := distinctCustomers(ctx, s.shard, "calls", "")
-	if err != nil {
-		return counts, err
-	}
-	counts.Calls, err = pruneCustomersInBatches(ctx, callCustomers, plan, now, opts.BatchSize, opts.MaxBatches, s.pruneCallBatch)
-	if err != nil {
-		return counts, err
-	}
-
-	// 4. Call bridges.
-	bridgeCustomers, err := distinctCustomers(ctx, s.shard, "call_bridges", "")
-	if err != nil {
-		return counts, err
-	}
-	counts.CallBridges, err = pruneCustomersInBatches(ctx, bridgeCustomers, plan, now, opts.BatchSize, opts.MaxBatches, s.pruneCallBridgeBatch)
-	if err != nil {
-		return counts, err
-	}
-
-	// 5. Call legs.
-	legCustomers, err := distinctCustomers(ctx, s.shard, "call_legs", "")
-	if err != nil {
-		return counts, err
-	}
-	counts.CallLegs, err = pruneCustomersInBatches(ctx, legCustomers, plan, now, opts.BatchSize, opts.MaxBatches, s.pruneCallLegBatch)
-	if err != nil {
-		return counts, err
-	}
-
-	// 6. Call participants (ephemeral hook staging table with no customer_id).
-	counts.CallParticipants, err = s.pruneCallParticipants(ctx, now.Add(-DefaultConversationRetention), opts.BatchSize, opts.MaxBatches)
-	if err != nil {
-		return counts, err
-	}
-
-	// 7. Call resources.
-	resourceCustomers, err := distinctCustomers(ctx, s.shard, "call_resources", "")
-	if err != nil {
-		return counts, err
-	}
-	counts.CallResources, err = pruneCustomersInBatches(ctx, resourceCustomers, plan, now, opts.BatchSize, opts.MaxBatches, s.pruneCallResourceBatch)
-	if err != nil {
-		return counts, err
-	}
-
-	// 8. Recordings.
-	recordingCustomers, err := distinctCustomers(ctx, s.shard, "recordings", "")
-	if err != nil {
-		return counts, err
-	}
-	counts.Recordings, err = pruneCustomersInBatches(ctx, recordingCustomers, plan, now, opts.BatchSize, opts.MaxBatches, s.pruneRecordingBatch)
-	if err != nil {
-		return counts, err
-	}
-
-	// 9. Requests (only rows that are no longer waiting to be shipped for billing).
-	requestCustomers, err := distinctCustomers(ctx, s.shard, "requests", "")
-	if err != nil {
-		return counts, err
-	}
-	counts.Requests, err = pruneCustomersInBatches(ctx, requestCustomers, plan, now, opts.BatchSize, opts.MaxBatches, s.pruneRequestBatch)
-	if err != nil {
-		return counts, err
-	}
-
-	return counts, nil
+	return counts, runPruneSteps(ctx, steps)
 }
 
 // PruneGlobalConversations deletes closed episodes and inactive channel thread state past each
@@ -341,57 +438,67 @@ func (s *Store) PruneGlobalConversations(ctx context.Context, now time.Time, opt
 		return GlobalConversationPruneCounts{}, err
 	}
 
-	var counts GlobalConversationPruneCounts
+	var (
+		counts                GlobalConversationPruneCounts
+		threadCustomers       []string
+		threadCustomersLoaded bool
+	)
+	steps := []pruneStep{
+		// 1. Closed episodes (never in_progress, and never actively leased for summarization).
+		{run: func(ctx context.Context) error {
+			customers, err := distinctCustomers(ctx, s.global, "episodes", "status <> 'in_progress'")
+			if err != nil {
+				return err
+			}
+			n, err := s.pruneTableCustomers(ctx, "episodes", customers, plan, now, opts.BatchSize, opts.MaxBatches,
+				func(ctx context.Context, customerID string, cutoff time.Time, limit int) (int64, error) {
+					return s.pruneEpisodeBatch(ctx, customerID, now, cutoff, limit)
+				})
+			counts.Episodes += n
+			return err
+		}},
+		// 2. Inactive channel_threads (explicitly deleting non-cascading channel_thread_messages
+		// and expired channel_turns in the same transaction first).
+		{run: func(ctx context.Context) error {
+			customers, err := distinctCustomers(ctx, s.global, "channel_threads", "")
+			if err != nil {
+				return err
+			}
+			threadCustomers = customers
+			threadCustomersLoaded = true
+			n, err := s.pruneTableCustomers(ctx, "channel_threads", customers, plan, now, opts.BatchSize, opts.MaxBatches,
+				func(ctx context.Context, customerID string, cutoff time.Time, limit int) (int64, error) {
+					threads, msgs, turns, err := s.pruneChannelThreadBatch(ctx, customerID, now, cutoff, limit)
+					counts.ChannelThreadMessages += msgs
+					counts.ChannelTurns += turns
+					return threads, err
+				})
+			counts.ChannelThreads += n
+			return err
+		}},
+		// 3. Remaining expired channel_thread_messages on active threads (reuses threadCustomers).
+		{run: func(ctx context.Context) error {
+			customers := threadCustomers
+			if !threadCustomersLoaded {
+				var err error
+				customers, err = distinctCustomers(ctx, s.global, "channel_threads", "")
+				if err != nil {
+					return err
+				}
+			}
+			n, err := s.pruneTableCustomers(ctx, "channel_thread_messages", customers, plan, now, opts.BatchSize, opts.MaxBatches, s.pruneChannelThreadMessageBatch)
+			counts.ChannelThreadMessages += n
+			return err
+		}},
+		// 4. Expired standalone channel_turns (ephemeral turn locks with no customer_id).
+		{run: func(ctx context.Context) error {
+			n, err := s.pruneChannelTurns(ctx, now.Add(-DefaultConversationRetention), opts.BatchSize, opts.MaxBatches)
+			counts.ChannelTurns += n
+			return err
+		}},
+	}
 
-	// 1. Closed episodes (never in_progress, and never actively leased for summarization).
-	episodeCustomers, err := distinctCustomers(ctx, s.global, "episodes", "status <> 'in_progress'")
-	if err != nil {
-		return counts, err
-	}
-	counts.Episodes, err = pruneCustomersInBatches(ctx, episodeCustomers, plan, now, opts.BatchSize, opts.MaxBatches,
-		func(ctx context.Context, customerID string, cutoff time.Time, limit int) (int64, error) {
-			return s.pruneEpisodeBatch(ctx, customerID, now, cutoff, limit)
-		})
-	if err != nil {
-		return counts, err
-	}
-
-	// 2. Inactive channel_threads (explicitly deleting non-cascading channel_thread_messages
-	// and expired channel_turns in the same transaction first).
-	threadCustomers, err := distinctCustomers(ctx, s.global, "channel_threads", "")
-	if err != nil {
-		return counts, err
-	}
-	counts.ChannelThreads, err = pruneCustomersInBatches(ctx, threadCustomers, plan, now, opts.BatchSize, opts.MaxBatches,
-		func(ctx context.Context, customerID string, cutoff time.Time, limit int) (int64, error) {
-			threads, msgs, turns, err := s.pruneChannelThreadBatch(ctx, customerID, now, cutoff, limit)
-			counts.ChannelThreadMessages += msgs
-			counts.ChannelTurns += turns
-			return threads, err
-		})
-	if err != nil {
-		return counts, err
-	}
-
-	// 3. Remaining expired channel_thread_messages on active threads.
-	activeThreadCustomers, err := distinctCustomers(ctx, s.global, "channel_threads", "")
-	if err != nil {
-		return counts, err
-	}
-	extraMsgs, err := pruneCustomersInBatches(ctx, activeThreadCustomers, plan, now, opts.BatchSize, opts.MaxBatches, s.pruneChannelThreadMessageBatch)
-	counts.ChannelThreadMessages += extraMsgs
-	if err != nil {
-		return counts, err
-	}
-
-	// 4. Expired standalone channel_turns (ephemeral turn locks with no customer_id).
-	extraTurns, err := s.pruneChannelTurns(ctx, now.Add(-DefaultConversationRetention), opts.BatchSize, opts.MaxBatches)
-	counts.ChannelTurns += extraTurns
-	if err != nil {
-		return counts, err
-	}
-
-	return counts, nil
+	return counts, runPruneSteps(ctx, steps)
 }
 
 // distinctCustomers lists every distinct customer_id in table (optionally filtered by where)
@@ -425,17 +532,18 @@ func distinctCustomers(ctx context.Context, db *bun.DB, table, where string) ([]
 	return customers, nil
 }
 
-// pruneCustomersInBatches walks customers round-robin so one tenant's backlog cannot starve
-// others, stopping once every customer is drained or maxBatches non-empty delete batches have
-// executed.
+// pruneCustomersInBatches walks customers starting strictly after cursor (wrapping around)
+// and round-robins across them so one tenant's backlog cannot starve others, stopping once
+// every customer is drained, maxBatches non-empty delete batches have executed, or ctx ends.
 func pruneCustomersInBatches(
 	ctx context.Context,
 	customers []string,
+	cursor string,
 	plan retentionPlan,
 	now time.Time,
 	batchSize, maxBatches int,
 	pruneOne func(ctx context.Context, customerID string, cutoff time.Time, limit int) (int64, error),
-) (int64, error) {
+) (total int64, nextCursor string, err error) {
 	type target struct {
 		customerID string
 		cutoff     time.Time
@@ -448,23 +556,56 @@ func pruneCustomersInBatches(
 		}
 		active = append(active, target{customerID: customerID, cutoff: now.Add(-window)})
 	}
+	if len(active) == 0 {
+		return 0, "", nil
+	}
 
-	var total int64
+	// Rotate to start strictly after the previous tick's cursor, wrapping around to the start.
+	if cursor != "" {
+		start := len(active)
+		for i, t := range active {
+			if t.customerID > cursor {
+				start = i
+				break
+			}
+		}
+		if start > 0 && start < len(active) {
+			rotated := make([]target, 0, len(active))
+			rotated = append(rotated, active[start:]...)
+			rotated = append(rotated, active[:start]...)
+			active = rotated
+		}
+	}
+
+	var errs []error
 	batchesUsed := 0
+	lastProcessed := cursor
+	stoppedEarly := false
 	for len(active) > 0 && batchesUsed < maxBatches {
 		next := active[:0]
 		for _, t := range active {
 			if batchesUsed >= maxBatches {
+				stoppedEarly = true
 				break
 			}
 			if err := ctx.Err(); err != nil {
-				return total, stack.Wrap(err)
+				stoppedEarly = true
+				errs = append(errs, stack.Wrap(err))
+				break
 			}
-			n, err := pruneOne(ctx, t.customerID, t.cutoff, batchSize)
-			if err != nil {
-				return total, err
+			n, pruneErr := pruneOne(ctx, t.customerID, t.cutoff, batchSize)
+			if pruneErr != nil {
+				if ctx.Err() != nil {
+					stoppedEarly = true
+					errs = append(errs, pruneErr)
+					break
+				}
+				errs = append(errs, pruneErr)
+				lastProcessed = t.customerID
+				continue
 			}
 			total += n
+			lastProcessed = t.customerID
 			if n > 0 {
 				batchesUsed++
 			}
@@ -473,18 +614,35 @@ func pruneCustomersInBatches(
 			}
 		}
 		active = next
+		if stoppedEarly {
+			break
+		}
 	}
-	return total, nil
+	if stoppedEarly || batchesUsed >= maxBatches {
+		nextCursor = lastProcessed
+	}
+	return total, nextCursor, errors.Join(errs...)
 }
 
 func (s *Store) pruneSessionBatch(ctx context.Context, customerID string, cutoff time.Time, limit int) (sessions, docs int64, err error) {
 	var ids []string
 	err = s.shard.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		if err := boundTransaction(ctx, tx, sessionPruneStatementTimeout, lockTimeout, sessionPruneIdleTimeout); err != nil {
+			return err
+		}
 		if err := tx.NewRaw(`SELECT id FROM agent_sessions
-			WHERE customer_id = ? AND GREATEST(created_at, updated_at, last_response_at) < ?
+			WHERE customer_id = ?
+			  AND pinned_at IS NULL
+			  AND GREATEST(created_at, updated_at, last_response_at) < ?
+			  AND NOT EXISTS (
+			      SELECT 1 FROM session_heartbeats AS h
+			      WHERE h.customer_id = agent_sessions.customer_id
+			        AND h.session_id = agent_sessions.id
+			        AND h.held_at >= ?
+			  )
 			ORDER BY GREATEST(created_at, updated_at, last_response_at), id
 			LIMIT ?
-			FOR UPDATE SKIP LOCKED`, customerID, cutoff, limit).Scan(ctx, &ids); err != nil {
+			FOR UPDATE SKIP LOCKED`, customerID, cutoff, cutoff, limit).Scan(ctx, &ids); err != nil {
 			return err
 		}
 		if len(ids) == 0 {
@@ -506,7 +664,11 @@ func (s *Store) pruneSessionBatch(ctx context.Context, customerID string, cutoff
 			Exec(ctx); err != nil {
 			return err
 		}
-		res, err := tx.NewDelete().Model((*AgentSession)(nil)).
+		// Hidden branch message copies cascade with their session; empty their recorded
+		// changes in the same statement so pruned words do not linger in data_changes.
+		changes := forgottenChanges(tx, customerID, "agent_branch_messages").
+			Where("payload->>'session_id' = ANY(?)", pgdialect.Array(ids))
+		res, err := tx.NewDelete().With("changes", changes).Model((*AgentSession)(nil)).
 			Where("customer_id = ?", customerID).
 			Where("id = ANY(?)", pgdialect.Array(ids)).
 			Exec(ctx)
@@ -657,25 +819,6 @@ func (s *Store) pruneCallParticipants(ctx context.Context, cutoff time.Time, bat
 	return total, nil
 }
 
-func (s *Store) pruneCallResourceBatch(ctx context.Context, customerID string, cutoff time.Time, limit int) (int64, error) {
-	res, err := s.shard.NewRaw(`WITH due AS (
-		SELECT id FROM call_resources
-		WHERE customer_id = ? AND created_at < ?
-		ORDER BY created_at, id
-		LIMIT ?
-		FOR UPDATE SKIP LOCKED
-	)
-	DELETE FROM call_resources AS cr USING due WHERE cr.id = due.id`, customerID, cutoff, limit).Exec(ctx)
-	if err != nil {
-		return 0, stack.Wrap(fmt.Errorf("store: prune call resources: %w", err))
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, stack.Wrap(fmt.Errorf("store: prune call resources: %w", err))
-	}
-	return n, nil
-}
-
 func (s *Store) pruneRecordingBatch(ctx context.Context, customerID string, cutoff time.Time, limit int) (int64, error) {
 	res, err := s.shard.NewRaw(`WITH due AS (
 		SELECT id FROM recordings
@@ -698,7 +841,7 @@ func (s *Store) pruneRecordingBatch(ctx context.Context, customerID string, cuto
 func (s *Store) pruneRequestBatch(ctx context.Context, customerID string, cutoff time.Time, limit int) (int64, error) {
 	res, err := s.shard.NewRaw(`WITH due AS (
 		SELECT id FROM requests
-		WHERE customer_id = ? AND started_at < ? AND NOT to_ship
+		WHERE customer_id = ? AND started_at < ? AND NOT to_ship AND ship_error = ''
 		ORDER BY started_at DESC, id DESC
 		LIMIT ?
 		FOR UPDATE SKIP LOCKED
@@ -742,6 +885,9 @@ func (s *Store) pruneChannelThreadBatch(ctx context.Context, customerID string, 
 		StreamAppPK int64  `bun:"stream_app_pk"`
 	}
 	err = s.global.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		if err := boundTransaction(ctx, tx, sessionPruneStatementTimeout, lockTimeout, sessionPruneIdleTimeout); err != nil {
+			return err
+		}
 		var picked []pickedThread
 		if err := tx.NewRaw(`SELECT channel_id, COALESCE(stream_app_pk, 0) AS stream_app_pk
 			FROM channel_threads
