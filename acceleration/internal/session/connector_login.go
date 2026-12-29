@@ -33,7 +33,7 @@ const (
 	loginCallTool  = "call_tool"
 )
 
-// IsConnectorLoginTool reports whether name is one of the login tools an optional session
+// IsConnectorLoginTool reports whether name is one of the login tool verbs an optional session
 // connector binding offers when the caller has no usable connection yet (loginTools).
 func IsConnectorLoginTool(name string) bool {
 	return name == loginListTools || name == loginCallTool
