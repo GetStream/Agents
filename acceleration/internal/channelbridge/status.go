@@ -202,9 +202,12 @@ func (b *Bridge) ApplyStatus(ctx context.Context, status bridgetasks.Status) err
 	if !thread.ClosedAt.IsZero() {
 		outcome := "closed"
 		if status.Status == "failed" {
-			if accountFailures[status.ErrorCode] {
+			// Why: a retry after a failed mark would log the same account failure again.
+			if accountFailures[status.ErrorCode] && retried == 0 {
 				b.logger.Error("WhatsApp refused a staff message for a reason that fails the whole business account",
 					"app_id", thread.CustomerID, "channel", thread.ChannelID, "message", message.ChatMessageID, "code", status.ErrorCode)
+			}
+			if accountFailures[status.ErrorCode] {
 				outcome = "account"
 			}
 			// Why: with no notice in a closed channel the mark is staff's only sign; a Chat error

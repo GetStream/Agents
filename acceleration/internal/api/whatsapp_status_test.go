@@ -85,8 +85,13 @@ func person(thread store.ChannelThread) string {
 // queuedBridge is a bridge like the suite's whose statuses are queued on runner, which the test
 // runs by hand, as the async worker runs them in production.
 func (s *WhatsAppChannelSuite) queuedBridge() (*channelbridge.Bridge, *taskstest.Runner) {
+	return s.queuedBridgeLogging(slog.New(slog.DiscardHandler))
+}
+
+// queuedBridgeLogging is queuedBridge writing its logs to logger.
+func (s *WhatsAppChannelSuite) queuedBridgeLogging(logger *slog.Logger) (*channelbridge.Bridge, *taskstest.Runner) {
 	runner := taskstest.New(s.T(), taskstest.Manual())
-	options := s.channelBridgeOptions(slog.New(slog.DiscardHandler))
+	options := s.channelBridgeOptions(logger)
 	options.Tasks = tasks.NewManager(runner)
 	bridge, err := channelbridge.New(options)
 	s.Require().NoError(err)
@@ -615,7 +620,34 @@ func (s *WhatsAppChannelSuite) TestAnAccountFailureInAClosedChannelIsLogged() {
 	s.Equal(http.StatusOK, s.deliver(s.statusOf(wamid, "failed", 131031)))
 
 	s.Eventually(func() bool {
-		return strings.Contains(s.logged.String(), "fails the whole business account")
+		for _, line := range strings.Split(s.logged.String(), "\n") {
+			if strings.Contains(line, "level=ERROR") && strings.Contains(line, "fails the whole business account") {
+				return true
+			}
+		}
+		return false
 	}, 5*time.Second, 10*time.Millisecond)
 	s.Equal(map[string]any{"status": "not_delivered", "reason": "131031"}, s.bridgeDelivery(thread, id))
+}
+
+// An account failure whose mark Chat failed is logged once, not again on the status task's retry.
+func (s *WhatsAppChannelSuite) TestAnAccountFailureInAClosedChannelIsLoggedOnceAcrossRetries() {
+	logged := &lockedLog{}
+	bridge, runner := s.queuedBridgeLogging(slog.New(slog.NewTextHandler(logged, nil)))
+	thread, id, wamid := s.sentStaffMessage()
+	s.Require().NoError(s.store.ChannelThreads.SetState(context.Background(), thread.ChannelID, store.ChannelFrozen, time.Now()))
+	s.chat.Fail(http.MethodGet, "/messages/"+id)
+	defer s.chat.Heal(http.MethodGet, "/messages/"+id)
+
+	s.Require().NoError(bridge.Statuses(context.Background(), s.customerID(), s.statusOf(wamid, "failed", 131031)))
+	first, ran := runner.RunNext(context.Background())
+	s.Require().True(ran)
+	s.Require().Error(first.Err)
+	s.chat.Heal(http.MethodGet, "/messages/"+id)
+	runner.Advance(time.Hour)
+	second, ran := runner.RunNext(context.Background())
+
+	s.Require().True(ran)
+	s.NoError(second.Err)
+	s.Equal(1, strings.Count(logged.String(), "fails the whole business account"))
 }
