@@ -5,7 +5,6 @@ package chatbridge_test
 import (
 	"context"
 	"errors"
-	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -714,9 +713,9 @@ func (s *DeliverSuite) TestADeleteAfterItsMessageIsRecorded() {
 	s.Len(s.queued(), 2, "the message and its delete")
 }
 
-// Defect: a staff message Chat wrote in a frozen channel (UseFrozenChannel) was IGNORED with no
-// mark, though the proto promises bridge_delivery on a refused one. It is IGNORED and marked,
-// whether the freeze arrived before it or during its hold.
+// Defect: a staff message ACCEPTED, then dropped by the worker because its freeze arrived during
+// the hold, got no bridge_delivery mark. It is marked. One answered IGNORED is not: Chat marks
+// that one itself.
 func (s *DeliverSuite) TestAStaffMessageWrittenWhileFrozenIsMarkedNotDelivered() {
 	cid := s.linked(servedApp)
 	_, channel, _ := strings.Cut(cid, ":")
@@ -734,11 +733,7 @@ func (s *DeliverSuite) TestAStaffMessageWrittenWhileFrozenIsMarkedNotDelivered()
 
 	s.Require().NoError(err)
 	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, answer)
-	s.Eventually(func() bool {
-		return slices.Contains(s.events.of(channel), "undelivered channel_closed:"+early) &&
-			slices.Contains(s.events.of(channel), "undelivered channel_closed:"+late)
-	}, 5*time.Second, 10*time.Millisecond, "%v", s.events.of(channel))
-	s.NotContains(s.events.of(channel), "message:"+late, "written after its freeze, so not sent")
+	s.Equal([]string{"undelivered channel_closed:" + late}, s.events.of(channel), "only the held one is marked, and not sent")
 }
 
 

@@ -228,8 +228,7 @@ func (s *DeliverSuite) TestAMessageWrittenBeforeAFreezeThatArrivesAfterItIsSent(
 	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, answer)
 	s.work(s.T().Context(), s.worker())
 
-	s.Eventually(func() bool { return len(s.events.of(channelOf(cid))) == 2 }, 5*time.Second, 10*time.Millisecond)
-	s.ElementsMatch([]string{"message:goodbye", "undelivered channel_closed:late"}, s.events.of(channelOf(cid)))
+	s.Equal([]string{"message:goodbye"}, s.events.of(channelOf(cid)), "the IGNORED one is Chat's to mark")
 }
 
 // The give-up is 50 minutes: a failing head received 49 minutes ago is tried again, with nothing
