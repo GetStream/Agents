@@ -780,8 +780,9 @@ func (r *Sessions) Delete(ctx context.Context, customerID, id string) error {
 
 // ExpiredPlayground returns up to limit unowned ephemeral (playground/CLI test) sessions on
 // this shard whose latest activity (last_response_at, closed_at, or created_at) is before
-// cutoff.
-func (r *Sessions) ExpiredPlayground(ctx context.Context, cutoff time.Time, limit int) ([]AgentSession, error) {
+// cutoff and that have no live heartbeat (session_heartbeats.held_at >= heldAfter) from any
+// router pod.
+func (r *Sessions) ExpiredPlayground(ctx context.Context, cutoff, heldAfter time.Time, limit int) ([]AgentSession, error) {
 	if limit <= 0 {
 		limit = 100
 	}
@@ -790,6 +791,12 @@ func (r *Sessions) ExpiredPlayground(ctx context.Context, cutoff time.Time, limi
 		Where("user_id = ''").
 		Where("ephemeral").
 		Where("COALESCE(last_response_at, closed_at, created_at) < ?", cutoff.UTC()).
+		Where(`NOT EXISTS (
+			SELECT 1 FROM session_heartbeats AS h
+			WHERE h.customer_id = asn.customer_id
+			  AND h.session_id = asn.id
+			  AND h.held_at >= ?
+		)`, heldAfter.UTC()).
 		OrderExpr("COALESCE(last_response_at, closed_at, created_at) ASC, id ASC").
 		Limit(limit).
 		Scan(ctx)

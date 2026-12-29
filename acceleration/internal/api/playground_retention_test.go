@@ -131,8 +131,17 @@ func (s *PlaygroundRetentionSuite) TestPrunePlaygroundSessionsCleansExpiredUnown
 	s.stopped(normal.Id)
 	ageRow(normal.Id, 30*time.Hour)
 
+	// 5. Old unowned ephemeral session (30h old) still held/beating on another router pod -> must NOT be pruned.
+	heldElsewhere := s.serverClient.createSession(CreateSessionRequest{
+		ConfigId:  &cfg.ID,
+		Ephemeral: pointerTo(true),
+	})
+	s.stopped(heldElsewhere.Id)
+	ageRow(heldElsewhere.Id, 30*time.Hour)
+	s.Require().NoError(s.store.SessionHeartbeats.Beat(context.Background(), []store.SessionKey{{CustomerID: s.customerID(), ID: heldElsewhere.Id}}, time.Now().UTC()))
+
 	s.T().Cleanup(func() {
-		for _, id := range []string{expired.Id, recent.Id, customOrigin.Id, normal.Id} {
+		for _, id := range []string{expired.Id, recent.Id, customOrigin.Id, normal.Id, heldElsewhere.Id} {
 			_ = s.store.Sessions.Delete(context.Background(), s.customerID(), id)
 		}
 	})
@@ -158,5 +167,7 @@ func (s *PlaygroundRetentionSuite) TestPrunePlaygroundSessionsCleansExpiredUnown
 	s.True(s.chat.HasChannel(*customOrigin.ConversationId))
 	s.True(s.stored(normal.Id))
 	s.True(s.chat.HasChannel(*normal.ConversationId))
+	s.True(s.stored(heldElsewhere.Id), "a session still beating on another pod must not be pruned")
+	s.True(s.chat.HasChannel(*heldElsewhere.ConversationId))
 	s.Equal(24*time.Hour, session.PlaygroundRetention)
 }

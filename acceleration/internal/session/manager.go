@@ -2739,10 +2739,11 @@ func (m *Manager) PrunePlaygroundSessions(ctx context.Context, now time.Time) (i
 		return 0, nil
 	}
 	cutoff := now.UTC().Add(-PlaygroundRetention)
+	heldAfter := now.UTC().Add(-UnheldAfter)
 	pruned := 0
 	var firstErr error
 	for range playgroundPruneMaxBatches {
-		rows, err := m.options.Store.Sessions.ExpiredPlayground(ctx, cutoff, playgroundPruneBatchSize)
+		rows, err := m.options.Store.Sessions.ExpiredPlayground(ctx, cutoff, heldAfter, playgroundPruneBatchSize)
 		if err != nil {
 			return pruned, err
 		}

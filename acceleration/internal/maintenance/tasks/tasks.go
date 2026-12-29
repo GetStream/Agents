@@ -15,6 +15,7 @@ const (
 	TypePruneConversationsShard  tasks.TaskType = "maintenance:prune_conversations_shard"
 	TypePruneConversationsGlobal tasks.TaskType = "maintenance:prune_conversations_global"
 	TypePrunePlaygroundSessions  tasks.TaskType = "maintenance:prune_playground_sessions"
+	TypeSyncChatRetention        tasks.TaskType = "maintenance:sync_chat_retention"
 	TypeRedactToolOutput         tasks.TaskType = "maintenance:redact_tool_output"
 	TypeSweepPhone               tasks.TaskType = "maintenance:sweep_phone"
 	TypeSweepPhoneOrders         tasks.TaskType = "maintenance:sweep_phone_orders"
@@ -90,6 +91,20 @@ func (PrunePlaygroundSessions) TaskType() tasks.TaskType { return TypePrunePlayg
 func (PrunePlaygroundSessions) Queue() tasks.Queue       { return tasks.QueueMaintenance }
 func (PrunePlaygroundSessions) Scope() tasks.Scope       { return tasks.ScopeShard }
 func (PrunePlaygroundSessions) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(maintenanceTimeout),
+		tasks.WithMaxRetry(maintenanceRetries),
+	}
+}
+
+// SyncChatRetention reconciles Stream Chat's inactive-channels-by-type rule for channel type
+// "agent" against each app's effective conversation_retention policy.
+type SyncChatRetention struct{}
+
+func (SyncChatRetention) TaskType() tasks.TaskType { return TypeSyncChatRetention }
+func (SyncChatRetention) Queue() tasks.Queue       { return tasks.QueueMaintenance }
+func (SyncChatRetention) Scope() tasks.Scope       { return tasks.ScopeGlobal }
+func (SyncChatRetention) TaskOptions() []tasks.Option {
 	return []tasks.Option{
 		tasks.WithTimeout(maintenanceTimeout),
 		tasks.WithMaxRetry(maintenanceRetries),
@@ -212,6 +227,8 @@ type Deps struct {
 	PruneConversationsGlobal      func(ctx context.Context) error
 	PruneConversationsGlobalEvery time.Duration
 	PrunePlaygroundSessions       func(ctx context.Context) error
+	SyncChatRetention             func(ctx context.Context) error
+	SyncChatRetentionEvery        time.Duration
 	RedactToolOutput              func(ctx context.Context) error
 	RedactToolEvery               time.Duration
 
@@ -267,6 +284,12 @@ func Register(reg *tasks.Registry, deps Deps) {
 			return deps.PrunePlaygroundSessions(ctx)
 		})
 		_ = tasks.RegisterPeriodic(reg, "@hourly", PrunePlaygroundSessions{})
+	}
+	if deps.SyncChatRetention != nil {
+		tasks.RegisterFunc(reg, func(ctx context.Context, _ SyncChatRetention) error {
+			return deps.SyncChatRetention(ctx)
+		})
+		_ = tasks.RegisterPeriodic(reg, everySpec(deps.SyncChatRetentionEvery, "@hourly"), SyncChatRetention{})
 	}
 	if deps.RedactToolOutput != nil {
 		tasks.RegisterFunc(reg, func(ctx context.Context, _ RedactToolOutput) error {
