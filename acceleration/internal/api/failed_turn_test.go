@@ -6,11 +6,11 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/llmtest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
@@ -136,18 +136,12 @@ func (s *FailedTurnSuite) openSessionFailsThenAnswers() {
 	s.Require().Equal(http.StatusAccepted, s.serverClient.do(http.MethodPost,
 		"/v1/agents/sessions/"+opened.Id+"/responses", CreateResponseRequest{Text: "Is invoice 7 paid?"}, nil))
 	s.await(watching, "error")
+	s.Empty(s.await(watching, "responded")["text"])
 
 	s.down.Store(false)
-	s.Require().Eventually(func() bool {
-		return s.serverClient.do(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/responses",
-			CreateResponseRequest{Text: "When?"}, nil) == http.StatusAccepted
-	}, settleFor, 20*time.Millisecond, "the session never took the next message")
-	// The failed turn emits an empty responded frame after its error frame, so skip it to read
-	// the second turn's answer.
-	var recited string
-	for recited == "" {
-		recited, _ = s.await(watching, "responded")["text"].(string)
-	}
+	s.Require().Equal(http.StatusAccepted, s.serverClient.do(http.MethodPost,
+		"/v1/agents/sessions/"+opened.Id+"/responses", CreateResponseRequest{Text: "When?"}, nil))
+	recited, _ := s.await(watching, "responded")["text"].(string)
 
 	s.handedOnlyUserMessages(recited)
 }
@@ -159,22 +153,16 @@ func (s *FailedTurnSuite) threadFailsThenAnswers() {
 	s.down.Store(true)
 	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.line, person, "Is invoice 7 paid?"), time.Now()))
 	channel := s.threadChannel(person)
-	s.settled()
+	s.Equal(telnyxMessage{from: s.line, to: person, text: conversation.FailedTurnNotice}, s.took(1)[0].withoutAuthorization())
 	s.threadTurnIsFree(channel)
 
 	s.down.Store(false)
 	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.line, person, "When?"), time.Now()))
-	var recited string
-	s.Require().Eventually(func() bool {
-		for _, sent := range s.telnyx().sent() {
-			if strings.Contains(sent.text, "user: When?") {
-				recited = sent.text
-			}
-		}
-		return recited != ""
-	}, settleFor, 10*time.Millisecond, "the second message was never answered")
+	reply := s.took(2)[1].withoutAuthorization()
+	s.Equal(s.line, reply.from)
+	s.Equal(person, reply.to)
 
-	s.handedOnlyUserMessages(recited)
+	s.handedOnlyUserMessages(reply.text)
 }
 
 // handedOnlyUserMessages checks that the model received only the two user turns, with no empty
