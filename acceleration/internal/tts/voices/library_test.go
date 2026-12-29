@@ -536,13 +536,18 @@ func (s *CatalogueSuite) TestAVoiceAddedAfterRefusalIsRememberedAsFound() {
 	s.Equal([]string{"cartesia", "inworld"},
 		s.catalogue.Unvouched(s.ctx, voiceID, []string{"elevenlabs", "cartesia", "inworld"}))
 	s.NoError(s.catalogue.Check(s.ctx, "elevenlabs", voiceID))
+	s.Equal(2, finder.lookups)
 }
 
 func (s *CatalogueSuite) TestALookupThatFailsLeavesEveryoneIn() {
-	s.library().err = errors.New("gateway")
+	finder := s.library()
+	finder.err = errors.New("gateway")
 	s.otherVendors()
 
 	s.Empty(s.catalogue.Unvouched(s.ctx, unknownID, []string{"cartesia", "elevenlabs", "fish"}))
+	// Inside rememberFor, a voice never seen as found still leaves everyone in without a second lookup.
+	s.Empty(s.catalogue.Unvouched(s.ctx, unknownID, []string{"cartesia", "elevenlabs", "fish"}))
+	s.Equal(1, finder.lookups)
 }
 
 func (s *CatalogueSuite) TestWithoutAProviderThatLooksVoicesUpNobodyIsAskedOrLeftOut() {
