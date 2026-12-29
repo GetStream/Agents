@@ -72,11 +72,7 @@ func (s *ClassifierSuite) SetupTest() {
 	s.ctx = context.Background()
 }
 
-// router routes every check to one stub.
-func (s *ClassifierSuite) router(stub *stubClassifier) *decisionrouter.Router {
-	return s.routerFor(s.T(), stub)
-}
-
+// routerFor routes every check to one stub.
 func (s *ClassifierSuite) routerFor(t *testing.T, stub *stubClassifier) *decisionrouter.Router {
 	registry := decisionrouter.NewRegistry()
 	registry.Register("stub", func(routing.Spec) (decisionmodel.Provider, error) {

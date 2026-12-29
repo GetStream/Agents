@@ -69,11 +69,7 @@ func (s *JudgeSuite) SetupTest() {
 	s.ctx = context.Background()
 }
 
-// router routes every judgement to one stub.
-func (s *JudgeSuite) router(stub llmrouter.Provider) *llmrouter.Router {
-	return s.routerFor(s.T(), stub)
-}
-
+// routerFor routes every judgement to one stub.
 func (s *JudgeSuite) routerFor(t *testing.T, stub llmrouter.Provider) *llmrouter.Router {
 	registry := llmrouter.NewRegistry()
 	registry.Register("stub", func(routing.Spec) (llmrouter.Provider, error) {
