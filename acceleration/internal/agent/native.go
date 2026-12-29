@@ -326,9 +326,7 @@ func (a *Agent) receiveSTS(p *pipeline, source <-chan sts.Event, events chan<- s
 			now := time.Now()
 			a.mu.Lock()
 			cut := a.cutShortLocked(complete.ResponseID, now)
-			if u := a.heard[complete.ResponseID]; u != nil && u.cutAt.IsZero() {
-				u.cutAt = now
-			}
+			a.recordCutLocked(complete.ResponseID, now)
 			_, abandoned := a.abandoned[complete.ResponseID]
 			a.markAbandonedLocked(complete.ResponseID)
 			playing := a.speakingTurn == complete.ResponseID
@@ -871,26 +869,7 @@ func (a *Agent) replyAudio(chunk sts.AudioChunk) {
 		a.turns.dropped(chunk.ResponseID, chunk.Audio.DurationMs())
 		return
 	}
-	queued := time.Now()
-	var err error
-	var abandoned func() bool
-	took := true
-	if heard != nil {
-		abandoned = func() bool {
-			gone := heard.abandoned.Load()
-			took = !gone
-			return gone
-		}
-	}
-	playoutMarks := a.carried.marked(withUtterance(a.turns.marksFor(chunk.ResponseID), heard))
-	marked, marks := a.options.Edge.(MarkedPlayout)
-	if gated, hasGate := a.options.Edge.(GatedPlayout); hasGate {
-		err = gated.PublishAudioGated(chunk.Audio, playoutMarks, abandoned)
-	} else if marks {
-		err = marked.PublishAudioMarked(chunk.Audio, playoutMarks)
-	} else {
-		err = a.options.Edge.PublishAudio(chunk.Audio)
-	}
+	queued, cut, err := a.publishChunk(chunk.ResponseID, heard, chunk.Audio, chunk.Audio.DurationMs())
 	if errors.Is(err, ErrCallLeft) {
 		if a.leftNoted != chunk.ResponseID {
 			a.leftNoted = chunk.ResponseID
@@ -898,34 +877,7 @@ func (a *Agent) replyAudio(chunk sts.AudioChunk) {
 		}
 		return
 	}
-	if err != nil {
-		a.fail(err, "edge")
-	}
-	a.mu.Lock()
-	_, cut := a.abandoned[chunk.ResponseID]
-	var cutAt time.Time
-	if heard != nil {
-		cutAt = heard.cutAt
-	}
-	a.mu.Unlock()
-	counted := chunk.Audio.DurationMs()
 	if cut {
-		// A chunk the edge took while the caller cut in is counted only as far as it could have
-		// played before the cut, since its publish may have waited a long time for the track.
-		if cutAt.IsZero() {
-			cutAt = time.Now()
-		}
-		counted = max(0, min(counted, float64(cutAt.Sub(queued))/float64(time.Millisecond)))
-	}
-	first := took && (err == nil || !cut) && heard.sent(counted)
-	if first && !marks {
-		// An edge without marks cannot say when the track took the first chunk, so it counts as
-		// heard from when it was queued, and history keeps what played before a cut. That instant
-		// may include up to 400 ms of earlier speech that the edge still held ahead of the chunk.
-		heard.FirstAudiblePulled(queued)
-	}
-	if cut {
-		a.dropSpeech()
 		return
 	}
 	a.spoke(queued, time.Now(), chunk.Audio)

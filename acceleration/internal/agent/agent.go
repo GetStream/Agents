@@ -4700,12 +4700,9 @@ func (a *Agent) consumeTTS(p *pipeline, voice *ttsrouter.Session) {
 	leveller := audio.NewLeveller()
 	overlapping := newOverlap(voice.Provider(), a.abandonedTurn, a.logger)
 	queue := newPlayout(a.options.Edge, voice.Provider())
-	marked, marks := a.options.Edge.(MarkedPlayout)
-	gated, hasGate := a.options.Edge.(GatedPlayout)
 	// The utterance the last chunk was of. A synthesis arrives as a run of chunks, so it is
 	// looked up once per run rather than once per chunk.
 	var heard *utterance
-	var abandoned func() bool
 	heardID := ""
 
 	for event := range voice.Events() {
@@ -4727,11 +4724,6 @@ func (a *Agent) consumeTTS(p *pipeline, voice *ttsrouter.Session) {
 			publish, first, found := a.publishing(turnOf(typed.SynthesisID), typed.SynthesisID, lookup)
 			if lookup {
 				heard, heardID = found, typed.SynthesisID
-				if heard != nil {
-					abandoned = heard.abandoned.Load
-				} else {
-					abandoned = nil
-				}
 			}
 			if !publish {
 				a.turns.dropped(turnOf(typed.SynthesisID), typed.Audio.DurationMs())
@@ -4743,17 +4735,7 @@ func (a *Agent) consumeTTS(p *pipeline, voice *ttsrouter.Session) {
 				continue
 			}
 			speech := leveller.Level(typed.Audio)
-			queued := time.Now()
-			var err error
-			if hasGate {
-				err = gated.PublishAudioGated(speech, a.carried.marked(withUtterance(a.turns.marksFor(turnOf(typed.SynthesisID)), heard)), abandoned)
-			} else if marks {
-				// Publishing returns once the chunk is queued, which for a long one is well
-				// after the participants could have heard it begin, so the edge says when.
-				err = marked.PublishAudioMarked(speech, a.carried.marked(withUtterance(a.turns.marksFor(turnOf(typed.SynthesisID)), heard)))
-			} else {
-				err = a.options.Edge.PublishAudio(speech)
-			}
+			queued, cut, err := a.publishChunk(turnOf(typed.SynthesisID), heard, speech, typed.Audio.DurationMs())
 			if errors.Is(err, ErrCallLeft) {
 				if dropping != typed.SynthesisID {
 					dropping = typed.SynthesisID
@@ -4761,20 +4743,12 @@ func (a *Agent) consumeTTS(p *pipeline, voice *ttsrouter.Session) {
 				}
 				continue
 			}
-			if err != nil {
-				a.fail(err, "edge")
-			}
-			// If the turn was abandoned while PublishAudioMarked blocked in the edge queue,
-			// the audio was dropped and must not extend voiceOut, mark wentOut, or announce Speaking.
-			if a.abandonedTurn(turnOf(typed.SynthesisID)) {
+			// If the turn was abandoned while the publish waited in the edge queue, the
+			// audio was dropped and must not extend voiceOut, mark wentOut, or announce Speaking.
+			if cut {
 				continue
 			}
 			a.turns.wentOut(turnOf(typed.SynthesisID), time.Now())
-			// An edge that cannot say when its track took the audio is taken at its word,
-			// like firstAudio below.
-			if heard.sent(typed.Audio.DurationMs()) && !marks {
-				heard.FirstAudiblePulled(time.Now())
-			}
 			overlapping.published(typed.SynthesisID, typed.Audio.DurationMs())
 			a.spoke(queued, time.Now(), speech)
 			// The wait ends when the participant can hear something, so this is timed
@@ -4834,7 +4808,7 @@ func (a *Agent) consumeTTS(p *pipeline, voice *ttsrouter.Session) {
 			a.introduction.sent(turnOf(typed.SynthesisID), spokenWhole(typed))
 			a.mu.Unlock()
 			if heardID == typed.SynthesisID {
-				heard, abandoned, heardID = nil, nil, ""
+				heard, heardID = nil, ""
 			}
 			overlapping.finished(typed.SynthesisID)
 			a.settleVoice(voice)
@@ -5607,9 +5581,7 @@ func (a *Agent) abandonReply(participant stt.Participant, still func(turnID stri
 	now := time.Now()
 	voiced, played := a.voiced, max(0, now.Sub(a.voicedAt)-a.pausedSinceLocked(a.voicedPausedAt, now))
 	cut := a.cutShortLocked(turnID, now)
-	if u := a.heard[turnID]; u != nil && u.cutAt.IsZero() {
-		u.cutAt = now
-	}
+	a.recordCutLocked(turnID, now)
 	a.markAbandonedLocked(turnID)
 	// A reply held for a lone greeting is never released once abandoned, and what it holds
 	// was counted as being said.
@@ -5721,6 +5693,7 @@ func (a *Agent) abandonPlayingLocked(turnID string, now time.Time) []playingTurn
 		if _, gone := a.abandoned[heard.turnID]; gone {
 			continue
 		}
+		a.recordCutLocked(heard.turnID, now)
 		a.markAbandonedLocked(heard.turnID)
 		playing = append(playing, playingTurn{turnID: heard.turnID, cut: a.cutShortLocked(heard.turnID, now)})
 	}

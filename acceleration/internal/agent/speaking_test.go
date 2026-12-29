@@ -857,3 +857,289 @@ func TestCutShortAndReplyHeardRemainAccurateDuringPlayoutTailAfterSynthesisCompl
 	require.True(t, measured)
 	require.Equal(t, reply, heard)
 }
+
+// slowUnmarkedEdge models an unmarked edge (like an audio socket) whose publish waits while
+// a long chunk plays out before returning.
+type slowUnmarkedEdge struct {
+	*loopbackEdge
+	wait time.Duration
+}
+
+func (e *slowUnmarkedEdge) PublishAudio(pcm audio.PcmData) error {
+	if err := e.loopbackEdge.PublishAudio(pcm); err != nil {
+		return err
+	}
+	time.Sleep(e.wait)
+	return nil
+}
+
+// A cascade cut 300 ms into a 4 s chunk blocked in consumeTTS on a marked edge must report
+// ~300 ms in Interrupted.HeardMs, not 0 ms.
+func (s *AgentSuite) TestACascadeReplyCutWhileItsChunkPlaysOnAMarkedEdgeReportsWhatWasHeard() {
+	s.onFakeClock(func() {
+		var played *playingPlayout
+		s.edgeFactory = func(base *loopbackEdge) Edge {
+			played = &playingPlayout{loopbackEdge: base, dropped: make(chan struct{})}
+			return played
+		}
+		s.join(true)
+		line := "Welcome to the clinic today."
+		said := s.sayQuietly(line)
+
+		s.voice.emitter.Send(tts.AudioChunk{
+			SynthesisID: said.TurnID,
+			Audio:       audio.PcmData{Samples: loudFor(16_000, 4*time.Second), SampleRate: 16_000, Channels: 1},
+		})
+		synctest.Wait()
+		s.Require().Len(played.heard(), 1, "the chunk never reached the edge")
+		time.Sleep(300 * time.Millisecond)
+		s.agent.Interrupt()
+
+		s.eventually(func() bool { return countOf[Interrupted](s.reported()) == 1 }, "the line was never cut off")
+		cut, _ := firstOf[Interrupted](s.reported())
+		s.Equal(said.TurnID, cut.SynthesisID)
+		s.InDelta(300, cut.HeardMs, 1)
+		s.Equal(&MessageSpan{End: utf8.RuneCountInString(line)}, cut.Message)
+	})
+}
+
+// A cascade cut 300 ms into a 4 s chunk on a gated marked edge (Stream speaker shape) must
+// report ~300 ms in Interrupted.HeardMs.
+func (s *AgentSuite) TestACascadeReplyCutWhileItsGatedChunkPlaysReportsWhatWasHeard() {
+	s.onFakeClock(func() {
+		var played *playingPlayout
+		s.edgeFactory = func(base *loopbackEdge) Edge {
+			played = &playingPlayout{loopbackEdge: base, dropped: make(chan struct{})}
+			return gatedPlayingPlayout{played}
+		}
+		s.join(true)
+		line := "Welcome to the clinic today."
+		said := s.sayQuietly(line)
+
+		s.voice.emitter.Send(tts.AudioChunk{
+			SynthesisID: said.TurnID,
+			Audio:       audio.PcmData{Samples: loudFor(16_000, 4*time.Second), SampleRate: 16_000, Channels: 1},
+		})
+		synctest.Wait()
+		s.Require().Len(played.heard(), 1, "the chunk never reached the edge")
+		time.Sleep(300 * time.Millisecond)
+		s.agent.Interrupt()
+
+		s.eventually(func() bool { return countOf[Interrupted](s.reported()) == 1 }, "the line was never cut off")
+		cut, _ := firstOf[Interrupted](s.reported())
+		s.Equal(said.TurnID, cut.SynthesisID)
+		s.InDelta(300, cut.HeardMs, 1)
+		s.Equal(&MessageSpan{End: utf8.RuneCountInString(line)}, cut.Message)
+	})
+}
+
+// A cascade cut 300 ms into a 4 s chunk on an unmarked blocking edge must report ~300 ms in
+// Interrupted.HeardMs, populate SynthesisID and Message, and not emit Speaking after the cut.
+func (s *AgentSuite) TestACascadeReplyCutWhileItsChunkPlaysOnAnUnmarkedEdgeReportsWhatWasHeard() {
+	s.onFakeClock(func() {
+		var edge *heldPlayback
+		s.edgeFactory = func(base *loopbackEdge) Edge {
+			edge = &heldPlayback{loopbackEdge: base, released: make(chan struct{})}
+			return edge
+		}
+		s.join(true)
+		line := "Welcome to the clinic today."
+		said := s.sayQuietly(line)
+
+		s.voice.emitter.Send(tts.AudioChunk{
+			SynthesisID: said.TurnID,
+			Audio:       audio.PcmData{Samples: loudFor(16_000, 4*time.Second), SampleRate: 16_000, Channels: 1},
+		})
+		synctest.Wait()
+		s.Require().Len(edge.heard(), 1, "the chunk never reached the edge")
+		time.Sleep(300 * time.Millisecond)
+		s.agent.Interrupt()
+
+		s.eventually(func() bool { return countOf[Interrupted](s.reported()) == 1 }, "the line was never cut off")
+		synctest.Wait()
+		cut, _ := firstOf[Interrupted](s.reported())
+		s.Equal(said.TurnID, cut.SynthesisID)
+		s.InDelta(300, cut.HeardMs, 1)
+		s.Equal(&MessageSpan{End: utf8.RuneCountInString(line)}, cut.Message)
+		s.Zero(countOf[Speaking](s.reported()))
+	})
+}
+
+// While a long cascade chunk is still blocked in consumeTTS, replyHeardLocked must reflect
+// what the caller has already heard of it rather than claiming nothing has played.
+func (s *AgentSuite) TestACascadeReplyHeardTextIncludesAnInFlightLongChunk() {
+	s.onFakeClock(func() {
+		var edge *heldPlayback
+		s.edgeFactory = func(base *loopbackEdge) Edge {
+			edge = &heldPlayback{loopbackEdge: base, released: make(chan struct{})}
+			return edge
+		}
+		s.join(true)
+		line := "Tomorrow in Lisbon it will be sunny and warm with clear skies."
+		said := s.sayQuietly(line)
+		s.agent.mu.Lock()
+		s.agent.ratedVoice = s.agent.tts
+		s.agent.voicedChars, s.agent.voicedMs = 150, 10_000 // 15 chars/s
+		s.agent.mu.Unlock()
+
+		s.voice.emitter.Send(tts.AudioChunk{
+			SynthesisID: said.TurnID,
+			Audio:       audio.PcmData{Samples: loudFor(16_000, 4*time.Second), SampleRate: 16_000, Channels: 1},
+		})
+		s.eventually(func() bool { return len(edge.heard()) == 1 }, "the chunk never reached the edge")
+		time.Sleep(2 * time.Second)
+
+		s.agent.mu.Lock()
+		heard, measured := s.agent.replyHeardLocked(line, time.Now())
+		s.agent.mu.Unlock()
+		s.True(measured)
+		s.Equal("Tomorrow in Lisbon it will be", heard)
+
+		s.agent.Interrupt()
+	})
+}
+
+// On an unmarked edge, a long first cascade chunk whose publish returns after playing 3.6 s
+// must record its first audible instant at the queue time so a cut 100 ms later reports ~3700 ms.
+func (s *AgentSuite) TestACascadeFirstChunkOnAnUnmarkedEdgeIsCountedFromItsQueuingAfterPublishReturns() {
+	s.onFakeClock(func() {
+		s.edgeFactory = func(base *loopbackEdge) Edge {
+			return &slowUnmarkedEdge{loopbackEdge: base, wait: 3600 * time.Millisecond}
+		}
+		s.join(true)
+		line := "Welcome to the clinic today."
+		said := s.sayQuietly(line)
+		queuedAt := time.Now()
+
+		s.voice.emitter.Send(tts.AudioChunk{
+			SynthesisID: said.TurnID,
+			Audio:       audio.PcmData{Samples: loudFor(16_000, 4*time.Second), SampleRate: 16_000, Channels: 1},
+		})
+		time.Sleep(3600 * time.Millisecond)
+		synctest.Wait()
+		s.Require().Equal(1, countOf[Speaking](s.reported()), "Speaking was never emitted")
+		time.Sleep(100 * time.Millisecond)
+		s.agent.Interrupt()
+
+		s.eventually(func() bool { return countOf[Interrupted](s.reported()) == 1 }, "the line was never cut off")
+		speaking, _ := firstOf[Speaking](s.reported())
+		s.InDelta(0, float64(speaking.At.Sub(queuedAt)/time.Millisecond), 1, "Speaking.At must be when the first chunk was queued")
+		cut, _ := firstOf[Interrupted](s.reported())
+		s.Equal(said.TurnID, cut.SynthesisID)
+		s.InDelta(3700, cut.HeardMs, 1)
+	})
+}
+
+// On a marked edge whose publish took 1 s without the track pulling any frame, a cascade cut
+// right after publish must still report 0 ms heard and not fall back to the queue instant.
+func (s *AgentSuite) TestACascadeFirstChunkOnAMarkedEdgeIsNotCountedFromItsQueuing() {
+	s.onFakeClock(func() {
+		s.edgeFactory = func(base *loopbackEdge) Edge {
+			return &cuttingMarkedEdge{
+				unmarkedPlayout: &unmarkedPlayout{loopbackEdge: base},
+				cutIn:           func() { time.Sleep(time.Second) },
+			}
+		}
+		s.join(true)
+		said := s.sayQuietly("Welcome to the clinic today.")
+
+		s.voice.emitter.Send(tts.AudioChunk{
+			SynthesisID: said.TurnID,
+			Audio:       audio.PcmData{Samples: loudFor(16_000, 4*time.Second), SampleRate: 16_000, Channels: 1},
+		})
+		s.eventually(func() bool {
+			s.agent.mu.Lock()
+			defer s.agent.mu.Unlock()
+			u := s.agent.heard[said.TurnID]
+			return u != nil && u.publishedUs.Load() > 0
+		}, "chunk publish never returned")
+		s.agent.Interrupt()
+
+		s.eventually(func() bool { return countOf[Interrupted](s.reported()) == 1 }, "the line was never cut off")
+		cut, _ := firstOf[Interrupted](s.reported())
+		s.Empty(cut.SynthesisID)
+		s.Zero(cut.HeardMs)
+	})
+}
+
+// For a sentence-at-a-time cascade reply whose synthesis ID differs from its turn ID, a cut
+// during a long chunk must stamp cutAt on that synthesis and commit only the played portion.
+func (s *AgentSuite) TestACascadeMultiSentenceCutRecordsCutInstantOnThePlayingSynthesis() {
+	s.onFakeClock(func() {
+		var edge *heldPlayback
+		s.edgeFactory = func(base *loopbackEdge) Edge {
+			edge = &heldPlayback{loopbackEdge: base, released: make(chan struct{})}
+			return edge
+		}
+		s.join(false)
+		s.voice.mu.Lock()
+		s.voice.silent = true
+		s.voice.mu.Unlock()
+		s.model.reply = []string{"First sentence here. ", "Second sentence here."}
+		participant := stt.Participant{ID: "alice"}
+		s.speak(participant)
+		s.says(participant, "hello")
+		s.eventually(func() bool { return len(s.voice.spoken()) >= 1 }, "no sentence was sent to TTS")
+		synthID := s.voice.spoken()[0].ID
+		s.Require().NotEqual(turnOf(synthID), synthID, "sentence-at-a-time synthesis ID must differ from turn ID")
+
+		s.voice.emitter.Send(tts.AudioChunk{
+			SynthesisID: synthID,
+			Audio:       audio.PcmData{Samples: loudFor(16_000, 4*time.Second), SampleRate: 16_000, Channels: 1},
+		})
+		synctest.Wait()
+		s.Require().Len(edge.heard(), 1, "the chunk never reached the edge")
+		time.Sleep(300 * time.Millisecond)
+		s.agent.Interrupt()
+
+		s.eventually(func() bool { return countOf[Interrupted](s.reported()) == 1 }, "the reply was never cut off")
+		cut, _ := firstOf[Interrupted](s.reported())
+		s.Equal(synthID, cut.SynthesisID)
+		s.InDelta(300, cut.HeardMs, 1)
+
+		s.eventually(func() bool {
+			s.agent.mu.Lock()
+			defer s.agent.mu.Unlock()
+			u := s.agent.heard[synthID]
+			return u != nil && u.publishedUs.Load() > 0
+		}, "cut chunk never committed publishedUs")
+		s.agent.mu.Lock()
+		publishedMs := float64(s.agent.heard[synthID].publishedUs.Load()) / 1000
+		s.agent.mu.Unlock()
+		s.InDelta(300, publishedMs, 1, "cut synthesis must commit only the played portion, not the whole 4 s chunk")
+	})
+}
+
+// A soft pause active during an in-flight chunk must be excluded from the heard time reported
+// when the caller cuts in.
+func (s *AgentSuite) TestAnInFlightChunkExcludesMutedPauseDuration() {
+	s.onFakeClock(func() {
+		var edge *heldPlayback
+		s.edgeFactory = func(base *loopbackEdge) Edge {
+			edge = &heldPlayback{loopbackEdge: base, released: make(chan struct{})}
+			return edge
+		}
+		s.join(true)
+		said := s.sayQuietly("Welcome to the clinic today.")
+
+		s.voice.emitter.Send(tts.AudioChunk{
+			SynthesisID: said.TurnID,
+			Audio:       audio.PcmData{Samples: loudFor(16_000, 4*time.Second), SampleRate: 16_000, Channels: 1},
+		})
+		synctest.Wait()
+		s.Require().Len(edge.heard(), 1, "the chunk never reached the edge")
+		time.Sleep(300 * time.Millisecond)
+		s.agent.mu.Lock()
+		s.agent.playoutPaused = true
+		s.agent.playoutPausedTurn = said.TurnID
+		s.agent.playoutPausedFrom = time.Now()
+		s.agent.mu.Unlock()
+		time.Sleep(500 * time.Millisecond)
+		s.agent.Interrupt()
+
+		s.eventually(func() bool { return countOf[Interrupted](s.reported()) == 1 }, "the line was never cut off")
+		cut, _ := firstOf[Interrupted](s.reported())
+		s.Equal(said.TurnID, cut.SynthesisID)
+		s.InDelta(300, cut.HeardMs, 1, "500 ms muted pause must not count as heard")
+	})
+}
