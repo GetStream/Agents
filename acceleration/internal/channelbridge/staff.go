@@ -167,8 +167,9 @@ func (b *Bridge) SendStaffMessage(ctx context.Context, thread store.ChannelThrea
 	var kept claimKept
 	var refused metaRefused
 	switch {
-	case errors.As(err, &kept) && !kept.posted:
-		// Why: nothing else tells staff; a retry finds the claim and counts the message sent.
+	case errors.As(err, &kept) && !kept.posted, errors.Is(err, store.ErrNoConnectorConnection):
+		// Why: nothing else tells staff. A retry finds a kept claim and counts the message sent,
+		// and a connection that is gone is not retried (taskOutcome).
 		if err := b.NoticeNotSent(ctx, thread, message.ID); err != nil {
 			b.logger.Error("could not tell staff a staff message was not sent", "channel", thread.ChannelID, "error", err)
 		}
@@ -176,6 +177,10 @@ func (b *Bridge) SendStaffMessage(ctx context.Context, thread store.ChannelThrea
 		b.markUndelivered(ctx, thread, message.ID, "opted_out")
 	case errors.Is(err, ErrOutsideWindow):
 		b.markUndelivered(ctx, thread, message.ID, "window_closed")
+	case errors.Is(err, ErrHeldBack):
+		b.markUndelivered(ctx, thread, message.ID, "held_back")
+	case errors.Is(err, dlc.ErrUnpaid):
+		b.markUndelivered(ctx, thread, message.ID, "unpaid")
 	case errors.As(err, &refused):
 		// Told as a failed status of the message is (failed), under an id of the message.
 		sum := sha256.Sum256([]byte(message.ID))
@@ -202,8 +207,9 @@ func (b *Bridge) sentBefore(ctx context.Context, thread store.ChannelThread, mes
 }
 
 // DeliveryField is the custom field of a staff message the bridge did not deliver: {"status":
-// "not_delivered", "reason": ...}, the reason being opted_out, window_closed or Meta's error
-// code. Chat marks the channel read as the person later, which also covers a message that never
+// "not_delivered", "reason": ...}, the reason being opted_out, window_closed, held_back (the
+// gate refused it, as past a sandbox's daily limit), unpaid, not_sent (NoticeNotSent) or Meta's
+// error code. Chat marks the channel read as the person later, which also covers a message that never
 // left, so the message itself says it.
 const DeliveryField = "bridge_delivery"
 

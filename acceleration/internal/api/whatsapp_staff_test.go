@@ -23,6 +23,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatbridge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatbridge/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
@@ -370,6 +371,8 @@ func (s *WhatsAppChannelSuite) TestAStaffMessageNotSentOnItsLastAttemptIsNoticed
 	s.Require().Len(notices, 1)
 	s.Equal("Not delivered to WhatsApp: the message could not be sent. Send it again to retry.", notices[0]["text"])
 	s.Equal(id, notices[0]["quoted_message_id"])
+	s.Equal(map[string]any{"status": "not_delivered", "reason": "not_sent"}, s.bridgeDelivery(thread, id),
+		"the message says it was not delivered, as a refused one does")
 }
 
 // Defect: a store that failed for a moment as a staff message was claimed dropped it for good:
@@ -393,14 +396,14 @@ func (s *WhatsAppChannelSuite) TestAStaffMessageWhoseClaimFailsIsSentOnARetry() 
 // staff were not told. It is told at once instead, as nothing would send it.
 func (s *WhatsAppChannelSuite) TestAStaffMessageWhoseClaimIsNotReleasedIsNoticed() {
 	thread, _ := s.staffThread()
-	id := s.utils.uuid()
+	id := s.staffWritten(thread, "We ship it in blue.")
 	s.meta.textRefusal = &metaRefusal{status: http.StatusInternalServerError, body: `{"error": {"message": "synthetic failure", "code": 1}}`}
 	req := staffMessage(&bridgev1.MessageNew{MessageId: id, Text: "We ship it in blue."})
-	s.failFirstQueries(`message_id = '`+id+`'`, 1)
+	s.failFirstQueries(`kind = 'reply' AND message_id = '`+id+`'`, 1)
 
 	err := s.handled(thread, req)
 
-	s.True(tasks.IsSkipRetry(err), "a retry would find the claim, so the message is dropped: %v", err)
+	s.NoError(err, "a retry would find the claim, so the message is dropped")
 	s.Equal([]string{"Not delivered to WhatsApp: the message could not be sent. Send it again to retry."}, s.noticeTexts(thread.ChannelID))
 }
 
@@ -424,6 +427,33 @@ func (s *WhatsAppChannelSuite) TestALongMessageWhoseLaterPartKeepsFailingIsNotic
 	s.Len(s.meta.sent(), 2, "the person's answer and the first part, once")
 	s.Equal([]string{"Only part of this message was delivered to WhatsApp: the rest could not be sent. Send only the missing part again."},
 		s.noticeTexts(thread.ChannelID))
+	s.Nil(s.bridgeDelivery(thread, id), "the person has part of it, so it is not marked undelivered")
+}
+
+// Defect: a staff message the gate held back (a sandbox's recipients, or an organization that may
+// not pay) was dropped with no mark, so staff saw it as sent and later read.
+func (s *WhatsAppChannelSuite) TestAStaffMessageTheGateHoldsBackIsMarkedNotDelivered() {
+	thread, _ := s.staffThread()
+	s.holdSandbox(dlc.Sandbox{Enabled: true, Recipients: 2, MessagesPerDay: 30})
+	id := s.staffWritten(thread, "Still there?")
+
+	s.Require().NoError(s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: id, Text: "Still there?"})))
+
+	s.Equal(map[string]any{"status": "not_delivered", "reason": "held_back"}, s.bridgeDelivery(thread, id))
+}
+
+// Defect: a staff message whose connection was deleted was dropped as a failure for good, which
+// tells staff nothing (the last-attempt notice skips one), so staff believed it was sent.
+func (s *WhatsAppChannelSuite) TestAStaffMessageWhoseConnectionIsGoneIsNoticed() {
+	thread, _ := s.staffThread()
+	s.Require().NoError(s.store.ConnectorConnections.Delete(context.Background(), thread.CustomerID, thread.ConnectionID))
+	id := s.staffWritten(thread, "Still there?")
+
+	err := s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: id, Text: "Still there?"}))
+
+	s.NoError(err, "dropped: retrying finds no connection either")
+	s.Equal([]string{"Not delivered to WhatsApp: the message could not be sent. Send it again to retry."}, s.noticeTexts(thread.ChannelID))
+	s.Equal(map[string]any{"status": "not_delivered", "reason": "not_sent"}, s.bridgeDelivery(thread, id))
 }
 
 // A user deleted in the deployment's own app has nothing to erase: the task ends, with no
