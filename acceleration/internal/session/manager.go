@@ -2707,7 +2707,7 @@ func (m *Manager) deletePlaygroundChannel(ctx context.Context, customerID string
 			errors.Is(err, streamapp.ErrDeploymentAppMismatch) {
 			return nil
 		}
-		return err
+		return stack.Wrap(errors.New("stream app temporarily unavailable"))
 	}
 	hard := true
 	_, err = bound.Client.Chat().DeleteChannel(deleteCtx, streamapp.AgentChannelType, sessionID, &getstream.DeleteChannelRequest{
@@ -2721,10 +2721,7 @@ func (m *Manager) deletePlaygroundChannel(ctx context.Context, customerID string
 		case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
 			return nil
 		}
-		return stack.Wrap(fmt.Errorf("stream chat delete channel: status %d (code %d): %s", refused.StatusCode, refused.Code, refused.Message))
-	}
-	if urlErr, ok := errors.AsType[*url.Error](err); ok {
-		return stack.Wrap(fmt.Errorf("stream chat delete channel: %s: %w", urlErr.Op, urlErr.Err))
+		return stack.Wrap(fmt.Errorf("stream chat delete channel: status %d (code %d)", refused.StatusCode, refused.Code))
 	}
 	return stack.Wrap(errors.New("stream chat delete channel failed"))
 }
