@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"net/http"
 	"strings"
 	"time"
@@ -99,6 +100,27 @@ func (s *WhatsAppChannelSuite) TestAReadStatusMarksTheChannelReadAsThePerson() {
 	s.Equal(http.StatusOK, s.deliver(s.statusOf(wamid, "read", 0)))
 
 	s.Equal([]string{"read " + person(thread) + " " + id}, s.marks(thread))
+}
+
+// Meta can send several statuses in one body: each is applied, not only the first.
+func (s *WhatsAppChannelSuite) TestEachStatusOfOneBodyIsApplied() {
+	one, oneID, oneWAMID := s.sentStaffMessage()
+	other, otherID, _ := s.sentStaffMessage()
+	otherWAMID, err := s.store.BridgeMessages.WAMID(context.Background(), other.CustomerID, otherID)
+	s.Require().NoError(err)
+	var body map[string]any
+	s.Require().NoError(json.Unmarshal(s.statusOf(oneWAMID, "read", 0), &body))
+	value := body["entry"].([]any)[0].(map[string]any)["changes"].([]any)[0].(map[string]any)["value"].(map[string]any)
+	second := maps.Clone(value["statuses"].([]any)[0].(map[string]any))
+	second["id"] = otherWAMID
+	value["statuses"] = append(value["statuses"].([]any), second)
+	raw, err := json.Marshal(body)
+	s.Require().NoError(err)
+
+	s.Equal(http.StatusOK, s.deliver(raw))
+
+	s.Equal([]string{"read " + person(one) + " " + oneID}, s.marks(one))
+	s.Equal([]string{"read " + person(other) + " " + otherID}, s.marks(other))
 }
 
 func (s *WhatsAppChannelSuite) TestADeliveredStatusMarksTheChannelDeliveredAsThePerson() {

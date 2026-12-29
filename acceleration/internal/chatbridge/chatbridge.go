@@ -271,6 +271,9 @@ func unmapped(prefix netip.Prefix) netip.Prefix {
 	return prefix
 }
 
+// errUnavailable is the answer to a call the router could not act on now; Chat retries it.
+var errUnavailable = status.Error(codes.Unavailable, "the router cannot take the event now: try again later")
+
 // recoverUnary answers a handler that panics with INTERNAL, so one bad call does not end the
 // router with every session on it.
 func (s *Server) recoverUnary(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (resp any, err error) {
@@ -319,13 +322,13 @@ func (s *Server) deliver(ctx context.Context, req *bridgev1.DeliverRequest) (bri
 	}
 	if err != nil {
 		s.options.Logger.WarnContext(ctx, "could not tell the app of a ChatBridge delivery", "app_id", appID, "error", err)
-		return 0, status.Error(codes.Unavailable, "the router cannot take the event now: try again later")
+		return 0, errUnavailable
 	}
 	if req.GetUserDeleted() == nil {
 		thread, bridged, err := s.bridged(ctx, app, req.GetChannelCid())
 		if err != nil {
 			s.options.Logger.ErrorContext(ctx, "could not find the thread of a ChatBridge delivery", "app_id", appID, "error", err)
-			return 0, status.Error(codes.Unavailable, "the router cannot take the event now: try again later")
+			return 0, errUnavailable
 		}
 		if !bridged {
 			return bridgev1.DeliverResponse_STATUS_IGNORED, nil
@@ -333,7 +336,7 @@ func (s *Server) deliver(ctx context.Context, req *bridgev1.DeliverRequest) (bri
 		answer, done, err := s.onChannel(ctx, appID, thread, req)
 		if err != nil {
 			s.options.Logger.ErrorContext(ctx, "could not record a ChatBridge delivery", "app_id", appID, "error", err)
-			return 0, status.Error(codes.Unavailable, "the router cannot take the event now: try again later")
+			return 0, errUnavailable
 		}
 		if done {
 			return answer, nil
@@ -346,7 +349,7 @@ func (s *Server) deliver(ctx context.Context, req *bridgev1.DeliverRequest) (bri
 	seen, err := s.options.Seen.Seen(ctx, store.DeliveryScopeChatBridge, key)
 	if err != nil {
 		s.options.Logger.ErrorContext(ctx, "could not read a ChatBridge delivery", "app_id", appID, "error", err)
-		return 0, status.Error(codes.Unavailable, "the router cannot take the event now: try again later")
+		return 0, errUnavailable
 	}
 	if seen {
 		return bridgev1.DeliverResponse_STATUS_DUPLICATE, nil
@@ -363,7 +366,7 @@ func (s *Server) deliver(ctx context.Context, req *bridgev1.DeliverRequest) (bri
 	first, err := s.options.Seen.First(ctx, store.DeliveryScopeChatBridge, key)
 	if err != nil {
 		s.options.Logger.ErrorContext(ctx, "could not record a ChatBridge delivery", "app_id", appID, "error", err)
-		return 0, status.Error(codes.Unavailable, "the router cannot take the event now: try again later")
+		return 0, errUnavailable
 	}
 	if !first {
 		return bridgev1.DeliverResponse_STATUS_DUPLICATE, nil

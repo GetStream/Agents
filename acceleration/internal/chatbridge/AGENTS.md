@@ -24,7 +24,7 @@ Chat shard -> Google load balancer (checks Chat's client certificate, sets x-str
 ## Rules
 
 - The config refuses `chat.bridge_addr` without `chat.bridge_callers` or `chat.bridge_peers`, and a Server with no callers or no peers refuses every call, so a missing setting fails closed.
-- The header is believed only on a connection from `chat.bridge_peers`: a pod that reached the port directly could send a listed id and act for any app. Deploy gate: list the load balancer's ranges there before any deployment sets `chat.bridge_addr`.
+- The header is believed only on a connection from `chat.bridge_peers`: a pod that reached the port directly could send a listed id and act for any app. Deploy gate: list the load balancer's ranges there before any deployment sets `chat.bridge_addr`. A range proves only that a call came through a Google proxy of that range, not through this load balancer: every global external Application Load Balancer shares Google's front-end ranges, and every regional or internal one in a region and VPC shares the proxy-only subnet. So no other load balancer, ingress or Service may route to the `chat.bridge_addr` port, and the load balancer must reach the pods directly (container-native endpoints), not through a node port that rewrites the source to a node address.
 - An overlap deploy's new router keeps trying to bind `chat.bridge_addr` every 5 s until the old one drains (`serveChatBridge`).
 - Errors returned to Chat are fixed texts. Logs carry ids, never message text or the caller's id when it is refused.
 - A handler that panics answers INTERNAL (`recovered`); the router keeps serving.

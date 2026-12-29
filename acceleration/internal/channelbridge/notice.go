@@ -84,7 +84,9 @@ var (
 //
 // The state is recorded only if the count is still the one that was read
 // (store.ChannelThreads.SetNotices). When two routers announce the same change, both write the same
-// id and one records it. A different change is read again and written under the next count.
+// id and one records it. A different change is read again and written under the next count; the
+// message the losing router wrote stays, so staff can see that notice twice. shortcut: rare and
+// seen by staff only; lock the thread's notices if it shows up.
 func (b *Bridge) announce(ctx context.Context, channelID string, n notice, on bool) error {
 	for range noticeAttempts {
 		thread, err := b.store.ChannelThreads.Get(ctx, channelID)

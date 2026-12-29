@@ -300,3 +300,31 @@ func (s *ServerSuite) TestServeOnAStoppedServerIsNoFailure() {
 
 	s.NoError(stopped.Serve(listener))
 }
+
+// Catches a caller check that reads only the first listed shard: every Chat shard has its own id.
+func (s *ServerSuite) TestACallFromALaterListedShardNamesItsApp() {
+	apps := &askedApps{}
+	_, conn := served(s.T(), chatbridge.Options{Apps: apps, Callers: []string{"spiffe://getstream.io/chat/eu-west1/c2", chatShard}})
+
+	_, err := bridgev1.NewChatBridgeClient(conn).Deliver(asChat(s.T().Context()), &bridgev1.DeliverRequest{
+		IdempotencyKey: "m1", AppId: "1", ChannelCid: "agent:c1",
+		Event: &bridgev1.DeliverRequest_MessageNew{MessageNew: &bridgev1.MessageNew{MessageId: "m1"}},
+	})
+
+	s.Require().NoError(err)
+	s.Equal(int32(1), apps.asked.Load())
+}
+
+// Catches a peer check that reads only the first listed range: Google's load balancer has two.
+func (s *ServerSuite) TestACallFromALaterListedRangeNamesItsApp() {
+	apps := &askedApps{}
+	_, conn := served(s.T(), chatbridge.Options{Apps: apps, Peers: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("127.0.0.0/8")}})
+
+	_, err := bridgev1.NewChatBridgeClient(conn).Deliver(asChat(s.T().Context()), &bridgev1.DeliverRequest{
+		IdempotencyKey: "m1", AppId: "1", ChannelCid: "agent:c1",
+		Event: &bridgev1.DeliverRequest_MessageNew{MessageNew: &bridgev1.MessageNew{MessageId: "m1"}},
+	})
+
+	s.Require().NoError(err)
+	s.Equal(int32(1), apps.asked.Load())
+}
