@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/moderator"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
@@ -316,4 +318,120 @@ func sandboxEntryWarnings(options sandbox.Config) []string {
 // provider takes.
 func tooManyRanges(options sandbox.Config) bool {
 	return len(options.NetworkAllowList) > sandbox.MaxNetworkAllowList
+}
+
+// inlineSubagentToolWarnings name each tool listed on an inline subagent that the agent config
+// does not provide, because a session of the agent drops any subagent tool its parent does not
+// offer and the subagent would otherwise run without it silently.
+func inlineSubagentToolWarnings(config store.AgentConfig) []string {
+	if len(config.Agents) == 0 {
+		return nil
+	}
+	grouped := map[string]bool{}
+	for _, group := range config.ToolGroups {
+		for _, tool := range group.Tools {
+			grouped[strings.TrimSpace(tool)] = true
+		}
+	}
+	bindings := make(map[string]store.ConnectorBinding, len(config.Connectors))
+	hasWhatsAppTemplates := false
+	for _, binding := range config.Connectors {
+		bindings[binding.Name] = binding
+		if binding.ConnectorID == store.WhatsAppConnector && len(binding.Templates) > 0 {
+			hasWhatsAppTemplates = true
+		}
+	}
+	leftOut := make(map[string]bool, len(config.LeftOutConnectors))
+	for _, connector := range config.LeftOutConnectors {
+		leftOut[connector.Name] = true
+	}
+
+	var warnings []string
+	for i, child := range config.Agents {
+		if child.Instructions == "" || len(child.Tools) == 0 {
+			continue
+		}
+		subagent := quote.Value(child.Tool)
+		for _, tool := range child.Tools {
+			switch {
+			case tool == "search":
+				if strings.TrimSpace(config.Models.Search) == session.NoSearch {
+					warnings = append(warnings, fmt.Sprintf("agents[%d].tools names %q for subagent %q, which the agent does not have "+
+						"because search is set to %q: the subagent runs without it. Remove search: none (or set a search model) in agent.yaml, "+
+						"or remove %q from agents[%d].tools", i, tool, subagent, session.NoSearch, tool, i))
+				}
+			case tool == "lookup":
+				if config.KnowledgeNamespace == "" {
+					warnings = append(warnings, fmt.Sprintf("agents[%d].tools names %q for subagent %q, which the agent does not have "+
+						"because it has no knowledge: the subagent runs without it. Add files or URLs under knowledge/, "+
+						"or remove %q from agents[%d].tools in agent.yaml", i, tool, subagent, tool, i))
+				}
+			case grouped[tool] || tool == agent.VideoFramesTool:
+				continue
+			case session.IsSchedulingTool(tool):
+				if !config.Scheduling.Enabled {
+					warnings = append(warnings, fmt.Sprintf("agents[%d].tools names %q for subagent %q, which the agent does not have "+
+						"because scheduling is not enabled: the subagent runs without it. Enable scheduling in agent.yaml "+
+						"(or list %q in a tool group under tools), or remove it from agents[%d].tools", i, tool, subagent, tool, i))
+				}
+			case moderator.IsTool(tool):
+				if config.Role != store.RoleAgentModerator {
+					warnings = append(warnings, fmt.Sprintf("agents[%d].tools names %q for subagent %q, which the agent does not have "+
+						"because role is not %q: the subagent runs without it. Set role to %q in agent.yaml "+
+						"(or list %q in a tool group under tools), or remove it from agents[%d].tools",
+						i, tool, subagent, store.RoleAgentModerator, store.RoleAgentModerator, tool, i))
+				}
+			case tool == session.SendTemplateTool:
+				if !hasWhatsAppTemplates {
+					warnings = append(warnings, fmt.Sprintf("agents[%d].tools names %q for subagent %q, which the agent does not have "+
+						"because no WhatsApp connector binding lists templates: the subagent runs without it. Add templates to a WhatsApp binding "+
+						"under connectors (or list %q in a tool group under tools) in agent.yaml, or remove it from agents[%d].tools",
+						i, tool, subagent, tool, i))
+				}
+			default:
+				if alias, toolName, cut := strings.Cut(tool, aliasSeparator); cut && alias != "" && toolName != "" {
+					if binding, bound := bindings[alias]; bound {
+						if bindingGrantsTool(binding, toolName) {
+							continue
+						}
+						warnings = append(warnings, fmt.Sprintf("agents[%d].tools names %q for subagent %q, which connector %q does not grant: "+
+							"the subagent runs without it. Grant %q on connector %q under connectors in agent.yaml, or remove %q from agents[%d].tools",
+							i, quote.Value(tool), subagent, quote.Value(alias), quote.Value(toolName), quote.Value(alias), quote.Value(tool), i))
+						continue
+					}
+					if leftOut[alias] {
+						warnings = append(warnings, fmt.Sprintf("agents[%d].tools names %q for subagent %q, whose connector %q was left out of the sync: "+
+							"the subagent runs without it until that connector is bound in agent.yaml, or remove %q from agents[%d].tools",
+							i, quote.Value(tool), subagent, quote.Value(alias), quote.Value(tool), i))
+						continue
+					}
+					warnings = append(warnings, fmt.Sprintf("agents[%d].tools names %q for subagent %q, which no tool group or connector binding of the agent declares: "+
+						"the subagent runs without it. Add connector %q under connectors or %q to a tool group under tools in agent.yaml, or remove it from agents[%d].tools",
+						i, quote.Value(tool), subagent, quote.Value(alias), quote.Value(tool), i))
+					continue
+				}
+				warnings = append(warnings, fmt.Sprintf("agents[%d].tools names %q for subagent %q, which no tool group of the agent declares: "+
+					"the subagent runs without it. Add %q to a tool group under tools in agent.yaml, or remove it from agents[%d].tools",
+					i, quote.Value(tool), subagent, quote.Value(tool), i))
+			}
+		}
+	}
+	return warnings
+}
+
+// bindingGrantsTool reports whether binding can offer a connector tool named name, either by
+// naming it in tools or by matching it with tool_patterns.
+func bindingGrantsTool(binding store.ConnectorBinding, name string) bool {
+	if len(binding.Tools) > 0 {
+		return slices.ContainsFunc(binding.Tools, func(grant store.ToolGrant) bool {
+			return grant.Name == name
+		})
+	}
+	if binding.ToolPatterns != nil {
+		return slices.ContainsFunc(*binding.ToolPatterns, func(pattern string) bool {
+			matched, err := path.Match(pattern, name)
+			return err == nil && matched
+		})
+	}
+	return false
 }
