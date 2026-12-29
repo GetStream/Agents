@@ -439,9 +439,9 @@ func (s *StoreSuite) TestOnlyAQuietOpenAgentThreadIsRetired() {
 	s.False(retired, "closed already")
 }
 
-// Defect: a thread whose channel closed got a new row with no retired salts, so erasing a user
-// the person wrote as before reached the new row only if the closed one was read first; and a
-// non-WhatsApp person lost their salt and wrote as the user they had moved away from.
+// Defect: a thread whose channel closed got a new row with no retired salts, or only the latest
+// row's, so erasing a user the person wrote as before reached the new row only if an older row
+// was read first; and an SMS person lost their salt and wrote as the user they had moved away from.
 func (s *StoreSuite) TestAThreadOpenedAfterAClosedOneKeepsItsPersonsSalts() {
 	for _, connector := range []string{WhatsAppConnector, "telnyx"} {
 		s.Run(connector, func() {
@@ -462,8 +462,19 @@ func (s *StoreSuite) TestAThreadOpenedAfterAClosedOneKeepsItsPersonsSalts() {
 
 			second := link("thread-salt-" + connector + "-2")
 
+			s.NotEqual(first.ChannelID, second.ChannelID)
 			s.Equal("moved", second.PersonSalt)
 			s.Equal([]string{first.PersonSalt}, second.RetiredPersonSalts)
+
+			// A row a PR 2 router linked during the rollout keeps no retired salts.
+			_, err = s.store.global.ExecContext(s.ctx, "UPDATE channel_threads SET retired_person_salts = '{}' WHERE channel_id = ?", second.ChannelID)
+			s.Require().NoError(err)
+			s.Require().NoError(s.store.ChannelThreads.SetState(s.ctx, second.ChannelID, ChannelFrozen, time.Now()))
+
+			third := link("thread-salt-" + connector + "-3")
+
+			s.Equal("moved", third.PersonSalt)
+			s.Equal([]string{first.PersonSalt}, third.RetiredPersonSalts)
 		})
 	}
 }

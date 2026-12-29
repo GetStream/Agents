@@ -8,10 +8,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/uptrace/bun"
-	"github.com/uptrace/bun/dialect/pgdialect"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
@@ -219,25 +219,37 @@ func (r *ChannelThreads) Link(ctx context.Context, thread *ChannelThread) (creat
 	return thread.ChannelID == proposed, nil
 }
 
-// personSaltOf is the salt a new thread of a person starts with, and the salts it retired:
-// their latest earlier thread's, so a person writing after their channel closed stays the same
-// Chat user, or, for a WhatsApp person with none, a new random one, such as for one whose
-// threads an erasure deleted, so the user they become is not the erased one's (AuthorUserID). PR 2's routers keep a person's salt but
-// leave a person with no earlier row unsalted; while they still run during this release's
-// rollout, such a person may get an unsalted row from one of them, as before this release.
+// personSaltOf is the salt a new thread of a person starts with, and the salts it retired: the
+// latest earlier thread's salt, so a person writing after their channel closed stays the same
+// Chat user, with every other salt of the key's rows retired. A WhatsApp person with no earlier
+// row, such as one whose threads an erasure deleted, gets a new random salt, so the user they
+// become is not the erased one's (AuthorUserID). PR 2's routers keep a person's salt but leave a
+// person with no earlier row unsalted; while they still run during this release's rollout, such
+// a person may get an unsalted row from one of them, as before this release.
 func (r *ChannelThreads) personSaltOf(ctx context.Context, thread *ChannelThread) (salt string, retired []string, err error) {
-	err = r.store.global.NewSelect().Model((*ChannelThread)(nil)).Column("person_salt", "retired_person_salts").
+	var rows []ChannelThread
+	err = r.store.global.NewSelect().Model(&rows).Column("person_salt", "retired_person_salts").
 		Where("customer_id = ? AND connector_id = ? AND provider_unit_id = ? AND thread_key = ?",
 			thread.CustomerID, thread.ConnectorID, thread.ProviderUnitID, thread.ThreadKey).
-		OrderExpr("created_at DESC").Limit(1).Scan(ctx, &salt, pgdialect.Array(&retired))
-	if errors.Is(err, sql.ErrNoRows) {
+		OrderExpr("created_at").Scan(ctx)
+	if err != nil {
+		return "", nil, stack.Wrap(fmt.Errorf("store: channel thread person salt: %w", err))
+	}
+	if len(rows) == 0 {
 		if thread.ConnectorID == WhatsAppConnector {
 			return rand.Text(), nil, nil
 		}
 		return "", nil, nil
 	}
-	if err != nil {
-		return "", nil, stack.Wrap(fmt.Errorf("store: channel thread person salt: %w", err))
+	// Every salt of every earlier row but the latest's is retired: a row a PR 2 router linked
+	// keeps none, so the latest row alone may miss salts an older one retired.
+	salt = rows[len(rows)-1].PersonSalt
+	for _, row := range rows {
+		for _, old := range append(slices.Clone(row.RetiredPersonSalts), row.PersonSalt) {
+			if old != salt && !slices.Contains(retired, old) {
+				retired = append(retired, old)
+			}
+		}
 	}
 	return salt, retired, nil
 }
