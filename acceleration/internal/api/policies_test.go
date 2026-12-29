@@ -347,7 +347,7 @@ func (s *PoliciesSuite) TestAConversationRetentionOutsideBoundsIsRefused() {
 		s.Equal(http.StatusBadRequest, status, retention)
 		s.Contains(failure, "conversation_retention", retention)
 	}
-	for _, retention := range []string{"0d", "30m", "forever", "1w"} {
+	for _, retention := range []string{"0d", "30m", "forever", "1w", "213505d"} {
 		status, body := s.serverClient.call(http.MethodPut, "/v1/policies/app",
 			map[string]any{"conversation_retention": retention})
 		s.Equal(http.StatusBadRequest, status, retention)

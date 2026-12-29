@@ -3,9 +3,13 @@
 package store
 
 import (
+	"context"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/uptrace/bun"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 )
@@ -662,4 +666,164 @@ func (s *StoreSuite) TestPruneShardConversationsContinuesLaterTablesWhenEarlierT
 	s.EqualValues(0, counts.Calls)
 	s.EqualValues(1, counts.Recordings, "later tables must still be pruned when an earlier table fails")
 	s.Equal(0, s.shardRowCount("recordings", "id = ?", recOld.ID))
+}
+
+func (s *StoreSuite) TestPruneGlobalConversationsPreservesChannelThreadsWithPendingScheduledTasks() {
+	now := s.base
+	old := now.Add(-91 * 24 * time.Hour)
+	app := "ret-sched-thread-app"
+
+	linkOldThread := func(channelID, threadKey string) {
+		_, err := s.store.ChannelThreads.Link(s.ctx, &ChannelThread{
+			ChannelID: channelID, CustomerID: app, ConnectorID: "sms",
+			ProviderUnitID: "line-1", ThreadKey: threadKey, ConnectionID: "conn-1",
+		})
+		s.Require().NoError(err)
+		_, err = s.store.global.ExecContext(s.ctx,
+			"UPDATE channel_threads SET created_at = ?, last_inbound_at = ? WHERE channel_id = ?", old, old, channelID)
+		s.Require().NoError(err)
+	}
+
+	linkOldThread("thread-active-task", "k-active")
+	linkOldThread("thread-paused-task", "k-paused")
+	linkOldThread("thread-completed-task", "k-completed")
+	linkOldThread("thread-failed-task", "k-failed")
+	linkOldThread("thread-no-task", "k-none")
+
+	insertTask := func(id, channelID, state string) {
+		nextRun := now.Add(10 * 24 * time.Hour)
+		var nextRunPtr *time.Time
+		if state == ScheduledTaskActive {
+			nextRunPtr = &nextRun
+		}
+		_, err := s.store.global.ExecContext(s.ctx, `INSERT INTO scheduled_tasks
+			(id, customer_id, config_id, user_id, title, instructions, channel_thread, start_local, timezone, next_run_at, state, created_at, updated_at)
+			VALUES (?, ?, 'cfg-1', 'user-1', 'reminder', 'check in', ?, ?, 'UTC', ?, ?, ?, ?)`,
+			id, app, channelID, nextRun.UTC(), nextRunPtr, state, old, old)
+		s.Require().NoError(err)
+	}
+
+	insertTask("task-active", "thread-active-task", ScheduledTaskActive)
+	insertTask("task-paused", "thread-paused-task", ScheduledTaskPaused)
+	insertTask("task-completed", "thread-completed-task", ScheduledTaskCompleted)
+	insertTask("task-failed", "thread-failed-task", ScheduledTaskFailed)
+
+	counts, err := s.store.PruneGlobalConversations(s.ctx, now, ConversationPruneOptions{})
+	s.Require().NoError(err)
+	s.EqualValues(3, counts.ChannelThreads)
+
+	s.Equal(1, s.globalRowCount("channel_threads", "channel_id = ?", "thread-active-task"), "active scheduled task must keep its thread")
+	s.Equal(1, s.globalRowCount("channel_threads", "channel_id = ?", "thread-paused-task"), "paused scheduled task must keep its thread")
+	s.Equal(0, s.globalRowCount("channel_threads", "channel_id = ?", "thread-completed-task"), "completed scheduled task does not block thread prune")
+	s.Equal(0, s.globalRowCount("channel_threads", "channel_id = ?", "thread-failed-task"), "failed scheduled task does not block thread prune")
+	s.Equal(0, s.globalRowCount("channel_threads", "channel_id = ?", "thread-no-task"), "thread with no scheduled task is pruned")
+}
+
+func (s *StoreSuite) TestPruneShardConversationsDeletesOldestExpiredRequestsFirst() {
+	now := s.base
+	oldest := now.Add(-420 * 24 * time.Hour)
+	newerExpired := now.Add(-405 * 24 * time.Hour)
+	app := "ret-req-order-app"
+
+	s.Require().NoError(insertRequest(s.ctx, s.store, &Request{
+		CustomerID: app, Modality: "llm", Provider: "openai", Model: "gpt",
+		StartedAt: oldest, Success: true, ToShip: false,
+	}))
+	s.Require().NoError(insertRequest(s.ctx, s.store, &Request{
+		CustomerID: app, Modality: "llm", Provider: "openai", Model: "gpt",
+		StartedAt: newerExpired, Success: true, ToShip: false,
+	}))
+
+	counts, err := s.store.PruneShardConversations(s.ctx, now, ConversationPruneOptions{
+		BatchSize:  1,
+		MaxBatches: 1,
+	})
+	s.Require().NoError(err)
+	s.EqualValues(1, counts.Requests)
+	s.Equal(0, s.shardRowCount("requests", "customer_id = ? AND started_at = ?", app, oldest),
+		"oldest expired request must be deleted first")
+	s.Equal(1, s.shardRowCount("requests", "customer_id = ? AND started_at = ?", app, newerExpired),
+		"newer expired request waits for the next batch")
+}
+
+type cancelAfterQueryHook struct {
+	active  *atomic.Bool
+	match   func(query string) bool
+	cancel  context.CancelFunc
+	fired   *atomic.Bool
+}
+
+func (h *cancelAfterQueryHook) BeforeQuery(ctx context.Context, _ *bun.QueryEvent) context.Context {
+	return ctx
+}
+
+func (h *cancelAfterQueryHook) AfterQuery(_ context.Context, event *bun.QueryEvent) {
+	if h.active.Load() && h.match(event.Query) {
+		h.fired.Store(true)
+		h.cancel()
+	}
+}
+
+func (s *StoreSuite) TestPruneShardConversationsCleansGlobalIndexesAfterPostCommitContextCancel() {
+	if !s.store.Indexed() {
+		s.T().Skip("global session_index/session_homes/call_index cleanup only runs on sharded/homed stores")
+	}
+	now := s.base
+	old := now.Add(-100 * 24 * time.Hour)
+	app := "ret-postcommit-app"
+
+	s.seedSessionWithChildren(app, "sess-postcommit", old)
+	s.Require().NoError(s.store.Calls.Start(s.ctx, &Call{
+		ID: "call-postcommit", CustomerID: app, AgentID: "agent-1",
+		CallType: "default", CallID: "c-postcommit", StartedAt: old, EndedAt: &old,
+	}))
+	s.Require().NoError(s.store.ShipIndex(s.ctx, now))
+	s.Require().Equal(1, s.globalRowCount("session_index", "customer_id = ? AND id = ?", app, "sess-postcommit"))
+	s.Require().Equal(1, s.globalRowCount("session_homes", "customer_id = ? AND session_id = ?", app, "sess-postcommit"))
+	s.Require().Equal(1, s.globalRowCount("call_index", "customer_id = ? AND id = ?", app, "call-postcommit"))
+
+	// Cancel ctx immediately after the shard session transaction commits, before global cleanup runs.
+	sessCtx, cancelSess := context.WithCancel(s.ctx)
+	defer cancelSess()
+	var sessActive, sessFired atomic.Bool
+	sessActive.Store(true)
+	s.T().Cleanup(func() { sessActive.Store(false) })
+	s.store.shard.AddQueryHook(&cancelAfterQueryHook{
+		active: &sessActive,
+		match:  func(q string) bool { return strings.EqualFold(strings.TrimSpace(q), "COMMIT") },
+		cancel: cancelSess,
+		fired:  &sessFired,
+	})
+
+	deletedSessions, _, err := s.store.pruneSessionBatch(sessCtx, app, now.Add(-90*24*time.Hour), 10)
+	sessActive.Store(false)
+	s.Require().NoError(err, "post-commit global index cleanup must succeed even when ctx cancels after commit")
+	s.True(sessFired.Load(), "hook must have canceled ctx on shard COMMIT")
+	s.ErrorIs(sessCtx.Err(), context.Canceled)
+	s.EqualValues(1, deletedSessions)
+	s.Equal(0, s.shardRowCount("agent_sessions", "id = ?", "sess-postcommit"))
+	s.Equal(0, s.globalRowCount("session_index", "customer_id = ? AND id = ?", app, "sess-postcommit"))
+	s.Equal(0, s.globalRowCount("session_homes", "customer_id = ? AND session_id = ?", app, "sess-postcommit"))
+
+	// Cancel ctx immediately after the shard call DELETE ... RETURNING commits, before call_index cleanup runs.
+	callCtx, cancelCall := context.WithCancel(s.ctx)
+	defer cancelCall()
+	var callActive, callFired atomic.Bool
+	callActive.Store(true)
+	s.T().Cleanup(func() { callActive.Store(false) })
+	s.store.shard.AddQueryHook(&cancelAfterQueryHook{
+		active: &callActive,
+		match:  func(q string) bool { return strings.Contains(q, "DELETE FROM calls AS c") },
+		cancel: cancelCall,
+		fired:  &callFired,
+	})
+
+	deletedCalls, err := s.store.pruneCallBatch(callCtx, app, now.Add(-90*24*time.Hour), 10)
+	callActive.Store(false)
+	s.Require().NoError(err, "post-commit call_index cleanup must succeed even when ctx cancels after commit")
+	s.True(callFired.Load(), "hook must have canceled ctx after shard calls DELETE")
+	s.ErrorIs(callCtx.Err(), context.Canceled)
+	s.EqualValues(1, deletedCalls)
+	s.Equal(0, s.shardRowCount("calls", "id = ?", "call-postcommit"))
+	s.Equal(0, s.globalRowCount("call_index", "customer_id = ? AND id = ?", app, "call-postcommit"))
 }

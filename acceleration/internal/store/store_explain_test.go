@@ -53,10 +53,10 @@ func (s *ExplainSuite) SetupSuite() {
 const seedRows = 100_000
 
 // hotTables are the tables that grow with traffic, which no statement may read in full.
-var hotTables = regexp.MustCompile(`\b(requests|agent_sessions|conversation_documents|session_heartbeats|calls|call_bridges|call_legs|call_participants|recordings|episodes|channel_threads|channel_thread_messages|channel_turns|agent_logs|image_jobs|session_homes|call_homes|session_index|call_index|shard_spend_hourly|shard_activity_hourly|shard_people_hourly|shard_session_turns_hourly|shard_tool_hourly|shard_tool_sessions_hourly|shard_concurrency_minute|data_changes)\b`)
+var hotTables = regexp.MustCompile(`\b(requests|agent_sessions|conversation_documents|session_heartbeats|calls|call_bridges|call_legs|call_participants|recordings|episodes|channel_threads|channel_thread_messages|channel_turns|scheduled_tasks|agent_logs|image_jobs|session_homes|call_homes|session_index|call_index|shard_spend_hourly|shard_activity_hourly|shard_people_hourly|shard_session_turns_hourly|shard_tool_hourly|shard_tool_sessions_hourly|shard_concurrency_minute|data_changes)\b`)
 
 // seqScans finds a sequential scan of one of hotTables in a plan.
-var seqScans = regexp.MustCompile(`Seq Scan on (requests|agent_sessions|conversation_documents|session_heartbeats|calls|call_bridges|call_legs|call_participants|recordings|episodes|channel_threads|channel_thread_messages|channel_turns|agent_logs|image_jobs|session_homes|call_homes|session_index|call_index|shard_spend_hourly|shard_activity_hourly|shard_people_hourly|shard_session_turns_hourly|shard_tool_hourly|shard_tool_sessions_hourly|shard_concurrency_minute|data_changes)\b`)
+var seqScans = regexp.MustCompile(`Seq Scan on (requests|agent_sessions|conversation_documents|session_heartbeats|calls|call_bridges|call_legs|call_participants|recordings|episodes|channel_threads|channel_thread_messages|channel_turns|scheduled_tasks|agent_logs|image_jobs|session_homes|call_homes|session_index|call_index|shard_spend_hourly|shard_activity_hourly|shard_people_hourly|shard_session_turns_hourly|shard_tool_hourly|shard_tool_sessions_hourly|shard_concurrency_minute|data_changes)\b`)
 
 // seededDatabase fills a template database once with seedRows of each hot table and clones
 // store_explain from it. Row n belongs to customer n % 200, as do agent n % 2000, user
@@ -106,7 +106,7 @@ func (s *ExplainSuite) seededDatabase() string {
 			}
 			_, err := tx.ExecContext(ctx, "SET LOCAL default_statistics_target = 1000; "+
 				"ANALYZE agent_sessions, conversation_documents, session_heartbeats, calls, call_bridges, call_legs, call_participants, recordings, "+
-				"episodes, channel_threads, channel_thread_messages, channel_turns, requests, agent_logs, image_jobs, session_homes, call_homes, session_index, call_index, "+
+				"episodes, channel_threads, channel_thread_messages, channel_turns, scheduled_tasks, requests, agent_logs, image_jobs, session_homes, call_homes, session_index, call_index, "+
 				"shard_spend_hourly, shard_activity_hourly, shard_people_hourly, shard_session_turns_hourly, shard_tool_hourly, "+
 				"shard_tool_sessions_hourly, shard_concurrency_minute, data_changes")
 			return err
@@ -301,6 +301,13 @@ var seedStatements = []string{
 
 	`INSERT INTO channel_turns (stream_app_pk, cid, leased_by, lease_until)
 	SELECT 0, 'agent:seeded-ch-' || n, 'router-1', at
+	FROM generate_series(1, ?1) AS n, LATERAL (SELECT ?0::timestamptz - (?1 - n) * interval '77 seconds' AS at) AS t`,
+
+	`INSERT INTO scheduled_tasks (id, customer_id, config_id, user_id, title, instructions, channel_thread, start_local, timezone, next_run_at, state, created_at, updated_at)
+	SELECT 'seeded-task-' || n, 'customer-' || (n % 200), 'config-' || (n % 2000), 'user-' || (n % 20000),
+		'task ' || n, 'remind', CASE WHEN n % 5 = 0 THEN 'seeded-ch-' || n ELSE '' END,
+		at::timestamp, 'UTC', CASE WHEN n % 4 = 0 THEN at + interval '1 day' END,
+		(ARRAY['active', 'paused', 'completed', 'failed'])[n % 4 + 1], at, at
 	FROM generate_series(1, ?1) AS n, LATERAL (SELECT ?0::timestamptz - (?1 - n) * interval '77 seconds' AS at) AS t`,
 }
 
@@ -961,8 +968,8 @@ func (s *ExplainSuite) TestReads() {
 			return store.ImportRow(ctx, "customer-7", "agent_responses", json.RawMessage(`{"id": "imported-turn", "session_id": "seeded-session-7",
 				"said": "hello", "status": "completed", "error": "", "created_at": "2026-03-01T10:00:00Z"}`))
 		}},
-		{name: "Store.HoldingTable", index: "agent_logs_customer_order", run: func(ctx context.Context, store *Store) error {
-			_, err := store.HoldingTable(ctx, "customer-123")
+		{name: "Store.HoldingTable", index: "agent_logs_(customer|session)_order", run: func(ctx context.Context, store *Store) error {
+			_, err := store.HoldingTable(ctx, "customer-never")
 			return err
 		}},
 
@@ -1171,6 +1178,9 @@ func (s *ExplainSuite) TestReads() {
 						s.Contains(plan, read.index, plan)
 					}
 				}
+			}
+			if read.index == "channel_threads_retention_idx" {
+				s.Contains(strings.Join(plans, "\n"), "scheduled_tasks_channel_thread_idx", plans)
 			}
 			if read.inOrder {
 				s.NotContains(strings.Join(plans, "\n"), "Sort", plans)

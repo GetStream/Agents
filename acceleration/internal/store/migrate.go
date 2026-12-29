@@ -433,6 +433,8 @@ var usageIndexes = []struct{ set, name, create string }{
 		"ON channel_thread_messages (created_at)"},
 	{"global", "channel_turns_lease_idx", "CREATE INDEX CONCURRENTLY IF NOT EXISTS channel_turns_lease_idx " +
 		"ON channel_turns (lease_until)"},
+	{"global", "scheduled_tasks_channel_thread_idx", "CREATE INDEX CONCURRENTLY IF NOT EXISTS scheduled_tasks_channel_thread_idx " +
+		"ON scheduled_tasks (customer_id, channel_thread) WHERE channel_thread <> '' AND state IN ('active', 'paused')"},
 }
 
 // ensureUsageIndexes builds each usage index of the set that is missing, dropping one a failed

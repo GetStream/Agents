@@ -182,3 +182,34 @@ func TestRunPruneStepsIsolatesErrorsAndSharesDeadlineAcrossTables(t *testing.T) 
 	})
 	require.ErrorIs(t, err, context.Canceled)
 }
+
+func TestRunPruneStepsPreservesRealErrorsJoinedWithStepTimeout(t *testing.T) {
+	now := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+	errDB := errors.New("db constraint failure")
+	var ran []string
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	err := runPruneSteps(ctx, []pruneStep{
+		{run: func(stepCtx context.Context) error {
+			ran = append(ran, "t1")
+			_, _, batchErr := pruneCustomersInBatches(stepCtx, []string{"app-a", "app-b"}, "", retentionPlan{}, now, 10, 10,
+				func(callCtx context.Context, customerID string, _ time.Time, _ int) (int64, error) {
+					if customerID == "app-a" {
+						return 0, errDB
+					}
+					<-callCtx.Done()
+					return 0, callCtx.Err()
+				})
+			return batchErr
+		}},
+		{run: func(stepCtx context.Context) error {
+			ran = append(ran, "t2")
+			return stepCtx.Err()
+		}},
+	})
+	require.ErrorIs(t, err, errDB, "real DB error from customer A must survive customer B's step timeout")
+	require.NotErrorIs(t, err, context.DeadlineExceeded, "step share timeout itself is stripped")
+	require.Equal(t, []string{"t1", "t2"}, ran, "later table steps still run after step 1 hits its share")
+}

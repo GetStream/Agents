@@ -12,8 +12,12 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS channel_thread_messages_created_idx
     ON channel_thread_messages (created_at);
 CREATE INDEX CONCURRENTLY IF NOT EXISTS channel_turns_lease_idx
     ON channel_turns (lease_until);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS scheduled_tasks_channel_thread_idx
+    ON scheduled_tasks (customer_id, channel_thread)
+    WHERE channel_thread <> '' AND state IN ('active', 'paused');
 
 -- +goose Down
+DROP INDEX CONCURRENTLY IF EXISTS scheduled_tasks_channel_thread_idx;
 DROP INDEX CONCURRENTLY IF EXISTS channel_turns_lease_idx;
 DROP INDEX CONCURRENTLY IF EXISTS channel_thread_messages_created_idx;
 DROP INDEX CONCURRENTLY IF EXISTS channel_threads_retention_idx;

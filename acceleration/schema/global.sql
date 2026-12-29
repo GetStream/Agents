@@ -1302,6 +1302,7 @@ TABLE scheduled_tasks
     usage_categories text[] NOT NULL DEFAULT '{}'::text[]
     user_id text NOT NULL
     CONSTRAINT scheduled_tasks_pkey PRIMARY KEY (customer_id, id)
+    CREATE INDEX scheduled_tasks_channel_thread_idx ON public.scheduled_tasks USING btree (customer_id, channel_thread) WHERE ((channel_thread <> ''::text) AND (state = ANY (ARRAY['active'::text, 'paused'::text])))
     CREATE INDEX scheduled_tasks_due_idx ON public.scheduled_tasks USING btree (next_run_at) WHERE (state = 'active'::text)
     CREATE INDEX scheduled_tasks_origin_session_idx ON public.scheduled_tasks USING btree (customer_id, origin_session_id) WHERE (origin_session_id <> ''::text)
     CREATE INDEX scheduled_tasks_pruned_idx ON public.scheduled_tasks USING btree (updated_at) WHERE (state = ANY (ARRAY['completed'::text, 'failed'::text]))

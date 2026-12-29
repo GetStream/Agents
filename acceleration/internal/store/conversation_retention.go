@@ -40,6 +40,10 @@ const (
 	// legitimately outlast the 8s serving statement limit.
 	sessionPruneStatementTimeout = 30 * time.Second
 	sessionPruneIdleTimeout      = 60 * time.Second
+
+	// Bounded timeout for post-commit global index cleanup (session_index, session_homes,
+	// call_index) after a shard batch delete commits, decoupled from the step deadline.
+	postCommitCleanupTimeout = 10 * time.Second
 )
 
 // ResolveConversationRetention returns the effective inactivity window and whether pruning is
@@ -262,6 +266,31 @@ func stepDeadline(ctx context.Context, remainingSteps int) (context.Context, con
 	return context.WithTimeout(ctx, share)
 }
 
+// stripDeadlineExceeded removes context.DeadlineExceeded leaves from an error tree (such as
+// errors.Join) while preserving every other failure alongside it.
+func stripDeadlineExceeded(err error) error {
+	if err == nil || !errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		var kept []error
+		for _, sub := range joined.Unwrap() {
+			if rem := stripDeadlineExceeded(sub); rem != nil {
+				kept = append(kept, rem)
+			}
+		}
+		return errors.Join(kept...)
+	}
+	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
+		inner := wrapped.Unwrap()
+		if errors.Is(inner, context.DeadlineExceeded) {
+			return stripDeadlineExceeded(inner)
+		}
+		return nil
+	}
+	return nil
+}
+
 // runPruneSteps executes every table step independently, dividing remaining context time
 // across steps and collecting errors via errors.Join so one failing or slow table never
 // blocks later tables.
@@ -282,8 +311,11 @@ func runPruneSteps(ctx context.Context, steps []pruneStep) error {
 				break
 			}
 			// Reaching this table's share of the sweep budget is a clean handoff to later
-			// tables, not a fatal error; the rotating cursor resumes from where it stopped.
+			// tables, not a fatal error; preserve any real errors joined alongside the timeout.
 			if stepTimedOut {
+				if rem := stripDeadlineExceeded(err); rem != nil {
+					errs = append(errs, rem)
+				}
 				continue
 			}
 			errs = append(errs, err)
@@ -684,22 +716,26 @@ func (s *Store) pruneSessionBatch(ctx context.Context, customerID string, cutoff
 	if len(ids) == 0 {
 		return 0, 0, nil
 	}
-	if s.Indexed() {
-		if _, err := s.global.NewDelete().TableExpr(indexedSessions.index).
-			Where("customer_id = ?", customerID).
-			Where("id = ANY(?)", pgdialect.Array(ids)).
-			Where("shard = ?", s.ShardName()).
-			Exec(ctx); err != nil {
-			return sessions, docs, stack.Wrap(fmt.Errorf("store: prune session index: %w", err))
+	if s.Indexed() || s.homed {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), postCommitCleanupTimeout)
+		defer cancel()
+		if s.Indexed() {
+			if _, err := s.global.NewDelete().TableExpr(indexedSessions.index).
+				Where("customer_id = ?", customerID).
+				Where("id = ANY(?)", pgdialect.Array(ids)).
+				Where("shard = ?", s.ShardName()).
+				Exec(cleanupCtx); err != nil {
+				return sessions, docs, stack.Wrap(fmt.Errorf("store: prune session index: %w", err))
+			}
 		}
-	}
-	if s.homed {
-		if _, err := s.global.NewDelete().Model((*SessionHome)(nil)).
-			Where("customer_id = ?", customerID).
-			Where("session_id = ANY(?)", pgdialect.Array(ids)).
-			Where("shard = ?", s.ShardName()).
-			Exec(ctx); err != nil {
-			return sessions, docs, stack.Wrap(fmt.Errorf("store: prune session homes: %w", err))
+		if s.homed {
+			if _, err := s.global.NewDelete().Model((*SessionHome)(nil)).
+				Where("customer_id = ?", customerID).
+				Where("session_id = ANY(?)", pgdialect.Array(ids)).
+				Where("shard = ?", s.ShardName()).
+				Exec(cleanupCtx); err != nil {
+				return sessions, docs, stack.Wrap(fmt.Errorf("store: prune session homes: %w", err))
+			}
 		}
 	}
 	return sessions, docs, nil
@@ -740,11 +776,13 @@ func (s *Store) pruneCallBatch(ctx context.Context, customerID string, cutoff ti
 		return 0, stack.Wrap(fmt.Errorf("store: prune calls: %w", err))
 	}
 	if len(ids) > 0 && s.Indexed() {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), postCommitCleanupTimeout)
+		defer cancel()
 		if _, err := s.global.NewDelete().TableExpr(indexedCalls.index).
 			Where("customer_id = ?", customerID).
 			Where("id = ANY(?)", pgdialect.Array(ids)).
 			Where("shard = ?", s.ShardName()).
-			Exec(ctx); err != nil {
+			Exec(cleanupCtx); err != nil {
 			return int64(len(ids)), stack.Wrap(fmt.Errorf("store: prune call index: %w", err))
 		}
 	}
@@ -842,7 +880,7 @@ func (s *Store) pruneRequestBatch(ctx context.Context, customerID string, cutoff
 	res, err := s.shard.NewRaw(`WITH due AS (
 		SELECT id FROM requests
 		WHERE customer_id = ? AND started_at < ? AND NOT to_ship AND ship_error = ''
-		ORDER BY started_at DESC, id DESC
+		ORDER BY started_at, id
 		LIMIT ?
 		FOR UPDATE SKIP LOCKED
 	)
@@ -891,7 +929,15 @@ func (s *Store) pruneChannelThreadBatch(ctx context.Context, customerID string, 
 		var picked []pickedThread
 		if err := tx.NewRaw(`SELECT channel_id, COALESCE(stream_app_pk, 0) AS stream_app_pk
 			FROM channel_threads
-			WHERE customer_id = ? AND GREATEST(created_at, last_inbound_at) < ?
+			WHERE customer_id = ?
+			  AND GREATEST(created_at, last_inbound_at) < ?
+			  AND NOT EXISTS (
+			      SELECT 1 FROM scheduled_tasks AS st
+			      WHERE st.customer_id = channel_threads.customer_id
+			        AND st.channel_thread = channel_threads.channel_id
+			        AND st.channel_thread <> ''
+			        AND st.state IN ('active', 'paused')
+			  )
 			ORDER BY GREATEST(created_at, last_inbound_at), channel_id
 			LIMIT ?
 			FOR UPDATE SKIP LOCKED`, customerID, cutoff, limit).Scan(ctx, &picked); err != nil {
