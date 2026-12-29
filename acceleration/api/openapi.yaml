@@ -20840,6 +20840,12 @@ paths:
           $ref: '#/components/responses/Forbidden'
         "404":
           $ref: '#/components/responses/NotFound'
+        "410":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Gone
         "500":
           $ref: '#/components/responses/InternalError'
         "503":
@@ -21501,6 +21507,12 @@ paths:
           $ref: '#/components/responses/Forbidden'
         "404":
           $ref: '#/components/responses/NotFound'
+        "410":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Gone
         "500":
           $ref: '#/components/responses/InternalError'
         "503":
@@ -29707,6 +29719,9 @@ x-error-codes:
     status: 409
   - code: branch_unavailable
     description: The messages of this branch no longer exist.
+    status: 410
+  - code: conversation_expired
+    description: The conversation expired and its transcript was deleted. Start a new session.
     status: 410
   - code: gone
     description: Gone.

@@ -540,6 +540,22 @@ func (s *Server) FailNextRuleDelete() {
 	s.db.failRuleDelete = true
 }
 
+// DeleteChannel removes a channel and all of its stored messages, as Stream Chat retention does
+// when an inactive channel expires.
+func (s *Server) DeleteChannel(cid string) {
+	s.db.mu.Lock()
+	defer s.db.mu.Unlock()
+	delete(s.db.channels, cid)
+	s.db.order = slices.DeleteFunc(s.db.order, func(id string) bool {
+		msg := s.db.messages[id]
+		if msg != nil && msg["cid"] == cid {
+			delete(s.db.messages, id)
+			return true
+		}
+		return false
+	})
+}
+
 // KnownAuthors refuses a partial update of a message by a user the server does not hold, as
 // Stream does: «the user <id> does not exist» (staging logs, AI-2771). A user is held once it
 // is created or updated (POST /users). Off unless asked: other tests update as users they
@@ -1254,8 +1270,8 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		db.messages[id] = message
 		result["message"] = db.messages[id]
-	case strings.Contains(r.URL.Path, "/messages/") && r.Method == http.MethodGet && db.hidden(db.messages[parts[len(parts)-1]]):
-		// Chat answers a read by id of a rewound message as one of a message it does not have.
+	case strings.Contains(r.URL.Path, "/messages/") && r.Method == http.MethodGet && (db.messages[parts[len(parts)-1]] == nil || db.hidden(db.messages[parts[len(parts)-1]])):
+		// Chat answers a read by id of a missing or rewound message with 404.
 		w.WriteHeader(http.StatusNotFound)
 		_ = json.NewEncoder(w).Encode(map[string]any{"code": 16, "message": "message " + parts[len(parts)-1] + " does not exist", "StatusCode": http.StatusNotFound})
 		return
