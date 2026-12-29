@@ -130,7 +130,7 @@ func (s *ClassifierSuite) TestASessionUnderABAAIsNotScreenedByAVendorWithoutOne(
 	_, err := New(s.ctx, Policy{Kind: KindDecisionModel, Mode: ModeParallel, Threshold: 0.6, Text: "Only answer questions about Stream."},
 		Deps{
 			Owner:      routing.Owner{CustomerID: "acme", Attribution: routing.Attribution{HIPAA: true}},
-			Classifier: s.router(&stubClassifier{}),
+			Classifier: s.routerFor(s.T(), &stubClassifier{}),
 			Logger:     slog.New(slog.DiscardHandler),
 		})
 
