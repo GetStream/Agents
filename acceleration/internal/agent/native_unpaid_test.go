@@ -119,8 +119,8 @@ func (s *AgentSuite) TestFollowNativeSuppressesOnlyRefusalsAlreadyDeliveredOnEve
 		s.Require().True(h.Pending())
 	}
 
-	// Case 1: unpaid() closes the session and emits sts.Error on Events(); followNative must
-	// return nil so followUp() does not emit a second agent.Error.
+	// Case 1: unpaid() closes the session and emits sts.Error on Events() while the pipeline
+	// consumer is live; followNative and loseNativeWrite must suppress duplicate a.fail.
 	unpaidSession, err := router.Start(s.ctx, stsrouter.Request{CustomerID: "acme", Target: "stub/stub-sts"})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = unpaidSession.Close() })
@@ -129,7 +129,7 @@ func (s *AgentSuite) TestFollowNativeSuppressesOnlyRefusalsAlreadyDeliveredOnEve
 	s.agent.mu.Lock()
 	s.agent.sts = unpaidSession
 	s.agent.mu.Unlock()
-	s.Require().NoError(s.agent.followNative(), "unpaid refusal already delivered on Events() must not also be returned to followUp")
+	s.Require().NoError(s.agent.followNative(), "unpaid refusal delivered on a live Events() consumer must not also be returned to followUp")
 	s.True(unpaidSession.ClosedUnpaid())
 	var events []sts.Event
 	for ev := range unpaidSession.Events() {
@@ -139,6 +139,40 @@ func (s *AgentSuite) TestFollowNativeSuppressesOnlyRefusalsAlreadyDeliveredOnEve
 	reported, ok := events[0].(sts.Error)
 	s.Require().True(ok)
 	s.ErrorIs(reported.Err, policy.ErrNoCredits)
+
+	// Verify loseNativeWrite suppresses duplicate a.fail when unpaidSession is live and
+	// reports a.fail when the pipeline context has been cancelled.
+	livePipe := &pipeline{ctx: s.ctx}
+	liveEmitter := NewEmitter(4)
+	s.T().Cleanup(liveEmitter.Close)
+	liveAgent := &Agent{
+		logger:  slog.New(slog.DiscardHandler),
+		emitter: liveEmitter,
+		sts:     unpaidSession,
+		pipe:    livePipe,
+	}
+	liveAgent.loseNativeWrite(unpaidSession, policy.ErrNoCredits)
+	s.False(livePipe.writeFailed.Load())
+	select {
+	case ev := <-liveEmitter.Events():
+		s.FailNowf("unexpected agent.Error", "live unpaid-closed session emitted duplicate error: %T", ev)
+	default:
+	}
+
+	cancelledCtx, cancel := context.WithCancel(s.ctx)
+	cancel()
+	cancelledPipe := &pipeline{ctx: cancelledCtx}
+	liveAgent.pipe = cancelledPipe
+	liveAgent.loseNativeWrite(unpaidSession, policy.ErrNoCredits)
+	s.False(cancelledPipe.writeFailed.Load())
+	select {
+	case ev := <-liveEmitter.Events():
+		got, ok := ev.(Error)
+		s.Require().True(ok)
+		s.ErrorIs(got.Err, policy.ErrNoCredits)
+	default:
+		s.FailNow("missing agent.Error when pipeline consumer is already cancelled")
+	}
 
 	// Case 2: Close() already closed the session without a cause, so Events() emits nothing;
 	// followNative must return the refusal rather than silently dropping it.
@@ -153,4 +187,24 @@ func (s *AgentSuite) TestFollowNativeSuppressesOnlyRefusalsAlreadyDeliveredOnEve
 	err = s.agent.followNative()
 	s.Require().ErrorIs(err, policy.ErrNoCredits, "a refusal after a normal Close() must not be suppressed")
 	s.False(closedSession.ClosedUnpaid())
+
+	// Case 3: unpaid() closes the session, but the pipeline consumer is already cancelled;
+	// followNative must return the refusal so it is not lost.
+	cancelledSession, err := router.Start(s.ctx, stsrouter.Request{CustomerID: "acme", Target: "stub/stub-sts"})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = cancelledSession.Close() })
+
+	seedPending()
+	s.agent.mu.Lock()
+	origPipe := s.agent.pipe
+	s.agent.sts = cancelledSession
+	s.agent.pipe = &pipeline{ctx: cancelledCtx, cancel: cancel}
+	s.agent.mu.Unlock()
+	defer func() {
+		s.agent.mu.Lock()
+		s.agent.pipe = origPipe
+		s.agent.mu.Unlock()
+	}()
+	err = s.agent.followNative()
+	s.Require().ErrorIs(err, policy.ErrNoCredits, "a refusal must not be suppressed when the pipeline consumer is cancelled")
 }

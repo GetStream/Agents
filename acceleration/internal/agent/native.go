@@ -178,26 +178,34 @@ func unpaidNativeRefusal(err error) bool {
 	return refusedMoney(err) || errors.Is(err, quota.ErrExhausted)
 }
 
-// deliveredUnpaidRefusal reports whether session was closed by unpaid() for err and will
-// deliver (or has delivered) that refusal on Events(), so synchronous callers skip a
-// duplicate a.fail without dropping refusals returned after a normal Close().
-func deliveredUnpaidRefusal(session *stsrouter.Session, err error) bool {
-	return session != nil && session.ClosedUnpaid() && unpaidNativeRefusal(err)
+// deliveredUnpaidRefusal reports whether session was closed by unpaid() for err and the
+// agent's live Events() consumer will deliver that refusal, so synchronous callers skip a
+// duplicate a.fail without dropping refusals when Close() ran first or the consumer stopped.
+func (a *Agent) deliveredUnpaidRefusal(session *stsrouter.Session, err error) bool {
+	if session == nil || !session.ClosedUnpaid() || !unpaidNativeRefusal(err) {
+		return false
+	}
+	a.mu.Lock()
+	live := !a.closed && a.sts == session && a.pipe != nil && a.pipe.ctx != nil && a.pipe.ctx.Err() == nil
+	a.mu.Unlock()
+	return live
 }
 
 func (a *Agent) loseNativeWrite(session *stsrouter.Session, err error) {
 	a.logger.Warn("could not send data to the speech-to-speech session", "error", err)
-	if unpaidNativeRefusal(err) {
-		// Never mark writeFailed for a credit or quota refusal (retrying is pointless);
-		// report it via a.fail if the session did not emit it on Events().
-		if !deliveredUnpaidRefusal(session, err) {
-			a.fail(err, "sts")
-		}
-		return
-	}
 	a.mu.Lock()
 	if a.sts != session || a.pipe == nil || a.closed {
 		a.mu.Unlock()
+		return
+	}
+	if unpaidNativeRefusal(err) {
+		live := a.pipe.ctx != nil && a.pipe.ctx.Err() == nil
+		a.mu.Unlock()
+		// Never mark writeFailed for a credit or quota refusal (retrying is pointless);
+		// report it via a.fail if the live consumer will not deliver it from Events().
+		if !session.ClosedUnpaid() || !live {
+			a.fail(err, "sts")
+		}
 		return
 	}
 	a.pipe.writeFailed.Store(true)
@@ -1181,7 +1189,7 @@ func (a *Agent) followNative() error {
 		a.mu.Lock()
 		a.nativeAwaiting = false
 		a.mu.Unlock()
-		if deliveredUnpaidRefusal(model, err) {
+		if a.deliveredUnpaidRefusal(model, err) {
 			return nil
 		}
 		return err

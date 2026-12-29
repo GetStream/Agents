@@ -1032,7 +1032,7 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 					a.logger.Warn("could not deliver a tool result while the speech session was being replaced", "error", err)
 				} else if !capabilities.Resumable && capabilities.Tools {
 					a.loseNativeWrite(model, err)
-				} else if !deliveredUnpaidRefusal(model, err) {
+				} else if !a.deliveredUnpaidRefusal(model, err) {
 					a.fail(err, "sts")
 				}
 			}
@@ -1097,7 +1097,7 @@ func (a *Agent) promptLate(call llm.ToolCall, result string) {
 		}
 	}
 	session := a.speech()
-	if err := a.promptSession(session, fmt.Sprintf(lateResult, call.Name, call.ID)+"\n"+result); err != nil && !deliveredUnpaidRefusal(session, err) {
+	if err := a.promptSession(session, fmt.Sprintf(lateResult, call.Name, call.ID)+"\n"+result); err != nil && !a.deliveredUnpaidRefusal(session, err) {
 		a.fail(err, "sts")
 	}
 }

@@ -228,7 +228,7 @@ func (a *Agent) keysEntered(participant stt.Participant, entries []string) bool 
 			a.mu.Lock()
 			a.nativeKeysAsked = false
 			a.mu.Unlock()
-			if !errors.Is(err, errNotJoined) && !deliveredUnpaidRefusal(session, err) {
+			if !errors.Is(err, errNotJoined) && !a.deliveredUnpaidRefusal(session, err) {
 				a.fail(err, "sts")
 			}
 		}
