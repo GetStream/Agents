@@ -268,6 +268,15 @@ func stepDeadline(ctx context.Context, remainingSteps int) (context.Context, con
 	return context.WithTimeout(ctx, share)
 }
 
+// postCommitCleanupError marks failures from post-commit global index cleanup so
+// stripDeadlineExceeded never mistakes a cleanup timeout for a clean step-share handoff.
+type postCommitCleanupError struct {
+	err error
+}
+
+func (e *postCommitCleanupError) Error() string { return e.err.Error() }
+func (e *postCommitCleanupError) Unwrap() error { return e.err }
+
 // isDeadlineTimeout reports whether err is a context or socket deadline timeout. pgdriver sets
 // socket deadlines from ctx, so a query cut by a step's deadline can surface os.ErrDeadlineExceeded
 // or a net.Error timeout rather than context.DeadlineExceeded.
@@ -280,7 +289,8 @@ func isDeadlineTimeout(err error) bool {
 }
 
 // stripDeadlineExceeded removes context and socket deadline timeout leaves from an error tree
-// (such as errors.Join) while preserving every other failure alongside them.
+// (such as errors.Join or a wrapped join) while preserving post-commit cleanup failures and
+// every other error alongside them.
 func stripDeadlineExceeded(err error) error {
 	if err == nil {
 		return nil
@@ -293,6 +303,23 @@ func stripDeadlineExceeded(err error) error {
 			}
 		}
 		return errors.Join(kept...)
+	}
+	var cleanupErr *postCommitCleanupError
+	if errors.As(err, &cleanupErr) {
+		return err
+	}
+	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
+		inner := wrapped.Unwrap()
+		if inner != nil {
+			rem := stripDeadlineExceeded(inner)
+			if rem == nil {
+				return nil
+			}
+			if rem != inner {
+				return rem
+			}
+			return err
+		}
 	}
 	if isDeadlineTimeout(err) {
 		return nil
@@ -734,7 +761,7 @@ func (s *Store) pruneSessionBatch(ctx context.Context, customerID string, cutoff
 				Where("id = ANY(?)", pgdialect.Array(ids)).
 				Where("shard = ?", s.ShardName()).
 				Exec(cleanupCtx); err != nil {
-				return sessions, docs, stack.Wrap(fmt.Errorf("store: prune session index: %w", err))
+				return sessions, docs, stack.Wrap(&postCommitCleanupError{err: fmt.Errorf("store: prune session index: %w", err)})
 			}
 		}
 		if s.homed {
@@ -743,7 +770,7 @@ func (s *Store) pruneSessionBatch(ctx context.Context, customerID string, cutoff
 				Where("session_id = ANY(?)", pgdialect.Array(ids)).
 				Where("shard = ?", s.ShardName()).
 				Exec(cleanupCtx); err != nil {
-				return sessions, docs, stack.Wrap(fmt.Errorf("store: prune session homes: %w", err))
+				return sessions, docs, stack.Wrap(&postCommitCleanupError{err: fmt.Errorf("store: prune session homes: %w", err)})
 			}
 		}
 	}
@@ -792,7 +819,7 @@ func (s *Store) pruneCallBatch(ctx context.Context, customerID string, cutoff ti
 			Where("id = ANY(?)", pgdialect.Array(ids)).
 			Where("shard = ?", s.ShardName()).
 			Exec(cleanupCtx); err != nil {
-			return int64(len(ids)), stack.Wrap(fmt.Errorf("store: prune call index: %w", err))
+			return int64(len(ids)), stack.Wrap(&postCommitCleanupError{err: fmt.Errorf("store: prune call index: %w", err)})
 		}
 	}
 	return int64(len(ids)), nil

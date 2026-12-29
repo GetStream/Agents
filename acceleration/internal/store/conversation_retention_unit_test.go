@@ -7,11 +7,13 @@ import (
 	"net"
 	"os"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
 func TestConversationRetentionDefaultsToNinetyDaysWhenUnset(t *testing.T) {
@@ -187,59 +189,106 @@ func TestRunPruneStepsIsolatesErrorsAndSharesDeadlineAcrossTables(t *testing.T) 
 }
 
 func TestRunPruneStepsPreservesRealErrorsJoinedWithStepTimeout(t *testing.T) {
-	now := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
-	errDB := errors.New("db constraint failure")
-	var ran []string
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+		errDB := errors.New("db constraint failure")
+		var ran []string
 
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
 
-	err := runPruneSteps(ctx, []pruneStep{
-		{run: func(stepCtx context.Context) error {
-			ran = append(ran, "t1")
-			_, _, batchErr := pruneCustomersInBatches(stepCtx, []string{"app-a", "app-b"}, "", retentionPlan{}, now, 10, 10,
-				func(callCtx context.Context, customerID string, _ time.Time, _ int) (int64, error) {
-					if customerID == "app-a" {
-						return 0, errDB
-					}
-					<-callCtx.Done()
-					return 0, callCtx.Err()
-				})
-			return batchErr
-		}},
-		{run: func(stepCtx context.Context) error {
-			ran = append(ran, "t2")
-			return stepCtx.Err()
-		}},
+		err := runPruneSteps(ctx, []pruneStep{
+			{run: func(stepCtx context.Context) error {
+				ran = append(ran, "t1")
+				_, _, batchErr := pruneCustomersInBatches(stepCtx, []string{"app-a", "app-b"}, "", retentionPlan{}, now, 10, 10,
+					func(callCtx context.Context, customerID string, _ time.Time, _ int) (int64, error) {
+						if customerID == "app-a" {
+							return 0, errDB
+						}
+						<-callCtx.Done()
+						return 0, callCtx.Err()
+					})
+				return batchErr
+			}},
+			{run: func(stepCtx context.Context) error {
+				ran = append(ran, "t2")
+				return stepCtx.Err()
+			}},
+		})
+		require.ErrorIs(t, err, errDB, "real DB error from customer A must survive customer B's step timeout")
+		require.NotErrorIs(t, err, context.DeadlineExceeded, "step share timeout itself is stripped")
+		require.Equal(t, []string{"t1", "t2"}, ran, "later table steps still run after step 1 hits its share")
 	})
-	require.ErrorIs(t, err, errDB, "real DB error from customer A must survive customer B's step timeout")
-	require.NotErrorIs(t, err, context.DeadlineExceeded, "step share timeout itself is stripped")
-	require.Equal(t, []string{"t1", "t2"}, ran, "later table steps still run after step 1 hits its share")
 }
 
 func TestRunPruneStepsTreatsPgdriverSocketTimeoutAsCleanStepHandoff(t *testing.T) {
-	now := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
-	netTimeout := &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}
-	var ran []string
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+		netTimeout := &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}
+		var ran []string
 
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
 
-	err := runPruneSteps(ctx, []pruneStep{
-		{run: func(stepCtx context.Context) error {
-			ran = append(ran, "t1")
-			_, _, batchErr := pruneCustomersInBatches(stepCtx, []string{"app-a"}, "", retentionPlan{}, now, 10, 10,
-				func(callCtx context.Context, _ string, _ time.Time, _ int) (int64, error) {
-					<-callCtx.Done()
-					return 0, fmt.Errorf("store: prune sessions: %w", netTimeout)
-				})
-			return batchErr
-		}},
-		{run: func(_ context.Context) error {
-			ran = append(ran, "t2")
-			return nil
-		}},
+		err := runPruneSteps(ctx, []pruneStep{
+			{run: func(stepCtx context.Context) error {
+				ran = append(ran, "t1")
+				_, _, batchErr := pruneCustomersInBatches(stepCtx, []string{"app-a"}, "", retentionPlan{}, now, 10, 10,
+					func(callCtx context.Context, _ string, _ time.Time, _ int) (int64, error) {
+						<-callCtx.Done()
+						return 0, fmt.Errorf("store: prune sessions: %w", netTimeout)
+					})
+				return batchErr
+			}},
+			{run: func(_ context.Context) error {
+				ran = append(ran, "t2")
+				return nil
+			}},
+		})
+		require.NoError(t, err, "a pgdriver socket timeout at the step deadline hands off cleanly without failing the sweep")
+		require.Equal(t, []string{"t1", "t2"}, ran)
 	})
-	require.NoError(t, err, "a pgdriver socket timeout at the step deadline hands off cleanly without failing the sweep")
-	require.Equal(t, []string{"t1", "t2"}, ran)
+}
+
+type pastDeadlineNotYetDoneCtx struct {
+	context.Context
+	deadline time.Time
+}
+
+func (c pastDeadlineNotYetDoneCtx) Deadline() (time.Time, bool) { return c.deadline, true }
+func (pastDeadlineNotYetDoneCtx) Err() error                    { return nil }
+
+func TestStripDeadlineExceededPreservesCleanupTimeoutAndWrappedJoins(t *testing.T) {
+	netTimeout := &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}
+	cleanupTimeout := stack.Wrap(&postCommitCleanupError{err: fmt.Errorf("store: prune session index: %w", netTimeout)})
+
+	// Post-commit cleanup timeout survives even when joined with a step-share timeout.
+	rem := stripDeadlineExceeded(errors.Join(context.DeadlineExceeded, cleanupTimeout))
+	require.ErrorIs(t, rem, os.ErrDeadlineExceeded)
+	require.NotErrorIs(t, rem, context.DeadlineExceeded)
+
+	// A wrapped join still preserves real errors alongside a timeout leaf.
+	errDB := errors.New("db error")
+	wrappedJoin := stack.Wrap(errors.Join(context.DeadlineExceeded, errDB))
+	rem = stripDeadlineExceeded(wrappedJoin)
+	require.ErrorIs(t, rem, errDB)
+	require.NotErrorIs(t, rem, context.DeadlineExceeded)
+
+	// ended recognizes a past deadline before Go's timer updates ctx.Err().
+	laggingCtx := pastDeadlineNotYetDoneCtx{Context: context.Background(), deadline: time.Now().Add(-time.Second)}
+	require.ErrorIs(t, ended(laggingCtx), context.DeadlineExceeded)
+
+	// Inside runPruneSteps, a post-commit cleanup timeout is NOT swallowed when stepCtx expires.
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+		err := runPruneSteps(ctx, []pruneStep{
+			{run: func(stepCtx context.Context) error {
+				<-stepCtx.Done()
+				return cleanupTimeout
+			}},
+			{run: func(_ context.Context) error { return nil }},
+		})
+		require.ErrorIs(t, err, os.ErrDeadlineExceeded, "post-commit cleanup timeout must be reported even if stepCtx also expired")
+	})
 }
