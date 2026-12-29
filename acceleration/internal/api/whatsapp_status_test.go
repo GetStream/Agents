@@ -678,3 +678,47 @@ func (s *WhatsAppChannelSuite) TestAnAccountFailureAppliedOnARetryIsLogged() {
 	s.Equal(1, strings.Count(logged.String(), "fails the whole business account"))
 	s.Equal(map[string]any{"status": "not_delivered", "reason": "131031"}, s.bridgeDelivery(thread, id))
 }
+
+// An account failure whose mark Chat refuses for good is still logged once, on that attempt.
+func (s *WhatsAppChannelSuite) TestAnAccountFailureWhoseMarkIsRefusedIsLogged() {
+	s.Equal([]int{1}, s.accountFailureLogsWhileMarkingFails(http.StatusNotFound))
+}
+
+// An account failure whose mark keeps failing is still logged once, on the last retry alone.
+func (s *WhatsAppChannelSuite) TestAnAccountFailureWhoseMarkKeepsFailingIsLoggedOnTheLastRetry() {
+	s.Equal([]int{0, 0, 0, 1}, s.accountFailureLogsWhileMarkingFails(http.StatusInternalServerError))
+}
+
+// accountFailureLogsWhileMarkingFails runs an account failure of a message in a closed channel
+// while Chat answers its mark with status, to the end of its retries, and returns the ERROR logs
+// of it after each attempt.
+func (s *WhatsAppChannelSuite) accountFailureLogsWhileMarkingFails(status int) []int {
+	logged := &lockedLog{}
+	bridge, runner := s.queuedBridgeLogging(slog.New(slog.NewTextHandler(logged, nil)))
+	thread, id, wamid := s.sentStaffMessage()
+	s.Require().NoError(s.store.ChannelThreads.SetState(context.Background(), thread.ChannelID, store.ChannelFrozen, time.Now()))
+	s.chat.FailWith(http.MethodGet, "/messages/"+id, status)
+	defer s.chat.Heal(http.MethodGet, "/messages/"+id)
+	errorLogs := func() (n int) {
+		for _, line := range strings.Split(logged.String(), "\n") {
+			if strings.Contains(line, "level=ERROR") && strings.Contains(line, "fails the whole business account") {
+				n++
+			}
+		}
+		return n
+	}
+
+	s.Require().NoError(bridge.Statuses(context.Background(), s.customerID(), s.statusOf(wamid, "failed", 131031)))
+	var logs []int
+	for {
+		if _, ran := runner.RunNext(context.Background()); !ran {
+			break
+		}
+		logs = append(logs, errorLogs())
+		runner.Advance(time.Hour)
+	}
+
+	s.Require().Zero(runner.PendingCount())
+	s.Require().Nil(s.bridgeDelivery(thread, id))
+	return logs
+}
