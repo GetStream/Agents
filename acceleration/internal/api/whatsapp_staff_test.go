@@ -24,6 +24,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatbridge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatbridge/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 // Staff write in a WhatsApp thread channel in Chat, and Chat hands each event to the router over
