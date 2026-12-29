@@ -166,9 +166,16 @@ func (a *Agent) hear(inbound InboundAudio) {
 	}
 }
 
+// unpaidNativeRefusal reports an error that caused stsrouter.Session.unpaid to close the
+// session and emit the refusal on its Events() stream, so callers must neither retry the
+// write nor emit a duplicate agent.Error.
+func unpaidNativeRefusal(err error) bool {
+	return refusedMoney(err) || errors.Is(err, quota.ErrExhausted)
+}
+
 func (a *Agent) loseNativeWrite(session *stsrouter.Session, err error) {
 	a.logger.Warn("could not send data to the speech-to-speech session", "error", err)
-	if refusedMoney(err) || errors.Is(err, quota.ErrExhausted) {
+	if unpaidNativeRefusal(err) {
 		// The router already closed the session and emitted the refusal on its event
 		// stream; marking writeFailed would trigger a pointless reconnect retry.
 		return

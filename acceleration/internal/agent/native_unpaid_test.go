@@ -2,6 +2,7 @@ package agent
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
@@ -36,7 +37,7 @@ func (s *AgentSuite) TestLoseNativeWriteSkipsRetryOnNonTransientMoneyOrQuotaRefu
 		{"no credits", policy.ErrNoCredits, false},
 		{"budget spent", policy.ErrBudgetSpent, false},
 		{"suspended", policy.ErrSuspended, false},
-		{"quota exhausted", quota.ErrExhausted, false},
+		{"quota exhausted", fmt.Errorf("quota: %w", quota.ErrExhausted), false},
 		{"transient spend check unavailable", policy.Refusal(policy.Code(policy.ErrSpendCheckUnavailable), true), true},
 		{"transport write failure", errors.New("broken pipe"), true},
 	} {

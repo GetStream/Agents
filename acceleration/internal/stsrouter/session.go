@@ -389,10 +389,28 @@ func (s *Session) forward() {
 	if closedErr != nil {
 		// Sent directly rather than through relay/observe: a customer credit or daily-limit
 		// refusal is not a vendor failure and must not record a failed vendor request stat.
-		s.events <- sts.Error{Provider: s.config.Provider, Model: s.config.Model, Err: closedErr}
+		// Record on s.timing so logTiming reports success=false and the refusal code.
+		refusal := sts.Error{
+			Provider: s.config.Provider,
+			Model:    s.config.Model,
+			Context:  refusalContext(closedErr),
+			Err:      closedErr,
+		}
+		s.failed(refusal)
+		s.events <- refusal
 	}
 	s.recordTrailing()
 	s.logTiming()
+}
+
+func refusalContext(err error) string {
+	if code := policy.Code(err); code != "" {
+		return code
+	}
+	if errors.Is(err, quota.ErrExhausted) {
+		return "quota_exhausted"
+	}
+	return ""
 }
 
 // relay enriches, filters, meters, and emits one provider event without slice allocations

@@ -17,6 +17,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
@@ -1232,4 +1233,10 @@ func (s *SessionSuite) TestANativeSessionWhoseInboundAudioIsRefusedForNoCreditEn
 	s.timedOut(created)
 	s.endsAs(created, before, EndModelNoCredit)
 	s.Equal(int32(1), opens.Load(), "a credit refusal must not trigger a reconnect retry")
+}
+
+func (s *SessionSuite) TestQuotaExhaustedFailureCodeAndText() {
+	err := fmt.Errorf("quota: %w", quota.ErrExhausted)
+	s.Equal(errcode.RateLimited, FailureCode(err))
+	s.Contains(failureText(err), quota.ErrExhausted.Error())
 }

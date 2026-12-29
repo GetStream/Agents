@@ -78,7 +78,11 @@ func (s *STSRouterSuite) TestUnpaidCloseEmitsARefusalEventBeforeClosing() {
 	s.False(reported.Fatal, "a non-transient credit refusal must not trigger reconnect retries")
 	s.Equal("stub", reported.Provider)
 	s.Equal("stub-model", reported.Model)
+	s.Equal(policy.Code(policy.ErrNoCredits), reported.Context)
 	s.ErrorIs(reported.Err, policy.ErrNoCredits)
+	session.mu.Lock()
+	s.Equal(policy.Code(policy.ErrNoCredits), session.timing.errorCode)
+	session.mu.Unlock()
 }
 
 func (s *STSRouterSuite) TestTransientUnpaidRefusalKeepsSessionOpenAndEmitsNoError() {
@@ -135,7 +139,11 @@ func (s *STSRouterSuite) TestQuotaExhaustedCloseEmitsARefusalEventBeforeClosing(
 	reported, ok := received[0].(sts.Error)
 	s.Require().True(ok, "expected sts.Error, got %T", received[0])
 	s.False(reported.Fatal, "a daily-quota refusal must not trigger reconnect retries")
+	s.Equal("quota_exhausted", reported.Context)
 	s.ErrorIs(reported.Err, quota.ErrExhausted)
+	session.mu.Lock()
+	s.Equal("quota_exhausted", session.timing.errorCode)
+	session.mu.Unlock()
 }
 
 func (s *STSRouterSuite) TestCloseBeforeUnpaidDoesNotEmitASpuriousRefusalEvent() {
