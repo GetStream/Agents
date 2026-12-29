@@ -171,9 +171,9 @@ func (s *NetworkEntrySuite) TestAStoredWideIPv6RangeReachesTheWholeNetwork() {
 	s.False(Config{NetworkAllowList: []string{"2000::/16"}}.ReachesTheWholeNetwork())
 }
 
-// The egress proxy takes every leading * and . of an allowed domain as *., and the router also
-// removes every trailing ., so each of these counts as the whole network.
-func (s *NetworkEntrySuite) TestADomainTheProxyReadsAfterTheRouterTrimsEveryTrailingDotReachesTheWholeNetwork() {
+// The router removes every trailing . and takes every leading * and . as *., so the entries the
+// proxy reads as a top-level domain and those with no name left (*., .) all count as whole here.
+func (s *NetworkEntrySuite) TestADomainTheRouterReadsAsATopLevelDomainAfterTrimmingEveryTrailingDotReachesTheWholeNetwork() {
 	for _, entry := range []string{".com", "..com", "**.com", "*.*.com", ".*.com", "*.COM.", "*.com..", "*.", "."} {
 		s.True(Config{AllowedDomains: []string{entry}}.ReachesTheWholeNetwork(), entry)
 	}
