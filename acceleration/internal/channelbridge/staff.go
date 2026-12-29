@@ -109,6 +109,13 @@ func (b *Bridge) SendStaffMessage(ctx context.Context, thread store.ChannelThrea
 		}
 		return nil
 	})
+	var kept claimKept
+	if errors.As(err, &kept) && !kept.posted {
+		// Why: nothing else tells staff; a retry finds the claim and counts the message sent.
+		if err := b.NoticeNotSent(ctx, thread, message.ID); err != nil {
+			b.logger.Error("could not tell staff a staff message was not sent", "channel", thread.ChannelID, "error", err)
+		}
+	}
 	return taskOutcome(err)
 }
 
@@ -261,17 +268,20 @@ func sentID(answer []byte) (string, error) {
 }
 
 // taskOutcome is what a task carrying a reply or a staff event returns for err: nil for a send
-// held back on purpose, err for one a retry can get past, and err marked to never retry
-// otherwise.
+// held back on purpose, err marked to never retry for one a retry cannot get past (the provider
+// refused it, its claim is kept, or its connection is gone), and err otherwise, such as a store
+// that failed for a moment: tasks/deliver.go's accepted event must not be lost to one.
 func taskOutcome(err error) error {
 	if err == nil || heldBack(err) {
 		return nil
 	}
-	var again retryable
-	if errors.As(err, &again) {
-		return err
+	var refused refusal
+	var kept claimKept
+	if errors.As(err, &refused) || errors.As(err, &kept) || errors.Is(err, store.ErrNoConnectorConnection) ||
+		errors.Is(err, store.ErrUnregisteredScheme) {
+		return tasks.SkipRetry(err)
 	}
-	return tasks.SkipRetry(err)
+	return err
 }
 
 // heldBack is whether a send was not made on purpose: the person opted out, the line may not

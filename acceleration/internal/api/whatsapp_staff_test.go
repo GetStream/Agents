@@ -282,6 +282,38 @@ func (s *WhatsAppChannelSuite) TestAStaffMessageNotSentOnItsLastAttemptIsNoticed
 	s.Equal(id, notices[0]["quoted_message_id"])
 }
 
+// Defect: a store that failed for a moment as a staff message was claimed dropped it for good:
+// its task was marked never to retry, so a message Chat was answered ACCEPTED for never reached
+// WhatsApp, and staff were not told.
+func (s *WhatsAppChannelSuite) TestAStaffMessageWhoseClaimFailsIsSentOnARetry() {
+	thread, _ := s.staffThread()
+	req := staffMessage(&bridgev1.MessageNew{MessageId: s.utils.uuid(), Text: "We ship it in blue."})
+	s.failFirstQueries(`INSERT INTO "channel_thread_messages"`, 1)
+
+	first := s.handled(thread, req)
+	s.Require().Error(first)
+	s.False(tasks.IsSkipRetry(first), "a store failure is retried")
+	s.Require().NoError(s.handled(thread, req))
+
+	s.Contains(s.sentBody(1), "We ship it in blue.")
+}
+
+// Defect: a staff message whose send failed and whose claim could not then be released was
+// retried, and the retry found the claim and counted it sent: it never reached WhatsApp, and
+// staff were not told. It is told at once instead, as nothing would send it.
+func (s *WhatsAppChannelSuite) TestAStaffMessageWhoseClaimIsNotReleasedIsNoticed() {
+	thread, _ := s.staffThread()
+	id := s.utils.uuid()
+	s.meta.textRefusal = &metaRefusal{status: http.StatusInternalServerError, body: `{"error": {"message": "synthetic failure", "code": 1}}`}
+	req := staffMessage(&bridgev1.MessageNew{MessageId: id, Text: "We ship it in blue."})
+	s.failFirstQueries(`message_id = '`+id+`'`, 1)
+
+	err := s.handled(thread, req)
+
+	s.True(tasks.IsSkipRetry(err), "a retry would find the claim, so the message is dropped: %v", err)
+	s.Equal([]string{"Not delivered to WhatsApp: the message could not be sent. Send it again to retry."}, s.noticeTexts(thread.ChannelID))
+}
+
 // A user deleted in the deployment's own app has nothing to erase: the task ends, with no
 // failure for Sentry, and erases nothing.
 func (s *WhatsAppChannelSuite) TestAChatUserDeleteInTheDeploymentsAppEndsQuietly() {

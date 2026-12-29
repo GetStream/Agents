@@ -626,8 +626,8 @@ func (b *Bridge) Reply(reply conversation.FinishedReply) {
 }
 
 // SendAsyncReply handles a channelbridge:send_reply async task. Permanent policy/thread
-// refusals are treated as terminal no-ops; provider 4xx refusals and non-retryable failures
-// are marked SkipRetry so they are never repeated.
+// refusals are treated as terminal no-ops; provider 4xx refusals and a reply whose claim is
+// kept are marked SkipRetry so they are never repeated (taskOutcome).
 func (b *Bridge) SendAsyncReply(ctx context.Context, reply conversation.FinishedReply) error {
 	return taskOutcome(b.reply(ctx, reply))
 }
@@ -735,7 +735,7 @@ func (b *Bridge) outbound(parent context.Context, thread store.ChannelThread, me
 				// Neither refused nor failed in a way a later send gets past, such as a 2xx
 				// answer the bridge cannot read: the provider may have posted it, so the claim
 				// stays and no later hand-off posts it twice. Reply logs it.
-				return err
+				return claimKept{err: err, posted: true}
 			}
 			break
 		}
@@ -764,10 +764,21 @@ func (b *Bridge) outbound(parent context.Context, thread store.ChannelThread, me
 	releasing, done := context.WithTimeout(context.WithoutCancel(parent), sendTimeout)
 	defer done()
 	if released := b.store.ChannelThreadMessages.ReleaseReply(releasing, thread.ChannelID, messageID); released != nil {
-		return errors.Join(err, released)
+		return claimKept{err: errors.Join(err, released)}
 	}
 	return err
 }
+
+// claimKept is a send that failed with its claim still held, so a later hand-off of the message
+// skips it and a retry would count it sent: posted when the provider may have posted it, else
+// the claim could not be released.
+type claimKept struct {
+	err    error
+	posted bool
+}
+
+func (k claimKept) Error() string { return k.err.Error() }
+func (k claimKept) Unwrap() error { return k.err }
 
 // refusal is a send the provider answered and did not take: a non-2xx answer other than a 5xx
 // or a 429, or a 2xx whose body says it refused the reply (ReplyRule.Accepted). It posted
