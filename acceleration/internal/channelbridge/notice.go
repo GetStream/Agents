@@ -80,7 +80,7 @@ var (
 // announce moves the announced state of n in a thread channel to on, and writes one system message
 // into the channel when that changes it. The message is written before the state is recorded, under
 // an id made of the announcement's count and name, so a write whose answer was lost is written once
-// when tried again (alreadyWritten).
+// when tried again (conversation.AlreadyWritten).
 //
 // The state is recorded only if the count is still the one that was read
 // (store.ChannelThreads.SetNotices). When two routers announce the same change, both write the same
@@ -136,7 +136,7 @@ func (b *Bridge) post(ctx context.Context, thread store.ChannelThread, id, text 
 		request.Message.QuotedMessageID = &quoted
 	}
 	_, err = bound.Client.Chat().SendMessage(ctx, chatlog.ChannelType, thread.ChannelID, request)
-	if err != nil && !alreadyWritten(err) {
+	if err != nil && !conversation.AlreadyWritten(err) {
 		return stack.Wrap(err)
 	}
 	return nil
