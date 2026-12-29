@@ -685,8 +685,8 @@ func (b *Bridge) reply(parent context.Context, reply conversation.FinishedReply)
 // It holds the message back when the person opted out (refusesReply) or the reply window is closed.
 // It claims the message by its Stream Chat id, so a message handed over again is sent once, and it
 // sends again after a failure that a later send can get past. A message that was not sent is
-// unclaimed again. A message whose send failed otherwise keeps the claim, since the provider may
-// have posted it.
+// unclaimed again. A message the provider answered with a 2xx the bridge cannot read keeps the
+// claim, since the provider may have posted it.
 func (b *Bridge) outbound(parent context.Context, thread store.ChannelThread, messageID string, send func(context.Context, outlet) error) error {
 	ctx, cancel := context.WithTimeout(parent, sendTimeout)
 	defer cancel()
@@ -728,15 +728,15 @@ func (b *Bridge) outbound(parent context.Context, thread store.ChannelThread, me
 			b.sent(thread)
 			return nil
 		}
+		var unread unreadAnswer
+		if errors.As(err, &unread) {
+			// The provider may have posted it, so the claim stays and no later hand-off posts it
+			// twice. Reply logs it.
+			return claimKept{err: err, posted: true}
+		}
 		var again retryable
 		if !errors.As(err, &again) {
-			var refused refusal
-			if !errors.As(err, &refused) {
-				// Neither refused nor failed in a way a later send gets past, such as a 2xx
-				// answer the bridge cannot read: the provider may have posted it, so the claim
-				// stays and no later hand-off posts it twice. Reply logs it.
-				return claimKept{err: err, posted: true}
-			}
+			// Refused, or failed before its request left: nothing was posted.
 			break
 		}
 		if attempt == len(b.retries) {
@@ -779,6 +779,13 @@ type claimKept struct {
 
 func (k claimKept) Error() string { return k.err.Error() }
 func (k claimKept) Unwrap() error { return k.err }
+
+// unreadAnswer is a send the provider answered with a 2xx the bridge cannot read: it may have
+// posted the message.
+type unreadAnswer struct{ err error }
+
+func (u unreadAnswer) Error() string { return u.err.Error() }
+func (u unreadAnswer) Unwrap() error { return u.err }
 
 // refusal is a send the provider answered and did not take: a non-2xx answer other than a 5xx
 // or a 429, or a 2xx whose body says it refused the reply (ReplyRule.Accepted). It posted
@@ -1265,7 +1272,7 @@ func (b *Bridge) send(ctx context.Context, thread store.ChannelThread, out outle
 	}
 	sent, err := resolved.Channel.Reply.Accepts(answer)
 	if err != nil {
-		return stack.Wrap(fmt.Errorf("channelbridge: %s answered a reply with a body it does not read: %w", connection.ConnectorID, err))
+		return unreadAnswer{stack.Wrap(fmt.Errorf("channelbridge: %s answered a reply with a body it does not read: %w", connection.ConnectorID, err))}
 	}
 	if !sent {
 		refused := stack.Wrap(fmt.Errorf("channelbridge: %s refused a reply in a %d answer%s", connection.ConnectorID, response.StatusCode, refusalCode(answer)))

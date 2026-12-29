@@ -95,7 +95,7 @@ func (b *Bridge) SendStaffMessage(ctx context.Context, thread store.ChannelThrea
 		}
 		wamid, err := sentID(answer)
 		if err != nil {
-			return err
+			return unreadAnswer{err}
 		}
 		row := &store.BridgeMessage{
 			WAMID: wamid, CustomerID: thread.CustomerID, StreamAppPK: message.StreamAppPK, ChatMessageID: message.ID,
