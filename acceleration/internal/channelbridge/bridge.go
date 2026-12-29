@@ -972,6 +972,19 @@ func (b *Bridge) take(ctx context.Context, app store.ConnectorOAuthClient, messa
 		return store.ChannelThread{}, store.AgentConfig{}, nil, nil, err
 	}
 	linked := err == nil && existing.ClosedAt.IsZero()
+	// Why: the provider delivers a message again when its answer was lost; one taken in the
+	// channel before it closed is claimed there (Accept), so it opens no new channel.
+	if err == nil && !linked && message.ProviderMessageID != "" {
+		taken, err := b.store.ChannelThreadMessages.Claimed(ctx, existing.ChannelID, store.ClaimInbound, message.ProviderMessageID)
+		if err != nil {
+			return store.ChannelThread{}, store.AgentConfig{}, nil, nil, err
+		}
+		if taken {
+			b.logger.Info("dropped a retried inbound message taken before its channel closed", "connector", message.ConnectorID,
+				"app_id", thread.CustomerID, "channel", existing.ChannelID)
+			return store.ChannelThread{}, store.AgentConfig{}, nil, nil, nil
+		}
+	}
 	// An agent channel linked before the app was bridged gets no staff events (Chat sends those
 	// of bridge channels alone), so once its window has closed, a quiet break in the
 	// conversation, the person's next message opens a bridge channel instead.
@@ -985,16 +998,16 @@ func (b *Bridge) take(ctx context.Context, app store.ConnectorOAuthClient, messa
 			return store.ChannelThread{}, store.AgentConfig{}, nil, nil, err
 		}
 	case stale:
-		// A Stream outage leaves the thread where it is for this message; the next one asks again.
+		// A Stream outage fails only this quiet thread's message, for the provider to deliver
+		// again: Link would mark it inbound now and keep it in place for another window.
 		if bridged, err = b.bridgesApp(ctx, thread); err != nil {
-			b.logger.Warn("kept an agent thread in place: Stream could not say the app's channel types",
-				"app_id", thread.CustomerID, "channel", existing.ChannelID, "error", err)
-			bridged = false
+			return store.ChannelThread{}, store.AgentConfig{}, nil, nil, err
 		}
 		if bridged {
 			if _, err := b.store.ChannelThreads.RetireAgentThread(ctx, thread.CustomerID, key, before); err != nil {
 				return store.ChannelThread{}, store.AgentConfig{}, nil, nil, err
 			}
+			linked = false
 		}
 	}
 	switch {

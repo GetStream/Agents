@@ -983,6 +983,26 @@ func (s *WhatsAppChannelSuite) TestAPersonWritingAfterTheirChannelClosedGetsANew
 	s.Equal(second, s.threadChannel(person))
 }
 
+// Defect: Meta delivering again a message taken before its channel closed opened a new channel
+// and answered it there again, since its claim was on the closed channel. It is dropped.
+func (s *WhatsAppChannelSuite) TestAMessageDeliveredAgainAfterItsChannelClosedOpensNoNewOne() {
+	person := s.digits()
+	body := s.received(s.unit, person, "Hi")
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+	first := s.threadChannel(person)
+	s.took(1)
+	s.Require().NoError(s.store.ChannelThreads.SetState(context.Background(), first, store.ChannelFrozen, time.Now()))
+
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+
+	s.settled()
+	latest, err := s.store.ChannelThreads.GetByKey(context.Background(), s.customerID(),
+		store.ChannelThreadKey{ConnectorID: store.WhatsAppConnector, ProviderUnitID: s.unit, ThreadKey: person})
+	s.Require().NoError(err)
+	s.Equal(first, latest.ChannelID, "no channel opened after the closed one")
+	s.Never(func() bool { return len(s.meta.sent()) > 1 }, dropped, 20*time.Millisecond)
+}
+
 // Catches a status of a staff message sent before its channel closed acting on the channel the
 // thread opened after, or written into the closed one, which Chat may refuse: the failure is
 // recorded on the message, and no notice is written into either channel.

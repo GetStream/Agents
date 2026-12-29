@@ -60,6 +60,17 @@ func (r *ChannelThreadMessages) Claim(ctx context.Context, channelID, kind, mess
 	return claimChannelThreadMessage(ctx, r.store.global, channelID, kind, messageID)
 }
 
+// Claimed is whether a channel's message of kind was claimed within channelMessageKeep.
+func (r *ChannelThreadMessages) Claimed(ctx context.Context, channelID, kind, messageID string) (bool, error) {
+	found, err := r.store.global.NewSelect().Model((*channelThreadMessage)(nil)).
+		Where("channel_id = ? AND kind = ? AND message_id = ?", channelID, kind, messageID).
+		Exists(ctx)
+	if err != nil {
+		return false, stack.Wrap(fmt.Errorf("store: channel thread message claimed: %w", err))
+	}
+	return found, nil
+}
+
 // ReleaseReply forgets the claim of a reply, so the step that took it can take it again: a
 // reply whose send failed is sent on a later attempt.
 func (r *ChannelThreadMessages) ReleaseReply(ctx context.Context, channelID, messageID string) error {
