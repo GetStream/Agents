@@ -2660,7 +2660,7 @@ func (m *Manager) Delete(ctx context.Context, id string, owner Owner) error {
 	// failure keeps the row for the caller's retry or the hourly 24-hour sweep rather than
 	// orphaning the channel.
 	if hasRow && store.IsUnownedEphemeral(row) && row.ConversationID == streamapp.AgentChannelType+":"+id {
-		if err := m.deletePlaygroundChannel(ctx, row); err != nil {
+		if err := m.deletePlaygroundChannel(ctx, row.CustomerID, row.StreamAppPK, row.ID); err != nil {
 			return fmt.Errorf("%w: %w", ErrChannelDeleteFailed, err)
 		}
 	}
@@ -2686,24 +2686,33 @@ func mayRememberRow(row store.AgentSession, hasRow bool) bool {
 
 // deletePlaygroundChannel hard-deletes the router-created Stream Chat channel of an unowned
 // ephemeral session. A missing channel (404 or 400) is treated as already deleted.
-func (m *Manager) deletePlaygroundChannel(ctx context.Context, row store.AgentSession) error {
+func (m *Manager) deletePlaygroundChannel(ctx context.Context, customerID string, streamAppPK int64, sessionID string) error {
 	if m.options.Stream == nil {
 		return nil
 	}
 	deleteCtx, cancel := context.WithTimeout(ctx, playgroundChannelDeleteTimeout)
 	defer cancel()
-	bound, err := m.options.Stream.ForApp(deleteCtx, row.CustomerID, row.StreamAppPK)
+	bound, err := m.options.Stream.ForApp(deleteCtx, customerID, streamAppPK)
 	if err != nil {
 		return err
 	}
 	hard := true
-	_, err = bound.Client.Chat().DeleteChannel(deleteCtx, streamapp.AgentChannelType, row.ID, &getstream.DeleteChannelRequest{
+	_, err = bound.Client.Chat().DeleteChannel(deleteCtx, streamapp.AgentChannelType, sessionID, &getstream.DeleteChannelRequest{
 		HardDelete: &hard,
 	})
-	if refused, ok := errors.AsType[*getstream.StreamError](err); ok && (refused.StatusCode == http.StatusNotFound || refused.StatusCode == http.StatusBadRequest) {
+	if err == nil {
 		return nil
 	}
-	return stack.Wrap(err)
+	if refused, ok := errors.AsType[*getstream.StreamError](err); ok {
+		if refused.StatusCode == http.StatusNotFound || refused.StatusCode == http.StatusBadRequest {
+			return nil
+		}
+		return stack.Wrap(fmt.Errorf("stream chat delete channel: status %d (code %d): %s", refused.StatusCode, refused.Code, refused.Message))
+	}
+	if urlErr, ok := errors.AsType[*url.Error](err); ok {
+		return stack.Wrap(fmt.Errorf("stream chat delete channel: %s: %w", urlErr.Op, urlErr.Err))
+	}
+	return stack.Wrap(errors.New("stream chat delete channel failed"))
 }
 
 // PrunePlaygroundSessions sweeps unowned ephemeral (playground/CLI test) sessions on this shard
@@ -2745,7 +2754,7 @@ func (m *Manager) PrunePlaygroundSessions(ctx context.Context, now time.Time) (i
 				}
 			}
 			if row.ConversationID == streamapp.AgentChannelType+":"+row.ID {
-				if err := m.deletePlaygroundChannel(ctx, row); err != nil {
+				if err := m.deletePlaygroundChannel(ctx, row.CustomerID, row.StreamAppPK, row.ID); err != nil {
 					m.logger.WarnContext(ctx, "could not delete expired playground channel; keeping session row to retry",
 						"session", row.ID, "app_id", row.CustomerID, "error", err)
 					if firstErr == nil {
