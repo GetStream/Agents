@@ -43,7 +43,7 @@ func (s *Server) deleteSession(ctx context.Context, request *deleteSessionReques
 	if err := s.sessions.Delete(ctx, request.ID, OwnerFrom(ctx)); err != nil {
 		if errors.Is(err, session.ErrChannelDeleteFailed) {
 			s.logger.WarnContext(ctx, "could not delete ephemeral transcript channel; keeping session row to retry",
-				"session", request.ID, "error", err)
+				"session", request.ID)
 			return nil, unavailable("the router could not delete the transcript channel of the session now, so it did not delete the session: try again later")
 		}
 		return nil, memoryFailure(ctx, err, errSessionKept)

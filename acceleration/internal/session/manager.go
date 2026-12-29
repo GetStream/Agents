@@ -2758,7 +2758,7 @@ func (m *Manager) PrunePlaygroundSessions(ctx context.Context, now time.Time) (i
 				cancel()
 				if err != nil {
 					m.logger.WarnContext(ctx, "could not forget expired ephemeral session memories; keeping session row to retry",
-						"session", row.ID, "app_id", row.CustomerID, "error", err)
+						"session", row.ID, "app_id", row.CustomerID)
 					if firstErr == nil {
 						firstErr = err
 					}
