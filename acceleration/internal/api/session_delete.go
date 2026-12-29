@@ -18,7 +18,8 @@ func (s *Server) registerSessionDelete(route *apirouting.Router) {
 		Summary:       "Delete a session",
 		DefaultStatus: http.StatusNoContent,
 		Description: "Stops the session if it runs, then deletes its turns, their items and the memories " +
-			"that it added. The router does not delete the memories from other sessions or the Stream Chat transcript. If the memory " +
+			"that it added. The router does not delete the memories from other sessions or the Stream Chat transcript, " +
+			"except for unowned playground sessions where the router-created transcript channel is also deleted. If the memory " +
 			"store fails, the request fails with a 503 memory_unavailable, and the session stays stopped. " +
 			"Send the delete request again. A client device can call it.",
 		Responses:  map[string]*huma.Response{"204": {Description: "The session is deleted"}},

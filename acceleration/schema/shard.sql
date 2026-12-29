@@ -166,6 +166,7 @@ TABLE agent_sessions
     CREATE INDEX agent_sessions_updated_idx ON public.agent_sessions USING btree (customer_id, updated_at DESC, id DESC)
     CREATE INDEX agent_sessions_user_idx ON public.agent_sessions USING btree (customer_id, user_id, updated_at DESC, id DESC)
     CREATE INDEX agent_sessions_user_last_message_idx ON public.agent_sessions USING btree (customer_id, user_id, COALESCE(last_response_at, created_at) DESC, id DESC)
+    CREATE INDEX idx_agent_sessions_unowned_playground ON public.agent_sessions USING btree (COALESCE(last_response_at, closed_at, created_at), id) WHERE ((user_id = ''::text) AND ((custom ->> 'origin'::text) = 'playground'::text))
     CREATE TRIGGER agent_sessions_changed BEFORE UPDATE ON public.agent_sessions FOR EACH ROW EXECUTE FUNCTION mark_changed()
 
 TABLE call_bridges

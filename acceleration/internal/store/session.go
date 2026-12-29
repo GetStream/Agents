@@ -26,6 +26,20 @@ const (
 	SessionClosed = "closed"
 )
 
+// PlaygroundOrigin is the custom.origin value set by CLI `agents test` and dashboard
+// playground sessions so unowned test runs can be cleaned up on exit and after 24 hours.
+const PlaygroundOrigin = "playground"
+
+// IsUnownedPlayground reports whether a session was started from a playground or CLI test run
+// without an owning end user.
+func IsUnownedPlayground(row AgentSession) bool {
+	if row.UserID != "" || row.Custom == nil {
+		return false
+	}
+	origin, _ := row.Custom["origin"].(string)
+	return origin == PlaygroundOrigin
+}
+
 // How the user took part in a session. It only moves up: a session that has seen video
 // stays video.
 const (
@@ -766,6 +780,26 @@ func (r *Sessions) Delete(ctx context.Context, customerID, id string) error {
 		return err
 	}
 	return r.store.SessionHomes.forget(ctx, customerID, id)
+}
+
+// ExpiredPlayground returns up to limit unowned playground sessions on this shard whose latest
+// activity (last_response_at, closed_at, or created_at) is before cutoff.
+func (r *Sessions) ExpiredPlayground(ctx context.Context, cutoff time.Time, limit int) ([]AgentSession, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	var rows []AgentSession
+	err := r.store.shard.NewSelect().Model(&rows).
+		Where("user_id = ''").
+		Where("custom->>'origin' = ?", PlaygroundOrigin).
+		Where("COALESCE(last_response_at, closed_at, created_at) < ?", cutoff.UTC()).
+		OrderExpr("COALESCE(last_response_at, closed_at, created_at) ASC, id ASC").
+		Limit(limit).
+		Scan(ctx)
+	if err != nil {
+		return nil, stack.Wrap(fmt.Errorf("store: list expired playground sessions: %w", err))
+	}
+	return rows, nil
 }
 
 // Select returns a customer's sessions in the filter's order, the most recent message first

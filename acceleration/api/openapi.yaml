@@ -20471,7 +20471,7 @@ paths:
       x-client-accessible: true
   /v1/agents/sessions/{id}:
     delete:
-      description: Stops the session if it runs, then deletes its turns, their items and the memories that it added. The router does not delete the memories from other sessions or the Stream Chat transcript. If the memory store fails, the request fails with a 503 memory_unavailable, and the session stays stopped. Send the delete request again. A client device can call it.
+      description: Stops the session if it runs, then deletes its turns, their items and the memories that it added. The router does not delete the memories from other sessions or the Stream Chat transcript, except for unowned playground sessions where the router-created transcript channel is also deleted. If the memory store fails, the request fails with a 503 memory_unavailable, and the session stays stopped. Send the delete request again. A client device can call it.
       operationId: deleteSession
       parameters:
         - description: The ID of the session.
