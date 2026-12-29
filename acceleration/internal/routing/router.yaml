@@ -5132,7 +5132,7 @@ llm:
         trains_on_data: "no"
         retention: none
 
-    # EU regional LLM instances (OpenAI EU, Vertex AI europe-west4 for Gemini, xAI EU, Mistral EU).
+    # EU regional LLM instances (OpenAI EU, Vertex AI eu for Gemini, xAI EU, Mistral EU).
     - provider: openai
       model: gpt-5.6-luna
       region: eu
