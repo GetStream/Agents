@@ -177,6 +177,41 @@ func (s *WhatsAppChannelSuite) TestAStaffReactionIsSentAndTakenBack() {
 		"type": "reaction", "reaction": {"message_id": "`+person+`", "emoji": ""}}`, s.sentBody(2))
 }
 
+// Defect: every removal took the business number's reaction back, though WhatsApp shows one per
+// message and another staff reaction was still on it in Chat. A removal shows the latest staff
+// reaction left, and takes it back only when none is: the person's own does not count.
+func (s *WhatsAppChannelSuite) TestARemovedStaffReactionShowsTheOneLeft() {
+	ctx := context.Background()
+	thread, person := s.staffThread()
+	messageID := thread.ChannelID + "-" + person
+	bound, err := s.stream.ForApp(ctx, thread.CustomerID, thread.StreamAppPK)
+	s.Require().NoError(err)
+	react := func(user, reactionType string) {
+		_, err := bound.Client.Chat().SendReaction(ctx, messageID, &getstream.SendReactionRequest{
+			Reaction: getstream.ReactionRequest{Type: reactionType, UserID: &user},
+		})
+		s.Require().NoError(err)
+	}
+	unreact := func(user, reactionType string) {
+		_, err := bound.Client.Chat().DeleteReaction(ctx, messageID, reactionType, &getstream.DeleteReactionRequest{UserID: &user})
+		s.Require().NoError(err)
+		s.Require().NoError(s.handled(thread, &bridgev1.DeliverRequest{IdempotencyKey: s.utils.uuid(), Event: &bridgev1.DeliverRequest_MessageReaction{
+			MessageReaction: &bridgev1.MessageReaction{MessageId: messageID, Emoji: reactionType, Removed: true},
+		}}))
+	}
+	react("staff-a", "love")
+	react("staff-b", "like")
+	react(thread.PersonUserID(), "haha")
+
+	unreact("staff-a", "love")
+	unreact("staff-b", "like")
+
+	s.JSONEq(`{"messaging_product": "whatsapp", "recipient_type": "individual", "to": "+`+thread.ThreadKey+`",
+		"type": "reaction", "reaction": {"message_id": "`+person+`", "emoji": "👍"}}`, s.sentBody(1))
+	s.JSONEq(`{"messaging_product": "whatsapp", "recipient_type": "individual", "to": "+`+thread.ThreadKey+`",
+		"type": "reaction", "reaction": {"message_id": "`+person+`", "emoji": ""}}`, s.sentBody(2))
+}
+
 // Chat's reaction types are words; WhatsApp takes an emoji, and refuses a word.
 func (s *WhatsAppChannelSuite) TestAStaffReactionOfAChatTypeIsSentAsItsEmojiAndAWordIsDropped() {
 	thread, person := s.staffThread()

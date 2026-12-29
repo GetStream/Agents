@@ -285,15 +285,25 @@ func (b *Bridge) NoticeStaffChange(ctx context.Context, thread store.ChannelThre
 	return chatOutcome(err)
 }
 
-// SendStaffReaction sends a staff member's reaction to a message of a WhatsApp thread, or takes
-// it back with an empty emoji, once per ChatBridge event (key). A reaction to a message the
-// bridge has no WhatsApp id for is dropped. It returns what SendStaffMessage does.
+// SendStaffReaction sends a staff member's reaction to a message of a WhatsApp thread, or, for
+// an empty emoji, a removal, once per ChatBridge event (key). WhatsApp shows one reaction of the
+// business number per message, so a removal shows the latest staff reaction left on the message
+// in Chat that WhatsApp has an emoji for, and takes the reaction back only when none is left. A
+// reaction to a message the bridge has no WhatsApp id for is dropped. It returns what
+// SendStaffMessage does.
+// shortcut: an enforce_unique swap to a type with no emoji leaves the old emoji shown until a
+// removal; re-read Chat on such an add too if staff report it.
 func (b *Bridge) SendStaffReaction(ctx context.Context, thread store.ChannelThread, key, messageID, emoji string) error {
 	if thread.ConnectorID != store.WhatsAppConnector {
 		return tasks.SkipRetry(stack.Wrap(ErrNotWhatsApp))
 	}
-	// An empty emoji takes a reaction back.
-	if emoji != "" {
+	if emoji == "" {
+		left, err := b.staffReactionLeft(ctx, thread, messageID)
+		if err != nil {
+			return chatOutcome(err)
+		}
+		emoji = left
+	} else {
 		mapped, ok := whatsAppEmoji(emoji)
 		if !ok {
 			droppedReactions.Inc()
@@ -322,6 +332,34 @@ func (b *Bridge) SendStaffReaction(ctx context.Context, thread store.ChannelThre
 		return err
 	})
 	return taskOutcome(err)
+}
+
+// staffReactionLeft is the emoji of the latest reaction left on a Chat message that is not the
+// person's own and that WhatsApp has an emoji for, or "" when none is.
+// shortcut: reads only the latest 25 reactions, so on a message with more, where those are all the
+// person's or have no WhatsApp emoji, WhatsApp's reaction is taken back; follow Next if staff report it.
+func (b *Bridge) staffReactionLeft(ctx context.Context, thread store.ChannelThread, messageID string) (string, error) {
+	bound, err := b.stream.ForApp(ctx, thread.CustomerID, thread.StreamAppPK)
+	if err != nil {
+		return "", err
+	}
+	held, err := bound.Client.Chat().QueryReactions(ctx, messageID, &getstream.QueryReactionsRequest{
+		Filter: map[string]any{}, Limit: getstream.PtrTo(25),
+		Sort: []getstream.SortParamRequest{{Field: getstream.PtrTo("created_at"), Direction: getstream.PtrTo(-1)}},
+	})
+	if err != nil {
+		return "", err
+	}
+	person := thread.PersonUserID()
+	for _, reaction := range held.Data.Reactions {
+		if reaction.UserID == person {
+			continue
+		}
+		if emoji, ok := whatsAppEmoji(reaction.Type); ok {
+			return emoji, nil
+		}
+	}
+	return "", nil
 }
 
 // reactionEmoji are Chat's default reaction types as the emoji WhatsApp takes for them.
