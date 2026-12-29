@@ -1061,6 +1061,26 @@ func (s *ExplainSuite) TestReads() {
 			_, err := store.CustomerTurns(ctx, "customer-7", "config-7", since, until)
 			return err
 		}},
+		{name: "Store.PruneShardConversations sessions", index: "agent_sessions_retention_idx", run: func(ctx context.Context, store *Store) error {
+			_, _, err := store.pruneSessionBatch(ctx, "customer-7", s.base.Add(-90*24*time.Hour), 10)
+			return err
+		}},
+		{name: "Store.PruneShardConversations calls", index: "calls_retention_idx", run: func(ctx context.Context, store *Store) error {
+			_, err := store.pruneCallBatch(ctx, "customer-7", s.base.Add(-90*24*time.Hour), 10)
+			return err
+		}},
+		{name: "Store.PruneShardConversations call legs", index: "call_legs_retention_idx", run: func(ctx context.Context, store *Store) error {
+			_, err := store.pruneCallLegBatch(ctx, "customer-7", s.base.Add(-90*24*time.Hour), 10)
+			return err
+		}},
+		{name: "Store.PruneShardConversations requests", index: "requests_customer_spend_idx", run: func(ctx context.Context, store *Store) error {
+			_, err := store.pruneRequestBatch(ctx, "customer-7", s.base.Add(-30*24*time.Hour), 10)
+			return err
+		}},
+		{name: "Store.PruneShardConversations distinct customers", index: "agent_sessions_retention_idx", run: func(ctx context.Context, store *Store) error {
+			_, err := distinctCustomers(ctx, store.shard, "agent_sessions", "")
+			return err
+		}},
 	}
 	for _, read := range reads {
 		s.Run(read.name, func() {
