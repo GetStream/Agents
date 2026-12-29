@@ -40,10 +40,11 @@ type store struct {
 	callMembers map[string][]string
 	// made are the bodies calls were created with, by "<type>:<id>", with the custom an
 	// update merged in.
-	made     map[string]map[string]any
-	rules    map[string]map[string]any
-	order    []string
-	now      func() time.Time
+	made      map[string]map[string]any
+	rules     map[string]map[string]any
+	order     []string
+	nextMsgID int
+	now       func() time.Time
 	app      App
 	appReads int
 	// knownAuthors refuses a message update by a user the server does not hold; see
@@ -1222,7 +1223,8 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 		message := body["message"].(map[string]any)
 		id, _ := message["id"].(string)
 		if id == "" {
-			id = fmt.Sprintf("msg-%d", len(db.order)+1)
+			db.nextMsgID++
+			id = fmt.Sprintf("msg-%d", db.nextMsgID)
 			message["id"] = id
 		}
 		if _, exists := db.messages[id]; exists {

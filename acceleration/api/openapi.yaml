@@ -20786,6 +20786,12 @@ paths:
           $ref: '#/components/responses/Forbidden'
         "404":
           $ref: '#/components/responses/NotFound'
+        "410":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The conversation expired and its transcript is no longer available
         "500":
           $ref: '#/components/responses/InternalError'
       summary: Watch a session and answer its tool calls
@@ -21056,6 +21062,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
           description: The request_id is already in use with different content
+        "410":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Gone
         "500":
           $ref: '#/components/responses/InternalError'
         "503":
@@ -21170,6 +21182,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
           description: The request_id is already in use, or the conversation cannot have a regenerate or an edit now
+        "410":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Gone
         "500":
           $ref: '#/components/responses/InternalError'
         "503":
@@ -21236,7 +21254,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-          description: The messages of the branch were deleted
+          description: Gone
         "500":
           $ref: '#/components/responses/InternalError'
         "503":
@@ -21565,6 +21583,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
           description: Conflict
+        "410":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Gone
         "500":
           $ref: '#/components/responses/InternalError'
         "503":
@@ -21979,6 +22003,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
           description: Voice is on another call
+        "410":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Gone
         "500":
           $ref: '#/components/responses/InternalError'
         "503":

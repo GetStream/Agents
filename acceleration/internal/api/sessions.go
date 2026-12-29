@@ -154,12 +154,6 @@ func (s *Server) forkSession(ctx context.Context, request *forkSessionRequest) (
 			spec.ConnectorBindings = current.Connectors
 		}
 	}
-	// A parent whose Stream Chat transcript channel was deleted by retention cannot be forked,
-	// so verify the channel is still there before reading Postgres responses or creating a fork
-	// channel.
-	if err := s.requireParentChannel(ctx, customerID, parent); err != nil {
-		return nil, err
-	}
 	recalled, err := s.recordedHistory(ctx, parent, body, spec.Recall)
 	switch {
 	case errors.Is(err, store.ErrUnknownResponse):
@@ -167,6 +161,12 @@ func (s *Server) forkSession(ctx context.Context, request *forkSessionRequest) (
 	case errors.Is(err, errForkNeedsHistory):
 		return nil, invalidRequest(err.Error())
 	case err != nil:
+		return nil, err
+	}
+	// A parent whose Stream Chat transcript channel was deleted by retention cannot be forked,
+	// so verify the channel is still there after request validation and before creating a fork
+	// channel.
+	if err := s.requireParentChannel(ctx, customerID, parent); err != nil {
 		return nil, err
 	}
 	if recalled != nil {
@@ -1572,7 +1572,7 @@ func (s *Server) registerSessions(route *apirouting.Router) {
 		Responses: map[string]*huma.Response{
 			"204": {Description: "The conversation continues from the end of the response"},
 		},
-		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusGone},
 	}, s.rewindSession))
 	route.Post("/agents/sessions/{id}/say", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "saySession",
@@ -1602,7 +1602,7 @@ func (s *Server) registerSessions(route *apirouting.Router) {
 			"409": errorResponse("The request_id is already in use with different content"),
 			"204": {Description: "The model started to answer"},
 		},
-		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone},
 	}, s.respondSession))
 	route.Post("/agents/sessions/{id}/interrupt", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "interruptSession",
