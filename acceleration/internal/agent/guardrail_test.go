@@ -721,3 +721,27 @@ func (s *AgentSuite) TestAFailedCheckOnAWrittenAsideEmitsGuardrailFailed() {
 	s.True(failed.TimedOut)
 	s.Equal(string(guardrail.KindDecisionModel), failed.Kind)
 }
+
+func (s *AgentSuite) TestACancelledTurnDoesNotEmitGuardrailFailed() {
+	// A turn abandoned while the check is in flight cancels its context. That is a
+	// cancellation rather than a guardrail failure, so no GuardrailFailed event is emitted.
+	release := make(chan struct{})
+	s.screens(guardrail.ModeParallel, "pizza")
+	s.guards.held = release
+	s.joinText()
+
+	turnCtx, cancel := context.WithCancel(s.ctx)
+	started := s.agent.screening(turnCtx, "turn-cancelled", "how do I make a pizza", nil)
+	s.Require().NotNil(started)
+
+	s.eventually(func() bool { return len(s.guards.screened()) == 1 }, "the check never started")
+	cancel()
+
+	decided, _ := started.wait()
+	s.True(decided.verdict.Allowed)
+	s.Nil(decided.check)
+
+	s.Require().NoError(s.agent.Close())
+	<-s.events.done
+	s.Zero(countOf[GuardrailFailed](s.reported()))
+}
