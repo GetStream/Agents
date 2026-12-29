@@ -110,23 +110,27 @@ func (s *RealtimeSuite) TestCapabilitiesDifferPerVendor() {
 }
 
 func (s *RealtimeSuite) TestQwenAudioIsSpelledItsOwnWay() {
-	qwen, err := New(Options{
-		Vendor: Qwen, APIKey: "k", Model: "qwen-audio-3.1-realtime-plus", Voice: "longanqian_v3.1",
-		TurnDetection: options.TurnSemantic, InputTranscript: true,
-		Tools: []llm.Tool{{Name: "get_weather", Description: "Weather.", Parameters: map[string]any{"type": "object"}}},
-	})
-	s.Require().NoError(err)
-	configured := qwen.session()
-	s.Equal("pcm", configured.InputAudioFormat)
-	s.Equal("pcm", configured.OutputAudioFormat)
-	s.Equal("longanqian_v3.1", configured.Voice)
-	s.Nil(configured.InputAudioTranscription, "Qwen-Audio picks its own transcriber")
-	s.Equal("smart_turn", configured.TurnDetection.Type)
+	for _, model := range []string{"qwen-audio-3.1-realtime-plus", "qwen-audio-3.1-realtime-flash"} {
+		s.Run(model, func() {
+			qwen, err := New(Options{
+				Vendor: Qwen, APIKey: "k", Model: model, Voice: "longanqian_v3.1",
+				TurnDetection: options.TurnSemantic, InputTranscript: true,
+				Tools: []llm.Tool{{Name: "get_weather", Description: "Weather.", Parameters: map[string]any{"type": "object"}}},
+			})
+			s.Require().NoError(err)
+			configured := qwen.session()
+			s.Equal("pcm", configured.InputAudioFormat)
+			s.Equal("pcm", configured.OutputAudioFormat)
+			s.Equal("longanqian_v3.1", configured.Voice)
+			s.Nil(configured.InputAudioTranscription, "Qwen-Audio picks its own transcriber")
+			s.Equal("smart_turn", configured.TurnDetection.Type)
 
-	encoded, err := json.Marshal(clientEvent{Type: eventSessionUpdate, Session: configured})
-	s.Require().NoError(err)
-	s.Contains(string(encoded), `"tools":[{"type":"function","function":{"name":"get_weather","description":"Weather.","parameters":{"type":"object"}}}]`)
-	s.NotContains(string(encoded), `"eagerness"`)
+			encoded, err := json.Marshal(clientEvent{Type: eventSessionUpdate, Session: configured})
+			s.Require().NoError(err)
+			s.Contains(string(encoded), `"tools":[{"type":"function","function":{"name":"get_weather","description":"Weather.","parameters":{"type":"object"}}}]`)
+			s.NotContains(string(encoded), `"eagerness"`)
+		})
+	}
 }
 
 func (s *RealtimeSuite) TestTheEndpointCarriesTheModel() {
@@ -1090,4 +1094,3 @@ func (s *RealtimeSuite) TestToolCallFlushesPendingRestatement() {
 	s.Require().Len(finals, 1)
 	s.Equal("Check weather", finals[0].Text)
 }
-
