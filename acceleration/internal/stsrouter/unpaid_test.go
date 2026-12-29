@@ -66,6 +66,7 @@ func (s *STSRouterSuite) TestUnpaidCloseEmitsARefusalEventBeforeClosing() {
 	err = session.Prompt("Hello!")
 	s.Require().ErrorIs(err, policy.ErrNoCredits)
 	s.True(opened.closed, "the provider must close when the refusal is not transient")
+	s.True(session.ClosedUnpaid(), "ClosedUnpaid must report true when unpaid initiated closing")
 
 	// Events() must deliver the refusal as a non-fatal sts.Error before closing.
 	var received []sts.Event
@@ -155,6 +156,7 @@ func (s *STSRouterSuite) TestCloseBeforeUnpaidDoesNotEmitASpuriousRefusalEvent()
 	s.Require().NoError(session.Close())
 	err := session.Prompt("Hello!")
 	s.Require().ErrorIs(err, quota.ErrExhausted)
+	s.False(session.ClosedUnpaid(), "ClosedUnpaid must stay false when Close() initiated closing")
 
 	s.Empty(s.drain(session), "an unpaid turn after Close must not inject a refusal onto a normally closed session")
 }

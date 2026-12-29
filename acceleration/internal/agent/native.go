@@ -166,11 +166,17 @@ func (a *Agent) hear(inbound InboundAudio) {
 	}
 }
 
-// unpaidNativeRefusal reports an error that caused stsrouter.Session.unpaid to close the
-// session and emit the refusal on its Events() stream, so callers must neither retry the
-// write nor emit a duplicate agent.Error.
+// unpaidNativeRefusal reports a non-transient money or daily-quota refusal from
+// stsrouter.Session.unpaid, which must not trigger reconnect retries.
 func unpaidNativeRefusal(err error) bool {
 	return refusedMoney(err) || errors.Is(err, quota.ErrExhausted)
+}
+
+// deliveredUnpaidRefusal reports whether session was closed by unpaid() for err and will
+// deliver (or has delivered) that refusal on Events(), so synchronous callers skip a
+// duplicate a.fail without dropping refusals returned after a normal Close().
+func deliveredUnpaidRefusal(session *stsrouter.Session, err error) bool {
+	return session != nil && session.ClosedUnpaid() && unpaidNativeRefusal(err)
 }
 
 func (a *Agent) loseNativeWrite(session *stsrouter.Session, err error) {
@@ -1166,6 +1172,9 @@ func (a *Agent) followNative() error {
 		a.mu.Lock()
 		a.nativeAwaiting = false
 		a.mu.Unlock()
+		if deliveredUnpaidRefusal(model, err) {
+			return nil
+		}
 		return err
 	}
 	return nil

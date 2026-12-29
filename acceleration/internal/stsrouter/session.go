@@ -359,6 +359,15 @@ func (s *Session) Quote(usage routing.Usage) pricing.Quote {
 // Close ends the session. The event channel closes once the provider's events are drained.
 func (s *Session) Close() error { return s.closeFor(nil) }
 
+// ClosedUnpaid reports whether unpaid initiated closing this session and will deliver (or
+// has delivered) the refusal on Events(). Callers that also receive the error synchronously
+// can use this to avoid emitting a duplicate error without hiding refusals after Close().
+func (s *Session) ClosedUnpaid() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closedErr != nil
+}
+
 // closeFor ends the session once, recording cause when unpaid initiated the close so a
 // later unpaid call cannot inject a refusal onto a session closed for another reason.
 func (s *Session) closeFor(cause error) error {
