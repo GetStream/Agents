@@ -466,7 +466,7 @@ func (s *ExplainSuite) TestReads() {
 			_, err := store.Calls.Select(ctx, "customer-7", CallFilter{From: since, To: until})
 			return err
 		}},
-		{name: "Calls.Select running", index: "calls_customer_agent_idx", run: func(ctx context.Context, store *Store) error {
+		{name: "Calls.Select running", index: "calls_retention_idx", run: func(ctx context.Context, store *Store) error {
 			_, err := store.Calls.Select(ctx, "customer-7", CallFilter{Running: true, MaxReviewScore: 3})
 			return err
 		}},
@@ -708,7 +708,7 @@ func (s *ExplainSuite) TestReads() {
 			_, _, err := store.Sessions.ConversationPin(ctx, "customer-7", "conversation-7")
 			return err
 		}},
-		{name: "Sessions.HeldConversations", index: "agent_sessions_conversation_idx", run: func(ctx context.Context, store *Store) error {
+		{name: "Sessions.HeldConversations", index: "agent_sessions_retention_idx", run: func(ctx context.Context, store *Store) error {
 			_, err := store.Sessions.HeldConversations(ctx, "customer-7", HeldConversation{}, 500)
 			return err
 		}},
@@ -756,7 +756,7 @@ func (s *ExplainSuite) TestReads() {
 			_, err := store.Sessions.Select(ctx, "customer-7", SessionFilter{Order: SessionOrder{PinnedFirst: true}})
 			return err
 		}},
-		{name: "Sessions.Select by review score", index: "agent_sessions_conversation_idx", run: func(ctx context.Context, store *Store) error {
+		{name: "Sessions.Select by review score", index: "agent_sessions_retention_idx", run: func(ctx context.Context, store *Store) error {
 			_, err := store.Sessions.Select(ctx, "customer-7", SessionFilter{Order: SessionOrder{By: SessionSortReviewScore}})
 			return err
 		}},
@@ -779,7 +779,7 @@ func (s *ExplainSuite) TestReads() {
 			_, err := store.Sessions.Select(ctx, "customer-7", SessionFilter{Where: &where})
 			return err
 		}},
-		{name: "Sessions.Search", index: "agent_sessions_conversation_idx", run: func(ctx context.Context, store *Store) error {
+		{name: "Sessions.Search", index: "agent_sessions_retention_idx", run: func(ctx context.Context, store *Store) error {
 			_, err := store.Sessions.Search(ctx, "customer-7", "call 7", SessionFilter{})
 			return err
 		}},
@@ -879,7 +879,7 @@ func (s *ExplainSuite) TestReads() {
 			_, err := store.CustomerActivity(ctx, "customer-7", ActivityDaily, since, until)
 			return err
 		}},
-		{name: "Store.CustomerConcurrencyPeak", index: "agent_sessions_agent_idx", run: func(ctx context.Context, store *Store) error {
+		{name: "Store.CustomerConcurrencyPeak", index: "agent_sessions_retention_idx", run: func(ctx context.Context, store *Store) error {
 			_, err := store.CustomerConcurrencyPeak(ctx, "customer-7", since, until)
 			return err
 		}},
