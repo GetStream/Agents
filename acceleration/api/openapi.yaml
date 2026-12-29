@@ -8952,6 +8952,9 @@ components:
           type: string
         health:
           $ref: '#/components/schemas/ProviderHealth'
+        hipaa:
+          description: If true, this deployment has a signed business associate agreement (BAA) with the provider for this model.
+          type: boolean
         languages:
           items:
             type: string
@@ -8970,6 +8973,14 @@ components:
           description: 'The region where this instance of the model runs. Available regions: "us", "eu". A model that runs in more than one region has one item for each region. A request uses only the instances in the region of its agent or of its data policy. The default region is "us". All instances of a model have the same health.'
           example: us
           type: string
+        regions:
+          description: 'The regions where this model is available. Available regions: "us", "eu".'
+          example:
+            - us
+            - eu
+          items:
+            type: string
+          type: array
         supports:
           description: The options that the model supports, for example "keyterms", "diarize" or "semantic_turns". If a request sets an option, the router uses only the models that support it. If no model supports it, the request fails. It is absent if the model supports no options.
           example:
@@ -8991,11 +9002,13 @@ components:
           type: array
       required:
         - health
+        - hipaa
         - languages
         - model
         - provider
         - realtime
         - region
+        - regions
         - tier
       type: object
     ProviderBenchmark:

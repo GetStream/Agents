@@ -375,6 +375,20 @@ func (s *DataRulesSuite) TestARegionalHIPAAOnlyModelServesAnAgentHeldToHipaaByIt
 	s.True(saved.Hipaa)
 }
 
+func (s *DataRulesSuite) TestTheProvidersListReportsHipaaAndAvailableRegions() {
+	var listed []Provider
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/llm/providers", nil, &listed))
+
+	byName := make(map[string]Provider)
+	for _, provider := range listed {
+		byName[provider.Provider+"/"+provider.Model] = provider
+	}
+	s.True(byName["signed/signed-model"].Hipaa)
+	s.Equal([]string{pricing.RegionUS, pricing.RegionEU}, byName["signed/signed-model"].Regions)
+	s.False(byName["discarding/discarding-model"].Hipaa)
+	s.Equal([]string{pricing.RegionUS}, byName["discarding/discarding-model"].Regions)
+}
+
 // A process that syncs as it starts would otherwise be told nothing until a session fails.
 func (s *DataRulesSuite) TestAnUnchangedSyncIsRefusedOnceItsAppSetsHipaa() {
 	same := s.agent(map[string]any{"llm": "discarding/discarding-model"})
