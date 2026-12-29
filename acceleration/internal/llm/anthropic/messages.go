@@ -1013,8 +1013,7 @@ func messageText(message llm.Message) string {
 
 // lazyVertexTokenSource resolves Google Application Default Credentials on first Token()
 // call rather than inside newMessages(), so registry readiness probes never block on the GCE
-// metadata server and a transient metadata hiccup is retried on the next request rather
-// than permanently cached.
+// metadata server and never cache an ADC discovery failure in Registry.ReadyAs.
 type lazyVertexTokenSource struct {
 	mu     sync.Mutex
 	source oauth2.TokenSource
@@ -1027,16 +1026,22 @@ func (l *lazyVertexTokenSource) Token() (*oauth2.Token, error) {
 	if ts == nil {
 		creds, err := google.FindDefaultCredentials(context.Background(), vertexScope)
 		if err != nil {
-			return nil, stack.Wrap(fmt.Errorf("anthropic: vertex credentials: %w", err))
-		}
-		ts = creds.TokenSource
-		l.mu.Lock()
-		if l.source == nil {
-			l.source = ts
-		} else {
+			l.mu.Lock()
 			ts = l.source
+			l.mu.Unlock()
+			if ts == nil {
+				return nil, stack.Wrap(fmt.Errorf("anthropic: vertex credentials: %w", err))
+			}
+		} else {
+			ts = creds.TokenSource
+			l.mu.Lock()
+			if l.source == nil {
+				l.source = ts
+			} else {
+				ts = l.source
+			}
+			l.mu.Unlock()
 		}
-		l.mu.Unlock()
 	}
 	return ts.Token()
 }

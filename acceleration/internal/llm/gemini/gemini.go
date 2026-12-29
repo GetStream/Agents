@@ -303,8 +303,7 @@ func bounded(compat *openaicompat.LLM, err error) (*LLM, error) {
 
 // lazyVertexTokenSource resolves Google Application Default Credentials on first Token()
 // call rather than inside New(), so registry readiness probes never block on the GCE
-// metadata server and a transient metadata hiccup is retried on the next request rather
-// than permanently cached.
+// metadata server and never cache an ADC discovery failure in Registry.ReadyAs.
 type lazyVertexTokenSource struct {
 	mu     sync.Mutex
 	source oauth2.TokenSource
@@ -318,15 +317,21 @@ func (l *lazyVertexTokenSource) Token() (*oauth2.Token, error) {
 		var err error
 		ts, err = google.DefaultTokenSource(context.Background(), vertexScope)
 		if err != nil {
-			return nil, stack.Wrap(fmt.Errorf("gemini: vertex credentials: %w", err))
-		}
-		l.mu.Lock()
-		if l.source == nil {
-			l.source = ts
-		} else {
+			l.mu.Lock()
 			ts = l.source
+			l.mu.Unlock()
+			if ts == nil {
+				return nil, stack.Wrap(fmt.Errorf("gemini: vertex credentials: %w", err))
+			}
+		} else {
+			l.mu.Lock()
+			if l.source == nil {
+				l.source = ts
+			} else {
+				ts = l.source
+			}
+			l.mu.Unlock()
 		}
-		l.mu.Unlock()
 	}
 	return ts.Token()
 }

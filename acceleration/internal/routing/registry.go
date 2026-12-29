@@ -2,7 +2,6 @@ package routing
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -208,21 +207,16 @@ type readyKey struct {
 	name    string
 	region  string
 	baseURL string
-	hasKey  bool
-	keyHash [sha256.Size]byte
+	apiKey  string
 }
 
 func newReadyKey(provider string, spec Spec) readyKey {
-	key := readyKey{
+	return readyKey{
 		name:    provider + "/" + spec.Model,
 		region:  spec.Region,
 		baseURL: spec.BaseURL,
-		hasKey:  spec.APIKey != "",
+		apiKey:  spec.APIKey,
 	}
-	if spec.APIKey != "" {
-		key.keyHash = sha256.Sum256([]byte(spec.APIKey))
-	}
-	return key
 }
 
 // Registry maps a provider name to the factory that builds it. Registration is separate
