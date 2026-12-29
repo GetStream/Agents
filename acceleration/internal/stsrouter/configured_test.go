@@ -52,17 +52,25 @@ func (s *STSRouterSuite) TestASpeechModelWithoutItsKeyIsListedUnavailableAndNotC
 	s.Require().NoError(err)
 	s.T().Cleanup(router.Close)
 
-	var xaiModel string
+	var xaiModel, openaiModel string
 	available := map[string]bool{}
 	for _, candidate := range router.Providers(s.ctx) {
 		if candidate.Config.Provider == "xai" && xaiModel == "" {
 			xaiModel = candidate.Config.Name()
 		}
+		if candidate.Config.Provider == "openai" && openaiModel == "" {
+			openaiModel = candidate.Config.Name()
+		}
 		available[candidate.Config.Name()] = candidate.Health.Available
 	}
 	s.Require().NotEmpty(xaiModel, "the catalog must hold at least one xai speech model")
-	s.False(available[xaiModel], "a speech model whose key is unset must be listed unavailable")
-	s.True(available["openai/gpt-live-1"], "a speech model whose key is set stays available")
+	s.Require().NotEmpty(openaiModel, "the catalog must hold at least one openai speech model")
+	avail, ok := available[xaiModel]
+	s.Require().True(ok)
+	s.False(avail, "a speech model whose key is unset must be listed unavailable")
+	avail, ok = available[openaiModel]
+	s.Require().True(ok)
+	s.True(avail, "a speech model whose key is set stays available")
 
 	_, err = router.Start(s.ctx, Request{CustomerID: "acme", Target: xaiModel})
 	s.Require().Error(err)

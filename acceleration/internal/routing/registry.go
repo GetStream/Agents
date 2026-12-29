@@ -2,6 +2,7 @@ package routing
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -201,6 +202,29 @@ func (s Spec) Settings(into any) error {
 // Factory builds an unstarted provider.
 type Factory[P Provider] func(spec Spec) (P, error)
 
+// readyKey keys cached readiness probes on every build input ReadyAs passes to Build, so
+// a keyless Ready() probe cannot poison a ReadyAs() probe with an explicit key or endpoint.
+type readyKey struct {
+	name    string
+	region  string
+	baseURL string
+	hasKey  bool
+	keyHash [sha256.Size]byte
+}
+
+func newReadyKey(provider string, spec Spec) readyKey {
+	key := readyKey{
+		name:    provider + "/" + spec.Model,
+		region:  spec.Region,
+		baseURL: spec.BaseURL,
+		hasKey:  spec.APIKey != "",
+	}
+	if spec.APIKey != "" {
+		key.keyHash = sha256.Sum256([]byte(spec.APIKey))
+	}
+	return key
+}
+
 // Registry maps a provider name to the factory that builds it. Registration is separate
 // from configuration so a deployment can declare capabilities for a provider it has no
 // credentials for and simply never route to it.
@@ -211,12 +235,12 @@ type Registry[P Provider] struct {
 	honors map[string][]Override
 	// probes is set by Probe. ready is what each probe of an instance answered.
 	probes bool
-	ready  map[instance]error
+	ready  map[readyKey]error
 }
 
 // NewRegistry returns an empty registry.
 func NewRegistry[P Provider]() *Registry[P] {
-	return &Registry[P]{factories: make(map[string]Factory[P]), honors: make(map[string][]Override), ready: make(map[instance]error)}
+	return &Registry[P]{factories: make(map[string]Factory[P]), honors: make(map[string][]Override), ready: make(map[readyKey]error)}
 }
 
 // Register adds or replaces the factory for a provider, with the overrides it honors: the
@@ -261,7 +285,7 @@ func (r *Registry[P]) Ready(provider, model string) error {
 // ReadyAs is Ready for one instance of the model, built with its own endpoint, key and
 // region: an instance with a key of its own can be built where the vendor's variable is unset.
 func (r *Registry[P]) ReadyAs(provider string, spec Spec) error {
-	named := instance{name: provider + "/" + spec.Model, region: spec.Region}
+	named := newReadyKey(provider, spec)
 	r.mu.RLock()
 	_, ok := r.factories[provider]
 	probes := r.probes

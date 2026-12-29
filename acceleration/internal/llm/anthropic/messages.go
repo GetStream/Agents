@@ -24,6 +24,7 @@ import (
 	"github.com/anthropics/anthropic-sdk-go/packages/param"
 	"github.com/anthropics/anthropic-sdk-go/packages/ssestream"
 	"github.com/anthropics/anthropic-sdk-go/vertex"
+	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
@@ -118,10 +119,9 @@ func newMessages(options Options) (*LLM, error) {
 		}
 		creds := options.VertexCredentials
 		if creds == nil {
-			var err error
-			creds, err = google.FindDefaultCredentials(context.Background(), vertexScope)
-			if err != nil {
-				return nil, stack.Wrap(fmt.Errorf("anthropic: vertex credentials: %w", err))
+			creds = &google.Credentials{
+				ProjectID:   projectID,
+				TokenSource: &lazyVertexTokenSource{},
 			}
 		}
 		clientOptions = []option.RequestOption{
@@ -1009,4 +1009,34 @@ func messageText(message llm.Message) string {
 		return message.Content
 	}
 	return llm.TextOf(message.Parts)
+}
+
+// lazyVertexTokenSource resolves Google Application Default Credentials on first Token()
+// call rather than inside newMessages(), so registry readiness probes never block on the GCE
+// metadata server and a transient metadata hiccup is retried on the next request rather
+// than permanently cached.
+type lazyVertexTokenSource struct {
+	mu     sync.Mutex
+	source oauth2.TokenSource
+}
+
+func (l *lazyVertexTokenSource) Token() (*oauth2.Token, error) {
+	l.mu.Lock()
+	ts := l.source
+	l.mu.Unlock()
+	if ts == nil {
+		creds, err := google.FindDefaultCredentials(context.Background(), vertexScope)
+		if err != nil {
+			return nil, stack.Wrap(fmt.Errorf("anthropic: vertex credentials: %w", err))
+		}
+		ts = creds.TokenSource
+		l.mu.Lock()
+		if l.source == nil {
+			l.source = ts
+		} else {
+			ts = l.source
+		}
+		l.mu.Unlock()
+	}
+	return ts.Token()
 }

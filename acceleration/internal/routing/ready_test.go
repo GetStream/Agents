@@ -209,3 +209,24 @@ func (s *RoutingSuite) TestABYOKCustomerCanSelectAModelWhoseDeploymentKeyIsUnset
 	s.True(config.BYOK, "the customer's own key must serve even when the deployment lacks a key")
 	s.Equal("quick", provider.Provider())
 }
+
+func (s *RoutingSuite) TestReadyAsCachesSeparatelyByBaseURLAndAPIKey() {
+	registry := NewRegistry[*stubProvider]()
+	registry.Register("quick", func(spec Spec) (*stubProvider, error) {
+		if spec.APIKey == "" {
+			return nil, errUnconfigured
+		}
+		if spec.BaseURL == "https://bad.example.invalid" {
+			return nil, errors.New("bad endpoint")
+		}
+		return &stubProvider{provider: "quick", model: spec.Model}, nil
+	}, OverrideAPIKey, OverrideBaseURL)
+	registry.Probe()
+
+	// A keyless Ready() refusal must not poison ReadyAs() with an explicit key.
+	s.Require().ErrorIs(registry.Ready("quick", "multi"), errUnconfigured)
+	s.Require().NoError(registry.ReadyAs("quick", Spec{Model: "multi", Region: "us", APIKey: "sk-key"}))
+	// A different BaseURL must also cache separately.
+	s.Require().ErrorContains(registry.ReadyAs("quick", Spec{Model: "multi", Region: "us", APIKey: "sk-key", BaseURL: "https://bad.example.invalid"}), "bad endpoint")
+	s.Require().NoError(registry.ReadyAs("quick", Spec{Model: "multi", Region: "us", APIKey: "sk-key", BaseURL: "https://good.example.invalid"}))
+}

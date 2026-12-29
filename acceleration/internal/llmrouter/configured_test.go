@@ -90,7 +90,7 @@ func (s *LLMRouterSuite) TestAModelWithoutItsKeyIsListedUnavailableAndNotCounted
 	s.Require().NoError(err)
 	s.T().Cleanup(router.Close)
 
-	var togetherModel string
+	var togetherModel, openaiUSModel, openaiEUModel string
 	availableUS := map[string]bool{}
 	availableEU := map[string]bool{}
 	for _, candidate := range router.Providers(s.ctx) {
@@ -99,15 +99,29 @@ func (s *LLMRouterSuite) TestAModelWithoutItsKeyIsListedUnavailableAndNotCounted
 		}
 		switch candidate.Config.Region {
 		case pricing.RegionUS:
+			if candidate.Config.Provider == "openai" && openaiUSModel == "" {
+				openaiUSModel = candidate.Config.Name()
+			}
 			availableUS[candidate.Config.Name()] = candidate.Health.Available
 		case pricing.RegionEU:
+			if candidate.Config.Provider == "openai" && openaiEUModel == "" {
+				openaiEUModel = candidate.Config.Name()
+			}
 			availableEU[candidate.Config.Name()] = candidate.Health.Available
 		}
 	}
 	s.Require().NotEmpty(togetherModel, "the catalog must hold at least one together model")
-	s.False(availableUS[togetherModel], "a model whose key is unset must be listed unavailable")
-	s.True(availableUS["openai/gpt-6-luna"], "a model whose key is set stays available")
-	s.False(availableEU["openai/gpt-6-luna"], "an EU model whose OPENAI_EU_API_KEY is unset is unavailable")
+	s.Require().NotEmpty(openaiUSModel, "the catalog must hold at least one US openai model")
+	s.Require().NotEmpty(openaiEUModel, "the catalog must hold at least one EU openai model")
+	avail, ok := availableUS[togetherModel]
+	s.Require().True(ok)
+	s.False(avail, "a model whose key is unset must be listed unavailable")
+	avail, ok = availableUS[openaiUSModel]
+	s.Require().True(ok)
+	s.True(avail, "a model whose key is set stays available")
+	avail, ok = availableEU[openaiEUModel]
+	s.Require().True(ok)
+	s.False(avail, "an EU model whose OPENAI_EU_API_KEY is unset is unavailable")
 
 	// Asking for the unconfigured model directly must refuse naming the missing variable
 	// without blaming the vendor (ErrVendorsFailed).
