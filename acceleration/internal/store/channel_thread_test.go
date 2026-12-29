@@ -406,3 +406,35 @@ func (s *StoreSuite) TestAThreadsRowsAreReadByTheirKeyByAnIndex() {
 		s.Contains(strings.Join(plan, "\n"), "channel_threads_key", name)
 	}
 }
+
+// RetireAgentThread closes only an open agent thread whose last inbound message is older than
+// before, so a Link that wrote to the thread since, a bridge thread or a closed one is left as is.
+func (s *StoreSuite) TestOnlyAQuietOpenAgentThreadIsRetired() {
+	key := func(t *ChannelThread) ChannelThreadKey {
+		return ChannelThreadKey{ConnectorID: t.ConnectorID, ProviderUnitID: t.ProviderUnitID, ThreadKey: t.ThreadKey}
+	}
+	agent := thread("thread-agent", "C0000CHAN:1")
+	_, err := s.store.ChannelThreads.Link(s.ctx, agent)
+	s.Require().NoError(err)
+	bridged := thread("thread-bridge", "C0000CHAN:2")
+	bridged.Type = BridgeChannelType
+	_, err = s.store.ChannelThreads.Link(s.ctx, bridged)
+	s.Require().NoError(err)
+
+	retired, err := s.store.ChannelThreads.RetireAgentThread(s.ctx, agent.CustomerID, key(agent), time.Now().Add(-24*time.Hour))
+	s.Require().NoError(err)
+	s.False(retired, "written to inside the window")
+	retired, err = s.store.ChannelThreads.RetireAgentThread(s.ctx, bridged.CustomerID, key(bridged), time.Now().Add(time.Minute))
+	s.Require().NoError(err)
+	s.False(retired, "a bridge thread")
+
+	retired, err = s.store.ChannelThreads.RetireAgentThread(s.ctx, agent.CustomerID, key(agent), time.Now().Add(time.Minute))
+	s.Require().NoError(err)
+	s.True(retired)
+	found, err := s.store.ChannelThreads.Get(s.ctx, "thread-agent")
+	s.Require().NoError(err)
+	s.False(found.ClosedAt.IsZero())
+	retired, err = s.store.ChannelThreads.RetireAgentThread(s.ctx, agent.CustomerID, key(agent), time.Now().Add(time.Minute))
+	s.Require().NoError(err)
+	s.False(retired, "closed already")
+}
