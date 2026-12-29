@@ -92,9 +92,9 @@ type speaker struct {
 	// not silence, oldest first.
 	armed []armedMark
 	// pooled owns the borrowed gopus.Encoder and output packet scratch buffer while an
-	// utterance is active, returning ~170 KB of arenas to the pool once playout goes silent.
-	// resampler is created only when a provider sends a non-Opus rate or switches rates
-	// mid-utterance.
+	// utterance is active, returning ~170 KB of arenas to the pool after silenceRefreshFrames
+	// (400 ms) of continuous silence. resampler is created only when a provider sends a
+	// non-Opus rate or switches rates mid-utterance.
 	pooled       *pooledOpusEncoder
 	gopusEnc     *gopus.Encoder
 	encRate      int
@@ -228,8 +228,9 @@ func (s *speaker) queueGated(pcm audio.PcmData, marks agent.PlayoutMarks, abando
 	if abandoned != nil && abandoned() {
 		return time.Time{}, true, nil
 	}
-	if s.gopusEnc != nil && s.quiet > 0 && encoderRate(pcm.SampleRate) != s.encRate {
-		// Re-open the encoder when a rate switch lands during a quiet gap so speech encodes natively instead of resampling.
+	if s.gopusEnc != nil && !s.paused && len(s.frames) == 0 && !s.unflushed &&
+		(encoderRate(pcm.SampleRate) != s.encRate || (s.resampler != nil && pcm.SampleRate == s.encRate)) {
+		// Reopen the encoder after an idle gap when the input rate changes so speech encodes natively instead of resampling.
 		s.releaseEncoderLocked()
 	}
 	if s.gopusEnc == nil {
