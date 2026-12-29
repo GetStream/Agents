@@ -86,6 +86,10 @@ type Session struct {
 	lease *routing.Lease
 	// spent is the refusal of the caller's day, once a reply has spent it.
 	spent error
+	// closedErr is the non-transient policy or quota refusal that made unpaid close the
+	// session. forward emits it as one non-fatal sts.Error before closing events so the
+	// caller knows why the session ended rather than seeing a silent close.
+	closedErr error
 	// timing is what the session's "speech-to-speech timing" line says of it.
 	timing timing
 
@@ -284,7 +288,7 @@ func (s *Session) unpaid() error {
 		return nil
 	}
 	if !policy.Transient(err) {
-		_ = s.Close()
+		_ = s.closeFor(err)
 	}
 	return stack.Wrap(err)
 }
@@ -353,9 +357,18 @@ func (s *Session) Quote(usage routing.Usage) pricing.Quote {
 }
 
 // Close ends the session. The event channel closes once the provider's events are drained.
-func (s *Session) Close() error {
+func (s *Session) Close() error { return s.closeFor(nil) }
+
+// closeFor ends the session once, recording cause when unpaid initiated the close so a
+// later unpaid call cannot inject a refusal onto a session closed for another reason.
+func (s *Session) closeFor(cause error) error {
 	var err error
 	s.closeOnce.Do(func() {
+		if cause != nil {
+			s.mu.Lock()
+			s.closedErr = cause
+			s.mu.Unlock()
+		}
 		err = s.provider.Close()
 		s.lease.Stop()
 	})
@@ -369,6 +382,14 @@ func (s *Session) forward() {
 
 	for event := range s.provider.Events() {
 		s.relay(event)
+	}
+	s.mu.Lock()
+	closedErr := s.closedErr
+	s.mu.Unlock()
+	if closedErr != nil {
+		// Sent directly rather than through relay/observe: a customer credit or daily-limit
+		// refusal is not a vendor failure and must not record a failed vendor request stat.
+		s.events <- sts.Error{Provider: s.config.Provider, Model: s.config.Model, Err: closedErr}
 	}
 	s.recordTrailing()
 	s.logTiming()

@@ -15,6 +15,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
@@ -167,6 +168,11 @@ func (a *Agent) hear(inbound InboundAudio) {
 
 func (a *Agent) loseNativeWrite(session *stsrouter.Session, err error) {
 	a.logger.Warn("could not send data to the speech-to-speech session", "error", err)
+	if refusedMoney(err) || errors.Is(err, quota.ErrExhausted) {
+		// The router already closed the session and emitted the refusal on its event
+		// stream; marking writeFailed would trigger a pointless reconnect retry.
+		return
+	}
 	a.mu.Lock()
 	if a.sts != session || a.pipe == nil || a.closed {
 		a.mu.Unlock()
