@@ -280,7 +280,12 @@ func (s *Server) unmetRule(ctx context.Context, config store.AgentConfig, named 
 	if _, shortcut := router.Config().Aliases[named.target]; shortcut {
 		subject = fmt.Sprintf("no model of the shortcut %q meets", quote.Value(named.target))
 	}
-	return fmt.Sprintf("%s %s in the region %q", subject, asked(policy), region), nil
+	if region != pricing.DefaultRegion {
+		if metDefault, err := router.Meets(ctx, config.CustomerID, named.target, pricing.DefaultRegion, policy); err == nil && metDefault {
+			return fmt.Sprintf("%s %s in the region %q", subject, asked(policy), region), nil
+		}
+	}
+	return fmt.Sprintf("%s %s", subject, asked(policy)), nil
 }
 
 // unknownTarget says that this deployment has no model or shortcut that named names, and the
@@ -327,7 +332,7 @@ func asked(policy options.DataPolicy) string {
 		settings = append(settings, "llm_data_policy ("+strings.Join(rules, " and ")+")")
 	}
 	if policy.NeedsBAA() {
-		settings = append(settings, "hipaa (a provider with a signed BAA)")
+		settings = append(settings, "hipaa")
 	}
 	return strings.Join(settings, " and ")
 }

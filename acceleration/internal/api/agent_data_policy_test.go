@@ -126,7 +126,7 @@ func (s *DataRulesSuite) TestASyncWhoseCustomLlmDoesNotExistIsRefused() {
 func (s *DataRulesSuite) TestASyncWhoseLlmKeepsDataLongerThanThePolicyIsRefused() {
 	detail := s.refusedSync(map[string]any{"llm": "keeping/keeping-model", "llm_data_policy": zeroRetention()})
 
-	s.Equal(`llm: the model "keeping/keeping-model" does not meet llm_data_policy (allow_training false and retention "none") in the region "us"`,
+	s.Equal(`llm: the model "keeping/keeping-model" does not meet llm_data_policy (allow_training false and retention "none")`,
 		detail.Message)
 	s.Contains(detail.ExceptionFields, "llm")
 }
@@ -194,8 +194,8 @@ func healthData(settings map[string]any) map[string]any {
 
 func (s *DataRulesSuite) TestASyncWhoseLlmHasNoBAAIsRefused() {
 	detail := s.refusedSync(healthData(map[string]any{"llm": "discarding/discarding-model"}))
-	s.Equal(`llm: the model "discarding/discarding-model" does not meet llm_data_policy (allow_training false and retention "none") `+
-		`and hipaa (a provider with a signed BAA) in the region "us"`, detail.Message)
+	s.Equal(`llm: the model "discarding/discarding-model" does not meet llm_data_policy (allow_training false and retention "none") and hipaa`,
+		detail.Message)
 
 	detail = s.refusedSync(map[string]any{"llm": "mixed", "hipaa": true})
 	s.Contains(detail.Message, `no model of the shortcut "mixed" meets hipaa`)
