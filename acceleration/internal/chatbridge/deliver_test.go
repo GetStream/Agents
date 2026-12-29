@@ -741,3 +741,20 @@ func (s *DeliverSuite) TestAStaffMessageWrittenWhileFrozenIsMarkedNotDelivered()
 	s.NotContains(s.events.of(channel), "message:"+late, "written after its freeze, so not sent")
 }
 
+
+// A MessageNew Chat sends as the thread's own person is not sent back to them as the business:
+// IGNORED, and nothing is queued.
+func (s *DeliverSuite) TestAMessageFromTheThreadsPersonIsIgnored() {
+	cid := s.linked(servedApp)
+	_, channel, _ := strings.Cut(cid, ":")
+	thread, err := s.Store.ChannelThreads.Get(s.Ctx, channel)
+	s.Require().NoError(err)
+	req := messageNew(cid, uuid.NewString())
+	req.GetMessageNew().SenderUserId = thread.PersonUserID()
+
+	answer, err := s.deliver(req)
+
+	s.Require().NoError(err)
+	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, answer)
+	s.Empty(s.queued())
+}

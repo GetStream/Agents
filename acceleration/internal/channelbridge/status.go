@@ -258,7 +258,9 @@ func (b *Bridge) failed(ctx context.Context, thread store.ChannelThread, message
 				CustomerID: thread.CustomerID, ChannelID: thread.ChannelID, ChatMessageID: message.ChatMessageID, Send: sends,
 				CallbackData: status.CallbackData,
 			}, tasks.WithProcessIn(time.Duration(sends)*resendWait),
-				tasks.WithTaskID(fmt.Sprintf("channelbridge:resend:%s:%d", message.ChatMessageID, sends)))
+				// Chat message ids are unique per app only (a client may pick them), so the id
+				// names the channel too.
+				tasks.WithTaskID(fmt.Sprintf("channelbridge:resend:%s:%s:%d", thread.ChannelID, message.ChatMessageID, sends)))
 			if err != nil && !errors.Is(err, tasks.ErrTaskIDConflict) {
 				return err
 			}

@@ -137,7 +137,7 @@ func (s *WhatsAppChannelSuite) TestTheConnectionsAccountIsItsPhoneNumberID() {
 }
 
 // The connection SetupTest makes, with phone_number_id alone and its token saved again, is on
-// the latest revision, 9, and has no waba_id: no value for it, not an empty one.
+// the latest revision, 12, and has no waba_id: no value for it, not an empty one.
 func (s *WhatsAppChannelSuite) TestAConnectionWithoutAWABAIDIsMadeOnTheLatestRevision() {
 	s.Equal(12, s.connection.DefinitionRevision)
 	s.Equal(map[string]string{"phone_number_id": s.unit}, s.connection.Inputs)

@@ -257,6 +257,18 @@ func (s *WhatsAppChannelSuite) TestStaffTypingMarksThePersonsLatestMessageReadWi
 		"typing_indicator": {"type": "text"}}`, s.sentBody(1))
 }
 
+// A person who opted out is not shown staff typing: no reply can follow it.
+func (s *WhatsAppChannelSuite) TestStaffTypingIsNotShownToAPersonWhoOptedOut() {
+	thread, _ := s.staffThread()
+	s.Require().NoError(s.store.OptOuts.Insert(context.Background(), &store.OptOut{
+		CustomerID: s.customerID(), Recipient: "+" + thread.ThreadKey, Channel: "whatsapp", Source: "api",
+	}))
+
+	s.Require().NoError(s.bridge.(*channelbridge.Bridge).SendTyping(context.Background(), thread))
+
+	s.Never(func() bool { return len(s.meta.sent()) > 1 }, dropped, 20*time.Millisecond)
+}
+
 // Catches a MessageNew sent although its delete came first, while it waited in the queue.
 func (s *WhatsAppChannelSuite) TestAStaffMessageDeletedBeforeItsSendIsNotSent() {
 	one := s.utils.uuid()

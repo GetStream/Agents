@@ -363,8 +363,16 @@ func (b *Bridge) SendReadReceipt(ctx context.Context, thread store.ChannelThread
 }
 
 // SendTyping shows the person of a WhatsApp thread that staff is typing, which also marks their
-// latest message read: WhatsApp shows the indicator only with a read receipt.
+// latest message read: WhatsApp shows the indicator only with a read receipt. A person who opted
+// out is not shown it: no reply can follow. A read receipt alone still goes to them, as it
+// promises nothing.
 func (b *Bridge) SendTyping(ctx context.Context, thread store.ChannelThread) error {
+	if thread.ConnectorID == store.WhatsAppConnector {
+		_, optedOut, err := b.optedOut(ctx, thread)
+		if err != nil || optedOut {
+			return err
+		}
+	}
 	return b.markRead(ctx, thread, "", map[string]any{"type": "text"})
 }
 

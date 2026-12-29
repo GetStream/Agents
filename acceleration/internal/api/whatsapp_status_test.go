@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -315,6 +316,36 @@ func (s *WhatsAppChannelSuite) TestATemporaryFailureSendsAgainThenPostsANotice()
 	s.Require().Len(notices, 1)
 	s.Equal("Not delivered to WhatsApp: too many messages were sent to this person in a short time.", notices[0]["text"])
 	s.Len(s.meta.sent(), 4, "three sends of the message after the person's answer")
+}
+
+// Defect: the resend task id named only the Chat message id, which a message of another app can
+// have too (Chat ids are unique per app, and a client may pick them), so that app's resend took
+// the id and this one was dropped with no notice. It is still sent again.
+func (s *WhatsAppChannelSuite) TestAResendIsSentWhenAnotherAppResendsTheSameMessageID() {
+	bridge, runner := s.queuedBridge()
+	thread, _ := s.staffThread()
+	id := s.utils.uuid()
+	bound, err := s.stream.ForApp(context.Background(), thread.CustomerID, thread.StreamAppPK)
+	s.Require().NoError(err)
+	_, err = bound.Client.Chat().SendMessage(context.Background(), chatlog.ChannelType, thread.ChannelID, &getstream.SendMessageRequest{
+		Message: getstream.MessageRequest{ID: &id, Text: getstream.PtrTo("We ship it in blue."), UserID: getstream.PtrTo("staff")},
+	})
+	s.Require().NoError(err)
+	s.Require().NoError(s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: id, Text: "We ship it in blue."})))
+	s.took(2)
+	for send := range 3 {
+		_, err := tasks.NewManager(runner).Publish(context.Background(), bridgetasks.Resend{
+			CustomerID: "another-customer", ChannelID: s.utils.uuid(), ChatMessageID: id, Send: send,
+		}, tasks.WithProcessIn(time.Hour), tasks.WithTaskID(fmt.Sprintf("channelbridge:resend:%s:%d", id, send)))
+		s.Require().NoError(err)
+	}
+
+	s.Require().NoError(bridge.Statuses(context.Background(), s.customerID(), s.statusOf(s.meta.sentID(2), "failed", 131056)))
+	s.Require().NoError(runner.Drain(context.Background()))
+	runner.Advance(2 * time.Minute)
+	s.Require().NoError(runner.Drain(context.Background()))
+
+	s.Len(s.meta.sent(), 3, "sent again")
 }
 
 // resendOf sends the staff message `request` through the bridge, lets Meta fail its send with a

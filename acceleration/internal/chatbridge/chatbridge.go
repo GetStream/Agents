@@ -451,6 +451,11 @@ func (s *Server) onChannel(ctx context.Context, appID int64, thread store.Channe
 		_, err := s.options.Seen.First(ctx, store.DeliveryScopeChatBridgeDeleted, deletedKey(appID, event.MessageDeleted.GetMessageId()))
 		return 0, false, err
 	case *bridgev1.DeliverRequest_MessageNew:
+		// Why: Chat sends only staff messages, but one written as the thread's own person (an
+		// integration reusing that user) would be sent back to them as the business.
+		if sender := event.MessageNew.GetSenderUserId(); sender != "" && sender == thread.PersonUserID() {
+			return bridgev1.DeliverResponse_STATUS_IGNORED, true, nil
+		}
 		deleted, err := s.options.Seen.Seen(ctx, store.DeliveryScopeChatBridgeDeleted, deletedKey(appID, event.MessageNew.GetMessageId()))
 		if err != nil || deleted {
 			return bridgev1.DeliverResponse_STATUS_IGNORED, true, err
