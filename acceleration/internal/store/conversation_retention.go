@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
+	"os"
 	"slices"
 	"time"
 
@@ -266,11 +268,22 @@ func stepDeadline(ctx context.Context, remainingSteps int) (context.Context, con
 	return context.WithTimeout(ctx, share)
 }
 
-// stripDeadlineExceeded removes context.DeadlineExceeded leaves from an error tree (such as
-// errors.Join) while preserving every other failure alongside it.
+// isDeadlineTimeout reports whether err is a context or socket deadline timeout. pgdriver sets
+// socket deadlines from ctx, so a query cut by a step's deadline can surface os.ErrDeadlineExceeded
+// or a net.Error timeout rather than context.DeadlineExceeded.
+func isDeadlineTimeout(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
+// stripDeadlineExceeded removes context and socket deadline timeout leaves from an error tree
+// (such as errors.Join) while preserving every other failure alongside them.
 func stripDeadlineExceeded(err error) error {
-	if err == nil || !errors.Is(err, context.DeadlineExceeded) {
-		return err
+	if err == nil {
+		return nil
 	}
 	if joined, ok := err.(interface{ Unwrap() []error }); ok {
 		var kept []error
@@ -281,14 +294,10 @@ func stripDeadlineExceeded(err error) error {
 		}
 		return errors.Join(kept...)
 	}
-	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
-		inner := wrapped.Unwrap()
-		if errors.Is(inner, context.DeadlineExceeded) {
-			return stripDeadlineExceeded(inner)
-		}
+	if isDeadlineTimeout(err) {
 		return nil
 	}
-	return nil
+	return err
 }
 
 // runPruneSteps executes every table step independently, dividing remaining context time
@@ -297,16 +306,16 @@ func stripDeadlineExceeded(err error) error {
 func runPruneSteps(ctx context.Context, steps []pruneStep) error {
 	var errs []error
 	for i, step := range steps {
-		if err := ctx.Err(); err != nil {
+		if err := ended(ctx); err != nil {
 			errs = append(errs, stack.Wrap(err))
 			break
 		}
 		stepCtx, cancel := stepDeadline(ctx, len(steps)-i)
 		err := step.run(stepCtx)
-		stepTimedOut := errors.Is(stepCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+		stepTimedOut := errors.Is(ended(stepCtx), context.DeadlineExceeded) && ended(ctx) == nil
 		cancel()
 		if err != nil {
-			if ctx.Err() != nil {
+			if ended(ctx) != nil {
 				errs = append(errs, err)
 				break
 			}
@@ -620,14 +629,14 @@ func pruneCustomersInBatches(
 				stoppedEarly = true
 				break
 			}
-			if err := ctx.Err(); err != nil {
+			if err := ended(ctx); err != nil {
 				stoppedEarly = true
 				errs = append(errs, stack.Wrap(err))
 				break
 			}
 			n, pruneErr := pruneOne(ctx, t.customerID, t.cutoff, batchSize)
 			if pruneErr != nil {
-				if ctx.Err() != nil {
+				if ended(ctx) != nil {
 					stoppedEarly = true
 					errs = append(errs, pruneErr)
 					break

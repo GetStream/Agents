@@ -3,6 +3,9 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net"
+	"os"
 	"testing"
 	"time"
 
@@ -212,4 +215,31 @@ func TestRunPruneStepsPreservesRealErrorsJoinedWithStepTimeout(t *testing.T) {
 	require.ErrorIs(t, err, errDB, "real DB error from customer A must survive customer B's step timeout")
 	require.NotErrorIs(t, err, context.DeadlineExceeded, "step share timeout itself is stripped")
 	require.Equal(t, []string{"t1", "t2"}, ran, "later table steps still run after step 1 hits its share")
+}
+
+func TestRunPruneStepsTreatsPgdriverSocketTimeoutAsCleanStepHandoff(t *testing.T) {
+	now := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+	netTimeout := &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}
+	var ran []string
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	err := runPruneSteps(ctx, []pruneStep{
+		{run: func(stepCtx context.Context) error {
+			ran = append(ran, "t1")
+			_, _, batchErr := pruneCustomersInBatches(stepCtx, []string{"app-a"}, "", retentionPlan{}, now, 10, 10,
+				func(callCtx context.Context, _ string, _ time.Time, _ int) (int64, error) {
+					<-callCtx.Done()
+					return 0, fmt.Errorf("store: prune sessions: %w", netTimeout)
+				})
+			return batchErr
+		}},
+		{run: func(_ context.Context) error {
+			ran = append(ran, "t2")
+			return nil
+		}},
+	})
+	require.NoError(t, err, "a pgdriver socket timeout at the step deadline hands off cleanly without failing the sweep")
+	require.Equal(t, []string{"t1", "t2"}, ran)
 }
