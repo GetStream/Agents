@@ -1364,3 +1364,41 @@ func (s *AgentSuite) TestALateCutPublishOnAGatedEdgeDoesNotDropANewerTurnsAudio(
 		s.Len(base.heard(), 2, "newer turn's audio must remain queued")
 	})
 }
+
+// A finished cascade turn must not leave voiced set across stopPipeline so a later native
+// reply's late cut publish on an ungated edge still drops speech when idle.
+func (s *AgentSuite) TestStoppingACascadePipelineClearsVoicedSoNativeLateCutDrops() {
+	s.onFakeClock(func() {
+		edge := &delayedReleaseEdge{
+			loopbackEdge: newLoopbackEdge(),
+			enteredFirst: make(chan struct{}),
+			releaseFirst: make(chan struct{}),
+		}
+		a := startNativeReply(s.T(), edge, "First reply.")
+		defer a.Close()
+
+		a.mu.Lock()
+		a.voiced = "prior-cascade-turn"
+		a.voicedAt = time.Now()
+		a.mu.Unlock()
+
+		a.stopPipeline(true)
+		a.replyStarted(sts.ResponseStarted{ResponseID: "r2", Generation: 2})
+		a.saidNative(sts.OutputTranscript{ResponseID: "r2", Mode: stt.ModeDelta, Text: "Native reply."})
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			a.replyAudio(sts.AudioChunk{ResponseID: "r2", Audio: audio.PcmData{Samples: loudFor(24_000, 2*time.Second), SampleRate: 24_000, Channels: 1}})
+		}()
+		<-edge.enteredFirst
+
+		a.Interrupt()
+		dropsBeforeReturn := edge.dropCount()
+
+		close(edge.releaseFirst)
+		<-done
+
+		s.Equal(dropsBeforeReturn+1, edge.dropCount(), "late cut publish must still drop speech after a cascade pipeline stops")
+	})
+}
