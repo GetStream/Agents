@@ -29,7 +29,7 @@ func (s *Service) Post(ctx context.Context, customer string, app int64, cid, age
 		StartedAt: at, StateStartedAt: at, FinishedAt: &at, Sequence: 1, Tools: []Tool{}, Files: files,
 	}
 	c := &Conversation{service: s, data: ledger{CID: cid, Customer: customer, Agent: agent, StreamApp: app}}
-	if err := c.sendWith(ctx, client, operation{Message: message, Create: true}, false, nil); err != nil {
+	if _, err := c.sendWith(ctx, client, operation{Message: message, Create: true}, false, nil); err != nil {
 		return err
 	}
 	if _, channel := channelOf(cid); strings.HasPrefix(channel, ThreadChannelPrefix) {

@@ -134,10 +134,16 @@ func regenerateDigest(questionID string) string {
 // BeginCommandWithTurn is BeginCommandWithAction for a command that begins turn, whose two
 // messages carry its marks (BranchField).
 func (c *Conversation) BeginCommandWithTurn(turn Turn, id, text, clientID string, action map[string]any, photos ...Photo) (CommandReceipt, error) {
+	return c.BeginCommandWithTurnCtx(c.ctx, turn, id, text, clientID, action, photos...)
+}
+
+// BeginCommandWithTurnCtx is BeginCommandWithTurn using ctx for synchronous moderated user
+// message writes when Stream Moderation is enabled on the conversation.
+func (c *Conversation) BeginCommandWithTurnCtx(ctx context.Context, turn Turn, id, text, clientID string, action map[string]any, photos ...Photo) (CommandReceipt, error) {
 	if !turn.valid() {
 		return CommandReceipt{}, stack.Wrap(errors.New("invalid turn"))
 	}
-	return c.beginCommand(turn, id, text, clientID, action, photos...)
+	return c.beginCommandCtx(ctx, turn, id, text, clientID, action, photos...)
 }
 
 // BeginRegenerate answers the person's message questionID again under the command id: it
@@ -377,12 +383,21 @@ func (c *Conversation) FinishSwitch(ctx context.Context, switchID string) error 
 // channel after it shows every message the session has written. A write Chat refuses is
 // ErrConversationUnwritable, as for a switch.
 func (c *Conversation) Drain() error {
+	var blocked []ModerationBlocked
+	defer func() {
+		for _, item := range blocked {
+			c.notifyModerationBlocked(item)
+		}
+	}()
 	c.sendMu.Lock()
 	defer c.sendMu.Unlock()
 	for {
-		more, _, err := c.flushOne()
+		more, _, b, err := c.flushOne()
 		if err != nil {
 			return stack.Wrap(&rewindRefusal{sentinel: ErrConversationUnwritable, cause: err})
+		}
+		if b != nil {
+			blocked = append(blocked, *b)
 		}
 		if !more {
 			return nil
@@ -460,7 +475,7 @@ func (c *Conversation) switchTo(ctx context.Context, target RewindTarget, chosen
 	// A conversation that switches branches is never on a thread channel, so none of these
 	// writes is a finished reply to hand on (OnFinishedReply).
 	for {
-		more, _, err := c.flushOne()
+		more, _, _, err := c.flushOne()
 		if err != nil {
 			return RewindOutcome{}, stack.Wrap(&rewindRefusal{sentinel: ErrConversationUnwritable, cause: err})
 		}

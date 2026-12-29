@@ -253,7 +253,7 @@ func (s *Session) branch(ctx context.Context, id, responseID, text, clientID str
 		// A retry of a request already taken is answered as one: rewinding again would hide
 		// the reply it began.
 		if edit {
-			receipt, err := s.persisted.BeginCommandWithTurn(persistent.Turn{}, id, text, clientID, nil)
+			receipt, err := s.persisted.BeginCommandWithTurnCtx(ctx, persistent.Turn{}, id, text, clientID, nil)
 			return Branched{CommandReceipt: receipt}, stack.Wrap(err)
 		}
 		// A regenerate answers a question another request asked; one that asked its own is
@@ -377,7 +377,7 @@ func (s *Session) branch(ctx context.Context, id, responseID, text, clientID str
 
 	var receipt persistent.CommandReceipt
 	if edit {
-		receipt, err = s.persisted.BeginCommandWithTurn(turn, id, text, clientID, nil)
+		receipt, err = s.persisted.BeginCommandWithTurnCtx(ctx, turn, id, text, clientID, nil)
 	} else {
 		receipt, err = s.persisted.BeginRegenerate(turn, id, found.Question)
 	}
@@ -394,6 +394,9 @@ func (s *Session) branch(ctx context.Context, id, responseID, text, clientID str
 		place, branched.Of = turn.Question, store.SiblingsOfQuestion
 	}
 	branched.Index, branched.Count = max(place.Index, 1), max(place.Count, 1)
+	if receipt.Blocked {
+		return branched, nil
+	}
 
 	s.claim(turn)
 	defer s.unclaim()

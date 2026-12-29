@@ -176,6 +176,9 @@ type Options struct {
 	// message as the timings field, for a developer talking to the agent. Off by default:
 	// it is not something a caller should read.
 	Timings bool
+	// Moderation sends settled user speech and finished agent replies to Stream Chat with
+	// force_moderation enabled.
+	Moderation bool
 
 	// Client writes with a client the caller already holds for the app, which is how the
 	// router writes in the Stream app a session is pinned to. With it set, nothing is read
@@ -209,6 +212,7 @@ type Log struct {
 	agent       User
 	visible     []string
 	timings     bool
+	moderation  bool
 	logger      *slog.Logger
 
 	// mu synchronizes enqueue against Close so concurrent callers cannot send on a closed queue.
@@ -300,6 +304,7 @@ func New(options Options) (*Log, error) {
 		agent:       options.Agent,
 		visible:     options.VisibleTools,
 		timings:     options.Timings,
+		moderation:  options.Moderation,
 		logger:      options.Logger.With("agent", options.AgentID, "channel", channel),
 		queue:       make(chan *message, queueSize),
 		done:        make(chan struct{}),
@@ -720,7 +725,7 @@ func (w *writer) handle(queued message) {
 				w.store(queued.author, queued.text, SourceSpeech, false, identity{id: queued.lineID}))
 			return
 		}
-		w.patch(listening, queued.text, false, SourceSpeech)
+		w.patchWith(listening, queued.text, false, SourceSpeech, nil, w.log.moderation && queued.text != "")
 		w.rememberHeard(queued.lineID, queued.text, listening.messageID)
 	case ignored:
 		w.retract(listenKey(queued))
@@ -955,12 +960,39 @@ func (w *writer) settle(turnID, text string) {
 		finished["ai_ui"] = ui
 	}
 	unset := conversation.FitVoiceUI(finished, "text")
-	_, err := w.log.client.Chat().UpdateMessagePartial(ctx, writing.messageID,
-		&getstream.UpdateMessagePartialRequest{UserID: &writing.author.ID, Set: finished, Unset: unset, SkipEnrichUrl: skipEnrich(SourceAgent)})
+	moderate := w.log.moderation && text != ""
+	resp, err := conversation.UpdateMessagePartialWithModeration(ctx, w.log.client, writing.messageID,
+		&getstream.UpdateMessagePartialRequest{UserID: &writing.author.ID, Set: finished, Unset: unset, SkipEnrichUrl: skipEnrich(SourceAgent)},
+		moderate)
 	if err != nil {
 		w.log.logger.Error("could not store a finished reply", "turn", turnID, "error", err)
+	} else if moderate && resp != nil {
+		if blocked, action, _ := conversation.MessageBlocked(resp.Data.Message); blocked {
+			w.log.logger.Warn("Stream Moderation blocked a finished voice reply", "turn", turnID, "message", writing.messageID, "action", action)
+			w.settleBlocked(ctx, writing, finished)
+			return
+		}
 	}
 	w.keep(turnID, posted{id: writing.messageID, author: writing.author, text: text})
+}
+
+func (w *writer) settleBlocked(ctx context.Context, writing *reply, _ map[string]any) {
+	cleared := map[string]any{
+		"text":                    "",
+		generatingField:           false,
+		interruptedField:          false,
+		conversation.BlockedField: &conversation.Blocked{Kind: "moderation"},
+	}
+	conversation.SetSource(cleared, SourceAgent)
+	if _, err := w.log.client.Chat().UpdateMessagePartial(ctx, writing.messageID,
+		&getstream.UpdateMessagePartialRequest{
+			UserID:        &writing.author.ID,
+			Set:           cleared,
+			Unset:         []string{"ai_ui"},
+			SkipEnrichUrl: skipEnrich(SourceAgent),
+		}); err != nil {
+		w.log.logger.Warn("could not settle a moderation-blocked voice reply", "message", writing.messageID, "error", err)
+	}
 }
 
 func (r *reply) uiMap(settled bool) map[string]any {
@@ -1081,7 +1113,7 @@ func (w *writer) abandon(turnID, spoken string) {
 		}
 		if target != nil {
 			w.abandonedMessages[turnID] = target.messageID
-			w.patchWith(target, spoken, true, SourceAgent, more)
+			w.patchWith(target, spoken, true, SourceAgent, more, w.log.moderation)
 			w.keep(turnID, posted{id: target.messageID, author: target.author, text: spoken, interrupted: true})
 			return
 		}
@@ -1099,16 +1131,16 @@ func (w *writer) abandon(turnID, spoken string) {
 	// the two never finds the reply missing.
 	w.abandonedMessages[turnID] = writing.messageID
 	more[interruptedTextField] = cmp.Or(writing.generated, writing.text)
-	w.patchWith(writing, "", true, SourceAgent, more)
+	w.patchWith(writing, "", true, SourceAgent, more, false)
 	w.keep(turnID, posted{id: writing.messageID, author: writing.author, interrupted: true})
 }
 
 func (w *writer) patch(writing *reply, text string, interrupted bool, source string) {
-	w.patchWith(writing, text, interrupted, source, nil)
+	w.patchWith(writing, text, interrupted, source, nil, false)
 }
 
 // patchWith is patch, setting the fields in more as well in the same write.
-func (w *writer) patchWith(writing *reply, text string, interrupted bool, source string, more map[string]any) {
+func (w *writer) patchWith(writing *reply, text string, interrupted bool, source string, more map[string]any, moderate bool) {
 	ctx, cancel := context.WithTimeout(w.ctx, writeTimeout)
 	defer cancel()
 	set := map[string]any{
@@ -1116,8 +1148,9 @@ func (w *writer) patchWith(writing *reply, text string, interrupted bool, source
 	}
 	conversation.SetSource(set, source)
 	maps.Copy(set, more)
-	_, err := w.log.client.Chat().UpdateMessagePartial(ctx, writing.messageID,
-		&getstream.UpdateMessagePartialRequest{UserID: &writing.author.ID, Set: set, SkipEnrichUrl: skipEnrich(source)})
+	_, err := conversation.UpdateMessagePartialWithModeration(ctx, w.log.client, writing.messageID,
+		&getstream.UpdateMessagePartialRequest{UserID: &writing.author.ID, Set: set, SkipEnrichUrl: skipEnrich(source)},
+		moderate)
 	if err != nil {
 		w.log.logger.Error("could not close an interrupted reply", "error", err)
 	}
@@ -1382,10 +1415,15 @@ func (w *writer) send(ctx context.Context, author User, text string, generating,
 	if id != "" {
 		request.ID = &id
 	}
+	var forceModeration *bool
+	// Streaming partial creates (generating == true) are moderated only once the line settles.
+	if w.log.moderation && !generating && text != "" {
+		forceModeration = new(true)
+	}
 	response, err := w.log.client.Chat().SendMessage(ctx, w.log.channelType, w.log.channel,
-		&getstream.SendMessageRequest{Message: request, SkipEnrichUrl: skipEnrich(source)})
+		&getstream.SendMessageRequest{Message: request, ForceModeration: forceModeration, SkipEnrichUrl: skipEnrich(source)})
 	if err != nil {
-		if id == "" || !w.rewrite(ctx, author, id, text, source, custom) {
+		if id == "" || !w.rewrite(ctx, author, id, text, source, custom, forceModeration != nil) {
 			return "", err
 		}
 	} else {
@@ -1400,11 +1438,12 @@ func (w *writer) send(ctx context.Context, author User, text string, generating,
 // rewrite writes over a line already stored under its id, which Chat refuses to store
 // twice: a store that timed out here and still landed there, or a line forgotten as heard
 // and said again. A reply's id is reused only in the first of these. It reports whether there was one to write over.
-func (w *writer) rewrite(ctx context.Context, author User, line, text, source string, custom map[string]any) bool {
+func (w *writer) rewrite(ctx context.Context, author User, line, text, source string, custom map[string]any, moderate bool) bool {
 	set := maps.Clone(custom)
 	set["text"] = text
-	_, err := w.log.client.Chat().UpdateMessagePartial(ctx, line,
-		&getstream.UpdateMessagePartialRequest{UserID: &author.ID, Set: set, SkipEnrichUrl: skipEnrich(source)})
+	_, err := conversation.UpdateMessagePartialWithModeration(ctx, w.log.client, line,
+		&getstream.UpdateMessagePartialRequest{UserID: &author.ID, Set: set, SkipEnrichUrl: skipEnrich(source)},
+		moderate)
 	return err == nil
 }
 

@@ -928,8 +928,12 @@ func (s *Session) Respond(ctx context.Context, text string, images []llm.ImagePa
 			return "", stack.Wrap(errPersonalNeedsCommand)
 		}
 		turn = s.nextTurn(ctx)
-		if _, err := s.persisted.BeginCommandWithTurn(turn, uuid.NewString(), text, "", nil, shown...); err != nil {
+		receipt, err := s.persisted.BeginCommandWithTurnCtx(ctx, turn, uuid.NewString(), text, "", nil, shown...)
+		if err != nil {
 			return "", stack.Wrap(err)
+		}
+		if receipt.Blocked {
+			return "", nil
 		}
 	}
 	s.claim(turn)
@@ -1101,11 +1105,14 @@ func (s *Session) RespondCommandWithAction(ctx context.Context, id, text, client
 		return s.followUp(ctx, id, told, images, asked, true)
 	}
 	turn := s.nextTurn(ctx)
-	receipt, err := s.persisted.BeginCommandWithTurn(turn, id, text, clientID, action, photos...)
+	receipt, err := s.persisted.BeginCommandWithTurnCtx(ctx, turn, id, text, clientID, action, photos...)
 	if err != nil {
 		return receipt, "", stack.Wrap(err)
 	}
 	s.events.Publish(receipt)
+	if receipt.Blocked {
+		return receipt, "", nil
+	}
 	if receipt.Duplicate {
 		// A command handed to a dispatch worker was accepted without being answered, so
 		// the server asking about it again is the one time a repeat reaches the model.
