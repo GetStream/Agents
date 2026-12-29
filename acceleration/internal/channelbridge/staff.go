@@ -219,25 +219,31 @@ const DeliveryField = "bridge_delivery"
 // or deleted its channel first, or wrote it while the channel was frozen.
 const ReasonChannelClosed = "channel_closed"
 
-// MarkUndelivered sets DeliveryField on a staff message, as its own author: Chat refuses a
-// server-side partial update that names no user. A failure costs the mark, not the notice the
-// refusal posts, so it is logged.
+// MarkUndelivered sets DeliveryField on a staff message (markUndelivered). A failure costs the
+// mark, not the notice the refusal posts, so it is logged.
 func (b *Bridge) MarkUndelivered(ctx context.Context, thread store.ChannelThread, chatMessageID, reason string) {
-	bound, err := b.stream.ForApp(ctx, thread.CustomerID, thread.StreamAppPK)
-	if err == nil {
-		var got *getstream.StreamResponse[getstream.GetMessageResponse]
-		got, err = bound.Client.Chat().GetMessage(ctx, chatMessageID, &getstream.GetMessageRequest{})
-		if err == nil {
-			author := got.Data.Message.User.ID
-			_, err = bound.Client.Chat().UpdateMessagePartial(ctx, chatMessageID, &getstream.UpdateMessagePartialRequest{
-				UserID: &author, Set: map[string]any{DeliveryField: map[string]any{"status": "not_delivered", "reason": reason}},
-			})
-		}
-	}
-	if err != nil {
+	if err := b.markUndelivered(ctx, thread, chatMessageID, reason); err != nil {
 		b.logger.Warn("could not mark a staff message not delivered", "app_id", thread.CustomerID, "channel", thread.ChannelID,
 			"message", chatMessageID, "reason", reason, "error", err)
 	}
+}
+
+// markUndelivered sets DeliveryField on a staff message, as its own author: Chat refuses a
+// server-side partial update that names no user.
+func (b *Bridge) markUndelivered(ctx context.Context, thread store.ChannelThread, chatMessageID, reason string) error {
+	bound, err := b.stream.ForApp(ctx, thread.CustomerID, thread.StreamAppPK)
+	if err != nil {
+		return err
+	}
+	got, err := bound.Client.Chat().GetMessage(ctx, chatMessageID, &getstream.GetMessageRequest{})
+	if err != nil {
+		return stack.Wrap(err)
+	}
+	author := got.Data.Message.User.ID
+	_, err = bound.Client.Chat().UpdateMessagePartial(ctx, chatMessageID, &getstream.UpdateMessagePartialRequest{
+		UserID: &author, Set: map[string]any{DeliveryField: map[string]any{"status": "not_delivered", "reason": reason}},
+	})
+	return stack.Wrap(err)
 }
 
 // Staff change notices: the WhatsApp Cloud API can neither edit nor take back a business message.

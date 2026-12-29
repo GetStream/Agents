@@ -1085,6 +1085,7 @@ func (s *WhatsAppChannelSuite) TestAReadOrDeliveredStatusOfAMessageWhoseChannelC
 
 	s.Empty(s.marks(thread))
 	s.Empty(s.marks(next))
+	s.Nil(s.bridgeDelivery(thread, id), "a delivered or read status does not mark the message undelivered")
 }
 
 // A row an older router wrote has no channel_id. When the channel of its thread froze, a failed
@@ -1164,14 +1165,17 @@ func (s *WhatsAppChannelSuite) TestAReplyPastTheWindowAnnouncesNothingInAClosedC
 	s.Require().NoError(s.store.ChannelThreads.SetState(ctx, first, store.ChannelFrozen, time.Now()))
 	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "Hello again")))
 	s.settled()
+	// The window is the person's: a closed row reads their latest inbound on any row of the key.
 	s.pastTheWindow(first)
+	s.pastTheWindow(s.threadChannel(person))
 	closed, err := s.store.ChannelThreads.Get(ctx, first)
 	s.Require().NoError(err)
 
-	_ = s.bridge.(*channelbridge.Bridge).Send(conversation.FinishedReply{
+	err = s.bridge.(*channelbridge.Bridge).Send(conversation.FinishedReply{
 		Customer: s.customerID(), CID: closed.CID(), MessageID: s.utils.uuid(), Text: "Here is your answer.",
 	})
 
+	s.Require().ErrorIs(err, channelbridge.ErrOutsideWindow, "the reply reaches the window refusal")
 	s.NotContains(s.noticeTexts(first), windowClosedNotice)
 }
 

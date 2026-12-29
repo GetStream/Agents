@@ -580,3 +580,42 @@ func (s *WhatsAppChannelSuite) TestAResendAfterTheChannelClosedSendsNothing() {
 
 	s.Len(s.meta.sent(), 2, "only the person's answer and the first send")
 }
+
+// Defect: in a closed channel the not-delivered mark is staff's only sign of a failed send, yet
+// a Chat error while setting it was only logged and the status task ended, so the message never
+// said it. The task fails and its retry sets the mark.
+func (s *WhatsAppChannelSuite) TestAFailedStatusInAClosedChannelSetsItsMarkOnARetry() {
+	bridge, runner := s.queuedBridge()
+	thread, id, wamid := s.sentStaffMessage()
+	s.Require().NoError(s.store.ChannelThreads.SetState(context.Background(), thread.ChannelID, store.ChannelFrozen, time.Now()))
+	s.chat.Fail(http.MethodGet, "/messages/"+id)
+	defer s.chat.Heal(http.MethodGet, "/messages/"+id)
+
+	s.Require().NoError(bridge.Statuses(context.Background(), s.customerID(), s.statusOf(wamid, "failed", 131026)))
+	first, ran := runner.RunNext(context.Background())
+	s.Require().True(ran)
+	s.Require().Error(first.Err)
+	s.Require().False(first.SkippedRetry)
+	s.Nil(s.bridgeDelivery(thread, id))
+	s.chat.Heal(http.MethodGet, "/messages/"+id)
+	runner.Advance(time.Hour)
+	second, ran := runner.RunNext(context.Background())
+
+	s.Require().True(ran)
+	s.NoError(second.Err)
+	s.Equal(map[string]any{"status": "not_delivered", "reason": "131026"}, s.bridgeDelivery(thread, id))
+}
+
+// A failure that fails the whole business account is logged at ERROR in a closed channel too, so
+// a restricted or unpaid account is not hidden behind frozen channels.
+func (s *WhatsAppChannelSuite) TestAnAccountFailureInAClosedChannelIsLogged() {
+	thread, id, wamid := s.sentStaffMessage()
+	s.Require().NoError(s.store.ChannelThreads.SetState(context.Background(), thread.ChannelID, store.ChannelFrozen, time.Now()))
+
+	s.Equal(http.StatusOK, s.deliver(s.statusOf(wamid, "failed", 131031)))
+
+	s.Eventually(func() bool {
+		return strings.Contains(s.logged.String(), "fails the whole business account")
+	}, 5*time.Second, 10*time.Millisecond)
+	s.Equal(map[string]any{"status": "not_delivered", "reason": "131031"}, s.bridgeDelivery(thread, id))
+}

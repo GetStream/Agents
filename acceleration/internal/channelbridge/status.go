@@ -200,10 +200,20 @@ func (b *Bridge) ApplyStatus(ctx context.Context, status bridgetasks.Status) err
 	// write there and Chat may refuse a notice or mark into it; the status is recorded above. A
 	// failure still marks the message itself (DeliveryField), as the worker marks one it drops.
 	if !thread.ClosedAt.IsZero() {
+		outcome := "closed"
 		if status.Status == "failed" {
-			b.MarkUndelivered(ctx, thread, message.ChatMessageID, strconv.Itoa(status.ErrorCode))
+			if accountFailures[status.ErrorCode] {
+				b.logger.Error("WhatsApp refused a staff message for a reason that fails the whole business account",
+					"app_id", thread.CustomerID, "channel", thread.ChannelID, "message", message.ChatMessageID, "code", status.ErrorCode)
+				outcome = "account"
+			}
+			// Why: with no notice in a closed channel the mark is staff's only sign; a Chat error
+			// is retried (a retry gets past the stale check above), a refusal for good is not.
+			if err := b.markUndelivered(ctx, thread, message.ChatMessageID, strconv.Itoa(status.ErrorCode)); err != nil {
+				return chatOutcome(err)
+			}
 		}
-		count("closed")
+		count(outcome)
 		return nil
 	}
 	if status.Status == "failed" {
