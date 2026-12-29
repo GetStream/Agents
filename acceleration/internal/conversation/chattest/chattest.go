@@ -19,6 +19,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	getstream "github.com/GetStream/getstream-go/v5"
 )
@@ -653,6 +654,13 @@ func (s *Server) Events(id string) []map[string]any {
 	return sent
 }
 
+// maxRequest is the most bytes Chat takes in a request that is no upload, and maxText the most
+// characters it stores as a message's text in an agent channel.
+const (
+	maxRequest = 100 << 10
+	maxText    = 50000
+)
+
 // refuse answers the way Chat does when it will not do what was asked.
 func refuse(w http.ResponseWriter, message string) {
 	w.WriteHeader(http.StatusBadRequest)
@@ -830,6 +838,11 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 	var raw []byte
 	if r.Body != nil {
 		raw, _ = io.ReadAll(r.Body)
+	}
+	if len(raw) > maxRequest {
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 22, "message": "max payload size of 100KB exceeded", "StatusCode": http.StatusRequestEntityTooLarge})
+		return
 	}
 	var body map[string]any
 	_ = json.Unmarshal(raw, &body)
@@ -1201,6 +1214,13 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 			refuse(w, "SendMessage failed with error: a message with ID "+id+" already exists")
 			return
 		}
+		if text, _ := message["text"].(string); utf8.RuneCountInString(text) > maxText {
+			// Chat answers a text over its limit with success and a message of type error, which
+			// it does not store.
+			message["type"] = "error"
+			_ = json.NewEncoder(w).Encode(map[string]any{"message": message})
+			return
+		}
 		db.order = append(db.order, id)
 		// The path is .../channels/<type>/<id>/message.
 		message["cid"] = parts[len(parts)-3] + ":" + parts[len(parts)-2]
@@ -1260,7 +1280,7 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		// Chat answers an update of a rewound message as one of a message it does not have.
 		// The status and wording are unverified.
-		if db.hidden(db.messages[id]) {
+		if unknown := db.messages[id] == nil && r.Method == http.MethodPut; unknown || db.hidden(db.messages[id]) {
 			w.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(w).Encode(map[string]any{"code": 16, "message": "message " + id + " does not exist", "StatusCode": http.StatusNotFound})
 			return
