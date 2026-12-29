@@ -2,12 +2,15 @@ package conversation
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
 
+	getstream "github.com/GetStream/getstream-go/v5"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/suite"
 
@@ -163,16 +166,169 @@ func (s *FlushSuite) TestAWriteRefusedForGoodIsSentOnceAndTheNextCommandIsStored
 	s.Equal([]string{"still there?", ""}, s.chat.Messages(s.channel))
 }
 
-// A refused credential can be replaced, so its writes are kept.
-func (s *FlushSuite) TestAWriteRefusedForItsCredentialIsKeptAndSentAgain() {
-	s.chat.FailWith(http.MethodPost, "/message", http.StatusUnauthorized)
+// refusedWrite is a question Chat refuses as refusal, and the queue once it was sent.
+func (s *FlushSuite) refusedWrite(refusal chattest.Refusal) {
+	s.chat.RefuseWith(http.MethodPost, "/message", refusal)
 	_, err := s.conv.BeginCommand("first", "hello", "")
 	s.Require().NoError(err)
-	s.Eventually(func() bool { return s.creates() > 0 }, 5*time.Second, 10*time.Millisecond)
+	s.Require().Eventually(func() bool { return s.creates() > 0 }, 5*time.Second, 10*time.Millisecond)
+}
 
+// kept checks that the refused question is still queued, and stored once Chat takes it.
+func (s *FlushSuite) kept() {
+	s.Never(func() bool { return len(s.service.pending("customer", "agent:"+s.channel)) < 2 }, 200*time.Millisecond, 10*time.Millisecond)
 	s.chat.Heal(http.MethodPost, "/message")
 	s.written()
 	s.Equal([]string{"hello", ""}, s.chat.Messages(s.channel))
+}
+
+func (s *FlushSuite) TestAWriteRefusedForItsCredentialIsKeptAndSentAgain() {
+	s.refusedWrite(chattest.Refusal{Status: http.StatusUnauthorized, Code: 5, Message: "api key not valid"})
+	s.kept()
+}
+
+func (s *FlushSuite) TestAWriteToASuspendedAppIsKeptAndSentAgain() {
+	s.refusedWrite(chattest.Refusal{Status: http.StatusForbidden, Code: 99, Message: "app suspended"})
+	s.kept()
+}
+
+func (s *FlushSuite) TestAWriteToASuspendedProductIsKeptAndSentAgain() {
+	s.refusedWrite(chattest.Refusal{Status: http.StatusForbidden, Code: 107, Message: "chat product is suspended"})
+	s.kept()
+}
+
+func (s *FlushSuite) TestAWriteChatTimedOutIsKeptAndSentAgain() {
+	s.refusedWrite(chattest.Refusal{Status: http.StatusRequestTimeout, Code: 48, Message: "request timed out"})
+	s.kept()
+}
+
+func (s *FlushSuite) TestARateLimitedWriteIsKeptAndSentAgain() {
+	s.chat.RateLimit("/message")
+	_, err := s.conv.BeginCommand("first", "hello", "")
+	s.Require().NoError(err)
+	s.Require().Eventually(func() bool { return s.creates() > 0 }, 5*time.Second, 10*time.Millisecond)
+	s.Never(func() bool { return len(s.service.pending("customer", "agent:"+s.channel)) < 2 }, 200*time.Millisecond, 10*time.Millisecond)
+
+	s.chat.LiftRateLimit("/message")
+	s.written()
+	s.Equal([]string{"hello", ""}, s.chat.Messages(s.channel))
+}
+
+// The flag says the request must not be sent again, which holds for what the write is, and not for
+// a rate limit that passes.
+func (s *FlushSuite) TestARateLimitedWriteMarkedUnrecoverableIsKeptAndSentAgain() {
+	s.refusedWrite(chattest.Refusal{Status: http.StatusTooManyRequests, Code: 9, Message: "Too many requests", Unrecoverable: true})
+	s.kept()
+}
+
+func (s *FlushSuite) TestAWriteToAMissingChannelIsGivenUp() {
+	s.refusedWrite(chattest.Refusal{Status: http.StatusNotFound, Code: 16, Message: "channel does not exist"})
+	s.written()
+	s.Equal(2, s.creates())
+}
+
+func (s *FlushSuite) TestAWriteWithoutPermissionIsGivenUp() {
+	s.refusedWrite(chattest.Refusal{Status: http.StatusForbidden, Code: 17, Message: "not allowed", Unrecoverable: true})
+	s.written()
+	s.Equal(2, s.creates())
+}
+
+// Defect caught: a message Chat stored, whose answer was lost, given up because the read that shows
+// it is stored failed too.
+func (s *FlushSuite) TestAWriteChatAlreadyHoldsIsKeptUntilItCanBeRead() {
+	s.chat.Fail(http.MethodGet, "/first")
+	s.refusedWrite(chattest.Refusal{Status: http.StatusBadRequest, Code: 4,
+		Message: `SendMessage failed with error: "a message with ID first already exists"`})
+	s.kept()
+}
+
+// Another message has the command's id, so the question can never be stored under it.
+func (s *FlushSuite) TestAWriteUnderTheIDOfAnotherMessageIsGivenUp() {
+	id, user, text := "first", "somebody", "mine"
+	_, err := s.chat.Client.Chat().SendMessage(s.T().Context(), "agent", "other", &getstream.SendMessageRequest{
+		Message: getstream.MessageRequest{ID: &id, UserID: &user, Text: &text}})
+	s.Require().NoError(err)
+
+	_, err = s.conv.BeginCommand(id, "hello", "")
+	s.Require().NoError(err)
+	s.written()
+	s.Equal([]string{""}, s.chat.Messages(s.channel), "only the reply")
+}
+
+func (s *FlushSuite) TestAReplyChatNeverStoredIsSaidNotToBeSaved() {
+	s.chat.FailWith(http.MethodPost, "/message", http.StatusBadRequest)
+	receipt, err := s.conv.BeginCommand("first", "hello", "")
+	s.Require().NoError(err)
+	s.written()
+
+	s.Equal(`the message with ID "`+receipt.AssistantMessageID+`" is not saved`, current(s.conv).Error)
+}
+
+func (s *FlushSuite) TestAReplyWhoseUpdateIsRefusedIsSaidToMissItsLatestChanges() {
+	receipt, err := s.conv.BeginCommand("first", "hello", "")
+	s.Require().NoError(err)
+	s.written()
+	s.chat.FailWith(http.MethodPut, "/"+receipt.AssistantMessageID, http.StatusBadRequest)
+	s.conv.Observe(agent.ResponseDelta{Text: "Hi."})
+	s.conv.Observe(agent.Responded{})
+	s.written()
+
+	s.Equal(`the message with ID "`+receipt.AssistantMessageID+`" is saved without its latest changes`, current(s.conv).Error)
+	s.False(current(s.conv).Saved)
+}
+
+func (s *FlushSuite) TestTheSizeOfATextIsWhatJSONTakes() {
+	for r := rune(0); r < 0x3000; r++ {
+		s.sameSize(string(r))
+	}
+	for _, text := range []string{"\U0001F600", "\uFFFD", "\xff", "a\xe8\xaa", "\xed\xa0\x80", "<a href=\"x\">&\u2028\\"} {
+		s.sameSize(text)
+	}
+}
+
+func (s *FlushSuite) sameSize(text string) {
+	encoded, err := json.Marshal(text)
+	s.Require().NoError(err)
+	size := 0
+	for _, r := range text {
+		size += jsonSize(r)
+	}
+	s.Require().Equal(len(encoded)-len(`""`), size, "%q", text)
+}
+
+// A text that fits to the byte is kept, and one byte more is cut to no more than the room.
+func (s *FlushSuite) TestATextIsCutOnlyPastTheLimit() {
+	beside := map[string]any{"custom": "<b>"}
+	size := func(text string) int {
+		written, err := json.Marshal(text)
+		s.Require().NoError(err)
+		around, err := json.Marshal(beside)
+		s.Require().NoError(err)
+		return len(written) + len(around)
+	}
+	full := strings.Repeat("<", 15000)
+	full += strings.Repeat("a", maxMessageWrite-size(full)-3) + "\u8a9e"
+	s.Require().Less(utf8.RuneCountInString(full), maxMessageText)
+	s.Require().Equal(maxMessageWrite, size(full))
+	s.Equal(full, fitText(full, beside))
+
+	cut := fitText(full+"a", beside)
+	s.True(strings.HasSuffix(cut, textTrimmed))
+	s.LessOrEqual(size(cut), maxMessageWrite)
+	s.Greater(size(cut), maxMessageWrite-4)
+}
+
+// unmarshalled fails the test that marshals it.
+type unmarshalled struct{ suite *FlushSuite }
+
+func (u unmarshalled) MarshalJSON() ([]byte, error) {
+	u.suite.Fail("marshalled for a short text")
+	return nil, errors.New("marshalled")
+}
+
+func (s *FlushSuite) TestAShortTextIsKeptWithoutMarshallingAnything() {
+	short := strings.Repeat("<", shortText)
+	s.Equal(short, fitText(short, unmarshalled{s}))
 }
 
 // Defect caught: a template sent whose mark was given up rather than stored, which a delivery

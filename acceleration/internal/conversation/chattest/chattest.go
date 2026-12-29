@@ -555,6 +555,8 @@ type Refusal struct {
 	Status  int
 	Code    int
 	Message string
+	// Unrecoverable is Stream's flag for a request that must not be sent again.
+	Unrecoverable bool
 }
 
 // RefuseWith is FailWith answering refusal's code and message, such as Stream's code 2 for an
@@ -822,12 +824,12 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	for suffix, status := range db.failing[r.Method] {
 		if strings.HasSuffix(r.URL.Path, suffix) {
-			code, message := 4, "boom"
+			code, message, unrecoverable := 4, "boom", false
 			if refusal, ok := db.refusals[r.Method][suffix]; ok {
-				code, message = refusal.Code, refusal.Message
+				code, message, unrecoverable = refusal.Code, refusal.Message, refusal.Unrecoverable
 			}
 			w.WriteHeader(status)
-			_ = json.NewEncoder(w).Encode(map[string]any{"code": code, "message": message, "StatusCode": status})
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": code, "message": message, "StatusCode": status, "unrecoverable": unrecoverable})
 			return
 		}
 	}
