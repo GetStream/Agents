@@ -185,11 +185,15 @@ func (s *AgentSuite) TestLoadingADeferredGroupWithGenerateImageAndAnImageTargetK
 	s.tools.Deferred = append(s.tools.Deferred, harness.Tool{Name: GenerateImageTool, Description: "mine", Parameters: map[string]any{"type": "object"}})
 	s.joinText()
 
-	searched := s.runsTool(llm.ToolCall{ID: "search-1", Name: harness.SearchToolName, Arguments: `{"query":"mine"}`}, 1)
+	searched := s.runsTool(llm.ToolCall{ID: "search-1", Name: harness.SearchToolName, Arguments: `{"query":"money back"}`}, 1)
 	s.Require().NoError(searched.Err)
+	s.Contains(searched.Result, "refund_last_order", "search_tool still finds the tools that remain deferred")
 	s.NotContains(searched.Result, GenerateImageTool, "search_tool must not advertise a replaced tool")
 
-	s.loads(2, GenerateImageTool, "refund_last_order")
+	loaded := s.runsTool(llm.ToolCall{ID: "load-1", Name: harness.LoadToolName, Arguments: `{"names":["generate_image","refund_last_order"]}`}, 2)
+	s.Require().NoError(loaded.Err)
+	s.Contains(loaded.Result, "refund_last_order")
+	s.NotContains(loaded.Result, `"mine"`, "load_tool must not return the replaced tool's schema")
 	tools := s.agent.availableTools()
 	s.NoError(tools.Validate(), "the name is offered once")
 	tool, offered := tools.Lookup(GenerateImageTool)
@@ -208,8 +212,8 @@ func (s *AgentSuite) TestLoadingADeferredGroupWithGenerateImageAndAnImageTargetK
 // the built-in once the agent has an image target.
 func (s *AgentSuite) TestRestoringAHistoryThatLoadedGenerateImageWithAnImageTargetOffersItOnce() {
 	s.drawings = &drawQueue{}
-	s.ownsTools("drawn by the caller")
-	s.tools.Deferred = []harness.Tool{{Name: GenerateImageTool, Description: "mine", Parameters: map[string]any{"type": "object"}}}
+	s.defersRefunds()
+	s.tools.Deferred = append(s.tools.Deferred, harness.Tool{Name: GenerateImageTool, Description: "mine", Parameters: map[string]any{"type": "object"}})
 	s.joinText()
 
 	s.agent.RestoreHistory([]llm.Message{
