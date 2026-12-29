@@ -175,9 +175,10 @@ type ChannelThreads struct {
 }
 
 // Link returns the thread channel of the external thread thread names, linking it to
-// thread.ChannelID when the thread has none yet. created is whether it did. An existing link
+// thread.ChannelID when the thread has no open one. created is whether it did. An open link
 // keeps its channel, pin, chat person and starter, takes thread's connection, which the latest
-// message names, and records the message as the last inbound one. Two first messages of one
+// message names, and records the message as the last inbound one; a thread whose links are all
+// closed gets a new row and channel. Two first messages of one
 // thread at once link one channel: the unique index on the thread decides which.
 func (r *ChannelThreads) Link(ctx context.Context, thread *ChannelThread) (created bool, err error) {
 	if err := thread.Validate(); err != nil {
@@ -214,8 +215,9 @@ func (r *ChannelThreads) Link(ctx context.Context, thread *ChannelThread) (creat
 // personSaltOf is the salt a new thread of a WhatsApp person starts with: their latest earlier
 // thread's, so a person writing after their channel closed stays the same Chat user, or a new
 // random one for a person with none, such as one whose threads an erasure deleted, so the user
-// they become is not the erased one's (AuthorUserID). Every router writes salted users by now:
-// this release deploys only once every shard runs the one that keeps a person's salt.
+// they become is not the erased one's (AuthorUserID). PR 2's routers keep a person's salt but
+// leave a person with no earlier row unsalted; while they still run during this release's
+// rollout, such a person may get an unsalted row from one of them, as before this release.
 func (r *ChannelThreads) personSaltOf(ctx context.Context, thread *ChannelThread) (string, error) {
 	var salt string
 	err := r.store.global.NewSelect().Model((*ChannelThread)(nil)).Column("person_salt").

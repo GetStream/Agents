@@ -964,25 +964,26 @@ func (b *Bridge) take(ctx context.Context, app store.ConnectorOAuthClient, messa
 	// deployment without it, or an app without the type, keeps new WhatsApp threads in agent
 	// channels.
 	// A thread linked already keeps its channel's type (Link), so Stream is asked only for a new
-	// one, or for an agent thread that may move: a Stream outage then holds back no message of a
-	// thread linked before.
+	// one, or for a quiet agent thread that may move: a Stream outage then holds back no other
+	// message of a thread linked before.
 	key := store.ChannelThreadKey{ConnectorID: thread.ConnectorID, ProviderUnitID: thread.ProviderUnitID, ThreadKey: thread.ThreadKey}
 	existing, err := b.store.ChannelThreads.GetByKey(ctx, thread.CustomerID, key)
 	if err != nil && !errors.Is(err, store.ErrNoChannelThread) {
 		return store.ChannelThread{}, store.AgentConfig{}, nil, nil, err
 	}
 	linked := err == nil && existing.ClosedAt.IsZero()
-	// Why: the provider delivers a message again when its answer was lost; one taken in the
-	// channel before it closed is claimed there (Accept), so it opens no new channel.
-	if err == nil && !linked && message.ProviderMessageID != "" {
-		taken, err := b.store.ChannelThreadMessages.Claimed(ctx, existing.ChannelID, store.ClaimInbound, message.ProviderMessageID)
-		if err != nil {
-			return store.ChannelThread{}, store.AgentConfig{}, nil, nil, err
+	// Why: the provider delivers a message again when its answer was lost. One taken in an
+	// earlier channel of the thread, since closed, goes to that channel, where Accept finds its
+	// claim and drops it as a retry, instead of being taken again in the channel open now.
+	retried := ""
+	if err == nil && message.ProviderMessageID != "" {
+		except := ""
+		if linked {
+			except = existing.ChannelID
 		}
-		if taken {
-			b.logger.Info("dropped a retried inbound message taken before its channel closed", "connector", message.ConnectorID,
-				"app_id", thread.CustomerID, "channel", existing.ChannelID)
-			return store.ChannelThread{}, store.AgentConfig{}, nil, nil, nil
+		if retried, err = b.store.ChannelThreadMessages.ClaimedElsewhere(ctx, thread.CustomerID, key, store.ClaimInbound,
+			message.ProviderMessageID, except); err != nil {
+			return store.ChannelThread{}, store.AgentConfig{}, nil, nil, err
 		}
 	}
 	// An agent channel linked before the app was bridged gets no staff events (Chat sends those
@@ -993,6 +994,7 @@ func (b *Bridge) take(ctx context.Context, app store.ConnectorOAuthClient, messa
 	stale := linked && window != 0 && existing.ChannelType() == streamapp.AgentChannelType && existing.LastInboundAt.Before(before)
 	bridged := false
 	switch {
+	case retried != "":
 	case !linked:
 		if bridged, err = b.bridgesApp(ctx, thread); err != nil {
 			return store.ChannelThread{}, store.AgentConfig{}, nil, nil, err
@@ -1017,7 +1019,11 @@ func (b *Bridge) take(ctx context.Context, app store.ConnectorOAuthClient, messa
 	case !bridged:
 		thread.Type = streamapp.AgentChannelType
 	}
-	_, err = b.store.ChannelThreads.Link(ctx, &thread)
+	if retried != "" {
+		thread, err = b.store.ChannelThreads.Get(ctx, retried)
+	} else {
+		_, err = b.store.ChannelThreads.Link(ctx, &thread)
+	}
 	if err != nil {
 		return store.ChannelThread{}, store.AgentConfig{}, nil, nil, err
 	}

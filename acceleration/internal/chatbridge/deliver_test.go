@@ -780,6 +780,6 @@ func (s *DeliverSuite) TestAnUnfreezeAfterThePersonMovedOnTellsStaffAndIgnoresTh
 
 	s.Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, unfrozen)
 	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, written, "the channel stays closed")
-	s.Eventually(func() bool { return slices.Contains(s.events.of(channel), "open elsewhere") },
-		5*time.Second, 10*time.Millisecond, "%v", s.events.of(channel))
+	s.Eventually(func() bool { return slices.Contains(s.events.of(channel), "open elsewhere") }, 5*time.Second, 10*time.Millisecond)
+	s.Contains(s.events.of(channel), "open elsewhere") // names what was recorded, should the wait fail
 }

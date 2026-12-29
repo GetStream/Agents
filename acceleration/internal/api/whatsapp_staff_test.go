@@ -976,6 +976,9 @@ func (s *WhatsAppChannelSuite) TestAPersonWritingAfterTheirChannelClosedGetsANew
 	thread, err := s.store.ChannelThreads.Get(ctx, second)
 	s.Require().NoError(err)
 	s.writtenText(thread, "Hello again")
+	before, err := s.store.ChannelThreads.Get(ctx, first)
+	s.Require().NoError(err)
+	s.Equal(before.PersonUserID(), thread.PersonUserID(), "the same Chat user")
 	for _, message := range s.chat.Stored(first) {
 		s.NotEqual("Hello again", message["text"])
 	}
@@ -983,24 +986,38 @@ func (s *WhatsAppChannelSuite) TestAPersonWritingAfterTheirChannelClosedGetsANew
 	s.Equal(second, s.threadChannel(person))
 }
 
-// Defect: Meta delivering again a message taken before its channel closed opened a new channel
-// and answered it there again, since its claim was on the closed channel. It is dropped.
-func (s *WhatsAppChannelSuite) TestAMessageDeliveredAgainAfterItsChannelClosedOpensNoNewOne() {
+// Defect: Meta delivering again a message taken before its channel closed opened a new channel,
+// or was taken again in the one the person opened since, and answered there again, since its
+// claim was on the closed channel. It is dropped as a retry, before and after the person writes
+// again.
+func (s *WhatsAppChannelSuite) TestAMessageDeliveredAgainAfterItsChannelClosedIsTakenOnce() {
+	ctx := context.Background()
 	person := s.digits()
+	key := store.ChannelThreadKey{ConnectorID: store.WhatsAppConnector, ProviderUnitID: s.unit, ThreadKey: person}
 	body := s.received(s.unit, person, "Hi")
 	s.Require().Equal(http.StatusOK, s.deliver(body))
 	first := s.threadChannel(person)
 	s.took(1)
-	s.Require().NoError(s.store.ChannelThreads.SetState(context.Background(), first, store.ChannelFrozen, time.Now()))
+	s.Require().NoError(s.store.ChannelThreads.SetState(ctx, first, store.ChannelFrozen, time.Now()))
 
 	s.Require().Equal(http.StatusOK, s.deliver(body))
-
 	s.settled()
-	latest, err := s.store.ChannelThreads.GetByKey(context.Background(), s.customerID(),
-		store.ChannelThreadKey{ConnectorID: store.WhatsAppConnector, ProviderUnitID: s.unit, ThreadKey: person})
+	latest, err := s.store.ChannelThreads.GetByKey(ctx, s.customerID(), key)
 	s.Require().NoError(err)
 	s.Equal(first, latest.ChannelID, "no channel opened after the closed one")
-	s.Never(func() bool { return len(s.meta.sent()) > 1 }, dropped, 20*time.Millisecond)
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "Hello again")))
+	second := s.threadChannel(person)
+	s.Require().NotEqual(first, second)
+	s.took(2)
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+	s.settled()
+
+	s.Equal(2, strings.Count(s.logged.String(), "dropped a retried inbound message"), "each retry is handled, as a retry")
+	for _, message := range s.chat.Stored(second) {
+		s.NotEqual("Hi", message["text"])
+	}
+	s.Never(func() bool { return len(s.meta.sent()) > 2 }, dropped, 20*time.Millisecond)
 }
 
 // Catches a status of a staff message sent before its channel closed acting on the channel the

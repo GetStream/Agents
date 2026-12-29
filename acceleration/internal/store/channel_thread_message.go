@@ -60,15 +60,24 @@ func (r *ChannelThreadMessages) Claim(ctx context.Context, channelID, kind, mess
 	return claimChannelThreadMessage(ctx, r.store.global, channelID, kind, messageID)
 }
 
-// Claimed is whether a channel's message of kind was claimed within channelMessageKeep.
-func (r *ChannelThreadMessages) Claimed(ctx context.Context, channelID, kind, messageID string) (bool, error) {
-	found, err := r.store.global.NewSelect().Model((*channelThreadMessage)(nil)).
-		Where("channel_id = ? AND kind = ? AND message_id = ?", channelID, kind, messageID).
-		Exists(ctx)
+// ClaimedElsewhere is the channel of a customer's external thread, other than except, whose
+// claim of a message of kind is still kept, or "" when none is.
+func (r *ChannelThreadMessages) ClaimedElsewhere(ctx context.Context, customerID string, key ChannelThreadKey, kind, messageID, except string) (string, error) {
+	var channels []string
+	err := r.store.global.NewSelect().Model((*channelThreadMessage)(nil)).Column("ctmsg.channel_id").
+		Join("JOIN channel_threads AS ct ON ct.channel_id = ctmsg.channel_id").
+		Where("ct.customer_id = ? AND ct.connector_id = ? AND ct.provider_unit_id = ? AND ct.thread_key = ?",
+			customerID, key.ConnectorID, key.ProviderUnitID, key.ThreadKey).
+		Where("ctmsg.kind = ? AND ctmsg.message_id = ? AND ctmsg.channel_id <> ?", kind, messageID, except).
+		Limit(1).
+		Scan(ctx, &channels)
 	if err != nil {
-		return false, stack.Wrap(fmt.Errorf("store: channel thread message claimed: %w", err))
+		return "", stack.Wrap(fmt.Errorf("store: channel thread message claimed elsewhere: %w", err))
 	}
-	return found, nil
+	if len(channels) == 0 {
+		return "", nil
+	}
+	return channels[0], nil
 }
 
 // ReleaseReply forgets the claim of a reply, so the step that took it can take it again: a
