@@ -868,34 +868,45 @@ func (c ModalityConfig) declares(target string) bool {
 type Config map[Modality]ModalityConfig
 
 // DefaultConfig returns the built-in configuration.
-func DefaultConfig() (Config, error) {
-	raw, err := defaultConfigFS.ReadFile("router.yaml")
+func DefaultConfig() (Config, error) { return LoadConfig("") }
+
+// LoadConfig reads a configuration file, or the built-in default when path is empty.
+func LoadConfig(path string) (Config, error) {
+	raw, err := readConfig(path)
 	if err != nil {
-		return nil, fmt.Errorf("routing: read default config: %w", err)
+		return nil, err
 	}
 	return parseConfig(raw)
 }
 
-// LoadConfig reads a configuration file, or the built-in default when path is empty.
-func LoadConfig(path string) (Config, error) {
+func readConfig(path string) ([]byte, error) {
 	if path == "" {
-		return DefaultConfig()
+		raw, err := defaultConfigFS.ReadFile("router.yaml")
+		if err != nil {
+			return nil, fmt.Errorf("routing: read default config: %w", err)
+		}
+		return raw, nil
 	}
-
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("routing: read config %s: %w", path, err)
 	}
-	return parseConfig(raw)
+	return raw, nil
 }
 
 func parseConfig(raw []byte) (Config, error) {
+	config, _, err := parseFile(raw)
+	return config, err
+}
+
+// parseFile is a config and the vendors its hipaa_providers names.
+func parseFile(raw []byte) (Config, BAAs, error) {
 	var file struct {
-		BAAProviders []string                  `yaml:"hipaa_providers"`
-		Sections     map[string]ModalityConfig `yaml:",inline"`
+		BAAs     BAAs                      `yaml:"hipaa_providers"`
+		Sections map[string]ModalityConfig `yaml:",inline"`
 	}
 	if err := yaml.Unmarshal(raw, &file); err != nil {
-		return nil, fmt.Errorf("routing: parse config: %w", err)
+		return nil, nil, fmt.Errorf("routing: parse config: %w", err)
 	}
 	config := make(Config, len(file.Sections))
 	for modality, section := range file.Sections {
@@ -909,14 +920,15 @@ func parseConfig(raw []byte) (Config, error) {
 		}
 	}
 	if err := config.Validate(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	for _, vendor := range file.BAAProviders {
-		if !config.coverByBAA(vendor) {
-			return nil, fmt.Errorf("routing: hipaa_providers names %q, which serves no model of this config", vendor)
+	for _, vendor := range file.BAAs {
+		if !config.coverByBAA(vendor) && !slices.Contains(unroutedVendors, vendor) {
+			return nil, nil, fmt.Errorf("routing: hipaa_providers names %q, which serves no model of this config and is none of %s",
+				vendor, strings.Join(unroutedVendors, ", "))
 		}
 	}
-	return config, nil
+	return config, file.BAAs, nil
 }
 
 // coverByBAA marks every model of vendor as under a business associate agreement, and reports

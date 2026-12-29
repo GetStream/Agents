@@ -298,8 +298,9 @@ type Spec struct {
 	Navigating bool
 
 	// HIPAA keeps the session with vendors under a business associate agreement, from the
-	// config's hipaa. Attributed carries it onto every request the session makes, and Create
-	// refuses the features no such vendor provides (uncovered).
+	// config's hipaa. Create sets it too when the app's policy asks it of every agent. Attributed
+	// carries it onto every request the session makes, and Create refuses the features no such
+	// vendor provides (covered).
 	HIPAA bool
 
 	LLMTarget string
@@ -535,29 +536,6 @@ func (s Spec) Attributed() routing.Attribution {
 	attribution := s.Attribution
 	attribution.HIPAA = attribution.HIPAA || s.HIPAA
 	return attribution
-}
-
-// uncovered refuses a session held to vendors under a business associate agreement that asks for a
-// feature whose one vendor has signed none. The models are left to routing, which picks a vendor
-// that has.
-func (s Spec) uncovered() error {
-	if !s.HIPAA {
-		return nil
-	}
-	for _, used := range []struct {
-		feature string
-		on      bool
-	}{
-		{"memory", s.Memory.UserID != ""},
-		{"a knowledge base", s.KnowledgeNamespace != ""},
-		{"a sandbox", s.Sandbox != ""},
-	} {
-		if used.on {
-			return stack.Wrap(invalid(fmt.Errorf("the agent has hipaa, so its sessions cannot use %s: "+
-				"the provider of this feature has no signed BAA", used.feature)))
-		}
-	}
-	return nil
 }
 
 // FromConfig is what a stored agent config means as a spec: everything a caller would

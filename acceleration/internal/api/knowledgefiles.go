@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/files"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/metered"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -57,7 +58,16 @@ func (s *Server) uploadKnowledgeFile(w http.ResponseWriter, r *http.Request) {
 	}
 	// Reading the file is paid for, so a customer who may spend nothing is told now, as a
 	// text ingest would be, rather than once the file is sent and the worker refuses it.
-	if err := s.knowledgeFor(r.Context(), customerID, "").Admit(r.Context()); err != nil {
+	writer := s.knowledgeFor(r.Context(), customerID, "")
+	err := writer.Covered(r.Context(), namespace)
+	if errors.Is(err, metered.ErrNoBAA) {
+		writeError(w, invalidRequest(err.Error()))
+		return
+	}
+	if err == nil {
+		err = writer.Admit(r.Context())
+	}
+	if err != nil {
 		if answer, ok := moneyError(err); ok {
 			maps.Copy(w.Header(), moneyHeaders(err))
 			writeError(w, answer)

@@ -122,6 +122,7 @@ type SandboxesOptions struct {
 // it is deleted, by the state it is in, a slice at a time, priced in the region it runs in.
 type Sandboxes struct {
 	options SandboxesOptions
+	baas    BAAs
 }
 
 // NewSandboxes makes sandboxes as options say.
@@ -183,6 +184,9 @@ func (s *Sandboxes) Open(ctx context.Context, owner routing.Owner, spec SandboxS
 	if err != nil {
 		return nil, err
 	}
+	if err := s.baas.refuse(ctx, owner, "a sandbox", daytona.Provider, byok); err != nil {
+		return nil, err
+	}
 	apiKey, broker := s.options.APIKey, spec.Broker
 	if byok {
 		apiKey, labels[LabelAccount] = key, SandboxAccountCustomer
@@ -227,6 +231,23 @@ func (s *Sandboxes) admit(owner routing.Owner, config routing.ProviderConfig) fu
 		}
 		return err
 	}
+}
+
+// WithBAAs keeps a session that needs a business associate agreement from being opened a sandbox
+// under baas. It is set before the first call.
+func (s *Sandboxes) WithBAAs(baas BAAs) *Sandboxes {
+	s.baas = baas
+	return s
+}
+
+// Covered refuses owner's work a sandbox when it needs a business associate agreement the
+// Daytona organization it would be made in is not under.
+func (s *Sandboxes) Covered(ctx context.Context, owner routing.Owner) error {
+	_, byok, err := s.customerKey(ctx, owner.CustomerID, cmp.Or(owner.Region, pricing.DefaultRegion))
+	if err != nil {
+		return err
+	}
+	return s.baas.refuse(ctx, owner, "a sandbox", daytona.Provider, byok)
 }
 
 // Serves reports whether sandboxes are made in region: the default one always, any other on

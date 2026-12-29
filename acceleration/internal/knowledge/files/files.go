@@ -430,6 +430,12 @@ func (s *Service) waiting(ctx context.Context, payload filestasks.ReadFile) (sto
 func (s *Service) read(ctx context.Context, owned metered.OwnedKnowledge, payload filestasks.ReadFile, document *store.KnowledgeDocument) error {
 	// Reading scans and writing passages are paid for, so a customer whose write would be
 	// refused is not read for.
+	if err := owned.Covered(ctx, document.Namespace); err != nil {
+		if errors.Is(err, metered.ErrNoBAA) {
+			return &unreadable{reason: err.Error(), code: errcode.InvalidRequest}
+		}
+		return err
+	}
 	if err := owned.Admit(ctx); err != nil {
 		if slices.ContainsFunc(spendRefusals, func(refusal error) bool { return errors.Is(err, refusal) }) {
 			return &unpaid{err: err}

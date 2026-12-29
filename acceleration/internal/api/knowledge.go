@@ -342,6 +342,9 @@ func (s *Server) fillKnowledge(
 		return read, cut, changes, nil
 	}
 	writer := s.knowledgeFor(ctx, customerID, region)
+	if err := knowledgeCovered(ctx, writer, namespace); err != nil {
+		return 0, 0, nil, err
+	}
 	if s.store == nil {
 		if err := writer.Upsert(ctx, namespace, toKnowledgeDocuments(written)); err != nil {
 			return 0, 0, nil, err
@@ -374,6 +377,16 @@ func (s *Server) fillKnowledge(
 	}
 	err = conflict("a document was deleted during the write: send the request again")
 	return 0, 0, nil, err
+}
+
+// knowledgeCovered refuses a write into a knowledge base whose vendor has no business associate
+// agreement, when the app's policy asks for one.
+func knowledgeCovered(ctx context.Context, writer metered.OwnedKnowledge, namespace string) error {
+	err := writer.Covered(ctx, namespace)
+	if errors.Is(err, metered.ErrNoBAA) {
+		return invalidRequest(err.Error())
+	}
+	return err
 }
 
 // postedDocument is a document and the passages it was cut into.

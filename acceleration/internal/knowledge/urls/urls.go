@@ -430,6 +430,9 @@ func (s *Service) ProcessIndex(ctx context.Context, payload urlstasks.IndexURL) 
 		err = fmt.Errorf("%w: %w", errUnreachable, err)
 	}
 	if err == nil {
+		err = owned.Covered(ctx, page.Namespace)
+	}
+	if err == nil {
 		err = owned.Admit(ctx)
 	}
 	if err == nil {
@@ -551,6 +554,9 @@ func reason(err error) (text, code string) {
 	}
 	if errors.Is(err, errUnreachable) {
 		return errUnreachable.Error(), errcode.InvalidRequest
+	}
+	if errors.Is(err, metered.ErrNoBAA) {
+		return err.Error(), errcode.InvalidRequest
 	}
 	for _, refusal := range spendRefusals {
 		if errors.Is(err, refusal) {

@@ -5,6 +5,7 @@ package api
 import (
 	"maps"
 	"net/http"
+	"net/url"
 	"testing"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
@@ -12,6 +13,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox/daytona"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox/daytona/daytonatest"
 )
 
 // DataRulesSuite checks an agent's llm_data_policy and hipaa: a save is refused what does not
@@ -25,6 +28,7 @@ func TestDataRulesSuite(t *testing.T) {
 }
 
 func (s *DataRulesSuite) SetupSuite() {
+	s.withKnowledgeURLs, s.withKnowledgeFiles = true, true
 	discards := options.DataHandling{TrainsOnData: options.ClaimNo, Retention: options.RetentionNone}
 	keeps := options.DataHandling{TrainsOnData: options.ClaimNo, Retention: "30d"}
 	s.llmInstances = []routing.ProviderConfig{
@@ -267,7 +271,7 @@ func (s *DataRulesSuite) TestASessionOfAnAgentUnderABAAKeepsNoMemory() {
 		map[string]any{"config_id": held.Id, "memory": map[string]any{"enabled": true, "user_id": "alice"}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(detail.Message, "cannot use memory")
+	s.Contains(detail.Message, "memory is not available with hipaa, because its provider kept has no signed BAA")
 }
 
 func (s *DataRulesSuite) TestTheBAARuleStaysUntilItIsTurnedOff() {
@@ -297,6 +301,134 @@ func (s *DataRulesSuite) TestAnAppsPolicyRequiresABAAOfEveryAgent() {
 	s.Require().NotNil(policy.DataPolicy)
 	s.True(value(policy.DataPolicy.Hipaa))
 	s.Contains(s.answer(held.Id), "answered by signed")
+}
+
+// setAppHipaa has the app's policy ask for a BAA of everything it does, or no longer.
+func (s *DataRulesSuite) setAppHipaa(on bool) {
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/policies/app",
+		map[string]any{"data_policy": map[string]any{"hipaa": on}}, nil))
+}
+
+func (s *DataRulesSuite) TestEveryAgentOfAnAppThatSetsHipaaHasItUntilTheAppNoLongerDoes() {
+	held := s.synced(map[string]any{"llm": "clinic"})
+	s.Require().False(held.Hipaa)
+
+	s.setAppHipaa(true)
+	s.True(s.read(held.Id).Hipaa, "an agent saved before")
+	s.True(s.synced(map[string]any{"name": "clerk", "llm": "clinic"}).Hipaa, "an agent saved since")
+	var listed []AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs", nil, &listed))
+	s.Require().Len(listed, 2)
+	s.True(listed[0].Hipaa && listed[1].Hipaa)
+
+	s.setAppHipaa(false)
+	s.False(s.read(held.Id).Hipaa, "the agent's own setting")
+}
+
+func (s *DataRulesSuite) TestAnAgentThatTurnsHipaaOffIsRefusedWhenItsAppSetsIt() {
+	held := s.synced(map[string]any{"llm": "clinic"})
+	same := s.agent(map[string]any{"llm": "clinic", "hipaa": false})
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/sync", same, nil))
+	s.setAppHipaa(true)
+
+	for name, asked := range map[string]struct {
+		method, path string
+		body         map[string]any
+	}{
+		"a sync":           {http.MethodPost, "/v1/agents/sync", s.agent(map[string]any{"llm": "clinic", "hipaa": false})},
+		"an unchanged one": {http.MethodPost, "/v1/agents/sync", same},
+		"a create":         {http.MethodPost, "/v1/agents/configs", map[string]any{"name": "clerk", "mode": "text", "llm": "clinic", "hipaa": false}},
+		"an update":        {http.MethodPut, "/v1/agents/configs/" + held.Id, map[string]any{"name": "nurse", "mode": "text", "llm": "clinic", "hipaa": false}},
+		"a patch":          {http.MethodPatch, "/v1/agents/configs/" + held.Id, map[string]any{"hipaa": false}},
+	} {
+		status, detail := s.serverClient.failureDetail(asked.method, asked.path, asked.body)
+
+		s.Equal(http.StatusBadRequest, status, name)
+		s.Equal("hipaa: must not be false: the app policy sets data_policy.hipaa, which applies to every agent of the app", detail.Message, name)
+		s.Contains(detail.ExceptionFields, "hipaa", name)
+	}
+}
+
+func (s *DataRulesSuite) TestASyncIsRefusedWhatNoVendorWithABAAProvidesWhenItsAppSetsHipaa() {
+	s.setAppHipaa(true)
+
+	for field, settings := range map[string]map[string]any{
+		"llm":                 {"llm": "discarding/discarding-model"},
+		"sandbox":             {"llm": "clinic", "sandbox": "daytona"},
+		"knowledge_namespace": {"llm": "clinic", "knowledge": []any{map[string]any{"source": "faq.md", "text": "Open at nine."}}},
+	} {
+		detail := s.refusedSync(settings)
+
+		s.Contains(detail.ExceptionFields, field, detail.Message)
+		s.Contains(detail.Message, "The app policy sets hipaa for every agent of the app", field)
+	}
+}
+
+// A process that syncs as it starts would otherwise be told nothing until a session fails.
+func (s *DataRulesSuite) TestAnUnchangedSyncIsRefusedOnceItsAppSetsHipaa() {
+	same := s.agent(map[string]any{"llm": "discarding/discarding-model"})
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/sync", same, nil))
+	s.setAppHipaa(true)
+
+	status, detail := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/sync", same)
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(detail.ExceptionFields, "llm")
+}
+
+// The agents were saved before the app set it, so it is their sessions that are refused.
+func (s *DataRulesSuite) TestASessionIsRefusedWhatNoVendorWithABAAProvidesWhenItsAppSetsHipaa() {
+	plain := s.synced(map[string]any{"llm": "clinic"})
+	boxed := s.synced(map[string]any{"name": "coder", "llm": "clinic", "sandbox": "daytona"})
+	s.setAppHipaa(true)
+
+	for refused, asked := range map[string]map[string]any{
+		"memory is not available with hipaa":    {"config_id": plain.Id, "memory": map[string]any{"enabled": true, "user_id": "alice"}},
+		"a sandbox is not available with hipaa": {"config_id": boxed.Id},
+	} {
+		status, detail := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/sessions", asked)
+
+		s.Equal(http.StatusBadRequest, status, refused)
+		s.Contains(detail.Message, refused)
+	}
+}
+
+// What an app already keeps can still be deleted, and nothing is added to it.
+func (s *DataRulesSuite) TestAKnowledgeBaseTakesNothingNewWhenItsAppSetsHipaa() {
+	saying := func(text string) map[string]any {
+		return map[string]any{"namespace": "papers", "documents": []any{map[string]any{"source": "faq.md", "text": text}}}
+	}
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/knowledge", saying("Open at nine."), nil))
+	var page KnowledgeUrl
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/knowledge/urls",
+		map[string]any{"namespace": "papers", "url": "https://example.com/hours"}, &page))
+	s.setAppHipaa(true)
+
+	for path, body := range map[string]map[string]any{
+		"/v1/agents/knowledge":                            saying("Open at ten."),
+		"/v1/agents/knowledge/urls":                       {"namespace": "papers", "url": "https://example.com/prices"},
+		"/v1/agents/knowledge/urls/" + page.Id + "/index": nil,
+	} {
+		status, detail := s.serverClient.failureDetail(http.MethodPost, path, body)
+		s.Equal(http.StatusBadRequest, status, path)
+		s.Contains(detail.Message, "a knowledge base is not available with hipaa", path)
+	}
+	form, contentType := formWith("hours.md", []byte("Open at ten."))
+	status, answer := s.postKnowledgeFile(s.serverClient, form, contentType, url.Values{"namespace": {"papers"}})
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(string(answer), "a knowledge base is not available with hipaa")
+
+	s.Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/knowledge?namespace=papers", nil, nil))
+}
+
+func (s *DataRulesSuite) TestAnOrganizationPolicyThatSetsHipaaIsRefused() {
+	for _, on := range []bool{true, false} {
+		status, detail := s.serverClient.failureDetail(http.MethodPut, "/v1/policies/organization",
+			map[string]any{"data_policy": map[string]any{"hipaa": on}})
+
+		s.Equal(http.StatusBadRequest, status)
+		s.Contains(detail.Message, "must be set in the app policy, not in the organization policy")
+	}
 }
 
 func (s *DataRulesSuite) TestARouterConfigKeepsItsBAARule() {
@@ -368,4 +500,36 @@ func (s *DataRulesSuite) TestARouterConfigKeepsTheDataPolicyOfItsLlm() {
 	s.Require().NotNil(created.Llm)
 	s.Require().NotNil(created.Llm.DataPolicy)
 	s.Equal("none", value(created.Llm.DataPolicy.Retention))
+}
+
+// SignedVendorsSuite is a deployment whose vendors of memory, knowledge bases and sandboxes have
+// each signed a BAA.
+type SignedVendorsSuite struct {
+	RouterSuite
+}
+
+func TestSignedVendorsSuite(t *testing.T) {
+	runSuite(t, new(SignedVendorsSuite))
+}
+
+func (s *SignedVendorsSuite) SetupSuite() {
+	s.signed = routing.BAAs{"kept", daytona.Provider}
+	s.daytona = daytonatest.Start(s.T())
+	s.llmInstances = []routing.ProviderConfig{{Provider: "signed", Model: "signed-model", Languages: []string{"la"}, BAA: true}}
+	s.llmFactories = func(registry *llmrouter.Registry) {
+		registry.Register("signed", func(routing.Spec) (llmrouter.Provider, error) { return &scriptedLLM{reply: "hello"}, nil })
+	}
+	s.RouterSuite.SetupSuite()
+}
+
+func (s *SignedVendorsSuite) TestAnAgentWithHipaaUsesTheVendorsThatSignedABAA() {
+	s.useApp(s.data.createApp())
+	var synced SyncAgentResult
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/sync", map[string]any{
+		"name": "nurse", "hash": s.utils.uuid(), "mode": "text", "hipaa": true, "llm": "signed/signed-model", "sandbox": "daytona",
+		"knowledge": []any{map[string]any{"source": "faq.md", "text": "Open at nine."}},
+	}, &synced))
+
+	s.Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/sessions",
+		map[string]any{"config_id": synced.Config.Id, "memory": map[string]any{"enabled": true, "user_id": "alice"}}, nil))
 }

@@ -1,6 +1,8 @@
 package routing
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -33,6 +35,25 @@ func (s *RoutingSuite) TestABAAWithAVendorTheConfigDoesNotHaveIsRefused() {
 	_, err := parseConfig([]byte(strings.Replace(baaConfig, "%s", "sigend", 1)))
 
 	s.ErrorContains(err, `hipaa_providers names "sigend"`)
+}
+
+// The vendors of sandboxes, memory and knowledge bases serve no model, and sign agreements too.
+func (s *RoutingSuite) TestABAAWithAVendorNoRouterReachesIsRead() {
+	path := filepath.Join(s.T().TempDir(), "router.yaml")
+	s.Require().NoError(os.WriteFile(path, []byte(strings.Replace(baaConfig, "%s", "signed, turbopuffer", 1)), 0o600))
+
+	signed, err := LoadBAAs(path)
+
+	s.Require().NoError(err)
+	s.True(signed.Cover("turbopuffer"))
+	s.False(signed.Cover("mem0"))
+}
+
+func (s *RoutingSuite) TestTheBuiltInListNamesOnlyTheVendorsThatSigned() {
+	signed, err := LoadBAAs("")
+
+	s.Require().NoError(err)
+	s.Equal(BAAs{"openai", "vertex"}, signed)
 }
 
 func (s *RoutingSuite) TestARequestNoVendorUnderABAACanServeIsRefused() {
