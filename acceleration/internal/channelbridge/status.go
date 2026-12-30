@@ -319,8 +319,9 @@ func (b *Bridge) Resend(ctx context.Context, resend bridgetasks.Resend) error {
 		ID: message.ID, Text: message.Text, Files: files, ReplyTo: firstOf(message.QuotedMessageID),
 		StreamAppPK: thread.StreamAppPK, Send: resend.Send, CallbackData: resend.CallbackData,
 	})
-	// As for the first send (chatbridge.Worker): staff are told when the last attempt fails. A
-	// failure for good is not: SendStaffMessage tells staff of a send Meta refuses.
+	// Staff are told here when the last attempt fails, as chatbridge.Worker does for the first
+	// send. SendStaffMessage already reports the never-retried failures that staff need to know
+	// about.
 	if err != nil && !tasks.IsSkipRetry(err) {
 		retried, _ := tasks.RetryCount(ctx)
 		if limit, _ := tasks.MaxRetry(ctx); retried >= limit {

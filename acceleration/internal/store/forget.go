@@ -266,8 +266,9 @@ func (s *Store) ForgetUserSettings(ctx context.Context, appID, userID, replaceme
 				return err
 			}
 		}
-		// Under the links' locks, so a Link that moved a number meanwhile is read as it committed,
-		// and before the links and the contact map rows go, as they say which numbers are the user's.
+		// We read the user's numbers after taking the link locks, so a number that a concurrent
+		// Link moved is included. We read them before deleting the links and the contact map rows,
+		// since those rows name the numbers.
 		if err := forgetUserBridge(ctx, tx, appID, nil, userID, &counts); err != nil {
 			return err
 		}

@@ -625,9 +625,9 @@ func (b *Bridge) Reply(reply conversation.FinishedReply) {
 	}()
 }
 
-// SendAsyncReply handles a channelbridge:send_reply async task. Permanent policy/thread
-// refusals are treated as terminal no-ops; provider 4xx refusals and a reply whose claim is
-// kept are marked SkipRetry so they are never repeated (taskOutcome).
+// SendAsyncReply handles the channelbridge:send_reply task. A reply held back on purpose ends the
+// task without an error, and one the provider refused or one whose claim is still held is never
+// retried (taskOutcome).
 func (b *Bridge) SendAsyncReply(ctx context.Context, reply conversation.FinishedReply) error {
 	return taskOutcome(b.reply(ctx, reply))
 }
@@ -769,9 +769,9 @@ func (b *Bridge) outbound(parent context.Context, thread store.ChannelThread, me
 	return err
 }
 
-// claimKept is a send that failed with its claim still held, so a later hand-off of the message
-// skips it and a retry would count it sent: posted when the provider may have posted it, else
-// the claim could not be released.
+// claimKept is a failed send that still holds its claim, so a retry would skip the message and
+// count it sent. posted is true when the provider may have posted the message, and false when
+// releasing the claim failed.
 type claimKept struct {
 	err    error
 	posted bool

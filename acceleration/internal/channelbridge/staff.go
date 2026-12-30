@@ -266,10 +266,9 @@ func sentID(answer []byte) (string, error) {
 	return sent.Messages[0].ID, nil
 }
 
-// taskOutcome is what a task carrying a reply or a staff event returns for err: nil for a send
-// held back on purpose, err marked to never retry for one a retry cannot get past (the provider
-// refused it, its claim is kept, or its connection is gone), and err otherwise, such as a store
-// that failed for a moment: tasks/deliver.go's accepted event must not be lost to one.
+// taskOutcome turns err into what a reply or staff event task returns. A send held back on purpose
+// returns nil. An error that no retry can fix is marked to never retry. Any other error is
+// returned, so a store failure does not lose an accepted event.
 func taskOutcome(err error) error {
 	if err == nil || heldBack(err) {
 		return nil

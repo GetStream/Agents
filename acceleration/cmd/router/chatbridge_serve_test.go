@@ -127,9 +127,9 @@ func TestChatBridgeServesTheListenerBoundAtStartup(t *testing.T) {
 	}, 5*time.Second, 50*time.Millisecond, "the startup listener was not served")
 }
 
-// Catches ChatBridge stopped before public HTTP on one grace: an open ChatBridge call (a health
-// watch) held the whole grace while the public listener still took requests, which the expired
-// deadline then cut off. Public HTTP stops taking requests at once.
+// Public HTTP must stop taking requests at once, even while a ChatBridge call such as a health
+// watch is open. Catches a shutdown that stops ChatBridge first: the open call used up the grace,
+// and public HTTP requests accepted in the meantime were cut off.
 func TestAnOpenChatBridgeCallDoesNotHoldThePublicListenerOpen(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)

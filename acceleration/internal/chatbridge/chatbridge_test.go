@@ -197,8 +197,8 @@ func (s *ServerSuite) TestALoadBalancerRangeWrittenIPv4MappedMatches() {
 	s.Equal(int32(1), apps.asked.Load())
 }
 
-// Catches a broad IPv6 range, such as ::/0, that holds the IPv4-mapped block never matching an
-// IPv4 peer, which would refuse every call over IPv4.
+// A broad IPv6 range such as ::/0 contains the IPv4-mapped block, so it has to match IPv4 callers.
+// Catches a check that refuses every IPv4 call under such a range.
 func (s *ServerSuite) TestABroadIPv6RangeMatchesAnIPv4Peer() {
 	apps := &askedApps{}
 	_, conn := served(s.T(), chatbridge.Options{Apps: apps, Peers: []netip.Prefix{netip.MustParsePrefix("::/0")}})
