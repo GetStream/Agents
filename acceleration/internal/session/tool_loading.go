@@ -23,16 +23,19 @@ var ErrToolNotConfigured = errors.New("no tool group of the agent config has the
 // tools whole.
 type toolLoading struct {
 	// configured is whether the session runs under an agent config, whose groups are then the
-	// whole of the functions it may offer. One opened without a config has nowhere to name
-	// them, and offers what its caller declares.
+	// whole of the functions it may offer.
 	configured bool
-	functions  map[string]store.ToolGroup
-	bindings   map[string]store.ConnectorBinding
+	// device is whether an end user's device opened the session, so without an agent config it
+	// may offer no function because no tool group of the app allowed it.
+	device    bool
+	functions map[string]store.ToolGroup
+	bindings  map[string]store.ConnectorBinding
 }
 
 func newToolLoading(spec Spec) toolLoading {
 	loading := toolLoading{
 		configured: spec.ConfigID != "",
+		device:     spec.openedByDevice(),
 		functions:  map[string]store.ToolGroup{},
 		bindings:   map[string]store.ConnectorBinding{},
 	}
@@ -47,10 +50,13 @@ func newToolLoading(spec Spec) toolLoading {
 	return loading
 }
 
-// grouped reports whether the session may offer the function called name. Video frames are
-// the session's own to ask a device for, whoever declares the tool.
+// grouped reports whether the session may offer the function called name. Under an agent config,
+// video frames are the session's own to ask a device for, whoever declares the tool.
 func (l toolLoading) grouped(name string) bool {
-	if !l.configured || name == agent.VideoFramesTool {
+	if !l.configured {
+		return !l.device
+	}
+	if name == agent.VideoFramesTool {
 		return true
 	}
 	_, named := l.functions[name]

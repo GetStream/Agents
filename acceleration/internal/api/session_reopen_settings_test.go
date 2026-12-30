@@ -357,13 +357,30 @@ func (s *SessionReopenSettingsSuite) TestABackendsToolsAreNotForkedByItsUsersDev
 
 func (s *SessionReopenSettingsSuite) TestADevicesForkOfItsOwnConversationKeepsItsTools() {
 	user := s.data.createUser()
+	var config AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", AgentConfigRequest{
+		Name:  "location-" + s.utils.uuid(),
+		Tools: &[]ToolGroup{{Name: "location", Tools: []string{"share_location"}}},
+	}, &config))
 	request := textSession(nil)
+	request.ConfigId = &config.Id
 	request.Tools = s.declared("share_location")
 	running := user.createSession(request)
 
 	forked := s.fork(user, running.Id)
 
 	s.Equal(s.harnessTools("share_location"), s.heldSpec(forked).Tools)
+}
+
+func (s *SessionReopenSettingsSuite) TestADeviceResumingASessionWithoutAConfigCannotDeclareTools() {
+	user := s.data.createUser()
+	opened := user.createSession(textSession(nil))
+	user.stopSession(opened.Id)
+
+	s.Require().Equal(http.StatusOK, user.do(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume",
+		ResumeSessionRequest{Tools: s.declared("refund_order")}, nil))
+
+	s.Empty(s.heldSpec(opened.Id).Tools)
 }
 
 func (s *SessionReopenSettingsSuite) TestOnlyItsOwnerResumesASession() {

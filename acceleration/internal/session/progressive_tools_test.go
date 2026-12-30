@@ -171,6 +171,69 @@ func (s *ToolLoadingSuite) TestASessionWithoutAConfigOffersWhatItsCallerDeclares
 	s.Equal(store.ToolLoadingFull, loading.mode("cancel_booking"))
 }
 
+func (s *ToolLoadingSuite) TestADeviceSessionWithoutAConfigMayOfferNoFunction() {
+	loading := newToolLoading(Spec{Origin: OriginDevice, CustomerID: "acme"})
+
+	s.Equal([]string{"refund_order", agent.VideoFramesTool},
+		loading.ungrouped([]harness.Tool{{Name: "refund_order"}, {Name: agent.VideoFramesTool}}))
+}
+
+func (s *ToolLoadingSuite) TestADeviceSessionUnderAConfigOffersOnlyItsToolGroupsFunctions() {
+	loading := newToolLoading(Spec{
+		Origin:     OriginDevice,
+		ConfigID:   "cfg-1",
+		ToolGroups: []store.ToolGroup{{Name: "knowledge", Tools: []string{"lookup"}}},
+	})
+
+	s.Equal([]string{"refund_order"},
+		loading.ungrouped([]harness.Tool{s.lookup, {Name: "refund_order"}, {Name: agent.VideoFramesTool}}))
+}
+
+func (s *SessionSuite) TestADeviceSessionWithoutAConfigCannotDeclareTools() {
+	s.manages()
+
+	_, err := s.manager.Create(s.ctx, Spec{
+		Origin:     OriginDevice,
+		CustomerID: "acme",
+		Text:       true,
+		LLMTarget:  "en-low-latency",
+		Tools:      []harness.Tool{{Name: "refund_order", Description: "Refund an order."}},
+	})
+
+	s.ErrorIs(err, ErrToolNotConfigured)
+}
+
+func (s *SessionSuite) TestADeviceSessionWithoutAConfigCannotAddTools() {
+	s.manages()
+	running, err := s.manager.Create(s.ctx, Spec{
+		Origin:     OriginDevice,
+		CustomerID: "acme",
+		Text:       true,
+		LLMTarget:  "en-low-latency",
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = running.Close() })
+
+	err = running.AddTools(s.ctx, []harness.Tool{{Name: "refund_order", Description: "Refund an order."}})
+
+	s.ErrorIs(err, ErrToolNotConfigured)
+}
+
+func (s *SessionSuite) TestABackendSessionWithoutAConfigCanDeclareAndAddTools() {
+	s.manages()
+	running, err := s.manager.Create(s.ctx, Spec{
+		Origin:     OriginBackend,
+		CustomerID: "acme",
+		Text:       true,
+		LLMTarget:  "en-low-latency",
+		Tools:      []harness.Tool{{Name: "refund_order", Description: "Refund an order."}},
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = running.Close() })
+
+	s.NoError(running.AddTools(s.ctx, []harness.Tool{{Name: "lookup_order", Description: "Look up an order."}}))
+}
+
 func (s *ToolLoadingSuite) TestAToolKeepsWhatItGaveBackAsLongAsItsGroupSays() {
 	s.Equal(options.Retention("1h"), s.loading.retention("lookup"))
 	s.Equal(options.Retention(""), s.loading.retention("refund_booking"))
