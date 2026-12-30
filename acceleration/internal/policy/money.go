@@ -801,7 +801,7 @@ func (e *Enforcer) spendable(ctx context.Context, owner routing.Owner, decided d
 		return nil, nil, nil
 	}
 	acct.used = now
-	refusal, spend, reason, named := m.refusal(acct, organization, owner, decided, now, spent, &grants)
+	refusal, spend, reason, named := m.refusal(acct, organization, owner, decided, now, spent, 0, &grants)
 	seen := seenOf(acct)
 	m.mu.Unlock()
 	if reason == reasonNoCredit && m.recheckBalance(ctx, organization, now) {
@@ -810,7 +810,7 @@ func (e *Enforcer) spendable(ctx context.Context, owner routing.Owner, decided d
 		m.mu.Lock()
 		if acct = m.accounts[organization]; acct != nil {
 			acct.used = now
-			refusal, spend, reason, named = m.refusal(acct, organization, owner, decided, now, spent, &grants)
+			refusal, spend, reason, named = m.refusal(acct, organization, owner, decided, now, spent, 0, &grants)
 			seen = seenOf(acct)
 		}
 		m.mu.Unlock()
@@ -1111,7 +1111,7 @@ func (e *Enforcer) answer(organization, appID string, refusal, spend error, reas
 // already running: the balance is the one a warning reads (settledBalance), and the spend hard
 // limit and the customer's limits are their ledgers alone, as the holds against them keep no
 // reservation apart from what was recorded.
-func (m *money) refusal(acct *account, key string, owner routing.Owner, decided decision, now time.Time, spent bool, grants *[]int64) (refusal, spend error, reason string, named []any) {
+func (m *money) refusal(acct *account, key string, owner routing.Owner, decided decision, now time.Time, spent bool, renewed int64, grants *[]int64) (refusal, spend error, reason string, named []any) {
 	isBilled := billed(key)
 	billing := isBilled && m.settings.Usage != nil
 	clock := m.settings.Now()
@@ -1125,7 +1125,12 @@ func (m *money) refusal(acct *account, key string, owner routing.Owner, decided 
 	if !acct.read.IsZero() && acct.standing.Status == usage.AccountSuspended {
 		return ErrSuspended, nil, reasonSuspended, nil
 	}
-	if m.unshared(now) {
+	// Paid credit is left while the balance, less every hold, is above the trial credit, which
+	// counts as spent last. Such an organization is trusted from memory longer, so a short Redis
+	// outage does not stop its work.
+	// renewed is the hold a renewal took out of acct.held, which still spent its credit.
+	paidLeft := acct.standing.BalanceMicros - acct.held - renewed - acct.remoteOrganization(key)
+	if m.unshared(now, billing && paidLeft > acct.standing.TrialMicros) {
 		return nil, errUnshared, reasonUnshared, nil
 	}
 	if acct.read.IsZero() {

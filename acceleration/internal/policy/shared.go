@@ -21,10 +21,10 @@ import (
 )
 
 // ErrSpendCheckUnavailable is billable work refused because it could not be checked against the
-// other routers' holds. Either what this router holds went unshared for Settings.FlushMaxLag, or
-// the shared Redis did not answer a reservation of an organization with no paid credit within
-// reserveTimeout. Admitting more would let an organization spend on every router at once unseen.
-// Work that costs nothing is still admitted.
+// other routers' holds. Either what this router holds went unshared for Settings.FlushMaxLag
+// (FundedFlushMaxLag for an organization with paid credit left), or the shared Redis did not answer
+// a reservation of an organization with no paid credit within reserveTimeout. Admitting more would
+// let an organization spend on every router at once unseen. Work that costs nothing is still admitted.
 var ErrSpendCheckUnavailable = errors.New("the router cannot check the spend now: try again later")
 
 // errUnshared is the refusal of billable work that could not be checked against the other
@@ -91,7 +91,7 @@ var (
 	_ = promauto.NewGaugeFunc(prometheus.GaugeOpts{
 		Namespace: "router",
 		Name:      "holds_unflushed_oldest_seconds",
-		Help:      "How long the oldest change to a hold has waited to be written to the shared Redis; past 10 s billable work is refused",
+		Help:      "How long the oldest change to a hold has waited to be written to the shared Redis; past 10 s, billable work of organizations without paid credit left is refused",
 	}, unflushedOldest)
 	_ = promauto.NewGaugeFunc(prometheus.GaugeOpts{
 		Namespace: "router",
@@ -149,10 +149,15 @@ func (m *money) touch(key string, id uuid.UUID, now time.Time) {
 	m.dirty[id] = d
 }
 
-// unshared reports, under m.mu, whether a change to a hold has waited longer than FlushMaxLag to
-// be shared, so billable work is refused until a flush lands.
-func (m *money) unshared(now time.Time) bool {
-	return m.settings.Holds != nil && !m.unflushedSince.IsZero() && now.Sub(m.unflushedSince) > m.settings.FlushMaxLag
+// unshared reports, under m.mu, whether a change to a hold has waited longer than FlushMaxLag
+// (FundedFlushMaxLag for an organization with paid credit left) to be shared, so billable work
+// is refused until a flush lands.
+func (m *money) unshared(now time.Time, paidLeft bool) bool {
+	lag := m.settings.FlushMaxLag
+	if paidLeft {
+		lag = m.settings.FundedFlushMaxLag
+	}
+	return m.settings.Holds != nil && !m.unflushedSince.IsZero() && now.Sub(m.unflushedSince) > lag
 }
 
 func (m *money) unflushedFor(now time.Time) time.Duration {
@@ -304,9 +309,10 @@ type flushing struct {
 // flushPass writes every hold changed since the last flush to the shared Redis, one script call
 // per key pipelined in one round trip, and every HoldRefresh reads the keys in use that had
 // nothing to write. Each call answers what the other routers hold under the key, which is what
-// admission counts as theirs from then on. A flush that fails keeps the holds to write again.
-// Admission goes on from memory until they have waited FlushMaxLag, except for a reservation of
-// an organization with no paid credit, which the shared Redis must check (reserve.go).
+// admission counts as theirs from then on. A failed flush keeps the holds to write again.
+// Admission then goes on from memory until they have waited FlushMaxLag, or FundedFlushMaxLag for
+// an organization with paid credit left, except for a reservation of an organization with no paid
+// credit, which the shared Redis must check (reserve.go).
 func (m *money) flushPass(ctx context.Context) {
 	m.unfunded.sync(ctx)
 	now := time.Now()
@@ -372,7 +378,7 @@ func (m *money) flushPass(ctx context.Context) {
 		if m.flushLogged.due(logEvery) {
 			m.enforcer.logger.Error("could not share holds with the other routers",
 				"keys", len(failed), "unflushed_for", m.unflushedFor(time.Now()).Round(time.Millisecond),
-				"max_lag", m.settings.FlushMaxLag, "error", firstErr)
+				"max_lag", m.settings.FlushMaxLag, "funded_max_lag", m.settings.FundedFlushMaxLag, "error", firstErr)
 		}
 	}
 }
