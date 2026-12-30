@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -424,8 +425,8 @@ func (authSchemeRemovedError) Is(target error) bool { return target == session.E
 func (e authSchemeRemovedError) Unwrap() error      { return e.APIError }
 
 // connectionFor is the caller's own connection a consent from the chat is for. One chosen
-// must be theirs and to the binding's connector, as mayReach and the session's owner rule
-// (session.mayUse) require.
+// must be theirs and to the binding's connector, as controller.ReachableConnection
+// (internal/api/connections) and the session's owner rule (session.mayUse) require.
 func (c consents) connectionFor(ctx context.Context, request session.ConsentRequest) (store.ConnectorConnection, error) {
 	if request.CustomerID == "" || request.ConnectorID == "" || request.UserID == "" {
 		return store.ConnectorConnection{}, stack.Wrap(errors.New("a consent from the chat needs a customer, a connector and the caller"))
@@ -1241,7 +1242,7 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 	// We take the shared OAuth client lock so deletes wait for consents on customer clients, stored
 	// customer-client grants, and revoke_on_delete custom connectors. Callbacks with an error or
 	// without a single non-empty code skip the lock because they never exchange a code.
-	isCustom := strings.HasPrefix(connection.ConnectorID, store.CustomPrefix)
+	isCustom := connection.IsCustom()
 	needsClientLock := false
 	exchanges := sealed.Held != nil || query.Get("error") == "" && len(query["code"]) == 1 && query["code"][0] != ""
 	if sealed.Scheme == oauth2code.Name && exchanges {
@@ -1272,15 +1273,16 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 	}
 	var previous core.CredentialState
 	var credentials core.StoredCredentials
+	exchanged := &atomic.Pointer[store.ConnectorOAuthClient]{}
 	finish := func() {
 		ran = true
-		outcome, previous, credentials = s.completeConsentLocked(ctx, row, sealed, query, connection, manifest, scheme, ref)
+		outcome, previous, credentials = s.completeConsentLocked(ctx, exchanged, row, sealed, query, connection, manifest, scheme, ref)
 		if outcome == consentConnected && previous.Credentials.Scheme != "" &&
 			(previous.DefinitionRevision != latest.Revision || latest.Manifest.RevokeOnDelete) &&
 			!core.CredentialsShareToken(s.connectors.Schemes, previous.Credentials, credentials) {
 			// We revoke the replaced grant before releasing OAuth client lock 846 because a forced
 			// connector delete can drop that grant's definition revision first.
-			s.revokeAtProvider(ctx, connection, previous, "reconnect")
+			s.revokeAtProvider(withExchangedClient(ctx, exchanged), connection, previous, "reconnect")
 		}
 	}
 	if needsClientLock {
@@ -1323,7 +1325,8 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 	return consentConnected
 }
 
-func (s *Server) completeConsentLocked(ctx context.Context, row store.ConnectorAuthorizationAttempt, sealed attempt,
+func (s *Server) completeConsentLocked(ctx context.Context, exchanged *atomic.Pointer[store.ConnectorOAuthClient],
+	row store.ConnectorAuthorizationAttempt, sealed attempt,
 	query url.Values, connection store.ConnectorConnection,
 	manifest core.ResolvedManifest, scheme core.Scheme, ref core.ConnectionRef) (string, core.CredentialState, core.StoredCredentials) {
 	var credentials core.StoredCredentials
@@ -1332,7 +1335,11 @@ func (s *Server) completeConsentLocked(ctx context.Context, row store.ConnectorA
 	if sealed.Held != nil {
 		credentials, account = sealed.Held.Credentials, sealed.Held.Account
 	} else {
-		credentials, account, err = scheme.Complete(ctx, core.CompleteInput{Ref: ref, Manifest: manifest, State: sealed.State, Query: query})
+		credentials, account, err = scheme.Complete(withExchangeClient(ctx, exchanged),
+			core.CompleteInput{Ref: ref, Manifest: manifest, State: sealed.State, Query: query})
+		// A PUT holds no lock 846, so it can store another client after the exchange. The revokes below, of tokens
+		// this exchange got, then open the client it used.
+		ctx = withExchangedClient(ctx, exchanged)
 	}
 	var refused *oauth2code.AuthorizationError
 	if errors.As(err, &refused) && refused.Code == "access_denied" {
@@ -1383,6 +1390,7 @@ func (s *Server) completeConsentLocked(ctx context.Context, row store.ConnectorA
 	var previous core.CredentialState
 	// The tokens a reconnect replaces, and those the consent got.
 	change := core.CredentialChange{Current: core.FingerprintsOf(s.connectors.Schemes, credentials)}
+	client, namesClient := core.ClientOf(s.connectors.Schemes, credentials)
 	entered := false
 	err = s.credentials.Update(ctx, ref, func(state *core.CredentialState, _ func() error) (bool, error) {
 		entered = true
@@ -1403,6 +1411,9 @@ func (s *Server) completeConsentLocked(ctx context.Context, row store.ConnectorA
 		previous = *state
 		change.Previous = core.FingerprintsOf(s.connectors.Schemes, state.Credentials)
 		state.Credentials = credentials
+		if namesClient {
+			state.Client = client
+		}
 		state.Status = store.ConnectionConnected
 		state.LastError = ""
 		state.AccountID = account.AccountID
@@ -1451,7 +1462,6 @@ func (s *Server) completeConsentLocked(ctx context.Context, row store.ConnectorA
 	}
 	s.auditGrant(ctx, connection.CustomerID, connection.ID, connection.ConnectorID, connection.OwnerType,
 		store.AuditGrantCreated, store.AuditReasonConsent, committed.Revision, row.ID, change)
-	s.recordClient(ctx, connection.CustomerID, connection.ID, credentials)
 	return consentConnected, previous, credentials
 }
 

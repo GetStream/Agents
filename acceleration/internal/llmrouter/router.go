@@ -16,6 +16,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/live"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -74,7 +75,8 @@ type Options struct {
 	// another candidate of its target as well, and whichever says something first is kept.
 	// Zero hedges nothing.
 	ReplyHedge time.Duration
-	// FlowHedge is the same for the flow controller's decisions. Zero hedges none.
+	// FlowHedge is the same for the flow controller's decisions, and for the question whether a
+	// person refuses a warm transfer when the flow controller's model answers it. Zero hedges none.
 	FlowHedge time.Duration
 	Writer    *routing.Writer
 	// SafetyKey is the secret the router hashes end-user ids with before sending them to a vendor; see routing.Options.SafetyKey.
@@ -113,6 +115,10 @@ type Request struct {
 	LanguageHints []string
 	// InputModalities restrict candidates to models that accept those extra input kinds.
 	InputModalities []string
+	// DataPolicy is what the caller requires of what happens to what the model is sent. A
+	// model whose declared handling does not meet it never serves, nor does a failover or a
+	// hedge on one.
+	DataPolicy options.DataPolicy
 }
 
 // Router selects an LLM provider and opens sessions.
@@ -173,6 +179,7 @@ func (r *Router) Start(ctx context.Context, request Request) (*Session, error) {
 		Providers:       request.Providers,
 		LanguageHints:   request.LanguageHints,
 		InputModalities: request.InputModalities,
+		DataPolicy:      request.DataPolicy,
 	}
 	provider, config, err := r.Select(ctx, core)
 	if err != nil {
@@ -250,7 +257,7 @@ func (r *Router) Start(ctx context.Context, request Request) (*Session, error) {
 		// This error is no candidate's error, so it stays out of the join that decides
 		// whether the candidates refused the request or failed it.
 		if len(failures) == 0 {
-			return nil, stack.Wrap(errors.New("no other model is available"))
+			return nil, stack.Wrap(llm.ErrNoOtherModel)
 		}
 		return nil, stack.Wrap(routing.Join(failures...))
 	}

@@ -86,6 +86,13 @@ type Session struct {
 	lease *routing.Lease
 	// spent is the refusal of the caller's day, once a reply has spent it.
 	spent error
+	// closedErr is the non-transient policy or quota refusal that made unpaid close the
+	// session. forward emits it as one non-fatal sts.Error before closing events so the
+	// caller knows why the session ended rather than seeing a silent close. eventsClosed
+	// records that forward already exited without emitting a refusal, so a late unpaid
+	// close cannot claim ClosedUnpaid when nothing will deliver the event.
+	closedErr    error
+	eventsClosed bool
 	// timing is what the session's "speech-to-speech timing" line says of it.
 	timing timing
 
@@ -105,8 +112,8 @@ var leaseMinute = pricing.Quantities{
 }
 
 // leaseFor returns one minute's reservation for a session. Session-billed models (such as
-// GPT-Live) bill only SessionSeconds even when vendor.json still carries an AudioMs rate for
-// rolling upgrades, so reserving both would hold twice the real cost.
+// GPT-Live) bill only SessionSeconds, so an AudioMs rate a price list still carries for one
+// must not be reserved beside them: that would hold twice the real cost.
 func leaseFor(capabilities sts.Capabilities) pricing.Quantities {
 	if capabilities.SessionBilled {
 		return pricing.Quantities{pricing.SessionSeconds: 60}
@@ -284,7 +291,7 @@ func (s *Session) unpaid() error {
 		return nil
 	}
 	if !policy.Transient(err) {
-		_ = s.Close()
+		_ = s.closeFor(err)
 	}
 	return stack.Wrap(err)
 }
@@ -353,9 +360,30 @@ func (s *Session) Quote(usage routing.Usage) pricing.Quote {
 }
 
 // Close ends the session. The event channel closes once the provider's events are drained.
-func (s *Session) Close() error {
+func (s *Session) Close() error { return s.closeFor(nil) }
+
+// ClosedUnpaid reports whether unpaid initiated closing this session and will deliver (or
+// has delivered) the refusal on Events(). Callers that also receive the error synchronously
+// can use this to avoid emitting a duplicate error without hiding refusals after Close().
+func (s *Session) ClosedUnpaid() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closedErr != nil
+}
+
+// closeFor ends the session once, recording cause when unpaid initiated the close so a
+// later unpaid call cannot inject a refusal onto a session closed for another reason, and
+// only while forward has not already exited without emitting a refusal.
+func (s *Session) closeFor(cause error) error {
 	var err error
 	s.closeOnce.Do(func() {
+		if cause != nil {
+			s.mu.Lock()
+			if !s.eventsClosed {
+				s.closedErr = cause
+			}
+			s.mu.Unlock()
+		}
 		err = s.provider.Close()
 		s.lease.Stop()
 	})
@@ -370,8 +398,37 @@ func (s *Session) forward() {
 	for event := range s.provider.Events() {
 		s.relay(event)
 	}
+	s.mu.Lock()
+	closedErr := s.closedErr
+	if closedErr == nil {
+		s.eventsClosed = true
+	}
+	s.mu.Unlock()
+	if closedErr != nil {
+		// Sent directly rather than through relay/observe: a customer credit or daily-limit
+		// refusal is not a vendor failure and must not record a failed vendor request stat.
+		// Record on s.timing so logTiming reports success=false and the refusal code.
+		refusal := sts.Error{
+			Provider: s.config.Provider,
+			Model:    s.config.Model,
+			Context:  refusalContext(closedErr),
+			Err:      closedErr,
+		}
+		s.failed(refusal)
+		s.events <- refusal
+	}
 	s.recordTrailing()
 	s.logTiming()
+}
+
+func refusalContext(err error) string {
+	if code := policy.Code(err); code != "" {
+		return code
+	}
+	if errors.Is(err, quota.ErrExhausted) {
+		return "quota_exhausted"
+	}
+	return ""
 }
 
 // relay enriches, filters, meters, and emits one provider event without slice allocations
@@ -585,8 +642,10 @@ func (s *Session) observe(event sts.Event) bool {
 			Interrupted: typed.Interrupted,
 			ErrorCode:   settled.errorCode,
 			// A vendor that bills the session's seconds bills them in SessionUsage, so the
-			// reply is kept for its timing and not billed again.
-			Free: s.provider.Capabilities().SessionBilled,
+			// reply is kept for its timing and not billed again. Any tokens it charges beside them
+			// are in TokenUsage, so the vendor's cost is not on the reply either.
+			Free:          s.provider.Capabilities().SessionBilled,
+			CostElsewhere: s.provider.Capabilities().SessionBilled,
 		}
 		stat.Use(pricing.Quantities{pricing.Messages: typedTurns})
 		if carried {

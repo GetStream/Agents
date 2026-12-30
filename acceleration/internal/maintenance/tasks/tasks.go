@@ -10,16 +10,20 @@ import (
 )
 
 const (
-	TypePruneDataChanges       tasks.TaskType = "maintenance:prune_data_changes"
-	TypePruneScheduledTasks    tasks.TaskType = "maintenance:prune_scheduled_tasks"
-	TypeRedactToolOutput       tasks.TaskType = "maintenance:redact_tool_output"
-	TypeSweepPhone             tasks.TaskType = "maintenance:sweep_phone"
-	TypeSweepPhoneOrders       tasks.TaskType = "maintenance:sweep_phone_orders"
-	TypeSweepCallLegs          tasks.TaskType = "maintenance:sweep_call_legs"
-	TypeHealOpenLegs           tasks.TaskType = "maintenance:heal_open_legs"
-	TypePollDLC                tasks.TaskType = "maintenance:poll_dlc"
-	TypeSweepDaytonaSecrets    tasks.TaskType = "maintenance:sweep_daytona_secrets"
-	TypeDrainLegacyChatInbound tasks.TaskType = "maintenance:drain_legacy_chat_inbound"
+	TypePruneDataChanges         tasks.TaskType = "maintenance:prune_data_changes"
+	TypePruneScheduledTasks      tasks.TaskType = "maintenance:prune_scheduled_tasks"
+	TypePruneConversationsShard  tasks.TaskType = "maintenance:prune_conversations_shard"
+	TypePruneConversationsGlobal tasks.TaskType = "maintenance:prune_conversations_global"
+	TypePrunePlaygroundSessions  tasks.TaskType = "maintenance:prune_playground_sessions"
+	TypeSyncChatRetention        tasks.TaskType = "maintenance:sync_chat_retention"
+	TypeRedactToolOutput         tasks.TaskType = "maintenance:redact_tool_output"
+	TypeSweepPhone               tasks.TaskType = "maintenance:sweep_phone"
+	TypeSweepPhoneOrders         tasks.TaskType = "maintenance:sweep_phone_orders"
+	TypeSweepCallLegs            tasks.TaskType = "maintenance:sweep_call_legs"
+	TypeHealOpenLegs             tasks.TaskType = "maintenance:heal_open_legs"
+	TypePollDLC                  tasks.TaskType = "maintenance:poll_dlc"
+	TypeSweepDaytonaSecrets      tasks.TaskType = "maintenance:sweep_daytona_secrets"
+	TypeDrainLegacyChatInbound   tasks.TaskType = "maintenance:drain_legacy_chat_inbound"
 
 	maintenanceTimeout = 5 * time.Minute
 	maintenanceRetries = 1
@@ -45,6 +49,62 @@ func (PruneScheduledTasks) TaskType() tasks.TaskType { return TypePruneScheduled
 func (PruneScheduledTasks) Queue() tasks.Queue       { return tasks.QueueMaintenance }
 func (PruneScheduledTasks) Scope() tasks.Scope       { return tasks.ScopeGlobal }
 func (PruneScheduledTasks) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(maintenanceTimeout),
+		tasks.WithMaxRetry(maintenanceRetries),
+	}
+}
+
+// PruneConversationsShard removes expired sessions, documents, calls, recordings, and requests
+// past each app's effective conversation_retention on this shard.
+type PruneConversationsShard struct{}
+
+func (PruneConversationsShard) TaskType() tasks.TaskType { return TypePruneConversationsShard }
+func (PruneConversationsShard) Queue() tasks.Queue       { return tasks.QueueMaintenance }
+func (PruneConversationsShard) Scope() tasks.Scope       { return tasks.ScopeShard }
+func (PruneConversationsShard) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(maintenanceTimeout),
+		tasks.WithMaxRetry(maintenanceRetries),
+	}
+}
+
+// PruneConversationsGlobal removes expired closed episodes and inactive channel threads past
+// each app's effective conversation_retention in the global database.
+type PruneConversationsGlobal struct{}
+
+func (PruneConversationsGlobal) TaskType() tasks.TaskType { return TypePruneConversationsGlobal }
+func (PruneConversationsGlobal) Queue() tasks.Queue       { return tasks.QueueMaintenance }
+func (PruneConversationsGlobal) Scope() tasks.Scope       { return tasks.ScopeGlobal }
+func (PruneConversationsGlobal) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(maintenanceTimeout),
+		tasks.WithMaxRetry(maintenanceRetries),
+	}
+}
+
+// PrunePlaygroundSessions removes unowned playground sessions and their router-created
+// Stream Chat channels after 24 hours of inactivity.
+type PrunePlaygroundSessions struct{}
+
+func (PrunePlaygroundSessions) TaskType() tasks.TaskType { return TypePrunePlaygroundSessions }
+func (PrunePlaygroundSessions) Queue() tasks.Queue       { return tasks.QueueMaintenance }
+func (PrunePlaygroundSessions) Scope() tasks.Scope       { return tasks.ScopeShard }
+func (PrunePlaygroundSessions) TaskOptions() []tasks.Option {
+	return []tasks.Option{
+		tasks.WithTimeout(maintenanceTimeout),
+		tasks.WithMaxRetry(maintenanceRetries),
+	}
+}
+
+// SyncChatRetention reconciles Stream Chat's inactive-channels-by-type rule for channel type
+// "agent" against each app's effective conversation_retention policy.
+type SyncChatRetention struct{}
+
+func (SyncChatRetention) TaskType() tasks.TaskType { return TypeSyncChatRetention }
+func (SyncChatRetention) Queue() tasks.Queue       { return tasks.QueueMaintenance }
+func (SyncChatRetention) Scope() tasks.Scope       { return tasks.ScopeGlobal }
+func (SyncChatRetention) TaskOptions() []tasks.Option {
 	return []tasks.Option{
 		tasks.WithTimeout(maintenanceTimeout),
 		tasks.WithMaxRetry(maintenanceRetries),
@@ -160,10 +220,17 @@ func (DrainLegacyChatInbound) TaskOptions() []tasks.Option {
 
 // Deps supplies maintenance callbacks and optional periodic intervals wired from the router.
 type Deps struct {
-	PruneDataChanges    func(ctx context.Context) error
-	PruneScheduledTasks func(ctx context.Context) error
-	RedactToolOutput    func(ctx context.Context) error
-	RedactToolEvery     time.Duration
+	PruneDataChanges              func(ctx context.Context) error
+	PruneScheduledTasks           func(ctx context.Context) error
+	PruneConversationsShard       func(ctx context.Context) error
+	PruneConversationsShardEvery  time.Duration
+	PruneConversationsGlobal      func(ctx context.Context) error
+	PruneConversationsGlobalEvery time.Duration
+	PrunePlaygroundSessions       func(ctx context.Context) error
+	SyncChatRetention             func(ctx context.Context) error
+	SyncChatRetentionEvery        time.Duration
+	RedactToolOutput              func(ctx context.Context) error
+	RedactToolEvery               time.Duration
 
 	SweepPhone             func(ctx context.Context) error
 	SweepPhoneEvery        time.Duration
@@ -199,6 +266,30 @@ func Register(reg *tasks.Registry, deps Deps) {
 			return deps.PruneScheduledTasks(ctx)
 		})
 		_ = tasks.RegisterPeriodic(reg, "@hourly", PruneScheduledTasks{})
+	}
+	if deps.PruneConversationsShard != nil {
+		tasks.RegisterFunc(reg, func(ctx context.Context, _ PruneConversationsShard) error {
+			return deps.PruneConversationsShard(ctx)
+		})
+		_ = tasks.RegisterPeriodic(reg, everySpec(deps.PruneConversationsShardEvery, "@hourly"), PruneConversationsShard{})
+	}
+	if deps.PruneConversationsGlobal != nil {
+		tasks.RegisterFunc(reg, func(ctx context.Context, _ PruneConversationsGlobal) error {
+			return deps.PruneConversationsGlobal(ctx)
+		})
+		_ = tasks.RegisterPeriodic(reg, everySpec(deps.PruneConversationsGlobalEvery, "@hourly"), PruneConversationsGlobal{})
+	}
+	if deps.PrunePlaygroundSessions != nil {
+		tasks.RegisterFunc(reg, func(ctx context.Context, _ PrunePlaygroundSessions) error {
+			return deps.PrunePlaygroundSessions(ctx)
+		})
+		_ = tasks.RegisterPeriodic(reg, "@hourly", PrunePlaygroundSessions{})
+	}
+	if deps.SyncChatRetention != nil {
+		tasks.RegisterFunc(reg, func(ctx context.Context, _ SyncChatRetention) error {
+			return deps.SyncChatRetention(ctx)
+		})
+		_ = tasks.RegisterPeriodic(reg, everySpec(deps.SyncChatRetentionEvery, "@hourly"), SyncChatRetention{})
 	}
 	if deps.RedactToolOutput != nil {
 		tasks.RegisterFunc(reg, func(ctx context.Context, _ RedactToolOutput) error {

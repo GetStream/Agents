@@ -65,6 +65,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/imagejobs"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/imagerouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/embed"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/extract"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/files"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/ingest"
@@ -267,7 +268,8 @@ func main() {
 	//
 	// A failed Init is logged, not fatal: a malformed DSN is a configuration
 	// mistake, but it is a bad reason to refuse to serve calls.
-	if err := sentry.Init(sentryOptions()); err != nil {
+	options, flushShadow := configureSentryOptions()
+	if err := sentry.Init(options); err != nil {
 		logger.Error("sentry is disabled", "error", err)
 	}
 
@@ -277,11 +279,13 @@ func main() {
 		// so the middleware in internal/api would never see it.
 		sentry.CaptureException(err)
 		sentry.Flush(sentryFlushTimeout)
+		flushShadow(sentryFlushTimeout)
 		os.Exit(1)
 	}
 	// Not deferred: os.Exit above skips defers, so a single deferred flush would
 	// cover only the path that does not need it.
 	sentry.Flush(sentryFlushTimeout)
+	flushShadow(sentryFlushTimeout)
 }
 
 // arguments pulls --config off the command line, wherever it sits, and returns the
@@ -378,12 +382,37 @@ func newLoggers(settings config.Config, stdout, stderr io.Writer) *logging.Logge
 // sentryOptions are the router's Sentry options. An event carries an error's text, which can
 // echo the key a provider was sent, so it is redacted as the log is.
 func sentryOptions() sentry.ClientOptions {
+	options, _ := configureSentryOptions()
+	return options
+}
+
+func configureSentryOptions() (sentry.ClientOptions, func(time.Duration) bool) {
+	beforeSend := store.RedactSentryEvent
+	flushShadow := func(time.Duration) bool { return true }
+	if shadow := strings.TrimSpace(os.Getenv("ROUTER_SHADOW_SENTRY_DSN")); shadow != "" {
+		beforeSend, flushShadow = mirrored(shadow, beforeSend)
+	}
 	return sentry.ClientOptions{
 		Release:          release,
 		ServerName:       "acceleration-router",
 		AttachStacktrace: true,
-		BeforeSend:       store.RedactSentryEvent,
-	}
+		BeforeSend:       beforeSend,
+	}, flushShadow
+}
+
+// mirrored forwards each event to a second Sentry-compatible collector after next has
+// redacted it, using an independent HTTP transport so a slow or unreachable shadow
+// endpoint drops events on a full queue rather than slowing the primary path.
+func mirrored(dsn string, next func(*sentry.Event, *sentry.EventHint) *sentry.Event) (func(*sentry.Event, *sentry.EventHint) *sentry.Event, func(time.Duration) bool) {
+	second := sentry.NewHTTPTransport()
+	second.Timeout = 2 * time.Second
+	second.Configure(sentry.ClientOptions{Dsn: dsn})
+	return func(event *sentry.Event, hint *sentry.EventHint) *sentry.Event {
+		if event = next(event, hint); event != nil {
+			second.SendEvent(event)
+		}
+		return event
+	}, second.Flush
 }
 
 // newSecretSealer builds the keyring the secrets the router holds for its customers are
@@ -646,7 +675,10 @@ var errAPIKeyNeedsKeyring = fmt.Errorf("auth.mode=%s needs a key encryption keyr
 //
 // secrets is the keyring newSecretSealer built, so a start unwraps its keys once; nil
 // refuses api_key, and the keyring is never read again here.
-func newAuthenticator(settings config.Config, configs *store.Store, secrets *auth.Sealer, logger *slog.Logger) (auth.Authenticator, error) {
+//
+// signingKeys is ROUTER_AUTH_SIGNING_KEYS, parsed once by the caller, which also hands it to the
+// API server for the hook token.
+func newAuthenticator(settings config.Config, signingKeys auth.KeySet, configs *store.Store, secrets *auth.Sealer, logger *slog.Logger) (auth.Authenticator, error) {
 	mode, err := auth.ParseMode(settings.Auth.Mode)
 	if err != nil {
 		return nil, err
@@ -662,15 +694,11 @@ func newAuthenticator(settings config.Config, configs *store.Store, secrets *aut
 			Development: settings.Development,
 		})
 	case auth.Proxy:
-		keys, err := auth.ParseKeySet(settings.Auth.SigningKeys)
-		if err != nil {
-			return nil, fmt.Errorf("auth.signing_keys: %w", err)
-		}
 		logger.Info("authenticating via gateway-signed HS256 JWTs",
-			"mode", auth.Proxy, "signing_keys", keys.Len())
+			"mode", auth.Proxy, "signing_keys", signingKeys.Len())
 		return auth.New(auth.Options{
 			Mode:        mode,
-			SigningKeys: keys,
+			SigningKeys: signingKeys,
 		})
 	case auth.Custom:
 		return nil, fmt.Errorf("auth.mode=%s has no authenticator in this binary: a deployment "+
@@ -1397,8 +1425,15 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		return err
 	}
 	if sessions != nil {
-		defer sessions.Shutdown()
+		// Beating until the sessions have ended rather than until ctx ends: a draining router still
+		// runs them, and one that stopped beating would have them taken for nobody's (CloseRow).
+		beating, stopBeating := context.WithCancel(context.WithoutCancel(ctx))
+		defer func() {
+			_ = sessions.Shutdown()
+			stopBeating()
+		}()
 		startMemoryMover(ctx, sessions, logger)
+		startHeartbeats(beating, sessions, logger)
 	}
 	// A picture is posted into its conversation, which only sessions reach Stream Chat for.
 	if drawings != nil && sessions != nil {
@@ -1498,7 +1533,11 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		sessions.HostTools(workers)
 	}
 
-	authenticator, err := newAuthenticator(settings, configs, secrets, logger)
+	signingKeys, err := auth.ParseKeySet(settings.Auth.SigningKeys)
+	if err != nil {
+		return fmt.Errorf("auth.signing_keys: %w", err)
+	}
+	authenticator, err := newAuthenticator(settings, signingKeys, configs, secrets, logger)
 	if err != nil {
 		return err
 	}
@@ -1618,6 +1657,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		DLC:                   registrations,
 		Gate:                  dlcGate,
 		ManageKeys:            manageKeys,
+		SigningKeys:           signingKeys,
 		Dispatch:              workers,
 		Quota:                 limiter,
 		RunsPerApp:            settings.Runs.ConcurrentPerApp,
@@ -1807,6 +1847,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		pgStore:        pgStore,
 		retention:      settings.DataMove.Retention,
 		server:         server,
+		sessions:       sessions,
 		channels:       inbound,
 		pages:          pages,
 		uploads:        uploads,
@@ -1913,7 +1954,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 			Store:       pgStore,
 			Dialer:      campaign.NewPhoneDialer(telephony, sessions, pgStore, logger),
 			Transcripts: server,
-			Classifier:  campaign.NewClassifier(streams.LLM),
+			Classifier:  campaign.NewClassifier(streams.LLM, pgStore),
 			Shard:       shardClaim,
 			Activity:    activityRecord,
 			Logger:      logger,
@@ -2572,6 +2613,15 @@ func queueRedis(redis config.Redis, shared rueidis.Client) asynq.RedisConnOpt {
 	return asynq.RedisClientOpt{Addr: redis.Addr, Username: redis.Username, Password: redis.Password}
 }
 
+// knowledgeHybrid carries the shared hybrid-search dependencies handed to both the
+// deployment's regional stores and per-call customer BYOK stores so vectorless-namespace
+// caching and degraded-mode warning throttling persist across calls.
+type knowledgeHybrid struct {
+	embedder   knowledge.Embedder
+	vectorless *turbopuffer.VectorlessCache
+	warnLogs   *quota.Throttle
+}
+
 // newKnowledge is the knowledge base every lookup and write goes through, a backend in each
 // region the settings map, recorded by recorder, each read and write admitted by gate, and the place
 // each base is kept recorded in pgStore: its region, and the customer's own account there when
@@ -2579,7 +2629,12 @@ func queueRedis(redis config.Redis, shared rueidis.Client) asynq.RedisConnOpt {
 // turbopuffer key of the deployment's.
 func newKnowledge(settings config.Config, recorder *routing.Recorder, gate routing.Gate, pgStore *store.Store,
 	keys routing.CustomerKeys, logger *slog.Logger) *metered.Knowledge {
-	backends, err := knowledgeBackends(settings.Knowledge, 0, logger)
+	hybrid := knowledgeHybrid{
+		embedder:   knowledgeEmbedder(logger),
+		vectorless: turbopuffer.NewVectorlessCache(),
+		warnLogs:   &quota.Throttle{},
+	}
+	backends, err := knowledgeBackends(settings.Knowledge, 0, hybrid, logger)
 	if err != nil {
 		logger.Debug("nothing will be looked up or written down", "error", err)
 		return nil
@@ -2591,18 +2646,41 @@ func newKnowledge(settings config.Config, recorder *routing.Recorder, gate routi
 	}
 	base := metered.NewRegionalKnowledge(backends, recorder, gate, places)
 	if keys != nil {
-		base.WithCustomerAccounts(keys, knowledgeAccounts(settings.Knowledge, 0, logger))
+		base.WithCustomerAccounts(keys, knowledgeAccounts(settings.Knowledge, 0, hybrid, logger))
 	}
 	return base
+}
+
+// knowledgeEmbedder returns the OpenAI embedder for hybrid knowledge search, or nil when
+// OPENAI_API_KEY is not configured so deployments without OpenAI keep BM25 lookup working.
+func knowledgeEmbedder(logger *slog.Logger) knowledge.Embedder {
+	embedder, err := embed.NewOpenAI(embed.OpenAIOptions{})
+	if errors.Is(err, embed.ErrNoAPIKey) {
+		logger.Debug("knowledge search runs without semantic embeddings", "error", err)
+		return nil
+	}
+	if err != nil {
+		logger.Warn("knowledge search runs without semantic embeddings", "error", err)
+		return nil
+	}
+	return embedder
 }
 
 // knowledgeAccounts builds the turbopuffer store of a customer's own account in a region the
 // settings map, on their key, at the turbopuffer region the deployment's own store there is at.
 // Each is built for one call, which costs nothing: it holds no connection of its own, every
 // store dialling through the default transport.
-func knowledgeAccounts(settings config.Knowledge, timeout time.Duration, logger *slog.Logger) metered.AccountBackend {
+func knowledgeAccounts(settings config.Knowledge, timeout time.Duration, hybrid knowledgeHybrid, logger *slog.Logger) metered.AccountBackend {
 	return func(region, key string) (knowledge.Backend, error) {
-		return turbopuffer.New(turbopuffer.Options{APIKey: key, Region: settings.Regions[region], Timeout: timeout, Logger: logger})
+		return turbopuffer.New(turbopuffer.Options{
+			APIKey:          key,
+			Region:          settings.Regions[region],
+			Timeout:         timeout,
+			Embedder:        hybrid.embedder,
+			VectorlessCache: hybrid.vectorless,
+			WarnThrottle:    hybrid.warnLogs,
+			Logger:          logger,
+		})
 	}
 }
 
@@ -2611,14 +2689,22 @@ func knowledgeAccounts(settings config.Knowledge, timeout time.Duration, logger 
 // always served: where the setting names none for it, at TURBOPUFFER_REGION, then
 // gcp-us-central1, as before regions. One key, TURBOPUFFER_API_KEY, is the organization's in
 // every turbopuffer region.
-func knowledgeBackends(settings config.Knowledge, timeout time.Duration, logger *slog.Logger) (map[string]knowledge.Backend, error) {
+func knowledgeBackends(settings config.Knowledge, timeout time.Duration, hybrid knowledgeHybrid, logger *slog.Logger) (map[string]knowledge.Backend, error) {
 	mapped := knowledgeRegions(settings)
 	if err := knowledgeRegionsApart(mapped); err != nil {
 		return nil, err
 	}
 	backends := make(map[string]knowledge.Backend, len(mapped))
 	for region, theirs := range mapped {
-		backend, err := turbopuffer.New(turbopuffer.Options{Cost: knowledgeCost(settings), Region: theirs, Timeout: timeout, Logger: logger})
+		backend, err := turbopuffer.New(turbopuffer.Options{
+			Cost:            knowledgeCost(settings),
+			Region:          theirs,
+			Timeout:         timeout,
+			Embedder:        hybrid.embedder,
+			VectorlessCache: hybrid.vectorless,
+			WarnThrottle:    hybrid.warnLogs,
+			Logger:          logger,
+		})
 		if err != nil {
 			return nil, err
 		}

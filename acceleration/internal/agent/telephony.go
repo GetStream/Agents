@@ -16,9 +16,11 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/sipuri"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/ttsrouter"
 )
 
@@ -58,7 +60,8 @@ const goodbyeWait = 10 * time.Second
 
 // goodbyeLength bounds how long a native goodbye that has started may take to finish. A
 // reply whose end never arrives, a provider that drops it, would otherwise hold the call
-// open, and billing, as an outbound call left in a voicemail box does.
+// open, and billing, as an outbound call left in a voicemail box does. The introduction of a
+// warm transfer has the same limit, with a native model and with a separate voice.
 const goodbyeLength = time.Minute
 
 // endCallPending is what a native model is told when it calls end_call again while the
@@ -105,9 +108,9 @@ const arrivalTimeout = 45 * time.Second
 // since Twilio can ring 5 seconds longer and a late answer needs time to connect and speak.
 const transferRing = 30 * time.Second
 
-// maxUnreached is how many warm transfers a session may dial without reaching a person. Each one is
-// a paid call that rings for up to 30 seconds, and after three misses a fourth is unlikely to help.
-const maxUnreached = 3
+// maxUnfinished is how many warm transfers of a conversation may end with the agent still on the call. Each
+// one is a paid call that rings for up to 30 seconds, and after three a fourth is unlikely to help.
+const maxUnfinished = 3
 
 // arrivalPoll is how often the wait checks whether a new voice is on the call.
 const arrivalPoll = 250 * time.Millisecond
@@ -359,6 +362,61 @@ func (a *Agent) toolRoundsSpentLocked() bool {
 	return limit > 0 && a.toolRounds >= limit
 }
 
+// SubagentRounds is the most tool rounds one subagent of the agent may have, when it asks for
+// own of them as Options.MaxToolRounds does. A limit the agent was given bounds its subagents.
+func (a *Agent) SubagentRounds(own int) int {
+	limit := a.options.MaxToolRounds
+	if limit <= 0 {
+		return own
+	}
+	if own = cmp.Or(own, maxToolRounds); own < 0 || own > limit {
+		return limit
+	}
+	return own
+}
+
+// SpendSubagentRound counts a subagent's tool round on the turn as one of the agent's own, and
+// reports whether there was one to spend. An agent that was given no limit keeps its default
+// for itself, and its subagents spend none of it.
+func (a *Agent) SpendSubagentRound() bool {
+	if a.options.MaxToolRounds <= 0 {
+		return true
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	// The round the subagent was called in is not counted until it is answered.
+	if a.toolRounds+1 >= a.options.MaxToolRounds {
+		return false
+	}
+	a.toolRounds++
+	return true
+}
+
+// ShowSubagentTool sends the start or the end of a call an inline subagent made, after what the
+// agent sent of its own call to the subagent. The model is told only what the subagent answers.
+// ctx is the call's.
+func (a *Agent) ShowSubagentTool(ctx context.Context, event Event) {
+	switch typed := event.(type) {
+	case ToolStarted:
+		if a.options.OnToolStarted != nil {
+			a.options.OnToolStarted(typed)
+		}
+	case ToolRan:
+		if typed.Err != nil {
+			a.mu.Lock()
+			closing := a.closed
+			a.mu.Unlock()
+			// As in executeTool: a call that Close aborted is ended by the conversation.
+			if closing && ctx.Err() != nil {
+				return
+			}
+			typed.Result, typed.Err = toldFailure(typed.Err), toolTold{typed.Err}
+			event = typed
+		}
+	}
+	a.emitter.Send(event)
+}
+
 // nativeToolRoundLocked counts a tool round when the model gets the result of a call of the
 // batch round. All the calls of one batch are one round, and a call with no round is a round
 // of its own. It returns true when the model's reply to this result must answer without
@@ -425,6 +483,21 @@ type toolTold struct{ err error }
 
 func (t toolTold) Error() string { return harness.ToolFailure(t.err) }
 func (t toolTold) Unwrap() error { return t.err }
+
+// toldAs is err in the words the model is to read, which errors.Is still matches as err. The
+// operator's log line reads err's own words (loggedTool).
+type toldAs struct {
+	said string
+	err  error
+}
+
+func (t toldAs) Error() string { return t.said }
+func (t toldAs) Unwrap() error { return t.err }
+
+// toldFailure is what the model is told of a call that failed with err.
+func toldFailure(err error) string {
+	return fmt.Sprintf(didNotWork+"%s. Tell the caller, in your own words.", harness.ToolFailure(err))
+}
 
 // answeredSinceCaller returns the result of an identical call, the same tool with the same
 // arguments, already answered since the caller last spoke, while no call since may have
@@ -844,6 +917,7 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 	a.mu.Lock()
 	delete(a.toolsRunning, requested.Call.ID)
 	delete(a.toolUpdates, requested.Call.ID)
+	a.hurryUpdateLocked()
 	charged := a.chargedLocked(ctx, a.toolScheduled[requested.Call.ID])
 	current := a.harness
 	a.mu.Unlock()
@@ -861,7 +935,12 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 	var reported error
 	if err != nil {
 		reported = toolTold{err}
-		parts = llm.TextParts(fmt.Sprintf(didNotWork+"%s. Tell the caller, in your own words.", reported))
+		parts = llm.TextParts(toldFailure(err))
+	}
+	// An interrupt that cuts the introduction, or comes right after it, also cancels ctx, but the people on the call
+	// must still get an answer.
+	dropped := func() bool {
+		return ctx.Err() != nil && !errors.Is(err, errIntroductionCut) && !errors.Is(err, errPersonLeft) && !errors.Is(err, errPersonRefused)
 	}
 	noPerson := slices.ContainsFunc(alwaysTold, func(told error) bool { return errors.Is(err, told) })
 	result := llm.TextOf(parts)
@@ -872,10 +951,8 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 	}
 	// A model that keeps asking for a refused transfer must stop, even with no limit on tool rounds.
 	follows = follows || noPerson && a.toolRounds < maxToolRounds
-	// The model may still read "still running" for a transfer whose person has joined, so it is told.
-	dropped := ctx.Err() != nil && !errors.Is(err, errIntroductionCut)
-	a.resolveToolLocked(requested.Call, parts, hold, dropped)
-	if !left && !a.native() && ctx.Err() == nil && follows {
+	a.resolveToolLocked(requested.Call, parts, hold, dropped())
+	if !left && !a.native() && !dropped() && follows {
 		a.toolReply = true
 	}
 	answered := hold != nil && hold.answered
@@ -915,7 +992,7 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 	// follow-up turn to queue because the model speaks the moment it has the result.
 	if model := a.speech(); model != nil {
 		defer a.noteToolDone(hold)
-		if ctx.Err() == nil && answered {
+		if !dropped() && answered {
 			// The model cancelled this call (sts.ToolCancel) and accepts no answer to it, so the result
 			// goes as a prompt. The prompt waits outside the call, since a lost model session is only
 			// reopened once no call is running.
@@ -926,7 +1003,7 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 					a.promptLate(requested.Call, result)
 				})
 			}
-		} else if ctx.Err() == nil {
+		} else if !dropped() {
 			a.mu.Lock()
 			a.nativeAwaiting = true
 			// A call refused past the limit opens no round of its own, so the reply it came in stays refused.
@@ -955,7 +1032,7 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 					a.logger.Warn("could not deliver a tool result while the speech session was being replaced", "error", err)
 				} else if !capabilities.Resumable && capabilities.Tools {
 					a.loseNativeWrite(model, err)
-				} else {
+				} else if !a.deliveredUnpaidRefusal(model, err) {
 					a.fail(err, "sts")
 				}
 			}
@@ -974,7 +1051,7 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 	a.noteToolDone(hold)
 	// A tool that left the call did so before the caller's speech cancelled ctx, so the
 	// agent still goes.
-	if ctx.Err() != nil && !left {
+	if dropped() && !left {
 		a.respondQueued()
 		return
 	}
@@ -1019,7 +1096,8 @@ func (a *Agent) promptLate(call llm.ToolCall, result string) {
 			return
 		}
 	}
-	if err := a.Prompt(a.ctx, fmt.Sprintf(lateResult, call.Name, call.ID)+"\n"+result); err != nil {
+	session := a.speech()
+	if err := a.promptSession(session, fmt.Sprintf(lateResult, call.Name, call.ID)+"\n"+result); err != nil && !a.deliveredUnpaidRefusal(session, err) {
 		a.fail(err, "sts")
 	}
 }
@@ -1049,6 +1127,10 @@ func (a *Agent) loggedTool(report ToolReport, err error) []any {
 	}
 	if err != nil && report.Connector == "" && !report.Client {
 		message = err.Error()
+		// The model read other words than the error's own (toldOfRun); the operator reads the error.
+		if told, ok := errors.AsType[toldAs](err); ok {
+			message = told.err.Error()
+		}
 	}
 	fields = append(fields, "success", code == "", "error_code", code)
 	if message != "" {
@@ -1120,7 +1202,10 @@ func (a *Agent) callTool(ctx context.Context, call llm.ToolCall) ([]llm.ContentP
 		}
 		return nil, false, err
 	}
-	if a.native() && (call.Name == delegateSkill || call.Name == cancelSkill) {
+	if spend := a.options.SpendToolRound; spend != nil && !spend(call.TurnID) {
+		return nil, false, errSharedRoundsSpent
+	}
+	if a.nativeDelegationTool(call.Name) {
 		return a.nativeDelegate(ctx, call)
 	}
 
@@ -1196,6 +1281,9 @@ func (a *Agent) callTool(ctx context.Context, call llm.ToolCall) ([]llm.ContentP
 	return result, false, err
 }
 
+// errSharedRoundsSpent refuses a call when Options.SpendToolRound has no round for it.
+var errSharedRoundsSpent = harness.Correctable(errors.New("no tool rounds are left: answer with what you have"))
+
 // errToolRoundsSpent refuses a native call made after the turn's last tool round. It gives the
 // model the same AnswerNow note the cascade's last reply gets, without its final period, since
 // executeTool adds a sentence of its own after it.
@@ -1203,33 +1291,41 @@ var errToolRoundsSpent = harness.Correctable(errors.New(strings.TrimSuffix(harne
 
 // errNobodyAnswered says that nobody picked up a warm transfer in time.
 var errNobodyAnswered = harness.Correctable(errors.New("nobody answered the transfer, so you are still on the call " +
-	"with the caller. You can try again if the caller wants you to"))
+	"with the caller"))
 
 // errTransferring refuses a transfer asked for while a warm one is not over.
-var errTransferring = harness.Correctable(errors.New("another transfer is still in progress. " +
-	"Wait for its result before you start a new one"))
+var errTransferring = harness.Correctable(errors.New("another transfer in this conversation is still in " +
+	"progress. You cannot start a new one until it ends"))
 
 // errStillRinging refuses a transfer asked for soon after an interrupt ended the wait of a warm one.
-var errStillRinging = harness.Correctable(errors.New("the phone from your last transfer may still be ringing. " +
+var errStillRinging = harness.Correctable(errors.New("the phone from the last transfer may still be ringing. " +
 	"Wait a minute before you start a new transfer"))
 
-// errCallerNotAsked refuses a warm transfer when the caller has not spoken since the last one that
-// nobody answered.
-var errCallerNotAsked = harness.Correctable(errors.New("nobody answered your last transfer, and the caller has not spoken " +
-	"since. Say that nobody answered and ask what they want before you try again"))
+// errCallerNotAsked refuses a warm transfer when the last one left the agent on the call and nobody has
+// spoken since.
+var errCallerNotAsked = harness.Correctable(errors.New("the last transfer did not finish, and the caller has not spoken " +
+	"since. Say what happened and ask what they want before you try again"))
 
-// errTooManyUnreached is the result of the last warm transfer that maxUnreached allows, if it
-// reaches nobody too, and refuses each one after it.
-var errTooManyUnreached = harness.Correctable(fmt.Errorf("%d transfers in this conversation did not reach a person, so you cannot "+
-	"start another one. Offer the caller something else", maxUnreached))
+// errTooManyUnfinished ends the result of the last warm transfer that maxUnfinished allows, and refuses each
+// one after it.
+var errTooManyUnfinished = harness.Correctable(fmt.Errorf("%d transfers in this conversation did not finish, so you cannot "+
+	"start another one. Offer the caller something else", maxUnfinished))
 
-// errIntroductionCut says that the person has joined, but speech cut the introduction short.
+// errIntroductionCut says that the person has joined, but the introduction did not play to its end.
 var errIntroductionCut = harness.Correctable(errors.New("the person you transferred the caller to is on the call, but your " +
 	"introduction was interrupted"))
 
+// errPersonLeft says that the person has joined, but left before the end of the introduction.
+var errPersonLeft = harness.Correctable(errors.New("the person you transferred the caller to joined and then left, so you are " +
+	"still on the call with the caller"))
+
+// errPersonRefused says that the person has joined and heard the introduction, but refused to take the caller.
+var errPersonRefused = harness.Correctable(errors.New("the person you transferred the caller to is on the call, but did not " +
+	"accept the transfer, so you are still on the call with the caller"))
+
 // alwaysTold are the failures of a transfer that earn a reply in a follow-up turn too, where a
 // transfer normally earns none (followsTool). Without one the caller hears only silence.
-var alwaysTold = []error{errNobodyAnswered, errTransferring, errStillRinging, errCallerNotAsked, errTooManyUnreached}
+var alwaysTold = []error{errNobodyAnswered, errTransferring, errStillRinging, errCallerNotAsked, errTooManyUnfinished, errIntroductionCut, errPersonLeft, errPersonRefused}
 
 // notOffered is the refusal of a call for a tool the model was not offered. It names only the
 // tool the model asked for, since a tool the session hides must not be described to it.
@@ -1274,9 +1370,9 @@ func (a *Agent) refusedTransfer(record []llm.Message, call llm.ToolCall, told st
 }
 
 // offeredTool is the tool called name as the model is offered it now, the native model's
-// delegation pair included.
+// delegation tools included when offered.
 func (a *Agent) offeredTool(name string) (harness.Tool, bool) {
-	if a.native() && (name == delegateSkill || name == cancelSkill) {
+	if a.nativeDelegationTool(name) {
 		return harness.Tool{Name: name}, true
 	}
 	return a.availableTools().Lookup(name)
@@ -1338,13 +1434,12 @@ func (a *Agent) availableTools() harness.Tools {
 
 // loadsSkills reports whether this agent's skills are read by the model holding the
 // conversation rather than handed to a subagent: a written conversation with skills and no
-// subagent. A tool of the caller's own by the same name keeps the name.
+// subagent. A tool of the caller's own by the same name, offered or deferred, keeps the name.
 func (a *Agent) loadsSkills() bool {
 	if !a.options.Text || a.options.SubagentTarget != "" || len(a.options.Skills.Skills) == 0 {
 		return false
 	}
-	_, declared := a.tools().Lookup(harness.LoadSkillTool)
-	return !declared
+	return !a.callerHas(harness.LoadSkillTool)
 }
 
 // loadSkill hands the model a skill's instructions to follow itself, or with a path one of
@@ -1386,13 +1481,12 @@ func (a *Agent) loadSkill(ctx context.Context, call llm.ToolCall) (string, error
 
 // runsCode reports whether the model holding a written conversation runs code itself: it
 // has a sandbox and no subagent to hand code to. A tool of the caller's own by the same
-// name keeps the name.
+// name, offered or deferred, keeps the name.
 func (a *Agent) runsCode() bool {
 	if !a.options.Text || a.options.SubagentTarget != "" || a.options.Sandbox == nil {
 		return false
 	}
-	_, declared := a.tools().Lookup(sandbox.ToolName)
-	return !declared
+	return !a.callerHas(sandbox.ToolName)
 }
 
 // connected are the sandbox's late grants' bindings the user has connected by now
@@ -1420,14 +1514,42 @@ func (a *Agent) runCode(ctx context.Context, call llm.ToolCall) (string, []sandb
 		return "", nil, nil, harness.Correctable(fmt.Errorf("agent: could not read the run_code arguments: %w", err))
 	}
 	if err := a.writeSkillFiles(ctx); err != nil {
+		if told := toldOfRun(err); told != nil {
+			return "", nil, nil, told
+		}
 		return "", nil, nil, fmt.Errorf("agent: could not put the skills' files in the sandbox: %w", err)
 	}
 	result, err := a.options.Sandbox.Run(ctx, arguments.Code, arguments.Files)
+	if told := toldOfRun(err); told != nil {
+		return "", nil, nil, told
+	}
 	if err != nil {
 		return "", nil, nil, fmt.Errorf("agent: could not run the code: %w", err)
 	}
 	said, files := harness.HandBack(ctx, a.options.Publish, result, a.logger)
 	return said, files, result.Refused, nil
+}
+
+// toldOfRun is what the model is told of a sandbox that would not run its code, when it may be
+// told more than that the tool failed: the organization runs as many sandboxes as its limits
+// allow, which a sandbox being made or started again for the skills' files meets too, or the
+// code ran past its timeout. It is nil for any other failure.
+func toldOfRun(err error) error {
+	if busy, refused := errors.AsType[*policy.SandboxesBusy](err); refused {
+		// The model is told the limit and nothing else of the organization, since the person it
+		// talks to may be the customer's end user. The developer's log keeps err's own words.
+		if busy.Most == 0 {
+			return harness.Correctable(toldAs{"this organization may not run sandboxes, so the code cannot run. " +
+				"Do not try again", err})
+		}
+		return harness.Correctable(toldAs{"no sandbox is free to run the code: the organization already runs " +
+			sandbox.Count(busy.Most, "sandbox") + " at the same time, which is its limit. Try again when one of them stops", err})
+	}
+	if timeout, stopped := errors.AsType[*sandbox.TimedOut](err); stopped {
+		return harness.Correctable(toldAs{"the code ran longer than " + sandbox.Words(timeout.After) +
+			" and was stopped, so nothing it printed came back. Make it do less in one run", err})
+	}
+	return nil
 }
 
 // writeSkillFiles puts the files of each skill loaded so far that brought scripts into the
@@ -1491,8 +1613,9 @@ func (a *Agent) ToolDefinitions() []llm.Tool { return a.availableTools().Request
 // A warm transfer waits for the human to be on the call before saying anything, because a
 // summary spoken to an empty seat introduces nobody. Everyone in the call hears it, the
 // caller included, which is why the model is told to write it as though they were listening.
-// When nobody answers, the agent stays with the caller.
-func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, error) {
+// When nobody answers, the agent stays with the caller. The agent does not stop the summary when people
+// speak, and it leaves after the whole summary has played, unless the person refused to take the caller.
+func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (told string, left bool, err error) {
 	var arguments transferArguments
 	if err := json.Unmarshal([]byte(call.Arguments), &arguments); err != nil {
 		return "", false, harness.Correctable(fmt.Errorf("agent: could not read the transfer arguments: %w", err))
@@ -1533,15 +1656,20 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 	known := a.heardSoFar()
 	leg, err := a.options.Telephony.Transfer(ctx, arguments.To, ring)
 	dialled := time.Now()
-	arrived := warm && err == nil && a.awaitArrival(ctx, known, arrivalTimeout)
+	var joined []string
+	if warm && err == nil {
+		joined = a.awaitArrival(ctx, known, arrivalTimeout)
+	}
 	if warm && ctx.Err() != nil {
-		if !a.arrived(known) {
+		// The wait returns nobody once the interrupt has ended it, so who is heard now counts too.
+		if len(joined) == 0 && !a.arrived(known) {
 			a.options.Telephony.StopRinging(ctx, leg)
 			// The dialled phone may keep ringing, since some vendors cannot hang up and an interrupted
 			// dial returns no leg. Whoever answers must not be counted as the person of the next transfer.
 			a.transfers.interrupted(dialled.Add(arrivalTimeout))
+			return "", false, ctx.Err()
 		}
-		return "", false, ctx.Err()
+		return "", false, a.keptByTransfer(ctx.Err())
 	}
 	if err != nil {
 		if len(a.options.Destinations) > 0 {
@@ -1552,19 +1680,16 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 		return "", false, fmt.Errorf("agent: transfer to %s: %w", arguments.To, err)
 	}
 	if warm {
-		if !arrived {
+		if len(joined) == 0 {
 			a.logger.Info("nobody answered the transfer in time, so the agent stays on the call", "to", arguments.To)
 			a.options.Telephony.StopRinging(ctx, leg)
-			if a.transfers.unanswered() {
-				return "", false, errTooManyUnreached
-			}
-			return "", false, errNobodyAnswered
+			return "", false, a.keptByTransfer(errNobodyAnswered)
 		}
-		// From here, speech over the summary cancels the transfer again, so the agent stays on the
-		// call.
 		a.mu.Lock()
-		// Another tool call with the same id may have finished and removed this hold.
-		if hold := a.toolHolds[call.ID]; hold != nil {
+		if strings.TrimSpace(arguments.Summary) != "" {
+			a.introduction = &introduction{ctx: ctx, known: known}
+		} else if hold := a.toolHolds[call.ID]; hold != nil {
+			// Another tool call with the same id may have finished and removed this hold.
 			hold.cancels = true
 		}
 		a.mu.Unlock()
@@ -1586,15 +1711,33 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 		return "The caller has been transferred and you have left the call.", true, nil
 	}
 
+	defer func() {
+		if !left {
+			a.mu.Lock()
+			a.introduction = nil
+			a.mu.Unlock()
+			err = a.keptByTransfer(err)
+		}
+	}()
+	a.awaitGreeting(ctx)
+	if ctx.Err() != nil || a.allLeft(joined) {
+		return "", false, a.introductionCut(joined)
+	}
 	turnID := handoffPrefix + turnStamp()
 	a.lockAfterAbandoningGenerating()
+	a.introduction.asked = true
+	if !a.native() {
+		a.introduction.turn = turnID
+	}
 	a.speakingTurn = turnID
 	a.clearTailHeardLocked()
 	a.mu.Unlock()
 	a.turns.started(turnID, kindHandoff)
 
-	finishCtx := ctx
-	var cancelFinish context.CancelFunc
+	// A model or a voice that drops the introduction must not keep the agent on the call forever, since
+	// people cannot stop it by speaking.
+	finishCtx, cancelFinish := context.WithTimeout(ctx, goodbyeLength)
+	defer cancelFinish()
 	// A native model has no way to read the summary out, so it is asked to introduce the
 	// caller from it instead.
 	if model := a.speech(); model != nil {
@@ -1613,11 +1756,7 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 			a.mu.Unlock()
 			return "", false, fmt.Errorf("agent: speak the handover summary: %w", err)
 		}
-		// Bound the wait so a provider that drops or rejects the prompt asynchronously
-		// cannot keep the agent on the call forever after the human has joined.
-		finishCtx, cancelFinish = context.WithTimeout(ctx, goodbyeLength)
-		defer cancelFinish()
-	} else if err := a.speakWhole(turnID, summary); err != nil {
+	} else if err := a.speakSummary(finishCtx, turnID, summary); err != nil {
 		a.mu.Lock()
 		if a.speakingTurn == turnID {
 			a.speakingTurn = ""
@@ -1629,24 +1768,83 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 		}
 	}
 	// Finish can return nil because the interruption made the agent quiet, so ctx is checked too.
-	if err := cmp.Or(a.Finish(finishCtx), ctx.Err()); err != nil {
-		a.mu.Lock()
-		if a.speakingTurn == turnID {
-			a.nativeAwaiting = false
-			a.speakingTurn = ""
-			a.saying = ""
-		}
-		a.mu.Unlock()
-		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-			a.logger.Warn("handover summary did not finish in time, leaving the call", "to", arguments.To)
-			return "The caller has been transferred and you have left the call.", true, nil
-		}
-		if a.ctx.Err() == nil {
-			return "", false, errIntroductionCut
-		}
-		return "", false, fmt.Errorf("agent: finish the handover summary: %w", err)
+	err = cmp.Or(a.finishUnless(finishCtx, func() bool { return a.abandonedTurn(turnID) }), ctx.Err())
+	if err == nil {
+		a.awaitDecision(ctx, joined)
+		err = ctx.Err()
+	}
+	if ctx.Err() != nil && a.ctx.Err() == nil {
+		// An API interrupt cancels ctx before it stops the reply. We clear the turn below, so Interrupt would
+		// not find the reply, and we stop it here.
+		a.abandonReply(stt.Participant{}, func(speaking string) bool { return speaking == turnID }, interruption{cause: causeAPI}, false)
+	}
+	gone, refused := a.allLeft(joined), a.refused()
+	late := errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil
+	if (gone || refused) && errors.Is(err, context.DeadlineExceeded) {
+		// The agent stays, so it must not go on with a summary that has nobody to hear it.
+		a.abandonReply(stt.Participant{}, nil, interruption{}, false)
+	}
+	a.mu.Lock()
+	introduced := err == nil && a.introducedLocked()
+	if a.introduction.awaited() {
+		a.nativeAwaiting = false
+	}
+	if !introduced && a.speakingTurn == turnID {
+		a.speakingTurn = ""
+		a.saying = ""
+	}
+	a.mu.Unlock()
+	switch {
+	case gone || !introduced && !late:
+		return "", false, a.introductionCut(joined)
+	case refused:
+		a.logger.Info("the person did not accept the transfer, so the agent stays on the call", "to", arguments.To)
+		a.act(a.converse.Weighed(known))
+		return "", false, errPersonRefused
+	case late:
+		a.logger.Warn("handover summary did not finish in time, leaving the call", "to", arguments.To)
+		return "The caller has been transferred and you have left the call.", true, nil
 	}
 	return "The caller has been introduced and transferred, and you have left the call.", true, nil
+}
+
+// keptByTransfer counts a warm transfer that did not hand the caller over. It returns err with what
+// the model may do next.
+func (a *Agent) keptByTransfer(err error) error {
+	if a.ctx.Err() != nil {
+		// The app stopped voice during the transfer. It counts towards the limit, but the next agent may transfer
+		// before anybody speaks.
+		a.transfers.interrupted(time.Time{})
+		return err
+	}
+	if a.transfers.keptAgent() {
+		if !errors.Is(err, harness.ErrCorrectable) {
+			// The text below hides this failure from the model, and so from the log of the tool call too.
+			a.logger.Error("the last transfer that the limit allows failed", "error", err)
+		}
+		return fmt.Errorf("%w. %w", toolTold{err}, errTooManyUnfinished)
+	}
+	if errors.Is(err, errNobodyAnswered) || errors.Is(err, errPersonLeft) {
+		return fmt.Errorf("%w. You can try again if the caller wants you to", err)
+	}
+	return err
+}
+
+// speakSummary gives the voice the summary, and waits for the voice to take it until ctx ends. A voice
+// whose connection is stuck can block speakWhole for much longer.
+func (a *Agent) speakSummary(ctx context.Context, turnID, summary string) error {
+	taken := make(chan error, 1)
+	a.running.Add(1)
+	goroutine.Go(a.ctx, func() {
+		defer a.running.Done()
+		taken <- a.speakWhole(turnID, summary)
+	})
+	select {
+	case err := <-taken:
+		return err
+	case <-ctx.Done():
+		return nil
+	}
 }
 
 // endCall hangs up once the goodbye the model said with the call has been heard. The
@@ -2082,14 +2280,15 @@ func (a *Agent) heardSoFar() map[string]struct{} {
 	return known
 }
 
-// awaitArrival waits up to timeout for a voice the agent had not heard before, reporting
-// whether one arrived.
+// awaitArrival waits up to timeout for a voice the agent had not heard before, and returns
+// who arrived. The transfer keeps these ids, since a transcriber that stops takes its person
+// off the list of listeners while they are still on the call.
 //
 // Someone joining is not announced to the agent, but the first thing a person does on
 // answering a call is say hello, and a participant the agent has never heard is a
 // participant who has just started talking. That is close enough to an arrival to introduce
 // the caller to.
-func (a *Agent) awaitArrival(ctx context.Context, known map[string]struct{}, timeout time.Duration) bool {
+func (a *Agent) awaitArrival(ctx context.Context, known map[string]struct{}, timeout time.Duration) []string {
 	deadline, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
@@ -2100,31 +2299,42 @@ func (a *Agent) awaitArrival(ctx context.Context, known map[string]struct{}, tim
 		select {
 		case <-deadline.Done():
 			// Somebody may have spoken since the last check.
-			return ctx.Err() == nil && a.arrived(known)
+			if ctx.Err() != nil {
+				return nil
+			}
+			return a.newcomers(known)
 		case <-ticker.C:
-			if a.arrived(known) {
-				return true
+			if joined := a.newcomers(known); len(joined) > 0 {
+				return joined
 			}
 		}
 	}
 }
 
 // arrived reports whether anyone is being listened to who was not before.
-func (a *Agent) arrived(known map[string]struct{}) bool {
+func (a *Agent) arrived(known map[string]struct{}) bool { return len(a.newcomers(known)) > 0 }
+
+// newcomers returns who is being listened to now and was not before.
+func (a *Agent) newcomers(known map[string]struct{}) []string {
+	var joined []string
+	for id := range a.heardSoFar() {
+		if _, heard := known[id]; !heard {
+			joined = append(joined, id)
+		}
+	}
+	return joined
+}
+
+// allLeft reports whether everybody who joined for a transfer has left the call. It asks who left and
+// not who is listened to, since a transcriber can stop while the person is still there. A voice first heard
+// after they joined does not count, since it can be the caller's.
+func (a *Agent) allLeft(joined []string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-
-	for id := range a.listeners {
-		if _, heard := known[id]; !heard {
-			return true
-		}
-	}
-	for id := range a.arrivals {
-		if _, heard := known[id]; !heard {
-			return true
-		}
-	}
-	return false
+	return !slices.ContainsFunc(joined, func(id string) bool {
+		_, left := a.departed[id]
+		return !left
+	})
 }
 
 // toolScope deliberately extracts only recognized routing labels, never raw arguments.

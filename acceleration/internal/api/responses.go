@@ -497,7 +497,7 @@ func (s *Server) registerResponses(route *apirouting.Router) {
 			"409": errorResponse("The request_id is already in use, or the conversation cannot have a regenerate or an edit now"),
 			"503": errorResponse("The router cannot write the queued messages of the conversation to Stream Chat now"),
 		},
-		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone},
 	}, s.createResponse))
 	route.Get("/agents/sessions/{id}/responses/items", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listResponseItems",
@@ -596,7 +596,7 @@ type AgentResponseItem struct {
 	At         time.Time               `json:"at"`
 	Kind       AgentResponseItemKind   `json:"kind" enum:"said,thought,tool_call,tool_result,answer,blocked,error"`
 	Ordinal    int                     `json:"ordinal" doc:"The position of the item in the response."`
-	Payload    *map[string]interface{} `json:"payload,omitempty" doc:"The data of the item that the text field cannot contain, for example the arguments of a tool, the reason of a guardrail, or the ID that connects a tool call to its result."`
+	Payload    *map[string]interface{} `json:"payload,omitempty" doc:"The data of the item that the text field cannot contain, for example the arguments of a tool, the reason of a guardrail, the ID that connects a tool call to its result, or the incomplete_reason of an answer that the model did not finish. For a call that an inline subagent made, parent_call_id is the ID of the call to the subagent."`
 	ResponseId string                  `json:"response_id"`
 	SessionId  *string                 `json:"session_id,omitempty"`
 	Text       *string                 `json:"text,omitempty"`

@@ -42,7 +42,7 @@ func (s *OptionsSuite) TestRetentionOfNoneIsAWindowOfZero() {
 }
 
 func (s *OptionsSuite) TestAnUndeclaredRetentionHasNoWindow() {
-	for _, retention := range []Retention{"", RetentionUnspecified, RetentionUnknown, "a while", "-1d"} {
+	for _, retention := range []Retention{"", RetentionUnspecified, RetentionUnknown, "a while", "-1d", "106752d", "213505d", "99999999999999999999d"} {
 		_, ok := retention.Window()
 		s.Falsef(ok, "%q should say nothing about how long anything is kept", retention)
 	}
@@ -99,6 +99,22 @@ func (s *OptionsSuite) TestAPolicyCannotRequireWhatItCannotMeasure() {
 	s.False(DataPolicy{Retention: "soon"}.Valid())
 	s.True(DataPolicy{Retention: RetentionNone}.Valid())
 	s.True(DataPolicy{}.Valid())
+}
+
+func (s *OptionsSuite) TestABAAIsRequiredWhenEitherPolicyRequiresOne() {
+	s.True(DataPolicy{HIPAA: yes()}.Asks())
+	s.False(DataPolicy{HIPAA: no()}.Asks())
+	s.True(DataPolicy{HIPAA: no()}.Stricter(DataPolicy{HIPAA: yes()}).NeedsBAA())
+	s.True(DataPolicy{HIPAA: yes()}.Stricter(DataPolicy{HIPAA: no()}).NeedsBAA())
+	s.False(DataPolicy{}.Stricter(DataPolicy{HIPAA: no()}).NeedsBAA())
+}
+
+func (s *OptionsSuite) TestAHandlingOnACustomersKeyHasItsOwnRetention() {
+	granted := DataHandling{TrainsOnData: ClaimNo, Retention: RetentionNone, OwnKeyRetention: "30d"}
+
+	s.Equal(Retention("30d"), granted.OnOwnKey().Retention)
+	s.Equal(RetentionNone, DataHandling{Retention: RetentionNone}.OnOwnKey().Retention)
+	s.False(DataHandling{TrainsOnData: ClaimNo, Retention: RetentionNone, OwnKeyRetention: "soon"}.Valid())
 }
 
 func (s *OptionsSuite) TestAHandlingIsOnlyDeclaredWhenBothHalvesAre() {

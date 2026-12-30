@@ -7,20 +7,22 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/assemblyai"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/breeze"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/cartesia"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/elevenlabs"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/fish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/gemini"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/inworld"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/mistral"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/mock"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/s2pro"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/speechify"
 )
 
-// elevenlabsTTSBaseURL turns an HTTP(S) regional base URL (from router.yaml, e.g.
-// https://api.eu.residency.elevenlabs.io) into ElevenLabs' streaming WebSocket base URL.
-func elevenlabsTTSBaseURL(baseURL string) string {
+// websocketBaseURL turns an HTTP(S) regional base URL (from router.yaml, e.g.
+// https://api.eu.residency.elevenlabs.io) into the vendor's streaming WebSocket base URL.
+func websocketBaseURL(baseURL string) string {
 	switch {
 	case strings.HasPrefix(baseURL, "https://"):
 		return "wss://" + strings.TrimPrefix(baseURL, "https://")
@@ -51,7 +53,7 @@ func DefaultRegistry() *Registry {
 
 		options := elevenlabs.Options{
 			APIKey:     spec.APIKey,
-			BaseURL:    elevenlabsTTSBaseURL(spec.BaseURL),
+			BaseURL:    websocketBaseURL(spec.BaseURL),
 			Model:      spec.Model,
 			VoiceID:    voiceOr(settings.VoiceID, spec.Voice),
 			Language:   firstLanguage(spec.LanguageHints),
@@ -139,6 +141,41 @@ func DefaultRegistry() *Registry {
 		})
 	})
 
+	registry.Register(assemblyai.ProviderName, func(spec routing.Spec) (tts.TTS, error) {
+		options := assemblyai.Options{
+			Model:    spec.Model,
+			VoiceID:  spec.Voice,
+			Language: firstLanguage(spec.LanguageHints),
+			Logger:   spec.Logger,
+		}
+		// An instance in another region names its host as an https base URL, the shape
+		// router.yaml takes for every endpoint, and the socket is served under it.
+		if spec.BaseURL != "" {
+			options.URL = websocketBaseURL(strings.TrimSuffix(spec.BaseURL, "/")) + assemblyai.Path
+		}
+		provider, err := assemblyai.New(options)
+		// A language, voice shape or sample rate this model cannot take is the caller's to
+		// change, and says nothing about the model's health.
+		if errors.Is(err, assemblyai.ErrRefused) {
+			return nil, routing.Refused(err)
+		}
+		return provider, err
+	}, routing.OverrideBaseURL)
+	registry.Register(mistral.ProviderName, func(spec routing.Spec) (tts.TTS, error) {
+		settings := mistralSettings{}
+		if err := spec.Settings(&settings); err != nil {
+			return nil, err
+		}
+		return mistral.New(mistral.Options{
+			APIKey:   spec.APIKey,
+			BaseURL:  spec.BaseURL,
+			Model:    spec.Model,
+			Voice:    voiceOr(settings.VoiceID, spec.Voice),
+			Language: firstLanguage(spec.LanguageHints),
+			Logger:   spec.Logger,
+		})
+	}, routing.OverrideAPIKey, routing.OverrideBaseURL)
+
 	return registry
 }
 
@@ -182,6 +219,12 @@ func elevenlabsRefusal(err error) error {
 		return routing.Refused(err)
 	}
 	return err
+}
+
+// mistralSettings is what a Mistral overwrite may set: a voice, so that an unknown field is
+// refused rather than dropped.
+type mistralSettings struct {
+	VoiceID string `json:"voice_id"`
 }
 
 // inworldSettings is what a caller can reach at Inworld through overwrites. DeliveryMode

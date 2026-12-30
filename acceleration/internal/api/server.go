@@ -178,6 +178,9 @@ type Options struct {
 	// ManageKeys holds the HS256 signing keys (kid -> secret) for Management API JWTs.
 	// Empty turns off /v1/manage/*: every management operation answers 400 not_configured.
 	ManageKeys auth.KeySet
+	// SigningKeys are the proxy's HS256 keys (ROUTER_AUTH_SIGNING_KEYS). In proxy mode they check the
+	// hook token that names a forwarded hook's app.
+	SigningKeys auth.KeySet
 	// ManageAuth optionally overrides the Management API authenticator built from ManageKeys.
 	ManageAuth auth.ManageAuthenticator
 	// Documents reads the files a person sends with a question (createResponse files). Nil
@@ -419,6 +422,7 @@ type Server struct {
 	manageAuth       auth.ManageAuthenticator
 	authenticator    auth.Authenticator
 	authMode         auth.Mode
+	signingKeys      auth.KeySet
 	permissions      *permission.Checker
 	dataRetention    time.Duration
 	exportWritesWait time.Duration
@@ -456,12 +460,19 @@ type Server struct {
 	// minute per app. Placement by a number's country or a user's last shard names another shard for
 	// every such call or message, and no router reaches its nodes.
 	shardLogs quota.Throttle
+	// hookTokenLogs throttles the line a hook whose token was refused logs, to once a minute per
+	// route. The key is the route, never the token's key id, which a caller picks.
+	hookTokenLogs quota.Throttle
 	// restoreLogs throttles the line a backend's session logs when its config cannot be read to
 	// give back what a device's check took out, to once a minute per app.
 	restoreLogs quota.Throttle
 	// chatWriterLogs throttles the two warnings that chatWriterKind logs when it cannot read a writer's kind,
 	// to once a minute per app and read. Every message of a channel asks again while the store or Chat is down.
 	chatWriterLogs quota.Throttle
+	// eventsURLLogs throttles the line a GET of an OAuth client logs when the connector cannot be read
+	// to give the events URL, to once a minute per app. Every GET of a record with a provider app
+	// reads it again while the store is down.
+	eventsURLLogs quota.Throttle
 	// connectorSecrets seals consent attempts; credentials stores what a consent got. Both
 	// are nil when connectors are off.
 	connectorSecrets *auth.Sealer
@@ -599,6 +610,11 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 	if len(options.Routers) == 0 {
 		return nil, errors.New("api: at least one router is required")
 	}
+	// In proxy mode the signing keys also check the hook token, so a router without them would
+	// answer every forwarded hook with a 401 and say nothing about the cause.
+	if options.AuthMode == auth.Proxy && options.SigningKeys.Empty() {
+		return nil, errors.New("api: proxy mode requires signing keys")
+	}
 	// The events route queues a verified delivery on the forwarder. A nil *Forwarder in the
 	// interface would not be a nil interface.
 	var connectorEvents publish.Enqueuer[eventforward.Event]
@@ -697,6 +713,7 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		dashboardURL:       options.DashboardURL,
 		authenticator:      authenticator,
 		authMode:           authMode,
+		signingKeys:        options.SigningKeys,
 		permissions:        options.Permissions,
 		dataRetention:      retention,
 		exportWritesWait:   exportWritesWait,
@@ -1194,8 +1211,8 @@ func (s *Server) withRequestLog(routes *chi.Mux, next http.Handler) http.Handler
 		if failure.trace != "" {
 			fields = append(fields, "stack", failure.trace)
 		}
-		if failure.connector != "" {
-			fields = append(fields, "connector", failure.connector)
+		if note.Connector != "" {
+			fields = append(fields, "connector", note.Connector)
 		}
 		opName := failure.operation
 		if opName == "" && s.handOpNames != nil {

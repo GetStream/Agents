@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
@@ -40,7 +41,7 @@ const defaultBaseURL = "https://generativelanguage.googleapis.com/v1beta/openai/
 // defaultModel is used when the caller names no model. It is the same model llm-fast
 // prefers, so the provider does not give a second answer to the question of which Gemini a
 // conversation gets.
-const defaultModel = "gemini-3.8-flash"
+const defaultModel = "gemini-3.5-flash-lite"
 
 // unsignedCall is the signature Google accepts on calls it never made, so a conversation
 // a fallback continued on another model can come back here.
@@ -140,7 +141,7 @@ func capabilitiesFor(model string) llm.Capabilities {
 		}
 	}
 	if best == "" {
-		return fallbackCapabilities
+		return withVision(fallbackCapabilities)
 	}
 	return withVision(modelCapabilities[best])
 }
@@ -148,12 +149,13 @@ func capabilitiesFor(model string) llm.Capabilities {
 // outputCaps is the most each model writes to one response that sets no cap, thinking included:
 // "Max output" on https://aistudio.google.com/docs/models.
 var outputCaps = llm.OutputCaps{
-	"gemini-3.8-flash":  65_536,
-	"gemini-4-argon":    65_536,
-	"gemini-4-hydrogen": 65_536,
-	"gemini-4-neon":     65_536,
-	"gemini-4-carbon":   65_536,
-	"gemini-helium":     65_536,
+	"gemini-3.5-flash-lite": 65_536,
+	"gemini-3.8-flash":      65_536,
+	"gemini-4-argon":        65_536,
+	"gemini-4-hydrogen":     65_536,
+	"gemini-4-neon":         65_536,
+	"gemini-4-carbon":       65_536,
+	"gemini-helium":         65_536,
 }
 
 // LLM is a Gemini model that knows the most one response may bill. Its model is the name the
@@ -258,11 +260,7 @@ func New(options Options) (*LLM, error) {
 		}
 		ts := options.TokenSource
 		if ts == nil {
-			var err error
-			ts, err = google.DefaultTokenSource(context.Background(), vertexScope)
-			if err != nil {
-				return nil, stack.Wrap(fmt.Errorf("gemini: vertex credentials: %w", err))
-			}
+			ts = &lazyVertexTokenSource{}
 		}
 		baseURL := options.BaseURL
 		if !strings.Contains(baseURL, "/endpoints/openapi") {
@@ -301,4 +299,39 @@ func bounded(compat *openaicompat.LLM, err error) (*LLM, error) {
 		return nil, err
 	}
 	return &LLM{LLM: compat}, nil
+}
+
+// lazyVertexTokenSource resolves Google Application Default Credentials on first Token()
+// call rather than inside New(), so registry readiness probes never block on the GCE
+// metadata server and never cache an ADC discovery failure in Registry.ReadyAs.
+type lazyVertexTokenSource struct {
+	mu     sync.Mutex
+	source oauth2.TokenSource
+}
+
+func (l *lazyVertexTokenSource) Token() (*oauth2.Token, error) {
+	l.mu.Lock()
+	ts := l.source
+	l.mu.Unlock()
+	if ts == nil {
+		var err error
+		ts, err = google.DefaultTokenSource(context.Background(), vertexScope)
+		if err != nil {
+			l.mu.Lock()
+			ts = l.source
+			l.mu.Unlock()
+			if ts == nil {
+				return nil, stack.Wrap(fmt.Errorf("gemini: vertex credentials: %w", err))
+			}
+		} else {
+			l.mu.Lock()
+			if l.source == nil {
+				l.source = ts
+			} else {
+				ts = l.source
+			}
+			l.mu.Unlock()
+		}
+	}
+	return ts.Token()
 }

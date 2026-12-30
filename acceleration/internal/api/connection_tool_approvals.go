@@ -46,11 +46,13 @@ type approveConnectionToolsRequest struct {
 	Body ConnectionToolsApproval
 }
 
-// ApprovedConnectionTool is one tool an approve pinned (store.ApprovedTool).
+// ApprovedConnectionTool is one tool an approve or a taken tool edit pinned (store.ApprovedTool).
 type ApprovedConnectionTool struct {
-	Name                 string `json:"name"`
-	SchemaDigest         string `json:"schema_digest" doc:"The digest at which the tool is pinned now."`
-	PreviousSchemaDigest string `json:"previous_schema_digest,omitempty" doc:"The digest at which the tool was pinned before. It is absent if the tool had no pin for the current grant of the connection."`
+	Name                 string                 `json:"name"`
+	SchemaDigest         string                 `json:"schema_digest" doc:"The digest at which the tool is pinned now."`
+	PreviousSchemaDigest string                 `json:"previous_schema_digest,omitempty" doc:"The digest at which the tool was pinned before. It is absent if the tool had no pin for the current grant of the connection."`
+	Previous             *ConnectionToolVersion `json:"previous,omitempty" doc:"For tool_edit_taken, the tool as it was pinned before the edit. It is absent if the router did not keep the old text of the tool. A long version is kept in part: if its description and input schema together are longer than 64 KiB, description has the first 32 KiB and the last 32 KiB of that text with a marker of the bytes left out between them, and input_schema is absent. For (instructions), description is the text of the instructions."`
+	Taken                *ConnectionToolVersion `json:"taken,omitempty" doc:"For tool_edit_taken, the tool as the provider listed it. The router pinned this version. It is absent in a row that an earlier release of the router wrote without this text. A long version is kept in part: if its description and input schema together are longer than 64 KiB, description has the first 32 KiB and the last 32 KiB of that text with a marker of the bytes left out between them, and input_schema is absent. For (instructions), description is the text of the instructions."`
 }
 
 // ApprovedConnectionTools is what an approve pinned.
@@ -74,7 +76,8 @@ func (s *Server) registerToolApprovals(route *apirouting.Router) {
 			"sessions do not use the tool, and a validate gives needs_reapproval. This operation gives the tools back " +
 			"to sessions. An OAuth connection can also connect again, which starts a new grant. " +
 			"For a built-in connector, Stream can approve a new schema of a tool itself. Then sessions use the tool and you do not need this operation. " +
-			"That approval does not apply to a schema_digest that an agent config grants.\n\n" +
+			"For a custom connector, a connection with take_tool_edits set to true uses a changed tool with no approval. " +
+			"Neither Stream's approval nor take_tool_edits makes a session use a tool whose schema_digest an agent config grants.\n\n" +
 			"Each tool must be in the list of GET .../tools, with the schema_digest of that list. " +
 			"If a tool is not in the list, the response is a 400. If a schema_digest is different, the response is a 409. " +
 			"If a pin or the grant changes during the approval, the response is a 409. " +
@@ -100,9 +103,9 @@ func (s *Server) approveConnectionTools(ctx context.Context, request *approveCon
 	}
 	// What GET .../tools shows: the session compares its pins with what the provider lists
 	// when it opens, and a validate is how the caller reads that list.
-	listed := make(map[string]string, len(connection.CachedTools))
+	listed := make(map[string]store.ConnectorTool, len(connection.CachedTools))
 	for _, tool := range connection.CachedTools {
-		listed[tool.Name] = tool.SchemaDigest
+		listed[tool.Name] = tool
 	}
 	pins, err := s.store.ConnectorToolPins.Select(ctx, connection.ID, connection.ConnectedAt)
 	if err != nil {
@@ -116,15 +119,16 @@ func (s *Server) approveConnectionTools(ctx context.Context, request *approveCon
 			return nil, invalidRequest(fmt.Sprintf("the tool %q is in tools more than once", quote.Value(tool.Name)))
 		}
 		named[tool.Name] = true
-		digest, found := listed[tool.Name]
+		current, found := listed[tool.Name]
 		if !found {
 			return nil, invalidRequest(fmt.Sprintf("the connection has no tool with the name %q: validate the "+
 				"connection to get its current tools", quote.Value(tool.Name)))
 		}
-		if digest != tool.SchemaDigest {
+		if current.SchemaDigest != tool.SchemaDigest {
 			moved = append(moved, tool.Name)
 		}
-		approved = append(approved, store.ApprovedTool{Name: tool.Name, SchemaDigest: digest, PreviousSchemaDigest: pins[tool.Name]})
+		approved = append(approved, store.ApprovedTool{Name: tool.Name, SchemaDigest: current.SchemaDigest,
+			PreviousSchemaDigest: pins[tool.Name], Description: current.Description, InputSchema: current.InputSchema})
 	}
 	if len(moved) > 0 {
 		return nil, conflict(`the schema_digest is not current for the tools "` + strings.Join(moved, `", "`) +
@@ -154,7 +158,17 @@ func approvedTools(tools []store.ApprovedTool) []ApprovedConnectionTool {
 	}
 	shown := make([]ApprovedConnectionTool, 0, len(tools))
 	for _, tool := range tools {
-		shown = append(shown, ApprovedConnectionTool(tool))
+		shown = append(shown, ApprovedConnectionTool{Name: tool.Name, SchemaDigest: tool.SchemaDigest,
+			PreviousSchemaDigest: tool.PreviousSchemaDigest, Previous: toolVersion(tool.Previous), Taken: toolVersion(tool.Taken)})
 	}
 	return shown
+}
+
+// toolVersion returns definition as the API shows it, or nil when there is none.
+func toolVersion(definition *store.PinnedDefinition) *ConnectionToolVersion {
+	if definition == nil {
+		return nil
+	}
+	return &ConnectionToolVersion{Description: &definition.Description, InputSchema: definition.InputSchema,
+		SchemaDigest: definition.SchemaDigest}
 }

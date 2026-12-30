@@ -208,6 +208,12 @@ func (s *Server) createAgentConfig(ctx context.Context, request *createAgentConf
 	if failure, refused := approvalTitleRefusal(config.ToolGroups, testCopy.ToolGroups); refused {
 		return nil, failure
 	}
+	if failure, refused := builtInToolRefusal(config.ToolGroups, testCopy.ToolGroups); refused {
+		return nil, failure
+	}
+	if failure, refused := sandboxEntryRefusal(config.Sandbox.Options, testCopy.Sandbox.Options); refused {
+		return nil, failure
+	}
 	if message, ok := toolsComplaint(config); !ok {
 		return nil, invalidRequest(message)
 	}
@@ -226,7 +232,12 @@ func (s *Server) createAgentConfig(ctx context.Context, request *createAgentConf
 	} else if !ok {
 		return nil, invalidRequest(message)
 	}
-	if failure := s.liveSTTComplaint(config, store.AgentConfig{}); failure != nil {
+	if failure, refused, _, err := s.routerConfigTargets(ctx, customerID, config, testCopy); err != nil {
+		return nil, err
+	} else if refused {
+		return nil, failure
+	}
+	if failure := s.voiceModelComplaint(config, store.AgentConfig{}); failure != nil {
 		return nil, failure
 	}
 	if message, ok := s.llmFallbacksComplaint(config, nil); !ok {
@@ -237,7 +248,12 @@ func (s *Server) createAgentConfig(ctx context.Context, request *createAgentConf
 	} else if !ok {
 		return nil, invalidRequest(message)
 	}
-	if failure, refused := s.sandboxLimitsComplaint(ctx, customerID, config, nil); refused {
+	// A test copy carries the sandbox of the config it copies, which its limits already let through.
+	var copiedSandbox *savedSandbox
+	if testCopy.ID != "" {
+		copiedSandbox = sandboxOfConfig(testCopy)
+	}
+	if failure, refused := s.sandboxLimitsComplaint(ctx, customerID, config, copiedSandbox); refused {
 		return nil, failure
 	}
 	if failure, refused, err := s.routingPolicyRefusal(ctx, config); err != nil {
@@ -250,6 +266,11 @@ func (s *Server) createAgentConfig(ctx context.Context, request *createAgentConf
 	} else if !ok {
 		return nil, refusal
 	}
+	if failure, refused, err := s.dataRulesRefusal(ctx, config, nil); err != nil {
+		return nil, err
+	} else if refused {
+		return nil, failure
+	}
 	if err := s.store.AgentConfigs.Insert(ctx, &config); err != nil {
 		return nil, storeFailure(err, errAgentNameTaken)
 	}
@@ -258,6 +279,7 @@ func (s *Server) createAgentConfig(ctx context.Context, request *createAgentConf
 		ResourceType: store.AuditAgentConfig, ResourceID: config.ID, ResourceName: config.Name,
 		Action: store.AuditCreated, Changes: auditDiff(nil, stored),
 	})
+	s.syncChatRetentionForApp(ctx, customerID)
 	return &createAgentConfigResponse{Body: stored}, nil
 }
 
@@ -352,6 +374,14 @@ func (s *Server) tryUpdateAgentConfig(ctx context.Context, request *updateAgentC
 	if request.Body.LlmFallbacks == nil {
 		config.Models.LLMFallbacks = existing.Models.LLMFallbacks
 	}
+	// Kept for the same reason: a client that does not know the data policy must not let the
+	// agent's conversations reach a model it rules out by saving.
+	if request.Body.LlmDataPolicy == nil {
+		config.Models.LLMDataPolicy = existing.Models.LLMDataPolicy
+	}
+	if request.Body.Hipaa == nil {
+		config.HIPAA = existing.HIPAA
+	}
 	// Kept for the same reason: a client that does not know the list must not take away the
 	// agents this one hands work to by saving.
 	if request.Body.Agents == nil {
@@ -409,6 +439,12 @@ func (s *Server) tryUpdateAgentConfig(ctx context.Context, request *updateAgentC
 	if failure, refused := approvalTitleRefusal(config.ToolGroups, existing.ToolGroups); refused {
 		return nil, failure
 	}
+	if failure, refused := builtInToolRefusal(config.ToolGroups, existing.ToolGroups); refused {
+		return nil, failure
+	}
+	if failure, refused := sandboxEntryRefusal(config.Sandbox.Options, existing.Sandbox.Options); refused {
+		return nil, failure
+	}
 	if message, ok := toolsComplaint(config); !ok {
 		return nil, invalidRequest(message)
 	}
@@ -432,7 +468,12 @@ func (s *Server) tryUpdateAgentConfig(ctx context.Context, request *updateAgentC
 	} else if !ok {
 		return nil, invalidRequest(message)
 	}
-	if failure := s.liveSTTComplaint(config, existing); failure != nil {
+	if failure, refused, _, err := s.routerConfigTargets(ctx, customerID, config, existing); err != nil {
+		return nil, err
+	} else if refused {
+		return nil, failure
+	}
+	if failure := s.voiceModelComplaint(config, existing); failure != nil {
 		return nil, failure
 	}
 	if message, ok := s.llmFallbacksComplaint(config, existing.Models.LLMFallbacks); !ok {
@@ -455,6 +496,11 @@ func (s *Server) tryUpdateAgentConfig(ctx context.Context, request *updateAgentC
 		return nil, err
 	} else if !ok {
 		return nil, refusal
+	}
+	if failure, refused, err := s.dataRulesRefusal(ctx, config, &existing); err != nil {
+		return nil, err
+	} else if refused {
+		return nil, failure
 	}
 	// Only over existing, which may have come from the cache: the fields kept from it above are
 	// what another save since then wrote.
@@ -790,34 +836,42 @@ func storeFailure(err error, taken APIError) error {
 	return err
 }
 
-// liveSTTComplaint refuses a voice config whose stt does not exist with a 400 `validation_failed`,
-// and one whose stt can only be used for recordings with a 400 `invalid_request`. A config with an
-// STS model, or a text config, opens no transcriber and passes. `was` is the config before this
-// save: an stt it already opened a transcriber with is not checked, so a config stored earlier
-// stays editable.
-func (s *Server) liveSTTComplaint(config, was store.AgentConfig) error {
-	if s.streams == nil || s.streams.STT == nil || !opensTranscriber(config) ||
-		opensTranscriber(was) && config.Models.STT == was.Models.STT {
+// voiceModelComplaint refuses a voice config whose stt or tts does not exist with a 400
+// `validation_failed`, and one whose stt can only be used for recordings with a 400
+// `invalid_request`. A config with an STS model, or a text config, opens neither and passes. `was`
+// is the config before this save: a model it already opened is not checked again, so a config
+// stored earlier stays editable.
+func (s *Server) voiceModelComplaint(config, was store.AgentConfig) error {
+	if s.streams == nil || !opensVoice(config) {
 		return nil
 	}
-	if answer, refused := agentconfig.STTRefusal(agent.CheckSTT(s.streams.STT, config.Models.STT), "stt", agentconfig.STTOfRequest); refused {
-		return answer
+	opened := opensVoice(was)
+	if s.streams.STT != nil && !(opened && config.Models.STT == was.Models.STT) {
+		if answer, refused := agentconfig.ModelRefusal(agent.CheckSTT(s.streams.STT, config.Models.STT), agent.ModelSTT, agentconfig.ModelOfRequest); refused {
+			return answer
+		}
+		if err := s.streams.STT.Live(sttrouter.Request{Target: config.Models.STT}); err != nil {
+			return invalidRequest(err.Error())
+		}
 	}
-	if err := s.streams.STT.Live(sttrouter.Request{Target: config.Models.STT}); err != nil {
-		return invalidRequest(err.Error())
+	if s.streams.TTS != nil && !(opened && config.Models.TTS == was.Models.TTS) {
+		if answer, refused := agentconfig.ModelRefusal(agent.CheckTTS(s.streams.TTS, config.Models.TTS), agent.ModelTTS, agentconfig.ModelOfRequest); refused {
+			return answer
+		}
 	}
 	return nil
 }
 
-// opensTranscriber reports whether the sessions of config hear through a transcriber.
-func opensTranscriber(config store.AgentConfig) bool {
+// opensVoice reports whether the sessions of config hear through a transcriber and speak
+// through a tts.
+func opensVoice(config store.AgentConfig) bool {
 	return config.Models.STS == "" && config.Mode != store.AgentModeText
 }
 
 // llmFallbacksComplaint refuses a fallback this deployment could never route. llm alone is
 // left to the session, which refuses it on the first turn; a fallback that cannot route is
 // only skipped, so a typo would show once the model it backs had already failed. A list the
-// save leaves as it was is not asked about again, as liveSTTComplaint leaves a transcriber.
+// save leaves as it was is not asked about again, as voiceModelComplaint leaves an stt or a tts.
 func (s *Server) llmFallbacksComplaint(config store.AgentConfig, was []string) (string, bool) {
 	if slices.Equal(config.Models.LLMFallbacks, was) {
 		return "", true
@@ -1551,7 +1605,7 @@ func textSubagentComplaint(config *store.AgentConfig, asked *string) (string, bo
 		return "", true
 	}
 	if value(asked) != "" {
-		return fmt.Sprintf("subagent must be empty when mode is %q", store.AgentModeText), false
+		return fmt.Sprintf("subagent must be empty when mode is %q: give a text agent its subagents in agents", store.AgentModeText), false
 	}
 	config.Models.Subagent = ""
 	return "", true
@@ -1850,7 +1904,7 @@ func (s *Server) defaultVoiceSTS(ctx context.Context, config *store.AgentConfig,
 		return
 	}
 	if config.Models.STT != "" || config.Models.TTS != "" || config.Models.LLM != "" ||
-		len(config.Models.LLMFallbacks) > 0 || len(config.Keyterms) > 0 ||
+		len(config.Models.LLMFallbacks) > 0 || config.Models.LLMDataPolicy.Floor().Asks() || len(config.Keyterms) > 0 ||
 		!config.FloorControl.IsZero() || guardrail.Screens(config.Guardrail) {
 		return
 	}
@@ -1881,16 +1935,18 @@ func storedConfig(request AgentConfigRequest, customerID string) store.AgentConf
 		Mode:          mode,
 		Region:        value(request.Region),
 		RoutingPolicy: string(value(request.RoutingPolicy)),
+		HIPAA:         value(request.Hipaa),
 		Models: store.AgentModels{
-			STT:          value(request.Stt),
-			TTS:          value(request.Tts),
-			STS:          value(request.Sts),
-			Voice:        value(request.Voice),
-			LLM:          value(request.Llm),
-			LLMFallbacks: derefFallbacks(request.LlmFallbacks),
-			Subagent:     value(request.Subagent),
-			Search:       value(request.Search),
-			Image:        value(request.Image),
+			STT:           value(request.Stt),
+			TTS:           value(request.Tts),
+			STS:           value(request.Sts),
+			Voice:         value(request.Voice),
+			LLM:           value(request.Llm),
+			LLMFallbacks:  derefFallbacks(request.LlmFallbacks),
+			LLMDataPolicy: toStoreLlmDataPolicy(request.LlmDataPolicy),
+			Subagent:      value(request.Subagent),
+			Search:        value(request.Search),
+			Image:         value(request.Image),
 		},
 		Agents:             toStoreChildAgents(request.Agents),
 		Instructions:       value(request.Instructions),
@@ -1993,6 +2049,8 @@ func toAgentConfig(config store.AgentConfig) AgentConfig {
 	if len(config.Models.LLMFallbacks) > 0 {
 		rendered.LlmFallbacks = &config.Models.LLMFallbacks
 	}
+	rendered.LlmDataPolicy = llmDataPolicyFor(config.Models.LLMDataPolicy)
+	rendered.Hipaa = config.HIPAA
 	rendered.Agents = renderedChildAgents(config.Agents)
 	rendered.Subagent = optional(config.Models.Subagent)
 	frames := config.Video.MaxFrames
@@ -2270,7 +2328,7 @@ type deleteAgentConfigRequest struct {
 
 // AgentConfigRequest is the AgentConfigRequest schema.
 type AgentConfigRequest struct {
-	Agents             *[]ChildAgent            `json:"agents,omitempty" maxItems:"16" doc:"The text agents of the app that this text agent can give work to, as tools of its model. Each agent must be a text agent that has no agents. The list must not contain this agent. If you do not set it in an update, the stored list does not change."`
+	Agents             *[]ChildAgent            `json:"agents,omitempty" maxItems:"16" doc:"The subagents of a text agent, as tools of its model. An item names another text agent of the app (config), or has the instructions of a subagent that works with the tools of this agent. A subagent cannot have agents. The list must not contain this agent. If you do not set it in an update, the stored list does not change."`
 	ChatChannels       *[]AgentChatChannel      `json:"chat_channels,omitempty" maxItems:"16" doc:"The Stream Chat channel types in your Stream app where the agent answers, in addition to agent channels. The types must be unique and must not be agent. If you do not set it in an update, the stored list does not change."`
 	Dispatch           *AgentDispatch           `json:"dispatch,omitempty"`
 	EpisodeCards       *EpisodeCardsMode        `json:"episode_cards,omitempty" doc:"What the agent does with episode cards (a card with the summary of each conversation with a person) for its phone calls, app chat conversations and channel threads. Defaults to off. If you do not set it in an update, the stored value does not change."`
@@ -2278,11 +2336,13 @@ type AgentConfigRequest struct {
 	Guardrail          *string                  `json:"guardrail,omitempty" doc:"A guardrail.md file: frontmatter with the screening method (decision_model, webhook or llm), then the policy as text. A decision_model guardrail can set question to replace the default question to the decision model. By default, or with an empty string, the agent answers every turn."`
 	Harness            *Harness                 `json:"harness,omitempty"`
 	Identity           *AgentIdentity           `json:"identity,omitempty" doc:"The Stream Chat identity of the agent. A session uses each field that it does not set itself: agent_id, user_id and user_name. If you do not set it in an update, the stored identity does not change. With an empty object, the router removes it."`
+	Hipaa              *bool                    `json:"hipaa,omitempty" doc:"If true, the router sends the data of the agent only to providers that have a signed business associate agreement (BAA) with this deployment. For health data that HIPAA protects, set it to true. It applies to each model of the agent and of its subagents: llm, subagent, stt, tts, sts, search, image and the guardrail. The router refuses the agent if one of them has no model of such a provider. With hipaa, the agent cannot use a knowledge base, a sandbox or memory, because their providers have no BAA. It does not apply to connectors, webhooks and your own tools. If you do not set it in an update, the stored value does not change. Defaults to false."`
 	Instructions       *string                  `json:"instructions,omitempty"`
 	Keyterms           *[]string                `json:"keyterms,omitempty" doc:"Words that the transcriber can get wrong, for example product or company names. The list must have 100 items or fewer. Providers that cannot use a vocabulary ignore them."`
 	KnowledgeNamespace *string                  `json:"knowledge_namespace,omitempty" doc:"The knowledge base that the agent can search. The agent has no knowledge base by default."`
 	Llm                *string                  `json:"llm,omitempty" doc:"The model that answers in the conversation, as a provider/model or a shortcut."`
 	LlmFallbacks       *[]string                `json:"llm_fallbacks,omitempty" maxItems:"5" doc:"Fallback models, tried in order if the llm model fails. Each model is a provider/model, a shortcut or one of your custom/ models. If you do not set it in an update, the stored list does not change."`
+	LlmDataPolicy      *LlmDataPolicy           `json:"llm_data_policy,omitempty" doc:"The data rules for each language model that works for the agent. The router refuses a model that does not meet them. If you do not set it in an update, the stored rules do not change. With an empty object, the router removes them."`
 	Mode               *AgentMode               `json:"mode,omitempty"`
 	Name               string                   `json:"name" doc:"The name of the agent config. It must be unique among your agent configs."`
 	PromptCacheTtl     *PromptCacheTtl          `json:"prompt_cache_ttl,omitempty" doc:"How long the provider stores the prompt in its cache. The provider sets the time by default. If you do not set it in an update, the stored value does not change."`
@@ -2345,7 +2405,7 @@ func (*AgentIdentity) TransformSchema(_ huma.Registry, schema *huma.Schema) *hum
 
 // AgentConfig is the AgentConfig schema.
 type AgentConfig struct {
-	Agents             *[]ChildAgent            `json:"agents,omitempty" doc:"The text agents of the app that this agent can give work to."`
+	Agents             *[]ChildAgent            `json:"agents,omitempty" doc:"The subagents that this text agent can give work to."`
 	ChatChannels       *[]AgentChatChannel      `json:"chat_channels,omitempty" doc:"The Stream Chat channel types where the agent answers, in addition to agent channels."`
 	CreatedAt          time.Time                `json:"created_at"`
 	Dispatch           *AgentDispatch           `json:"dispatch,omitempty"`
@@ -2353,6 +2413,7 @@ type AgentConfig struct {
 	Greeting           *Greeting                `json:"greeting,omitempty"`
 	Guardrail          *string                  `json:"guardrail,omitempty"`
 	Harness            *Harness                 `json:"harness,omitempty"`
+	Hipaa              bool                     `json:"hipaa" doc:"Whether the router sends the data of the agent only to providers that have a signed business associate agreement (BAA) with this deployment."`
 	Id                 string                   `json:"id"`
 	Identity           *AgentIdentity           `json:"identity,omitempty" doc:"The Stream Chat identity of the agent in a session that does not set one."`
 	Instructions       *string                  `json:"instructions,omitempty"`
@@ -2360,6 +2421,7 @@ type AgentConfig struct {
 	KnowledgeNamespace *string                  `json:"knowledge_namespace,omitempty"`
 	Llm                *string                  `json:"llm,omitempty"`
 	LlmFallbacks       *[]string                `json:"llm_fallbacks,omitempty" doc:"Fallback models, tried in order if the llm model fails."`
+	LlmDataPolicy      *LlmDataPolicy           `json:"llm_data_policy,omitempty" doc:"The data rules for each language model that works for the agent. It is absent if the agent has none."`
 	Mode               AgentMode                `json:"mode"`
 	Name               string                   `json:"name"`
 	PromptCacheTtl     *PromptCacheTtl          `json:"prompt_cache_ttl,omitempty" doc:"How long the provider stores the prompt in its cache. It is absent if the agent uses the default of the provider."`
@@ -2418,7 +2480,7 @@ func (ToolLoading) Schema(registry huma.Registry) *huma.Schema {
 type ToolGroup struct {
 	Name            string            `json:"name" pattern:"^[a-z][a-z0-9_-]{0,62}$" patternDescription:"a lowercase letter, then up to 62 lowercase letters, digits, - or _" doc:"The name of the group. It must be unique in the config."`
 	Loading         *ToolLoading      `json:"loading,omitempty"`
-	Tools           []string          `json:"tools" minItems:"1" maxItems:"128" nullable:"false" doc:"The names of the functions that the SDK registers. A function can be in only one group."`
+	Tools           []string          `json:"tools" minItems:"1" maxItems:"128" nullable:"false" doc:"The names of the functions that the SDK registers. A function can be in only one group. The names transfer, press, end_call, lookup and search are the built-in tools of the router: a group that lists one sets the loading and output_retention of the built-in tool. The router refuses a function of your own by one of these names: a definition with the name, or, in a config with no definitions, the name in a group with no loading and no output_retention."`
 	OutputRetention *string           `json:"output_retention,omitempty" pattern:"^(|none|[1-9][0-9]*[hd])$" patternDescription:"none, a number of hours such as 12h, or a number of days such as 30d" example:"30d" doc:"How long the sessions of the agent store the arguments, results and error texts of the tools of this group. Set none to store nothing, or a duration from 1h to 3650d after the call. A shorter tool_output_retention in the app or organization policy applies. By default, the router stores them for the life of the session."`
 	Definitions     *[]ToolDefinition `json:"definitions,omitempty" maxItems:"128" doc:"The definitions of the functions in tools. Each function can have only one definition. By default, the group has no definitions."`
 }

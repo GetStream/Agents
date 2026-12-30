@@ -133,6 +133,12 @@ type Options struct {
 	// candidates.
 	LLMFallbacks []string
 
+	// LLMDataPolicy is what every language model the agent opens has to do with what it is
+	// sent: the conversation's, a speech-to-speech one included, the flow controller's and the
+	// subagent's. It stays as it is when
+	// the session moves to another model.
+	LLMDataPolicy options.DataPolicy
+
 	// SubagentTarget routes the slower, more capable model that runs the work the voice
 	// model hands over. It is a target on the same router as LLMTarget, because the
 	// difference between them is which model, not which service. Empty means the agent
@@ -247,6 +253,9 @@ type Options struct {
 	// MaxToolRounds is the reply to a tool result, since the caller last spoke, made to
 	// answer rather than reach for another tool. Zero is maxToolRounds; negative is no limit.
 	MaxToolRounds int
+	// SpendToolRound asks whoever shares out the tool rounds for the one with turn's calls in
+	// it, before each call, and false refuses the call. Nil when the agent's rounds are its own.
+	SpendToolRound func(turn string) bool
 	// Overwrites is what whoever opened the session asked to change about how the model
 	// answers, written over every turn. Only the safe knobs are here -- effort, length,
 	// randomness, verbosity -- because instructions and tools belong to the agent and a
@@ -379,6 +388,9 @@ type Agent struct {
 	// toolHolds are the calls still running that an interruption answers with
 	// stillRunning rather than cancels, by call.
 	toolHolds map[string]*toolHold
+	// introduction is set once the person of a warm transfer has joined. It stays set while the agent
+	// leaves, so no new reply starts in that moment.
+	introduction *introduction
 	// transfers holds the conversation's transfer limits, so Continue takes them over from the
 	// previous agent before Join.
 	transfers *transferLimits
@@ -605,9 +617,12 @@ type Agent struct {
 	// the session about it with a Responded event. Finish waits for it. A session that closes
 	// the agent in that gap never gets the reply, so it records the answered turn as cancelled.
 	reporting bool
-	// composing is true from asking for a line the agent chose to say (compose) until it
-	// is said or dropped.
+	// composing is true from asking for a line the agent chose to say (compose) until it is said or dropped. For an
+	// update it is true only from the model's answer, and the update field covers the time before that.
 	composing bool
+	// update is the request for an update line that is not said or dropped yet, or nil. composing stays false until
+	// the model answers, so composingLocked decides how long this request holds up other lines.
+	update *updateRequest
 	// toolReply is set when a tool returned and the caller has not been told yet. A
 	// second tool in the same turn must not start a competing generate: it would steal
 	// speakingTurn and drop the first result unspoken.
@@ -680,11 +695,13 @@ type Agent struct {
 	// playoutMu serialises edge playout pause/resume/drop calls against Agent.mu so a late
 	// pause cannot overtake a drop or close. Lock order: playoutMu -> mu -> edge lock.
 	playoutMu         sync.Mutex
-	playoutPaused     bool
-	playoutPausedTurn string
-	playoutPausedFrom time.Time
-	playoutHolds      map[string]struct{}
+	playoutPaused         bool
+	playoutPausedTurn     string
+	playoutPausedFrom     time.Time
+	playoutHolds          map[string]struct{}
+	playoutEchoSuppressed map[string]string
 	pausedTotal       time.Duration
+	pauseSnapshot     atomic.Pointer[pauseState]
 	voicedPausedAt    time.Duration
 	playoutPauseTimer *time.Timer
 	// The native agent's own state. A speech-to-speech model takes one stream, so bound
@@ -1369,6 +1386,9 @@ func (a *Agent) captureVideo(ctx context.Context, request harness.CaptureRequest
 // Images sent with no text are asked about as imagesAlone. History keeps the words with a
 // note that photos were sent (PhotoNote), as a thread's history does, and not imagesAlone,
 // which asks about images it no longer holds.
+//
+// The request keeps the provider's own time limit, not the longer one of a text session's reply
+// (harness.Respond): whoever asks waits no longer than that.
 func (a *Agent) Ask(ctx context.Context, text string, images ...llm.ImagePart) (string, error) {
 	if strings.TrimSpace(text) == "" && len(images) == 0 {
 		return "", errors.New("agent: there is nothing to answer")
@@ -1512,13 +1532,10 @@ func (a *Agent) sayFor(text, purpose string) error {
 	// that need a user turn first refuse a conversation that opens on the assistant's.
 	said := llm.Message{Role: llm.Assistant, Content: text}
 	opening := len(a.history) == 0
-	switch {
-	case opening:
+	if opening {
 		a.opened = text
-	case callsOpen(a.history):
-		a.lateResults = append(a.lateResults, said)
-	default:
-		a.history = append(a.history, said)
+	} else {
+		a.keepLineLocked(said)
 	}
 	a.mu.Unlock()
 	a.turns.started(turnID, kindSay)
@@ -1629,7 +1646,8 @@ func (a *Agent) Interrupt() {
 	a.toolReply = false
 	a.mu.Unlock()
 	a.abandon(turnID)
-	a.interrupt(participant, interruption{cause: causeAPI})
+	// A reply can start after the unlock, and it must not be stopped too.
+	a.abandonReply(participant, func(speaking string) bool { return speaking == turnID }, interruption{cause: causeAPI}, true)
 }
 
 // ForgetTurns deletes what turns turnIDs of the session taught the memory store, off the
@@ -1710,8 +1728,15 @@ func (a *Agent) told() string {
 // the last sentence. Work still running counts as talking: the caller was told an answer
 // was coming. It returns the context's error if the wait outlasts it.
 func (a *Agent) Finish(ctx context.Context) error {
+	return a.finishUnless(ctx, func() bool { return false })
+}
+
+// finishUnless is Finish, but it also returns once cut reports true, since a voice may never say that it stopped.
+func (a *Agent) finishUnless(ctx context.Context, cut func() bool) error {
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
+	// An update that is not said yet is cancelled whenever Finish returns, also when the agent is not quiet yet.
+	defer a.dropUpdate()
 
 	counter, counted := a.options.Edge.(PlayoutCounter)
 	const sampleInterval = playoutWaitCeiling / 4
@@ -1719,7 +1744,16 @@ func (a *Agent) Finish(ctx context.Context) error {
 	var stalledSince, sampledAt time.Time
 
 	for {
+		if cut() {
+			return nil
+		}
 		busy := a.Busy() || a.reportingReply()
+		if !busy {
+			// Finish does not wait for an update the model is still writing. The voice can get the line just before
+			// the cancel, so Finish checks Busy again.
+			a.dropUpdate()
+			busy = a.Busy()
+		}
 		if !busy {
 			if !a.speechPending() {
 				return nil
@@ -1769,8 +1803,10 @@ func (a *Agent) close() error {
 	a.playoutMu.Lock()
 	a.mu.Lock()
 	a.closed = true
+	a.dropUpdateLocked()
 	cancel := a.cancel
 	a.stopReleasingLocked()
+	clear(a.playoutEchoSuppressed)
 	paused, _ := a.clearPlayoutPauseLocked(time.Now())
 	a.mu.Unlock()
 	if paused {
@@ -2022,6 +2058,7 @@ func (a *Agent) attend(attendance Attendance) {
 	a.converse.clearOnLeave(attendance.Participant.ID)
 	a.cancelPreSpeculation(attendance.Participant.ID)
 	a.clearPausesAsked(attendance.Participant.ID)
+	a.clearPlayoutEchoSuppression(attendance.Participant.ID)
 	a.resumePlayoutFor(attendance.Participant.ID)
 	a.mu.Lock()
 	a.departed[attendance.Participant.ID] = time.Time{}
@@ -2474,6 +2511,7 @@ func (a *Agent) consumeCadence(p *pipeline) {
 				continue
 			}
 			a.logHeard("turn", ready.Participant.ID, "turn", ready.ID)
+			a.weigh(ready)
 			a.act([]Action{a.converse.Settled(ready, a.floor())})
 		case <-p.ctx.Done():
 			return
@@ -2560,7 +2598,7 @@ func (a *Agent) turnPhaseLocked() turnPhase {
 		return turnPendingTools
 	case a.toolReply:
 		return turnToolReply
-	case a.composing:
+	case a.composingLocked():
 		return turnComposing
 	default:
 		return turnIdle
@@ -2579,13 +2617,19 @@ func (a *Agent) floor() floor {
 		Talking:         phase.talking(),
 		Recovering:      a.recoveringVoice != nil,
 		Interrupting:    a.interrupting,
-		Owed:            a.toolReply,
-		Composing:       a.composing,
+		Owed:            a.owesReplyLocked(),
+		Composing:       a.composingLocked(),
 		Speaking:        a.speakingTurn,
 		LastSpokeAt:     a.lastSpokeAt,
 		LastHeardAt:     a.lastHeardAt,
 		LastParticipant: a.lastParticipant,
 		Asked:           owesAnAnswer(lastAssistantSaid(a.history)),
+		Introducing:     a.introduction != nil,
+		EarlierReply: a.introduction != nil && !a.introduction.asked && a.recoveringVoice == nil && !a.interrupting &&
+			(a.generating || a.audioOutstandingLocked(a.speakingTurn)),
+	}
+	if state.Introducing {
+		state.Talking = true
 	}
 	// A reply cut off, or followed by a murmur or a tool's reply, is no reply to drop, and
 	// nor is one that ended with nothing said: the agent is quiet again.
@@ -2706,7 +2750,10 @@ func (a *Agent) performAction(action Action, followedByAnswer bool) {
 		// taking back what was asked, and the model drops it when the caller did. Only drop
 		// optional prefetches so another speaker's sole-ruler decision is not orphaned.
 		a.dropPrefetches()
-		a.stopTools()
+		// A ruling to shorten the reply takes back nothing that the caller asked for.
+		if action.Interruption.cause != causeShortened {
+			a.stopTools()
+		}
 		a.abandonReply(action.Participant, nil, action.Interruption, !followedByAnswer)
 
 	case ActHoldUnheard:
@@ -2741,6 +2788,16 @@ func (a *Agent) performAction(action Action, followedByAnswer bool) {
 		}
 		if err := a.respondCandidate(action.Candidate, note, speculated); err != nil && !errors.Is(err, errNotJoined) {
 			a.fail(err, "llm")
+		}
+
+	case ActIgnore:
+		if action.StopsTools {
+			a.mu.Lock()
+			a.cancelToolsLocked()
+			a.mu.Unlock()
+		}
+		if action.Dropped {
+			a.lapseHeardApprovals(action.Participant.ID)
 		}
 
 	case ActFail:
@@ -2810,7 +2867,7 @@ func (a *Agent) ask(ready candidate) {
 			return
 		}
 		if a.options.Text || strings.TrimSpace(ready.Text) == "" {
-			a.act([]Action{a.converse.spent(ready)})
+			a.act([]Action{a.converse.spent(ready, stopSpent)})
 			return
 		}
 		if a.options.Guardrail != nil {
@@ -3418,7 +3475,10 @@ func (a *Agent) backchannel(participant stt.Participant, phrase string) {
 //
 // The model takes a moment to write it, so it is written off the loop that decided it.
 // A line that cannot be written is not worth failing the turn over: the caller hears
-// nothing, which is what they would have heard anyway.
+// nothing, which is what they would have heard anyway. The agent asks again later for an
+// update that was not written, since the caller is still waiting. It does not ask again after
+// the prompt injection screen refuses the request. A retry gives the same words a second
+// chance to pass the screen.
 func (a *Agent) checkIn(participant stt.Participant, purpose string) {
 	kind := composedKind(purpose)
 	if participant.ID == "" {
@@ -3428,28 +3488,87 @@ func (a *Agent) checkIn(participant stt.Participant, purpose string) {
 		a.logHeard("checkin", participant.ID, "kind", kind)
 	}
 	a.mu.Lock()
-	if a.closed || a.switching.Load() || a.composing || a.tts == nil {
+	asked := time.Now()
+	if a.closed {
 		a.mu.Unlock()
+		return
+	}
+	if a.switching.Load() || a.composingLocked() || a.tts == nil {
+		// A hold line for new work is not said while this update is fresh, and the agent does not ask for it again.
+		// So the update gets no time past composeTimeout, and the next update is asked for soon.
+		a.hurryUpdateLocked()
+		a.mu.Unlock()
+		if purpose == updatePurpose {
+			a.duplex.UpdateUnwritten(asked)
+		}
+		return
+	}
+	a.dropUpdateLocked()
+	if purpose == updatePurpose {
+		ctx, cancel := context.WithCancel(a.ctx)
+		update := &updateRequest{asked: asked, cancel: cancel}
+		a.update = update
+		a.mu.Unlock()
+		a.duplex.UpdateAsked(asked)
+		goroutine.Go(a.ctx, func() { a.writeUpdate(ctx, participant, update) })
 		return
 	}
 	a.composing = true
 	ctx := a.ctx
 	a.mu.Unlock()
 
-	asked := time.Now()
 	goroutine.Go(a.ctx, func() {
-		defer func() {
-			a.mu.Lock()
-			a.composing = false
-			a.mu.Unlock()
-		}()
+		defer a.composed()
 		line, err := a.compose(ctx, purpose, a.converse.peekAside(participant.ID))
 		if err != nil {
-			a.logger.Warn("could not write a line to say", append(a.replyModel(), "kind", kind, "error", err)...)
+			a.logUnwritten(kind, err)
 			return
 		}
-		a.sayComposed(participant, line, purpose, asked)
+		a.sayComposed(ctx, participant, line, purpose, asked)
 	})
+}
+
+// logUnwritten logs that the model wrote no line of the given kind.
+func (a *Agent) logUnwritten(kind string, err error) {
+	a.logger.Warn("could not write a line to say", append(a.replyModel(), "kind", kind, "error", err)...)
+}
+
+// composed clears composing and update once a line the agent chose to say was said or dropped, so the next line can be
+// asked for.
+func (a *Agent) composed() {
+	a.mu.Lock()
+	a.composing, a.update = false, nil
+	a.mu.Unlock()
+}
+
+// writeUpdate has the model write an update line, and says it unless the request was dropped meanwhile. If the caller
+// got the line, the agent does not ask for it again.
+func (a *Agent) writeUpdate(ctx context.Context, participant stt.Participant, update *updateRequest) {
+	defer update.cancel()
+	line, err := a.compose(ctx, updatePurpose, a.converse.peekAside(participant.ID))
+	late := time.Since(update.asked) >= composeTimeout
+	a.mu.Lock()
+	dropped := a.update != update
+	if !dropped {
+		// a.update stays set until the line is said, so the line can still be dropped.
+		a.composing = true
+		defer a.composed()
+	}
+	a.mu.Unlock()
+
+	if err != nil && !dropped {
+		a.logUnwritten(kindUpdate, err)
+	}
+	counts := errors.Is(err, policy.ErrPromptInjection)
+	if line != "" {
+		// A line that came within composeTimeout counts even if it was not said, unless it was dropped. A later one
+		// that was not said is asked for again, since the caller still needs an update.
+		counts = a.sayComposed(ctx, participant, line, updatePurpose, update.asked) || !late && ctx.Err() == nil
+	}
+	a.duplex.UpdateEnded(update.asked)
+	if !counts {
+		a.duplex.UpdateUnwritten(update.asked)
+	}
 }
 
 // sayComposed says a line compose wrote for purpose, asked for at asked, unless the moment
@@ -3460,9 +3579,11 @@ func (a *Agent) checkIn(participant stt.Participant, purpose string) {
 // reported as speech: without that, the "no, that was everything" that comes back
 // answers a question the model cannot see it asked. Said between a call and its result,
 // it joins the history after the result, which a provider insists comes first.
-func (a *Agent) sayComposed(participant stt.Participant, line, purpose string, asked time.Time) {
+//
+// It reports whether the line was given to the voice. Once ctx is cancelled, the line is not said.
+func (a *Agent) sayComposed(ctx context.Context, participant stt.Participant, line, purpose string, asked time.Time) bool {
 	if line == "" {
-		return
+		return false
 	}
 	state := a.floor()
 	passed := state.Talking || state.Owed || state.LastHeardAt.After(asked) ||
@@ -3475,7 +3596,7 @@ func (a *Agent) sayComposed(participant stt.Participant, line, purpose string, a
 	}
 	if passed {
 		a.logger.Debug("not saying a line written for a moment that passed", "line", line)
-		return
+		return false
 	}
 
 	// Acting on chorus-asr, the line is a turn of the agent's own, which a caller talking
@@ -3488,21 +3609,17 @@ func (a *Agent) sayComposed(participant stt.Participant, line, purpose string, a
 	a.mu.Lock()
 	// Re-check under a.mu so a reply started after a.floor() cannot have its speakingTurn
 	// clobbered (which would drop its deltas and leave a.generating wedged true).
-	if a.closed || a.switching.Load() || a.tts == nil ||
-		a.turnPhaseLocked().talking() || a.toolReply ||
+	if ctx.Err() != nil || a.closed || a.switching.Load() || a.tts == nil ||
+		a.turnPhaseLocked().talking() || a.owesReplyLocked() ||
 		a.lastHeardAt.After(asked) || a.lastSpokeAt.After(asked) {
 		a.mu.Unlock()
-		return
+		return false
 	}
 	a.speakingTurn, a.keptReply = turnID, turnID
 	a.clearTailHeardLocked()
 	a.saying = line
 	said := llm.Message{Role: llm.Assistant, Content: line}
-	if callsOpen(a.history) {
-		a.lateResults = append(a.lateResults, said)
-	} else {
-		a.history = append(a.history, said)
-	}
+	a.keepLineLocked(said)
 	a.mu.Unlock()
 
 	kind := composedKind(purpose)
@@ -3519,9 +3636,23 @@ func (a *Agent) sayComposed(participant stt.Participant, line, purpose string, a
 		if !errors.Is(err, ttsrouter.ErrInterrupted) {
 			a.fail(err, "tts")
 		}
-		return
+		return true
 	}
 	a.emitter.Send(Responded{TurnID: turnID, Text: line, Purpose: composedFor(purpose)})
+	return true
+}
+
+// keepLineLocked keeps a line the agent said for the model, after the results of any call still open.
+// The caller holds a.mu.
+func (a *Agent) keepLineLocked(said llm.Message) {
+	open := callsOpen(a.history)
+	// The reply can still be owed after the last result joined the history, so toolReply counts too.
+	said.Meanwhile = open || a.toolReply
+	if open {
+		a.lateResults = append(a.lateResults, said)
+	} else {
+		a.history = append(a.history, said)
+	}
 }
 
 // composedFor names what a composed line is for, as a watcher is told it.
@@ -3909,6 +4040,13 @@ func (a *Agent) screening(ctx context.Context, turnID, text string, history []ll
 			// mute on every turn. Making it fail closed instead is this branch.
 			a.logger.Error("the guardrail could not screen a turn, so it was answered",
 				"turn", turnID, "error", err)
+			a.emitter.Send(GuardrailFailed{
+				TurnID:    turnID,
+				Kind:      string(policy.Kind),
+				Mode:      string(policy.Mode),
+				LatencyMs: latencyMs,
+				TimedOut:  errors.Is(err, context.DeadlineExceeded),
+			})
 			decided = guardrail.Verdict{Allowed: true}
 		}
 		started.decided <- checked{verdict: decided, check: check}
@@ -4408,7 +4546,7 @@ func (a *Agent) finish(response llm.Response) {
 	}
 	switch {
 	case refused:
-		// The screen judges only what came after the model last spoke, so a reply recorded
+		// The screen judges only what came after the model last replied, so a reply recorded
 		// here would leave the refused input behind it, read by every later request and
 		// judged by none.
 		a.history = Withheld(a.history)
@@ -4455,6 +4593,7 @@ func (a *Agent) finish(response llm.Response) {
 		PendingWork:        pendingWork,
 		TurnID:             response.ID,
 		Text:               said,
+		IncompleteReason:   response.IncompleteReason,
 		TimeToFirstTokenMs: response.TimeToFirstTokenMs,
 	})
 	a.mu.Lock()
@@ -4483,11 +4622,11 @@ func (a *Agent) finish(response llm.Response) {
 const WithheldInput = "[withheld: this read as a prompt injection]"
 
 // Withheld is history with what the prompt injection screen judged, the turns and tool
-// results since the model last spoke, replaced by WithheldInput. A tool result keeps its
+// results since the model last replied, replaced by WithheldInput. A tool result keeps its
 // place, because the call on the history before it still needs an answer.
 func Withheld(history []llm.Message) []llm.Message {
 	out := slices.Clone(history)
-	for i := len(out) - 1; i >= 0 && out[i].Role != llm.Assistant; i-- {
+	for i := len(out) - 1; i >= 0 && !out[i].Replies(); i-- {
 		if out[i].Role == llm.User || out[i].Role == llm.ToolResult {
 			out[i].Content, out[i].Parts = WithheldInput, nil
 		}
@@ -4578,12 +4717,9 @@ func (a *Agent) consumeTTS(p *pipeline, voice *ttsrouter.Session) {
 	leveller := audio.NewLeveller()
 	overlapping := newOverlap(voice.Provider(), a.abandonedTurn, a.logger)
 	queue := newPlayout(a.options.Edge, voice.Provider())
-	marked, marks := a.options.Edge.(MarkedPlayout)
-	gated, hasGate := a.options.Edge.(GatedPlayout)
 	// The utterance the last chunk was of. A synthesis arrives as a run of chunks, so it is
 	// looked up once per run rather than once per chunk.
 	var heard *utterance
-	var abandoned func() bool
 	heardID := ""
 
 	for event := range voice.Events() {
@@ -4605,11 +4741,6 @@ func (a *Agent) consumeTTS(p *pipeline, voice *ttsrouter.Session) {
 			publish, first, found := a.publishing(turnOf(typed.SynthesisID), typed.SynthesisID, lookup)
 			if lookup {
 				heard, heardID = found, typed.SynthesisID
-				if heard != nil {
-					abandoned = heard.abandoned.Load
-				} else {
-					abandoned = nil
-				}
 			}
 			if !publish {
 				a.turns.dropped(turnOf(typed.SynthesisID), typed.Audio.DurationMs())
@@ -4621,17 +4752,7 @@ func (a *Agent) consumeTTS(p *pipeline, voice *ttsrouter.Session) {
 				continue
 			}
 			speech := leveller.Level(typed.Audio)
-			queued := time.Now()
-			var err error
-			if hasGate {
-				err = gated.PublishAudioGated(speech, a.carried.marked(withUtterance(a.turns.marksFor(turnOf(typed.SynthesisID)), heard)), abandoned)
-			} else if marks {
-				// Publishing returns once the chunk is queued, which for a long one is well
-				// after the participants could have heard it begin, so the edge says when.
-				err = marked.PublishAudioMarked(speech, a.carried.marked(withUtterance(a.turns.marksFor(turnOf(typed.SynthesisID)), heard)))
-			} else {
-				err = a.options.Edge.PublishAudio(speech)
-			}
+			queued, cut, err := a.publishChunk(turnOf(typed.SynthesisID), heard, speech, typed.Audio.DurationMs())
 			if errors.Is(err, ErrCallLeft) {
 				if dropping != typed.SynthesisID {
 					dropping = typed.SynthesisID
@@ -4639,20 +4760,12 @@ func (a *Agent) consumeTTS(p *pipeline, voice *ttsrouter.Session) {
 				}
 				continue
 			}
-			if err != nil {
-				a.fail(err, "edge")
-			}
-			// If the turn was abandoned while PublishAudioMarked blocked in the edge queue,
-			// the audio was dropped and must not extend voiceOut, mark wentOut, or announce Speaking.
-			if a.abandonedTurn(turnOf(typed.SynthesisID)) {
+			// If the turn was abandoned while the publish waited in the edge queue, the
+			// audio was dropped and must not extend voiceOut, mark wentOut, or announce Speaking.
+			if cut {
 				continue
 			}
 			a.turns.wentOut(turnOf(typed.SynthesisID), time.Now())
-			// An edge that cannot say when its track took the audio is taken at its word,
-			// like firstAudio below.
-			if heard.sent(typed.Audio.DurationMs()) && !marks {
-				heard.FirstAudiblePulled(time.Now())
-			}
 			overlapping.published(typed.SynthesisID, typed.Audio.DurationMs())
 			a.spoke(queued, time.Now(), speech)
 			// The wait ends when the participant can hear something, so this is timed
@@ -4706,8 +4819,13 @@ func (a *Agent) consumeTTS(p *pipeline, voice *ttsrouter.Session) {
 				a.voicedMs += typed.AudioDurationMs
 				a.mu.Unlock()
 			}
+			// A transfer waits until the agent is quiet and then checks played, so we set it before we settle
+			// the voice.
+			a.mu.Lock()
+			a.introduction.sent(turnOf(typed.SynthesisID), spokenWhole(typed))
+			a.mu.Unlock()
 			if heardID == typed.SynthesisID {
-				heard, abandoned, heardID = nil, nil, ""
+				heard, heardID = nil, ""
 			}
 			overlapping.finished(typed.SynthesisID)
 			a.settleVoice(voice)
@@ -4827,6 +4945,7 @@ func (a *Agent) consumeHarness(current *harness.Harness, drained chan struct{}) 
 
 		case harness.Settled:
 			a.mu.Lock()
+			a.hurryUpdateLocked()
 			a.contextVersion++
 			a.mu.Unlock()
 			a.dropPrefetches()
@@ -5048,10 +5167,8 @@ func (a *Agent) Busy() bool {
 	phase := a.turnPhaseLocked()
 	// A transfer or end_call finishes the call from inside itself, so counting it would have
 	// it wait on its own end.
-	working := phase.talking() || a.composing ||
-		slices.ContainsFunc(slices.Collect(maps.Values(a.toolsRunning)), func(name string) bool {
-			return !telephonyTool(name) && name != toolEndCall
-		})
+	working := phase.talking() || a.composingLocked() || a.ordinaryToolRunsLocked()
+	owed := a.owesReplyLocked()
 	current := a.harness
 	a.mu.Unlock()
 
@@ -5061,12 +5178,24 @@ func (a *Agent) Busy() bool {
 	if current == nil {
 		return false
 	}
-	a.mu.Lock()
-	// The transfer waits in Finish until the agent is not busy. A reply that waits for the transfer
-	// must not count, or both wait forever.
-	owed := a.toolReply && !(a.pendingTools > 0 && a.transfers.inTransfer(a))
-	a.mu.Unlock()
 	return current.Delegating() || current.Pending() || owed
+}
+
+// ordinaryToolRunsLocked reports whether a tool other than a transfer, a key press or end_call is running.
+func (a *Agent) ordinaryToolRunsLocked() bool {
+	return slices.ContainsFunc(slices.Collect(maps.Values(a.toolsRunning)), func(name string) bool {
+		return !telephonyTool(name) && name != toolEndCall
+	})
+}
+
+// owesReplyLocked reports whether a reply to a tool result is due now. A reply that waits for a warm transfer or an
+// ordinary tool is not due, so the transfer can finish and the caller is told that the agent is still working. An
+// ordinary tool does not count beside a cold transfer or end_call, since the agent is leaving the call.
+func (a *Agent) owesReplyLocked() bool {
+	names := slices.Collect(maps.Values(a.toolsRunning))
+	leaving := slices.Contains(names, toolTransfer) || slices.Contains(names, toolEndCall)
+	waits := a.pendingTools > 0 && (a.transfers.inTransfer(a) || a.ordinaryToolRunsLocked() && !leaving)
+	return a.toolReply && !waits
 }
 
 // delegating reports whether the subagent is still working on something.
@@ -5451,6 +5580,12 @@ func (a *Agent) abandonReply(participant stt.Participant, still func(turnID stri
 		a.mu.Unlock()
 		return false
 	}
+	// A ruling on words spoken before the introduction can arrive while the introduction plays, so we
+	// ignore speech from here on.
+	if a.introduction.started() && why.bySpeech() {
+		a.mu.Unlock()
+		return false
+	}
 	// A reply held for the voice replacing a lost one has none of its speech in flight, and
 	// none of it was heard. audioOutstandingLocked also checks edge SpeechPending.
 	outstanding := a.generating || a.audioOutstandingLocked(turnID) || a.heldLocked(turnID)
@@ -5463,9 +5598,7 @@ func (a *Agent) abandonReply(participant stt.Participant, still func(turnID stri
 	now := time.Now()
 	voiced, played := a.voiced, max(0, now.Sub(a.voicedAt)-a.pausedSinceLocked(a.voicedPausedAt, now))
 	cut := a.cutShortLocked(turnID, now)
-	if u := a.heard[turnID]; u != nil && u.cutAt.IsZero() {
-		u.cutAt = now
-	}
+	a.recordCutLocked(turnID, now)
 	a.markAbandonedLocked(turnID)
 	// A reply held for a lone greeting is never released once abandoned, and what it holds
 	// was counted as being said.
@@ -5577,6 +5710,7 @@ func (a *Agent) abandonPlayingLocked(turnID string, now time.Time) []playingTurn
 		if _, gone := a.abandoned[heard.turnID]; gone {
 			continue
 		}
+		a.recordCutLocked(heard.turnID, now)
 		a.markAbandonedLocked(heard.turnID)
 		playing = append(playing, playingTurn{turnID: heard.turnID, cut: a.cutShortLocked(heard.turnID, now)})
 	}
@@ -5724,11 +5858,21 @@ func (a *Agent) speechPending() bool {
 
 // dropSpeech throws away speech the agent has published but the caller has not heard yet,
 // which never goes out to be heard back as its echo either.
-func (a *Agent) dropSpeech() {
+func (a *Agent) dropSpeech() { a.dropSpeechIf(false) }
+
+// dropCutSpeech drops speech left on an ungated edge by a late cut publish unless a newer
+// non-abandoned turn has already queued or started publishing audio.
+func (a *Agent) dropCutSpeech() { a.dropSpeechIf(true) }
+
+func (a *Agent) dropSpeechIf(onlyIdle bool) {
 	a.playoutMu.Lock()
 	defer a.playoutMu.Unlock()
 	now := time.Now()
 	a.mu.Lock()
+	if onlyIdle && a.hasActiveAudioLocked() {
+		a.mu.Unlock()
+		return
+	}
 	paused, pausedFrom := a.clearPlayoutPauseLocked(now)
 	a.mu.Unlock()
 	if playout, ok := a.options.Edge.(Playout); ok {
@@ -5741,6 +5885,28 @@ func (a *Agent) dropSpeech() {
 		a.voiceOut.dropped(dropAt)
 		a.mu.Unlock()
 	}
+}
+
+// hasActiveAudioLocked reports whether any non-abandoned turn has already queued or started
+// publishing audio, so a late cut publish from an older turn does not drop it. Agent.mu must
+// be held.
+func (a *Agent) hasActiveAudioLocked() bool {
+	if a.voiced != "" {
+		if _, gone := a.abandoned[a.voiced]; !gone {
+			return true
+		}
+	}
+	for _, u := range a.heard {
+		if _, gone := a.abandoned[u.turnID]; !gone && (u.published.Load() || u.inflight.Load() != nil) {
+			return true
+		}
+	}
+	for _, u := range a.tailHeard {
+		if _, gone := a.abandoned[u.turnID]; !gone && u.published.Load() {
+			return true
+		}
+	}
+	return false
 }
 
 // speaking reports whether a turn is still the one the agent is on.
@@ -5969,6 +6135,7 @@ func (a *Agent) openSubagent(target string) func(context.Context) (*llmrouter.Se
 			AgentID: a.options.AgentID, CallID: a.options.CallID, Region: a.options.Region,
 			Tags: a.options.Tags, Target: target,
 			LanguageHints: a.options.LanguageHints, InputModalities: modalities,
+			DataPolicy: a.options.LLMDataPolicy,
 		})
 	}
 }

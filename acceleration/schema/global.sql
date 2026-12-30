@@ -24,6 +24,7 @@ TABLE agent_configs
     greeting_mode text NOT NULL DEFAULT 'exact'::text
     guardrail text NOT NULL DEFAULT ''::text
     harness text NOT NULL DEFAULT 'default'::text
+    hipaa boolean NOT NULL DEFAULT false
     id text NOT NULL
     identity_agent_id text NOT NULL DEFAULT ''::text
     identity_user_id text NOT NULL DEFAULT ''::text
@@ -35,6 +36,7 @@ TABLE agent_configs
     left_out_connectors jsonb NOT NULL DEFAULT '[]'::jsonb
     limits jsonb
     llm text NOT NULL DEFAULT ''::text
+    llm_data_policy jsonb
     llm_fallbacks jsonb
     mode text NOT NULL DEFAULT 'voice'::text
     name text NOT NULL
@@ -397,6 +399,7 @@ TABLE channel_thread_messages
     CONSTRAINT channel_thread_messages_channel_id_fkey FOREIGN KEY (channel_id) REFERENCES channel_threads(channel_id)
     CONSTRAINT channel_thread_messages_kind_check CHECK ((kind = ANY (ARRAY['inbound'::text, 'turn'::text, 'reply'::text])))
     CONSTRAINT channel_thread_messages_pkey PRIMARY KEY (channel_id, kind, message_id)
+    CREATE INDEX channel_thread_messages_created_idx ON public.channel_thread_messages USING btree (created_at)
 
 TABLE channel_thread_waiting
     author_id text NOT NULL
@@ -425,6 +428,7 @@ TABLE channel_threads
     thread_key text NOT NULL
     thread_parts jsonb NOT NULL DEFAULT '{}'::jsonb
     CONSTRAINT channel_threads_pkey PRIMARY KEY (channel_id)
+    CREATE INDEX channel_threads_retention_idx ON public.channel_threads USING btree (customer_id, GREATEST(created_at, last_inbound_at))
     CREATE UNIQUE INDEX channel_threads_thread ON public.channel_threads USING btree (customer_id, connector_id, provider_unit_id, thread_key)
 
 TABLE channel_turns
@@ -433,6 +437,7 @@ TABLE channel_turns
     leased_by text NOT NULL
     stream_app_pk bigint NOT NULL
     CONSTRAINT channel_turns_pkey PRIMARY KEY (stream_app_pk, cid)
+    CREATE INDEX channel_turns_lease_idx ON public.channel_turns USING btree (lease_until)
 
 TABLE chat_inbound
     api_key text NOT NULL DEFAULT ''::text
@@ -503,7 +508,7 @@ TABLE connector_audit
     status_code integer
     target text NOT NULL DEFAULT ''::text
     tools jsonb
-    CONSTRAINT connector_audit_action_check CHECK ((action = ANY (ARRAY['grant_created'::text, 'grant_refreshed'::text, 'grant_revoked'::text, 'proxy_call'::text, 'token_export'::text, 'tool_reapproved'::text]))) NOT VALID
+    CONSTRAINT connector_audit_action_check CHECK ((action = ANY (ARRAY['grant_created'::text, 'grant_refreshed'::text, 'grant_revoked'::text, 'proxy_call'::text, 'token_export'::text, 'tool_reapproved'::text, 'tool_edit_taken'::text]))) NOT VALID
     CONSTRAINT connector_audit_pkey PRIMARY KEY (id)
     CREATE INDEX connector_audit_connection_idx ON public.connector_audit USING btree (customer_id, connection_id, created_at DESC, id DESC)
     CREATE INDEX connector_audit_customer_idx ON public.connector_audit USING btree (customer_id, created_at DESC, id DESC)
@@ -579,6 +584,7 @@ TABLE connector_connections
     provider_unit_id text
     revision integer NOT NULL DEFAULT 1
     status text NOT NULL DEFAULT 'pending'::text
+    take_tool_edits boolean NOT NULL DEFAULT false
     tls_scheme text
     tools_checked_at timestamp with time zone
     tools_digest text NOT NULL DEFAULT ''::text
@@ -670,6 +676,7 @@ TABLE connector_oauth_clients
     connector_id text NOT NULL
     created_at timestamp with time zone NOT NULL DEFAULT now()
     customer_id text NOT NULL
+    events_id text
     kek_version integer NOT NULL DEFAULT 0
     provider_app_id text NOT NULL DEFAULT ''::text
     registration text NOT NULL
@@ -680,12 +687,13 @@ TABLE connector_oauth_clients
     signing_secret_sealed bytea NOT NULL DEFAULT '\x'::bytea
     stream_app_pk bigint
     updated_at timestamp with time zone NOT NULL DEFAULT now()
-    CONSTRAINT connector_oauth_clients_client_or_signing_secret CHECK (((client_id <> ''::text) OR (signing_secret_sealed <> '\x'::bytea)))
+    CONSTRAINT connector_oauth_clients_client_or_signing_secret CHECK (((client_id <> ''::text) OR (signing_secret_sealed <> '\x'::bytea) OR (provider_app_id <> ''::text)))
     CONSTRAINT connector_oauth_clients_pkey PRIMARY KEY (customer_id, connector_id)
     CONSTRAINT connector_oauth_clients_secret CHECK ((((secret_sealed = '\x'::bytea) AND (kek_version = 0)) OR ((secret_sealed <> '\x'::bytea) AND (kek_version >= 1))))
     CONSTRAINT connector_oauth_clients_signing_secret CHECK ((((signing_secret_sealed = '\x'::bytea) AND (signing_kek_version = 0)) OR ((signing_secret_sealed <> '\x'::bytea) AND (signing_kek_version >= 1))))
     CONSTRAINT connector_oauth_clients_signing_secret_app CHECK (((signing_secret_sealed = '\x'::bytea) OR (provider_app_id <> ''::text)))
-    CREATE UNIQUE INDEX connector_oauth_clients_provider_app ON public.connector_oauth_clients USING btree (connector_id, provider_app_id) WHERE (provider_app_id <> ''::text)
+    CREATE UNIQUE INDEX connector_oauth_clients_events_id ON public.connector_oauth_clients USING btree (events_id) WHERE (events_id IS NOT NULL)
+    CREATE UNIQUE INDEX connector_oauth_clients_provider_app ON public.connector_oauth_clients USING btree (connector_id, provider_app_id) WHERE ((provider_app_id <> ''::text) AND (events_id IS NULL))
 
 TABLE connector_scope_subsets
     connector_id text NOT NULL
@@ -703,6 +711,7 @@ END)
 TABLE connector_tool_pins
     connected_at timestamp with time zone
     connection_id text NOT NULL
+    definition jsonb
     pinned_at timestamp with time zone NOT NULL DEFAULT now()
     schema_digest text NOT NULL
     tool_name text NOT NULL
@@ -885,6 +894,7 @@ TABLE episodes
     CREATE INDEX episodes_lease ON public.episodes USING btree (lease_until) WHERE (lease_until IS NOT NULL)
     CREATE INDEX episodes_open_call ON public.episodes USING btree (call_id) WHERE ((status = 'in_progress'::text) AND (session_id IS NOT NULL))
     CREATE UNIQUE INDEX episodes_open_thread ON public.episodes USING btree (customer_id, thread_channel) WHERE ((status = 'in_progress'::text) AND (session_id IS NULL))
+    CREATE INDEX episodes_retention_idx ON public.episodes USING btree (customer_id, GREATEST(created_at, started_at, ended_at, last_message_at)) WHERE (status <> 'in_progress'::text)
     CREATE INDEX episodes_thread ON public.episodes USING btree (customer_id, thread_channel, started_at)
 
 TABLE guest_memory_moves
@@ -1292,6 +1302,7 @@ TABLE scheduled_tasks
     usage_categories text[] NOT NULL DEFAULT '{}'::text[]
     user_id text NOT NULL
     CONSTRAINT scheduled_tasks_pkey PRIMARY KEY (customer_id, id)
+    CREATE INDEX scheduled_tasks_channel_thread_idx ON public.scheduled_tasks USING btree (customer_id, channel_thread) WHERE ((channel_thread <> ''::text) AND (state = ANY (ARRAY['active'::text, 'paused'::text])))
     CREATE INDEX scheduled_tasks_due_idx ON public.scheduled_tasks USING btree (next_run_at) WHERE (state = 'active'::text)
     CREATE INDEX scheduled_tasks_origin_session_idx ON public.scheduled_tasks USING btree (customer_id, origin_session_id) WHERE (origin_session_id <> ''::text)
     CREATE INDEX scheduled_tasks_pruned_idx ON public.scheduled_tasks USING btree (updated_at) WHERE (state = ANY (ARRAY['completed'::text, 'failed'::text]))
@@ -1322,6 +1333,7 @@ TABLE session_index
     customer_id text NOT NULL
     description text NOT NULL DEFAULT ''::text
     end_reason text NOT NULL DEFAULT ''::text
+    ephemeral boolean NOT NULL DEFAULT false
     floor_control jsonb
     fork_point jsonb
     forked_from text

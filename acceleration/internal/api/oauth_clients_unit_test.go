@@ -328,43 +328,31 @@ func TestAConnectorThatReadsAClientOrAProviderAppsEventsStillTakesAPut(t *testin
 	require.NoError(t, checkOAuthClient(manifest("github"), ConnectorOAuthClientRequest{ClientID: "client", ClientSecret: "secret"}))
 }
 
-// Each missing field is refused with a text that names that field, not the other one.
-func TestAMissingProviderAppFieldIsNamedByItsOwnRefusal(t *testing.T) {
+// The events URL needs the provider app id. The signing secret may come later, since a provider
+// such as Linq gives it only after the URL is set, so a put without it is accepted here.
+func TestAProviderAppPutWithoutItsIDIsRefusedAndNamesThatFieldOnly(t *testing.T) {
 	raw, err := fs.ReadFile(providers.FS, "linq.yaml")
 	require.NoError(t, err)
 	manifest, err := core.ParseManifest(raw)
 	require.NoError(t, err)
 
-	for _, missing := range []string{"provider_app_id", "signing_secret"} {
-		sent := ConnectorOAuthClientRequest{ProviderAppID: "app", SigningSecret: "secret"}
-		if missing == "provider_app_id" {
-			sent.ProviderAppID = ""
-		} else {
-			sent.SigningSecret = ""
-		}
+	for _, secret := range []string{"", "secret"} {
+		failure, ok := errors.AsType[APIError](checkOAuthClient(manifest, ConnectorOAuthClientRequest{SigningSecret: secret}))
 
-		failure, ok := errors.AsType[APIError](checkOAuthClient(manifest, sent))
-
-		require.True(t, ok, missing)
-		require.Equal(t, map[string]string{missing: `the connector with ID "linq" gets no events without this field: send it`}, failure.ExceptionFields(), missing)
+		require.True(t, ok, secret)
+		require.Equal(t, map[string]string{"provider_app_id": `the connector with ID "linq" gets no events without this field: send it`}, failure.ExceptionFields(), secret)
 	}
 }
 
-// A put with neither field names both, so each is refused on its own and not only when the
-// other is sent.
-func TestAPutWithNeitherProviderAppFieldNamesBoth(t *testing.T) {
+// A put with the provider app id and no signing secret is accepted: the signing secret is not
+// required to save the record (D12).
+func TestAProviderAppPutWithoutItsSigningSecretIsAccepted(t *testing.T) {
 	raw, err := fs.ReadFile(providers.FS, "linq.yaml")
 	require.NoError(t, err)
 	manifest, err := core.ParseManifest(raw)
 	require.NoError(t, err)
 
-	failure, ok := errors.AsType[APIError](checkOAuthClient(manifest, ConnectorOAuthClientRequest{}))
-
-	require.True(t, ok)
-	require.Equal(t, map[string]string{
-		"provider_app_id": `the connector with ID "linq" gets no events without this field: send it`,
-		"signing_secret":  `the connector with ID "linq" gets no events without this field: send it`,
-	}, failure.ExceptionFields())
+	require.NoError(t, checkOAuthClient(manifest, ConnectorOAuthClientRequest{ProviderAppID: "app"}))
 }
 
 // Only the operator's registration on a channel signed with the provider app's secret counts as
@@ -426,4 +414,159 @@ func TestTheEnvironmentsClientGoesOnlyToAConnectorWithNoChannelOrTheOperatorsCha
 func TestOAuthClientLockWaitSpansDeleteReadsRevokesAndDelete(t *testing.T) {
 	require.Equal(t, 150*time.Second, (&Server{}).oauthClientLockWait())
 	require.Equal(t, 500*time.Millisecond, (&Server{forcedDeleteWait: 200 * time.Millisecond, revokeTimeout: 100 * time.Millisecond}).oauthClientLockWait())
+}
+
+// putClientID and putClientSecret are the client a PUT stores in a test, and earlierClientID the client_id a grant was
+// issued to before.
+const (
+	putClientID     = "replacement-client"
+	putClientSecret = "replacement-secret"
+	earlierClientID = "earlier-client"
+)
+
+// deleteRead returns the context a client delete gives its revokes, the client that delete read, and a copy of that
+// client for a test to change into what a PUT stored.
+func deleteRead() (ctx context.Context, read, stored store.ConnectorOAuthClient) {
+	read = store.ConnectorOAuthClient{CustomerID: "app", ConnectorID: "custom_fake", Registration: core.ClientCustomer,
+		ClientID: "read-client", SecretSealed: []byte("read-secret")}
+	return context.WithValue(context.Background(), revokingClientKey{}, read), read, read
+}
+
+func TestALookupOutsideAClientDeleteOpensTheStoredClient(t *testing.T) {
+	_, _, stored := deleteRead()
+	stored.ClientID = putClientID
+
+	require.Equal(t, stored, clientToRevokeWith(context.Background(), stored))
+}
+
+func TestARevokeOfAClientDeleteUsesTheClientItReadWhenAPutStoredAnotherClientID(t *testing.T) {
+	ctx, read, stored := deleteRead()
+	stored.ClientID, stored.SecretSealed = putClientID, []byte(putClientSecret)
+	stored.AuthMethod, stored.KEKVersion = core.AuthClientSecretPost, 2
+	dataKeyVersion := 3
+	stored.SecretDataKeyVersion = &dataKeyVersion
+
+	require.Equal(t, read, clientToRevokeWith(ctx, stored))
+}
+
+func TestARevokeOfAClientDeleteUsesTheStoredSecretWhenAPutKeptTheClientID(t *testing.T) {
+	ctx, _, stored := deleteRead()
+	stored.SecretSealed = []byte("rotated-secret")
+
+	require.Equal(t, stored, clientToRevokeWith(ctx, stored))
+}
+
+func TestARevokeOfAClientDeleteOpensTheStoredClientOfAnotherApp(t *testing.T) {
+	ctx, _, stored := deleteRead()
+	stored.CustomerID, stored.ClientID = "other-app", "other-client"
+
+	require.Equal(t, stored, clientToRevokeWith(ctx, stored))
+}
+
+func TestARevokeOfAClientDeleteOpensTheStoredClientOfAnotherConnector(t *testing.T) {
+	ctx, _, stored := deleteRead()
+	stored.ConnectorID, stored.ClientID = "custom_other", "other-client"
+
+	require.Equal(t, stored, clientToRevokeWith(ctx, stored))
+}
+
+func TestARevokeOfAClientDeleteOpensAStoredClientOfAnotherRegistration(t *testing.T) {
+	ctx, _, stored := deleteRead()
+	stored.Registration, stored.ClientID = core.ClientManaged, "managed-client"
+
+	require.Equal(t, stored, clientToRevokeWith(ctx, stored))
+}
+
+func TestAConsentsExchangeLeavesTheClientItOpened(t *testing.T) {
+	_, read, _ := deleteRead()
+	into := &atomic.Pointer[store.ConnectorOAuthClient]{}
+
+	recordOpenedClient(withExchangeClient(context.Background(), into), read)
+
+	require.NotNil(t, into.Load())
+	require.Equal(t, read, *into.Load())
+}
+
+func TestALookupWithNoPlaceToLeaveAClientLeavesNone(t *testing.T) {
+	_, read, _ := deleteRead()
+
+	require.NotPanics(t, func() { recordOpenedClient(context.Background(), read) })
+}
+
+func TestARevokeUnderAConsentsClientOpensTheClientTheExchangeUsed(t *testing.T) {
+	_, read, stored := deleteRead()
+	stored.ClientID = putClientID
+
+	require.Equal(t, read, clientToRevokeWith(withRevokingClient(context.Background(), read), stored))
+}
+
+func TestARevokeAfterAnExchangeOpensTheClientTheExchangeUsed(t *testing.T) {
+	_, read, stored := deleteRead()
+	stored.ClientID = putClientID
+	exchanged := &atomic.Pointer[store.ConnectorOAuthClient]{}
+	exchanged.Store(&read)
+
+	require.Equal(t, read, clientToRevokeWith(withExchangedClient(context.Background(), exchanged), stored))
+}
+
+func TestARevokeAfterAnExchangeThatOpenedNoClientOpensTheStoredClient(t *testing.T) {
+	_, _, stored := deleteRead()
+	stored.ClientID = putClientID
+
+	require.Equal(t, stored, clientToRevokeWith(withExchangedClient(context.Background(), &atomic.Pointer[store.ConnectorOAuthClient]{}), stored))
+}
+
+// issuedTo is a scheme whose grants are all issued to the client with id.
+type issuedTo struct {
+	core.Scheme
+	id string
+}
+
+func (i issuedTo) Client(core.StoredCredentials) (core.OAuthClient, error) {
+	return core.OAuthClient{Registration: core.ClientCustomer, ID: i.id}, nil
+}
+
+// grantIssuedTo is a server and the credentials of a grant that its scheme says were issued to the client with id.
+func grantIssuedTo(id string) (*Server, core.StoredCredentials) {
+	return &Server{connectors: core.Registry{Schemes: map[string]core.Scheme{oauth2code.Name: issuedTo{id: id}}}},
+		core.StoredCredentials{Scheme: oauth2code.Name}
+}
+
+func TestAGrantIssuedToTheClientAReadOpensItWhenAPutStoredAnotherClientID(t *testing.T) {
+	ctx, read, stored := deleteRead()
+	stored.ClientID = putClientID
+	s, grant := grantIssuedTo(read.ClientID)
+
+	require.Equal(t, read, clientToRevokeWith(s.revokingClientFor(ctx, grant), stored))
+}
+
+func TestAGrantIssuedToAnotherClientOpensTheStoredClientWhenAPutStoredYetAnother(t *testing.T) {
+	ctx, _, stored := deleteRead()
+	stored.ClientID = putClientID
+	s, grant := grantIssuedTo(earlierClientID)
+
+	require.Equal(t, stored, clientToRevokeWith(s.revokingClientFor(ctx, grant), stored))
+}
+
+func TestAGrantIssuedToAnotherClientOpensTheStoredClientWhenAPutStoredThatClientBack(t *testing.T) {
+	ctx, _, stored := deleteRead()
+	stored.ClientID = earlierClientID
+	s, grant := grantIssuedTo(earlierClientID)
+
+	require.Equal(t, stored, clientToRevokeWith(s.revokingClientFor(ctx, grant), stored))
+}
+
+func TestAGrantOfASchemeThatNamesNoClientOpensTheStoredClient(t *testing.T) {
+	ctx, _, stored := deleteRead()
+	stored.ClientID = putClientID
+	s := &Server{connectors: core.Registry{Schemes: map[string]core.Scheme{}}}
+
+	require.Equal(t, stored, clientToRevokeWith(s.revokingClientFor(ctx, core.StoredCredentials{Scheme: oauth2code.Name}), stored))
+}
+
+func TestARevokeOutsideADeleteOrAnExchangeKeepsItsContext(t *testing.T) {
+	s, grant := grantIssuedTo("any-client")
+	ctx := context.WithValue(context.Background(), revokingClientKey{}, "not a client")
+
+	require.Equal(t, ctx, s.revokingClientFor(ctx, grant))
 }

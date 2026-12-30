@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/uptrace/bun"
@@ -100,11 +101,25 @@ type ConnectorConnection struct {
 	// ConnectedAt is when a consent last stored credentials (core.CredentialState.ConnectedAt).
 	// Nil until one did, and for a connection connected before the column existed.
 	ConnectedAt *time.Time `bun:"connected_at"`
+	// TakeToolEdits lets a validate or a session pin the changed tools of a custom connector at their new
+	// version, so they are not paused until an approval. A built-in connector's connection ignores it.
+	TakeToolEdits bool `bun:"take_tool_edits,notnull"`
 	// Client is the OAuth client the connection's grant was issued to, zero when none is
 	// recorded.
 	Client ConnectorConnectionClient `bun:"embed:client_"`
 	// Validation is the connection's last validate, zero before the first.
 	Validation ConnectorConnectionValidation `bun:"embed:validation_"`
+}
+
+// IsCustom reports whether the connection is to a custom connector, one that its app defined.
+func (c *ConnectorConnection) IsCustom() bool {
+	return strings.HasPrefix(c.ConnectorID, CustomPrefix)
+}
+
+// TakesToolEdits reports whether a validate or a session pins this connection's changed tools at the
+// version that the provider lists now. Only a custom connector's connection can.
+func (c *ConnectorConnection) TakesToolEdits() bool {
+	return c.TakeToolEdits && c.IsCustom()
 }
 
 // Validate refuses a connection the table refuses (connector_connections_owner and the
@@ -290,6 +305,31 @@ func (r *ConnectorConnections) SetTools(ctx context.Context, customerID, id stri
 		return stack.Wrap(fmt.Errorf("%w: %s", ErrNoConnectorConnection, id))
 	}
 	return nil
+}
+
+// SetTakeToolEdits stores whether one live connection of the customer's takes its server's tool
+// edits, and returns the connection. updated_at moves only when the value changes, so a request
+// sent twice gets the same answer both times.
+func (r *ConnectorConnections) SetTakeToolEdits(ctx context.Context, customerID, id string, take bool) (ConnectorConnection, error) {
+	if customerID == "" || id == "" {
+		return ConnectorConnection{}, stack.Wrap(errors.New("store: a customer and a connection id are required"))
+	}
+	var updated []ConnectorConnection
+	err := r.store.global.NewUpdate().Model((*ConnectorConnection)(nil)).
+		Set("updated_at = CASE WHEN cc.take_tool_edits = ? THEN cc.updated_at ELSE ? END", take, time.Now().UTC()).
+		Set("take_tool_edits = ?", take).
+		Where("cc.customer_id = ?", customerID).
+		Where("cc.id = ?", id).
+		Where("cc.deleted_at IS NULL").
+		Returning("*").
+		Scan(ctx, &updated)
+	if err != nil {
+		return ConnectorConnection{}, stack.Wrap(fmt.Errorf("store: set connector connection take_tool_edits: %w", err))
+	}
+	if len(updated) == 0 {
+		return ConnectorConnection{}, stack.Wrap(fmt.Errorf("%w: %s", ErrNoConnectorConnection, id))
+	}
+	return updated[0], nil
 }
 
 // Select lists one owner's live connections, or with filter.EveryUser
@@ -598,13 +638,16 @@ func (r *ConnectorConnections) DeleteUser(ctx context.Context, customerID, userI
 			Where("cc.id IN (?)", bun.In(ids)).Exec(ctx); err != nil {
 			return fmt.Errorf("store: delete a user's connector connections: %w", err)
 		}
-		// The audit keeps the connections' rows, which name no user, but its correlation ids
-		// lead back to one: a session id joins agent_sessions.user_id, and a request id and an
-		// attempt id are found in the access log beside the user's requests.
+		// The audit rows name no user, but their ids lead back to one: a session id joins
+		// agent_sessions.user_id, and a request id and an attempt id are found in the access log
+		// beside the user's requests. A taken tool edit loses its text too, since a server can put
+		// the user's data in a tool description.
 		if _, err := tx.NewUpdate().Model((*ConnectorAuditEvent)(nil)).
 			Set("session_id = ''").
 			Set("request_id = ''").
 			Set("attempt_id = ''").
+			Set("tools = CASE WHEN ca.action = ? THEN (SELECT jsonb_agg(t.tool - 'previous' - 'taken' ORDER BY t.n) "+
+				"FROM jsonb_array_elements(ca.tools) WITH ORDINALITY AS t (tool, n)) ELSE ca.tools END", AuditToolEditTaken).
 			Where("ca.customer_id = ?", customerID).
 			Where("ca.connection_id IN (?)", bun.In(ids)).Exec(ctx); err != nil {
 			return fmt.Errorf("store: unlink a user's connector audit: %w", err)
@@ -800,6 +843,10 @@ var credentialColumns = []string{
 	"updated_at",
 }
 
+// clientColumns hold the OAuth client a grant was issued to (ConnectorConnectionClient). A credentials
+// write sets them only when the locked callback changed the client, so a refresh leaves them as they are.
+var clientColumns = []string{"client_registration", "client_id", "client_updated_at"}
+
 // UpdateAtRevision writes new stored credentials, already sealed for
 // expectedRevision + 1, onto a connection that is live and still at expectedRevision, under
 // the same lock WithLocked holds, so it never lands in the middle of a
@@ -818,7 +865,7 @@ func (r *ConnectorConnections) UpdateAtRevision(ctx context.Context, connection 
 		return fmt.Errorf("store: a save is new credentials at revision %d, not %d", expectedRevision+1, connection.Revision)
 	}
 	return r.store.withCredentialLock(ctx, connection.CustomerID, connection.ID, func(conn bun.Conn) error {
-		return r.saveAtRevision(ctx, conn, connection, expectedRevision)
+		return r.saveAtRevision(ctx, conn, connection, expectedRevision, credentialColumns)
 	})
 }
 
@@ -849,12 +896,17 @@ func (r *ConnectorConnections) WithLocked(
 		if err != nil {
 			return fmt.Errorf("store: load locked connector connection: %w", err)
 		}
-		expected := connection.Revision
+		expected, client := connection.Revision, connection.Client
 		checkpoint := func() error {
-			if err := r.saveAtRevision(ctx, conn, &connection, expected); err != nil {
+			columns := credentialColumns
+			if connection.Client != client {
+				connection.Client.UpdatedAt = time.Now().UTC().Truncate(time.Microsecond)
+				columns = slices.Concat(credentialColumns, clientColumns)
+			}
+			if err := r.saveAtRevision(ctx, conn, &connection, expected, columns); err != nil {
 				return err
 			}
-			expected = connection.Revision
+			expected, client = connection.Revision, connection.Client
 			return nil
 		}
 		changed, err := fn(&connection, checkpoint)
@@ -872,7 +924,8 @@ func (r *ConnectorConnections) WithLocked(
 // credentialDetachedTimeout: the driver turns a passed deadline into a passed socket deadline
 // (Conn.deadline in github.com/uptrace/bun/driver/pgdriver v1.2.18), which would drop a
 // rotation the provider already made.
-func (r *ConnectorConnections) saveAtRevision(ctx context.Context, conn bun.IConn, connection *ConnectorConnection, expected int) error {
+func (r *ConnectorConnections) saveAtRevision(ctx context.Context, conn bun.IConn, connection *ConnectorConnection,
+	expected int, columns []string) error {
 	if connection.Revision < expected {
 		return fmt.Errorf("store: revision %d is behind the stored %d", connection.Revision, expected)
 	}
@@ -886,7 +939,7 @@ func (r *ConnectorConnections) saveAtRevision(ctx context.Context, conn bun.ICon
 	connection.Metadata = orEmptyMap(connection.Metadata)
 	connection.GrantedScopes = orEmpty(connection.GrantedScopes)
 	result, err := r.store.global.NewUpdate().Conn(conn).Model(connection).
-		Column(credentialColumns...).
+		Column(columns...).
 		Where("id = ?", connection.ID).
 		Where("customer_id = ?", connection.CustomerID).
 		Where("revision = ?", expected).

@@ -19,6 +19,7 @@ type AgentConfigPatch struct {
 	Role               *AgentRole               `json:"role,omitempty"`
 	RoutingPolicy      *RoutingPolicy           `json:"routing_policy,omitempty" doc:"The regions where the router can place the work of the agent. It overrides the routing_policy of the app. If the routing_policy of the app is us_only, eu_only or canada_only, this value must be empty or the same. With an empty value, the router uses the policy of the app."`
 	Review             *AgentReview             `json:"review,omitempty"`
+	Hipaa              *bool                    `json:"hipaa,omitempty" doc:"If true, the router sends the data of the agent only to providers that have a signed business associate agreement (BAA) with this deployment. For health data that HIPAA protects, set it to true. It applies to each model of the agent and of its subagents: llm, subagent, stt, tts, sts, search, image and the guardrail. The router refuses the change if one of them has no model of such a provider. With hipaa, the agent cannot use a knowledge base, a sandbox or memory, because their providers have no BAA. It does not apply to connectors, webhooks and your own tools. "`
 	Mode               *AgentMode               `json:"mode,omitempty"`
 	Stt                *string                  `json:"stt,omitempty"`
 	Tts                *string                  `json:"tts,omitempty"`
@@ -26,7 +27,8 @@ type AgentConfigPatch struct {
 	Voice              *string                  `json:"voice,omitempty" doc:"The voice of the agent: the voice ID of a provider, or the ID or name of one of your own voices. With the prefix custom:, the router selects only your own voices. A speech-to-speech agent uses the voice name of the vendor."`
 	Llm                *string                  `json:"llm,omitempty"`
 	LlmFallbacks       *[]string                `json:"llm_fallbacks,omitempty" maxItems:"5" doc:"Fallback models, tried in order if the llm model fails. It replaces the stored list. With an empty list, the router removes it."`
-	Agents             *[]ChildAgent            `json:"agents,omitempty" maxItems:"16" doc:"The text agents of the app that this agent can give work to. Only a text agent can have agents. It replaces the stored list. With an empty list, the router removes it."`
+	LlmDataPolicy      *LlmDataPolicy           `json:"llm_data_policy,omitempty" doc:"The data rules for each language model that works for the agent. They replace the stored rules. With an empty object, the router removes them."`
+	Agents             *[]ChildAgent            `json:"agents,omitempty" maxItems:"16" doc:"The subagents that this agent can give work to: other text agents of the app, or subagents with instructions of their own. Only a text agent can have agents. It replaces the stored list. With an empty list, the router removes it."`
 	Subagent           *string                  `json:"subagent,omitempty" doc:"The slower model that runs the skills of a voice agent. A text agent must not have a subagent. If you change mode to text, the router removes it."`
 	Search             *string                  `json:"search,omitempty"`
 	Image              *string                  `json:"image,omitempty" doc:"The model that the agent uses to make images. With an empty string, the router removes it. Then the agent cannot use generate_image."`
@@ -220,6 +222,12 @@ func (s *Server) tryPatchAgentConfig(ctx context.Context, request *patchAgentCon
 	if patch.LlmFallbacks != nil {
 		config.Models.LLMFallbacks = derefFallbacks(patch.LlmFallbacks)
 	}
+	if patch.LlmDataPolicy != nil {
+		config.Models.LLMDataPolicy = toStoreLlmDataPolicy(patch.LlmDataPolicy)
+	}
+	if patch.Hipaa != nil {
+		config.HIPAA = *patch.Hipaa
+	}
 	if patch.Agents != nil {
 		config.Agents = toStoreChildAgents(patch.Agents)
 	}
@@ -305,6 +313,12 @@ func (s *Server) tryPatchAgentConfig(ctx context.Context, request *patchAgentCon
 	if failure, refused := approvalTitleRefusal(config.ToolGroups, original.ToolGroups); refused {
 		return nil, failure
 	}
+	if failure, refused := builtInToolRefusal(config.ToolGroups, original.ToolGroups); refused {
+		return nil, failure
+	}
+	if failure, refused := sandboxEntryRefusal(config.Sandbox.Options, original.Sandbox.Options); refused {
+		return nil, failure
+	}
 	if patch.Video != nil {
 		config.Video.Source = override(config.Video.Source, patch.Video.Source)
 		config.Video.MaxFrames = override(config.Video.MaxFrames, patch.Video.MaxFrames)
@@ -335,7 +349,12 @@ func (s *Server) tryPatchAgentConfig(ctx context.Context, request *patchAgentCon
 	} else if !ok {
 		return nil, invalidRequest(message)
 	}
-	if failure := s.liveSTTComplaint(config, original); failure != nil {
+	if failure, refused, _, err := s.routerConfigTargets(ctx, customerID, config, original); err != nil {
+		return nil, err
+	} else if refused {
+		return nil, failure
+	}
+	if failure := s.voiceModelComplaint(config, original); failure != nil {
 		return nil, failure
 	}
 	if message, ok := s.llmFallbacksComplaint(config, original.Models.LLMFallbacks); !ok {
@@ -358,6 +377,11 @@ func (s *Server) tryPatchAgentConfig(ctx context.Context, request *patchAgentCon
 		return nil, err
 	} else if !ok {
 		return nil, refusal
+	}
+	if failure, refused, err := s.dataRulesRefusal(ctx, config, &original); err != nil {
+		return nil, err
+	} else if refused {
+		return nil, failure
 	}
 
 	// Only over original, which may have come from the cache: every field this patch does not

@@ -24,11 +24,21 @@
 # that stores something without saying for how long, or unknown for one that has published
 # nothing. A request naming a data policy is routed only to models that meet it, and
 # unknown and unspecified meet nothing - a vendor who has said nothing is not a vendor who
-# has said no.
+# has said no. own_key_retention is the retention on a customer's own key, for a vendor whose
+# zero retention is granted to our account and not to theirs.
+#
+# hipaa_providers are the vendors this deployment has signed a business associate agreement
+# with, which HIPAA asks for before a vendor may handle health data. A data policy with
+# hipaa is routed only to their models, on this deployment's account: never on a
+# customer's own key and never to a customer's own model. It is a claim about a signed
+# contract, so a vendor is added when theirs is signed and not before, and a deployment that
+# is not Stream's replaces the list with its own.
 #
 # ignores_tools marks a language model that takes the tools it is offered and never calls
 # one, and require_tools keeps a shortcut free of them. A response offering tools is also
 # failed over and hedged only to models that call them, whatever its target.
+
+hipaa_providers: [openai]
 
 stt:
   providers:
@@ -1850,6 +1860,85 @@ tts:
         trains_on_data: "no"
         retention: unspecified
 
+    # AssemblyAI-TTS-1.1, the default of AssemblyAI's two TTS models and the one that speaks
+    # all 25 languages, the six of AssemblyAI-TTS-1 and 19 more
+    # (assemblyai.com/docs/tts/getting-started/select-the-model, read 2026-12-24). Served
+    # on the streaming socket wss://tts.us.assemblyai.com/v1/ws: Generate frames of text, a
+    # Flush per sentence, base64 PCM back at 24 kHz natively, a Cancel for barge-in
+    # (assemblyai.com/docs/tts/api-reference/websocket-api, read 2026-12-24). The server
+    # waits for a Flush before it speaks a short sentence, so the provider takes a sentence
+    # per request. 85 to 212 ms to first audio from the Flush on the US host, most runs 95
+    # to 120 ms, measured live on 2026-12-24. No benchmark line: no Artificial Analysis
+    # figure for 1.1 was found.
+    #
+    # $15 per million input characters, the same for both models and for cloned voices
+    # (assemblyai.com/pricing, read 2026-12-24).
+    - provider: assemblyai
+      model: assemblyai-tts-1-1
+      description: "AssemblyAI's TTS 1.1: 25 languages, around 100 ms to first audio on a sentence."
+      languages:
+        [
+          af,
+          ar,
+          ca,
+          da,
+          de,
+          en,
+          es,
+          fi,
+          fr,
+          he,
+          hi,
+          it,
+          ja,
+          ko,
+          nl,
+          no,
+          nb,
+          pt,
+          ro,
+          ru,
+          sv,
+          tr,
+          ur,
+          vi,
+          yue,
+          zh,
+        ]
+      realtime: true
+      tier: low-latency
+      # A new vendor and voice in default failover should be opted into, not joined by every key.
+      explicit_only: true
+      # The same account as AssemblyAI's speech-to-text entries. Their retention page offers
+      # zero data retention "of audio and transcripts for our TTS product" only to an
+      # account that opted out of model training, and says nothing more about the text sent
+      # (assemblyai.com/docs/data-retention-and-model-training, read 2026-12-24). This is the
+      # self-serve default, and an opted-out deployment edits it to "no" and none.
+      data_policy:
+        trains_on_data: "yes"
+        retention: unspecified
+
+    # Voxtral Mini TTS 3.1, Mistral's voice, at $13 per 1M characters
+    # (https://docs.mistral.ai/inference/pricing, read 2026-12-24). A whole sentence goes up
+    # per request to /v1/audio/speech and float32 PCM at 24 kHz streams back as server-sent
+    # events (https://docs.mistral.ai/studio-api/audio/text_to_speech/speech, read
+    # 2026-12-24): 0.46-0.82 s to first audio over six runs (2026-12-24). The model card
+    # claims 39 languages without naming them, so these are the languages of the 43 preset
+    # voices the voice listing marks compatible with this model. The model card lists it as
+    # a public preview, and Mistral's commercial terms (4.3) let it train on what a preview
+    # model is sent, whatever the opt-out, so it is reached only by name, as the preview
+    # Mistral LLMs are.
+    - provider: mistral
+      model: voxtral-mini-tts-3-1
+      description: "Mistral's Voxtral Mini TTS 3.1, in preview. A whole sentence per request. Mistral may train on what it is sent."
+      languages: [ar, ca, de, en, es, fr, hi, hu, it, ja, ko, nl, "no", pl, pt, ro, ru, tr, uk, vi, yue, zh]
+      realtime: true
+      tier: low-latency
+      explicit_only: true
+      data_policy:
+        trains_on_data: "yes"
+        retention: unspecified
+
     # Flash is the low-latency model; the WebSocket streams audio as it is generated.
     - provider: elevenlabs
       model: eleven_flash_v2_5
@@ -2833,6 +2922,54 @@ tts:
         trains_on_data: "yes"
         retention: unspecified
 
+    # AssemblyAI's EU host (eu-north-1, Stockholm) serves the same model on the same socket
+    # and key, verified live on 2026-12-24. The text and the audio are processed in the EU;
+    # account and usage data stay in the United States, and staff outside the EU, or a US
+    # subprocessor, may access text or audio to debug a support request
+    # (assemblyai.com/docs/tts/endpoints-and-data-zones, read 2026-12-24). The pricing page
+    # says EU processing costs the same as US.
+    - provider: assemblyai
+      model: assemblyai-tts-1-1
+      region: eu
+      endpoint: https://tts.eu.assemblyai.com
+      description: "AssemblyAI's TTS 1.1: 25 languages, around 100 ms to first audio on a sentence."
+      languages:
+        [
+          af,
+          ar,
+          ca,
+          da,
+          de,
+          en,
+          es,
+          fi,
+          fr,
+          he,
+          hi,
+          it,
+          ja,
+          ko,
+          nl,
+          no,
+          nb,
+          pt,
+          ro,
+          ru,
+          sv,
+          tr,
+          ur,
+          vi,
+          yue,
+          zh,
+        ]
+      realtime: true
+      tier: low-latency
+      # A new vendor and voice in default failover should be opted into, not joined by every key.
+      explicit_only: true
+      data_policy:
+        trains_on_data: "yes"
+        retention: unspecified
+
   aliases:
     # Fast: the whole live tier, with Sonic pinned because it is the quickest of them to
     # first audio. Health orders the rest behind it.
@@ -3543,6 +3680,39 @@ sts:
         trains_on_data: "no"
         retention: unspecified
 
+    # Alibaba's Qwen-Audio 3.1 Flash (2026-12-25), the cheaper sibling of 3.1 Plus on the
+    # same Singapore socket and dialect. Scores 85 on Artificial Analysis' Speech-to-Speech
+    # Index at 2.09s TTFA, so it sits in high-quality rather than low-latency. Priced on
+    # Model Studio International at $0.23 text in, $0.93 audio in, $0.70 text out and $1.87
+    # audio out per million tokens (read 2026-12-28); like Plus it reports no usage, so
+    # turns are priced by the caller's audio at 12.5 tokens/s ($0.04185/hr), which
+    # undercounts its own speech at $1.87 per million. Alibaba say they never train on Model
+    # Studio data and publish no retention window.
+    - provider: qwen
+      model: qwen-audio-3.1-realtime-flash
+      description: "Alibaba's Qwen-Audio Flash: cheaper sibling of 3.1 Plus with tools, typed turns and semantic turn detection. Cannot see."
+      languages: [de, en, es, fr, id, it, ja, ko, pt, ru, zh]
+      voices:
+        - { id: longanqian_v3.1, name: "Longanqian v3.1", description: "Warm, natural", gender: female, default: true }
+        - { id: longanhuan_v3.1, name: "Longanhuan v3.1", description: "Bright, lively", gender: female }
+        - { id: longanlingxin_v3.1, name: "Longanlingxin v3.1", description: "Clear, gentle", gender: female }
+        - { id: longanfengyue_v3.1, name: "Longanfengyue v3.1", description: "Warm, calm", gender: male }
+        - { id: xunanchuan_v3.1, name: "Xunanchuan v3.1", description: "Steady, expressive", gender: male }
+        - { id: beth_v3.1, name: "Beth v3.1", description: "English, friendly", gender: female }
+        - { id: betty_v3.1, name: "Betty v3.1", description: "English, warm", gender: female }
+        - { id: cally_v3.1, name: "Cally v3.1", description: "English, clear", gender: female }
+        - { id: longanqian, name: Longanqian, description: "Warm, conversational", gender: female }
+        - { id: longanlingxin, name: Longanlingxin, description: "Gentle, steady", gender: female }
+        - { id: longanlingxi, name: Longanlingxi, description: "Soft, natural", gender: female }
+        - { id: longanxiaoxin, name: Longanxiaoxin, description: "Youthful, bright", gender: female }
+        - { id: longanlufeng, name: Longanlufeng, description: "Clear, resonant", gender: male }
+      realtime: true
+      tier: high-quality
+      supports: [semantic_turns, endpointing, tools, text, input_transcript, output_transcript]
+      data_policy:
+        trains_on_data: "no"
+        retention: unspecified
+
     # Fish Audio's Realtime1-Mini (2026-12-14), on a socket that speaks OpenAI's Realtime
     # events. Fifth on the Artificial Analysis speech-to-speech index at 85, with 1.45s to
     # first audio there. It ends a turn by the words alone, ignores a silence timer's
@@ -3709,6 +3879,10 @@ llm:
       realtime: true
       tier: low-latency
       input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: none
+        own_key_retention: 30d
 
     # GPT-6 Luna, which takes over from GPT-5.6 Luna as what vlm prefers: half the input
     # price and well under half the output, and Artificial Analysis put it at the lowest cost
@@ -3719,9 +3893,11 @@ llm:
     # OpenAI do not train on API traffic unless the organisation opts in, so that half is a
     # no. The provider sends every response with store: false, so none is kept as application
     # state, which OpenAI would otherwise do for "at least 30 days", a floor with no ceiling.
-    # What is left is abuse-monitoring logs, kept for up to 30 days. Zero Data Retention would
-    # bring it to none, and it is an approval OpenAI grant per organisation rather than a flag
-    # sent with a request.
+    # What is left is abuse-monitoring logs, kept for up to 30 days, and Zero Data Retention
+    # brings that to none. OpenAI grant it per organisation, and ours has it: on 2026-12-28 the
+    # local and staging keys, in the us and the eu, answered a chained request with "cannot be
+    # used for this organization due to Zero Data Retention" on every OpenAI model of this
+    # section. A customer's own key is their organisation's, so there it is the 30 days.
     - provider: openai
       model: gpt-6-luna
       description: "OpenAI's most efficient model, and what Vision prefers. Reads images, and the cheapest OpenAI model here."
@@ -3733,17 +3909,35 @@ llm:
       input_modalities: [image]
       data_policy:
         trains_on_data: "no"
-        retention: 30d
+        retention: none
+        own_key_retention: 30d
 
-    # What llm-fast prefers, so this is the model a conversation gets unless it is down. It
-    # is the dearest of this tier by some way and its thinking is billed as output, which is
+    # It is the dearest of this tier by some way and its thinking is billed as output, which is
     # why the provider asks for the low thinking level rather than the medium it defaults to.
     # These are Google's introductory rates and double on 1 January 2027. The data terms are
     # the paid Developer API's, as for Argon below.
     - provider: gemini
       model: gemini-3.8-flash
-      description: "Quick and strong, and what llm-fast prefers. Reads images. The dearest of the fast tier."
+      description: "Quick and strong. Reads images. The dearest of the fast tier."
       benchmark: { intelligence_index: 33, output_tokens_per_second: 330 }
+      context_window: 1000000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: low-latency
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: unspecified
+
+    # llm-fast prefers this model, so a conversation uses this model when it is available.
+    # It uses the minimal thinking level, the lowest level of the models older than 3.8 Flash.
+    # It starts to respond sooner than 3.8 Flash. The rates are from
+    # Google's price page of 23 December 2026. The data terms are the terms of the paid
+    # Developer API. 3.8 Flash has the same terms. Artificial Analysis scores this model only
+    # at the high thinking level, so this model has no benchmark here.
+    - provider: gemini
+      model: gemini-3.5-flash-lite
+      description: "A quick and cheap model. llm-fast prefers it. It accepts images."
       context_window: 1000000
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
       realtime: true
@@ -3782,6 +3976,33 @@ llm:
       tier: low-latency
       reasoning_effort: low
 
+    # MiniMax M4 (2026-12-03), a natively multimodal 2.74T mixture-of-experts with 66B active
+    # and a 1M context window on MiniMax's API while weights are unpublished. Adaptive
+    # thinking cannot be switched off (none is a 400) and defaults to max on MiniMax's side,
+    # so the provider asks for low unless a request names another effort (low..max). MiniMax's
+    # chat completions endpoint ignores tool_choice and response_format, so only auto tool
+    # choice is accepted here.
+    #
+    # $0.80 in, $0.05 cached and $3.10 out per 1M tokens, flat across the 1M context with no
+    # cache-write surcharge or service tiers (platform.minimax.io/docs/pricing/overview, read
+    # 2026-12-28). That is api.minimax.io, the host we call; US hosting on api-us.minimax.io is
+    # $1.20, $0.075 and $4.65. MiniMax's Open Platform Terms of Service (effective 2026-12-20)
+    # let it use input and generated content to develop and improve its services, and name no
+    # opt-out or fixed retention window.
+    - provider: minimax
+      model: MiniMax-M4
+      description: "MiniMax M4 on MiniMax's API, a 2.74T flagship with 66B active. Reads images, and thinks adaptively at low effort unless told."
+      benchmark: { intelligence_index: 38, output_tokens_per_second: 79 }
+      context_window: 1000000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      reasoning_effort: low
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "yes"
+        retention: unspecified
+
     # Pro is a 1.6T-parameter frontier model: better answers, and slow enough that it wants
     # to be off the live path unless the caller asked for quality.
     - provider: deepseek
@@ -3805,6 +4026,10 @@ llm:
       realtime: true
       tier: high-quality
       input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: none
+        own_key_retention: 30d
 
     # GPT-6.1 Terra is GPT-5.6 Terra's direct upgrade at half the input price and well under
     # half the output. Artificial Analysis score it 33 without reasoning, which is what the
@@ -3823,22 +4048,27 @@ llm:
       input_modalities: [image]
       data_policy:
         trains_on_data: "no"
-        retention: 30d
+        retention: none
+        own_key_retention: 30d
 
-    # GPT-5.6 Sol, which GPT-6 Sol below replaces as what llm-thinking prefers. It stays
+    # GPT-5.6 Sol, which GPT-6 Sol below replaces. It stays
     # declared because callers name it outright as their subagent, and a name that is no
     # longer declared is an unknown target rather than a failover. These are OpenAI's
     # promotional rates, "available at least through November 21, 2026"; the list price
     # they replace is $5 in, $0.50 cached and $30 out.
     - provider: openai
       model: gpt-5.6-sol
-      description: "OpenAI's previous frontier model, and still what llm-smart prefers. GPT-6 Sol is stronger and cheaper."
+      description: "OpenAI's previous frontier model. GPT-6 Sol is stronger and cheaper."
       benchmark: { intelligence_index: 28, output_tokens_per_second: 69 }
       context_window: 1000000
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
       realtime: true
       tier: high-quality
       input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: none
+        own_key_retention: 30d
 
     # Anthropic's own pick for most work, and top of the Artificial Analysis Intelligence
     # Index at 58 - at max effort. The provider sends no effort, so it thinks at the medium
@@ -3866,8 +4096,9 @@ llm:
         retention: 30d
 
     # Claude Opus 5.6, released 21 December 2026: Anthropic's pick for most work, at Opus
-    # 5.5's price. It has no Artificial Analysis numbers here yet. The provider sends no
-    # effort, so it thinks at the medium effort it defaults to. Thinking is adaptive and
+    # 5.5's price, and what llm-smart and llm-thinking prefer. The provider sends no effort,
+    # so it thinks at the medium effort it defaults to, where Artificial Analysis score it 59
+    # (65 at max; read 2026-12-28). Thinking is adaptive and
     # cannot be switched off, and it counts against max_output_tokens. Forced tool use is a
     # 400 on this model, so the provider refuses tool_choice required before it goes out.
     #
@@ -3875,7 +4106,8 @@ llm:
     # context (https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-22).
     - provider: anthropic
       model: claude-opus-5-6
-      description: "Anthropic's Opus 5.6, their pick for most work, at Opus 5.5's price. Reads images."
+      description: "Anthropic's Opus 5.6, their pick for most work, and what llm-smart and llm-thinking prefer. Reads images."
+      benchmark: { intelligence_index: 59, output_tokens_per_second: 118 }
       context_window: 1000000
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
       realtime: true
@@ -4029,8 +4261,8 @@ llm:
         trains_on_data: "no"
         retention: 30d
 
-    # GPT-6 Sol, which GPT-6.1 Sol and then GPT-6.2 Sol below replaced as what llm-thinking
-    # prefers. It stays declared because callers name it outright, and because it is the Sol
+    # GPT-6 Sol, which GPT-6.1 Sol and then GPT-6.2 Sol below replaced.
+    # It stays declared because callers name it outright, and because it is the Sol
     # that can still be told not to think. Artificial Analysis score it 48 at roughly half
     # the cost per task of GPT-5.6 Sol. OpenAI default it to medium reasoning effort; the
     # provider asks for none unless a request names one. OpenAI's account, so the same data
@@ -4046,10 +4278,11 @@ llm:
       input_modalities: [image]
       data_policy:
         trains_on_data: "no"
-        retention: 30d
+        retention: none
+        own_key_retention: 30d
 
     # GPT-6.1 Sol is GPT-6 Sol's direct upgrade at the same input and output price. GPT-6.2
-    # Sol below replaces it as what llm-thinking prefers; it stays declared because callers
+    # Sol below replaces it; it stays declared because callers
     # name it outright.
     # Artificial Analysis score it 51 at xhigh, 1 below GPT-6 Astra at xhigh, at a fifth of
     # the price. Its efforts run from low to xhigh: none and max are a 400, so the provider
@@ -4067,12 +4300,13 @@ llm:
       input_modalities: [image]
       data_policy:
         trains_on_data: "no"
-        retention: 30d
+        retention: none
+        own_key_retention: 30d
 
     # GPT-6.2 Sol (2026-11-17) is GPT-6.1 Sol's direct upgrade at the same price, and what
-    # llm-thinking prefers, so this is the model the skills run on unless it is down. Artificial
-    # Analysis score it 57 at max effort, at 75 output tokens a second; they have no row at
-    # low, the effort the provider sends, so there is no index here. Its
+    # llm-thinking prefers in the EU and falls over to first elsewhere. Artificial Analysis
+    # score it 36 at low, the effort the provider sends, at 73 output tokens a second, and 54
+    # at max (read 2026-12-28). Its
     # efforts run from low to max: none and minimal are a 400, so the provider asks for low when
     # a request names no effort. $2 in, $0.10 cached, $2.50 a 30-minute cache write and $10 out
     # per million; over 272k input tokens the input and cache rates double and output is 1.5
@@ -4080,8 +4314,8 @@ llm:
     # The same data policy as GPT-6 Luna above.
     - provider: openai
       model: gpt-6.2-sol
-      description: "OpenAI's model for coding and agentic work, and what llm-thinking prefers. Reads images, and always thinks first."
-      benchmark: { output_tokens_per_second: 75 }
+      description: "OpenAI's model for coding and agentic work, and what llm-thinking prefers in the EU. Reads images, and always thinks first."
+      benchmark: { intelligence_index: 36, output_tokens_per_second: 73 }
       context_window: 1050000
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
       realtime: true
@@ -4089,7 +4323,8 @@ llm:
       input_modalities: [image]
       data_policy:
         trains_on_data: "no"
-        retention: 30d
+        retention: none
+        own_key_retention: 30d
 
     # GPT-6 Astra is OpenAI's most capable model, for the hardest end-to-end work, and 53 on
     # the Artificial Analysis Intelligence Index, the top of the non-Anthropic field. It
@@ -4107,7 +4342,8 @@ llm:
       input_modalities: [image]
       data_policy:
         trains_on_data: "no"
-        retention: 30d
+        retention: none
+        own_key_retention: 30d
 
     # GPT-6.2 Astra (2026-11-17) is GPT-6 Astra's direct upgrade, and cheaper: $8 in, $0.40
     # cached, $10 a 30-minute cache write and $40 out per million, against $10, $1, $12.50 and
@@ -4129,7 +4365,8 @@ llm:
       input_modalities: [image]
       data_policy:
         trains_on_data: "no"
-        retention: 30d
+        retention: none
+        own_key_retention: 30d
 
     # GPT-6.3 Astra (2026-12-11) is GPT-6.2 Astra's direct upgrade at the same price: $8 in,
     # $0.40 cached, $10 a 30-minute cache write and $40 out per million; over 272k input tokens
@@ -4137,11 +4374,13 @@ llm:
     # regional processing adds 10% (developers.openai.com/api/docs/pricing, read 2026-12-11).
     # Supports Batch (0.5x) and Fast/Priority (2x), with no Flex and no Ultrafast. Its efforts
     # run from low to max: none and minimal are a 400, so the provider asks for low when a
-    # request names no effort. Artificial Analysis has no row for it yet, so there is no
-    # benchmark line here. The same data policy as GPT-6 Luna above.
+    # request names no effort. Artificial Analysis score it 39 there, 54 at medium and 61 at
+    # max (read 2026-12-28). llm-smart prefers it in the EU and falls over to it first
+    # elsewhere. The same data policy as GPT-6 Luna above.
     - provider: openai
       model: gpt-6.3-astra
       description: "OpenAI's most capable model, for the hardest reasoning. Always thinks first."
+      benchmark: { intelligence_index: 39, output_tokens_per_second: 53 }
       context_window: 1050000
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
       realtime: true
@@ -4149,7 +4388,8 @@ llm:
       input_modalities: [image]
       data_policy:
         trains_on_data: "no"
-        retention: 30d
+        retention: none
+        own_key_retention: 30d
 
     # Meta's Muse Spark 1.3 on their hosted Model API, 48 on the Artificial Analysis
     # Intelligence Index at max effort and 45 at xhigh, and at around 230-250 output tokens
@@ -4422,6 +4662,27 @@ llm:
       data_policy:
         trains_on_data: "no"
         retention: unspecified
+
+    # Tencent's Hy4.1 Flash, open weights with 12B active, third in OpenRouter's weekly
+    # usage. DeepInfra serve it in 4-bit at $0.07/1M in, $0.003 cached and $0.281/1M out
+    # (deepinfra.com/tencent/Hy4.1-flash, read 2026-12-28), and take 20% off that for now with
+    # no end date given, so the list price is what is charged. Thinking is off
+    # here, which the host honours. Streamed, the first answer token came a median 0.5 s after
+    # the request against 1.1 s for Muse Ember 1.1 in the same 200 short requests, but Ember
+    # followed instructions more closely, so nothing prefers this. It reads images only when
+    # named, which leaves vlm as it was. DeepInfra keep no prompts and do not train on them.
+    - provider: deepinfra
+      model: tencent/Hy4.1-flash
+      description: "Tencent's Hy4.1 Flash, open weights with 12B active per token. Reads images, and is among the cheapest here."
+      context_window: 1048576
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: low-latency
+      input_modalities: [image]
+      sees_only_when_named: true
+      data_policy:
+        trains_on_data: "no"
+        retention: none
 
     - provider: baseten
       model: zai-org/GLM-5.3
@@ -4701,6 +4962,10 @@ llm:
       realtime: true
       tier: low-latency
       input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: none
+        own_key_retention: 30d
 
     - provider: openai
       model: gpt-6-luna
@@ -4716,13 +4981,14 @@ llm:
       input_modalities: [image]
       data_policy:
         trains_on_data: "no"
-        retention: 30d
+        retention: none
+        own_key_retention: 30d
 
     - provider: gemini
       model: gemini-3.8-flash
       region: eu
       endpoint: https://europe-west4-aiplatform.googleapis.com
-      description: "Quick and strong, and what llm-fast prefers. Reads images. The dearest of the fast tier."
+      description: "Quick and strong. Reads images. The dearest of the fast tier."
       benchmark: { intelligence_index: 33, output_tokens_per_second: 330 }
       context_window: 1000000
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
@@ -4745,6 +5011,10 @@ llm:
       realtime: true
       tier: high-quality
       input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: none
+        own_key_retention: 30d
 
     - provider: openai
       model: gpt-6.1-terra
@@ -4760,20 +5030,25 @@ llm:
       input_modalities: [image]
       data_policy:
         trains_on_data: "no"
-        retention: 30d
+        retention: none
+        own_key_retention: 30d
 
     - provider: openai
       model: gpt-5.6-sol
       region: eu
       endpoint: https://eu.api.openai.com/v1
       api_key_env: OPENAI_EU_API_KEY
-      description: "OpenAI's previous frontier model, and still what llm-smart prefers. GPT-6 Sol is stronger and cheaper."
+      description: "OpenAI's previous frontier model. GPT-6 Sol is stronger and cheaper."
       benchmark: { intelligence_index: 28, output_tokens_per_second: 69 }
       context_window: 1000000
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
       realtime: true
       tier: high-quality
       input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: none
+        own_key_retention: 30d
 
     - provider: xai
       model: grok-4.7
@@ -4804,7 +5079,8 @@ llm:
       input_modalities: [image]
       data_policy:
         trains_on_data: "no"
-        retention: 30d
+        retention: none
+        own_key_retention: 30d
 
     - provider: openai
       model: gpt-6.1-sol
@@ -4820,15 +5096,16 @@ llm:
       input_modalities: [image]
       data_policy:
         trains_on_data: "no"
-        retention: 30d
+        retention: none
+        own_key_retention: 30d
 
     - provider: openai
       model: gpt-6.2-sol
       region: eu
       endpoint: https://eu.api.openai.com/v1
       api_key_env: OPENAI_EU_API_KEY
-      description: "OpenAI's model for coding and agentic work, and what llm-thinking prefers. Reads images, and always thinks first."
-      benchmark: { output_tokens_per_second: 75 }
+      description: "OpenAI's model for coding and agentic work, and what llm-thinking prefers in the EU. Reads images, and always thinks first."
+      benchmark: { intelligence_index: 36, output_tokens_per_second: 73 }
       context_window: 1050000
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
       realtime: true
@@ -4836,7 +5113,8 @@ llm:
       input_modalities: [image]
       data_policy:
         trains_on_data: "no"
-        retention: 30d
+        retention: none
+        own_key_retention: 30d
 
     - provider: openai
       model: gpt-6-astra
@@ -4852,7 +5130,8 @@ llm:
       input_modalities: [image]
       data_policy:
         trains_on_data: "no"
-        retention: 30d
+        retention: none
+        own_key_retention: 30d
 
     - provider: openai
       model: gpt-6.2-astra
@@ -4868,7 +5147,8 @@ llm:
       input_modalities: [image]
       data_policy:
         trains_on_data: "no"
-        retention: 30d
+        retention: none
+        own_key_retention: 30d
 
     - provider: openai
       model: gpt-6.3-astra
@@ -4876,6 +5156,7 @@ llm:
       endpoint: https://eu.api.openai.com/v1
       api_key_env: OPENAI_EU_API_KEY
       description: "OpenAI's most capable model, for the hardest reasoning. Always thinks first."
+      benchmark: { intelligence_index: 39, output_tokens_per_second: 53 }
       context_window: 1050000
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
       realtime: true
@@ -4883,7 +5164,8 @@ llm:
       input_modalities: [image]
       data_policy:
         trains_on_data: "no"
-        retention: 30d
+        retention: none
+        own_key_retention: 30d
 
     - provider: gemini
       model: gemini-4-argon
@@ -4945,12 +5227,18 @@ llm:
         trains_on_data: "no"
         retention: unspecified
 
+    # Mistral Large 4 and Small 4, which the -latest names stand for. Both are served from
+    # api.eu.mistral.ai, Mistral's EU endpoint, since the global api.mistral.ai commits to no
+    # inference location. It costs 10% more than the list prices per 1M tokens: $0.70 in,
+    # $0.07 cached and $2.10 out for Large, $0.15 in and $0.60 out for Small, which lists no
+    # cached rate (docs.mistral.ai/inference/pricing and
+    # docs.mistral.ai/inference/regional-inference, read 2026-12-23).
     - provider: mistral
       model: mistral-large-latest
       region: eu
-      endpoint: https://api.mistral.ai/v1
+      endpoint: https://api.eu.mistral.ai/v1
       description: "Mistral's flagship EU-hosted model. Reads images, and keeps inference in the EU."
-      context_window: 128000
+      context_window: 1048576
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
       realtime: true
       tier: high-quality
@@ -4962,9 +5250,9 @@ llm:
     - provider: mistral
       model: mistral-small-latest
       region: eu
-      endpoint: https://api.mistral.ai/v1
+      endpoint: https://api.eu.mistral.ai/v1
       description: "Mistral's fast EU-hosted model for low-latency turns. Reads images."
-      context_window: 128000
+      context_window: 262144
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
       realtime: true
       tier: low-latency
@@ -5000,6 +5288,26 @@ llm:
         trains_on_data: "yes"
         retention: unspecified
 
+    # Mistral 5 Nano, the smaller of the same preview: open weights with about 7B of 95B
+    # parameters active. It thinks as Flash does and comes on Flash's terms, so it is served
+    # from the EU endpoint and reached only by name too. The EU endpoint costs 10% more than
+    # the list price of $0.105 in, $0.0125 cached and $0.30 out per 1M tokens
+    # (docs.mistral.ai/inference/pricing, read 2026-12-23).
+    - provider: mistral
+      model: mistral-5-nano
+      region: eu
+      endpoint: https://api.eu.mistral.ai/v1
+      description: "Mistral 5 Nano, in preview: the cheapest Mistral model here, reads images and always thinks first. Mistral may train on what it is sent."
+      context_window: 1048576
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: low-latency
+      explicit_only: true
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "yes"
+        retention: unspecified
+
   # A title offers a shortcut to someone picking a model, in the order written here, so
   # the one a conversation gets by default comes first.
 
@@ -5024,28 +5332,31 @@ llm:
     # A fast answer, in whatever language. The shorthand a caller reaches for when the only
     # thing that matters is that the answer starts arriving.
     #
-    # Gemini 3.8 Flash is preferred outright rather than left to the ranking, so the model a
-    # conversation gets is the one this deployment chose. The rest of the tier is still here
-    # to catch it being down.
+    # Gemini 3.5 Flash-Lite is preferred outright rather than left to the ranking, so the model
+    # a conversation gets is the one this deployment chose. The rest of the tier is still here
+    # to catch it being down. Gemini 3.5 Flash-Lite has no EU entry. In the EU, the router
+    # selects a model by the ranking of the tier.
     llm-fast:
       title: Fast
-      description: "The quickest strong answer in any language, for a live conversation. Prefers Gemini 3.8 Flash and fails over to the rest of the fast tier."
+      description: "The quickest strong answer in any language, for a live conversation. Prefers Gemini 3.5 Flash-Lite and fails over to the rest of the fast tier."
       require_realtime: true
       require_tools: true
       tier: low-latency
-      prefer: gemini/gemini-3.8-flash
+      prefer: gemini/gemini-3.5-flash-lite
 
-    # The best answers a conversation can have, at the cost of waiting for them. GPT-6.2
-    # Astra, OpenAI's newest and strongest (62 on the Artificial Analysis Intelligence Index
-    # at max effort, against GPT-5.6 Sol's 28 here), is preferred, with the rest of the
-    # quality tier as failover. It costs twice what Sol did, $8 and $40 per million tokens,
-    # and writes at about 50 tokens a second. Claude Fable 5.2 scores as high but takes about
-    # 23 s to its first answer token at its default effort, too long for a conversation.
+    # The best answers a conversation can have, at the cost of waiting for them. Claude Opus
+    # 5.6 is preferred: at the effort the router sends it scores 59 on the Artificial Analysis
+    # Intelligence Index against GPT-6.3 Astra's 39, at half the token price, and on our own
+    # runs (2026-12-28, the llm_groups skill) it started a conversational answer in 0.6 s
+    # against 1.1 s. On hard prompts it thinks for longer: Artificial Analysis time its first
+    # token at 11 s against 2 s. It has no EU entry, so the EU gets GPT-6.3 Astra, which is
+    # also the first failover. The rest of the quality tier stands behind both.
     llm-smart:
       title: Smart
-      description: "The strongest models, for agents that must get hard questions right. Slower to answer. Prefers GPT-6.2 Astra."
+      description: "The strongest models, for agents that must get hard questions right. Slower to answer. Prefers Claude Opus 5.6, and GPT-6.3 Astra in the EU."
       tier: high-quality
-      prefer: openai/gpt-6.2-astra
+      prefer: anthropic/claude-opus-5-6
+      prefer_next: openai/gpt-6.3-astra
 
     en-low-latency:
       languages: [en]
@@ -5091,17 +5402,21 @@ llm:
     # answer itself. The conversation carries on while it thinks, so this is the shorthand
     # for quality over speed, and nothing here is chosen for how soon it starts.
     #
-    # GPT-6.2 Sol is preferred outright rather than left to the ranking, for the same reason
-    # llm-fast pins its own: the model that does the thinking is the one this deployment
-    # chose. The rest of the tier is still here to catch it being down.
+    # Claude Opus 5.6 is preferred outright rather than left to the ranking, for the same
+    # reason llm-fast pins its own: the model that does the thinking is the one this
+    # deployment chose. At the effort the router sends it scores 59 on the Artificial Analysis
+    # Intelligence Index against GPT-6.2 Sol's 36, at twice Sol's token price and about three
+    # times its cost per call on our own runs (2026-12-28, the llm_groups skill). It has no EU
+    # entry, so the EU keeps Sol, which is also the first failover.
     llm-thinking:
       tier: high-quality
-      prefer: openai/gpt-6.2-sol
+      prefer: anthropic/claude-opus-5-6
+      prefer_next: openai/gpt-6.2-sol
 
     # What the agent moderator (Nora) reviews flagged content on. GPT-5.6 Luna is preferred
     # for now. Gemma on our own GPUs, which was preferred before, stands behind it: a review
     # is a short ruling against labels, and the app's moderation volume is billed by the GPU
-    # minute there rather than by the token. GPT-6.2 Sol, what llm-thinking prefers, catches
+    # minute there rather than by the token. GPT-6.2 Sol catches
     # both being down, or OpenAI failing Luna while GEMMA_BASE_URL is unset. Named outright
     # with only because the three share no tier. It has no title: the moderator page offers
     # no model picker, so it is the template's default rather than a choice.
@@ -5138,7 +5453,7 @@ llm:
     llm-scenario-runner:
       require_realtime: true
       tier: low-latency
-      prefer: gemini/gemini-3.8-flash
+      prefer: gemini/gemini-3.5-flash-lite
 
 # What is true today, which neither a model nor a handbook can answer. These providers all
 # read the same web, so what separates them is whether a model writes the answer before it
@@ -5446,14 +5761,25 @@ decision_model:
       multilingual: true
       tier: high-quality
 
-    # The shorthand a guardrail gets when nobody said which model should judge. A
-    # judgement on the live path is wanted quickly above all else, and every threshold in
-    # use was tuned against Jev, so Jev goes first for as long as it is up; the rest of
-    # the fast tier catches it being down.
+    # The shorthand a guardrail gets when nobody said which model should judge. Every
+    # threshold in use was tuned against Jev, so failover stays on Jev across its two hosts
+    # rather than switching to another model whose probabilities sit on a different scale.
+    classify-guardrail:
+      require_realtime: true
+      tier: low-latency
+      only:
+        - typesafe/jev-latest
+        - openrouter/typesafe/jev-1.13
+      prefer: typesafe/jev-latest
+      prefer_next: openrouter/typesafe/jev-1.13
+
+    # The fast tier for classification, preferring Jev across both of its hosts before
+    # falling back to the rest of the low-latency tier.
     classify-fast:
       require_realtime: true
       tier: low-latency
       prefer: typesafe/jev-latest
+      prefer_next: openrouter/typesafe/jev-1.13
 
 # Pictures drawn from a prompt, returned as bytes rather than links and kept by nobody.
 # Every model here is off the live path: a picture takes seconds, not a turn.

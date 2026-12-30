@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"net/url"
 	"os"
 	"regexp"
@@ -23,6 +24,7 @@ import (
 	"github.com/anthropics/anthropic-sdk-go/packages/param"
 	"github.com/anthropics/anthropic-sdk-go/packages/ssestream"
 	"github.com/anthropics/anthropic-sdk-go/vertex"
+	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
@@ -117,10 +119,9 @@ func newMessages(options Options) (*LLM, error) {
 		}
 		creds := options.VertexCredentials
 		if creds == nil {
-			var err error
-			creds, err = google.FindDefaultCredentials(context.Background(), vertexScope)
-			if err != nil {
-				return nil, stack.Wrap(fmt.Errorf("anthropic: vertex credentials: %w", err))
+			creds = &google.Credentials{
+				ProjectID:   projectID,
+				TokenSource: &lazyVertexTokenSource{},
 			}
 		}
 		clientOptions = []option.RequestOption{
@@ -288,7 +289,7 @@ func (l *LLM) Create(ctx context.Context, params llm.ResponseParams) (*llm.Strea
 		l.mu.Unlock()
 		return nil, stack.Wrap(errors.New("anthropic: provider is closed"))
 	}
-	requestCtx, cancel := context.WithTimeout(keypool.Sending(ctx), defaultTimeout)
+	requestCtx, cancel := context.WithTimeout(keypool.Sending(ctx), cmp.Or(params.Timeout, defaultTimeout))
 	id := l.nextID.Add(1)
 	l.inFlight[id] = cancel
 	l.mu.Unlock()
@@ -582,7 +583,13 @@ func named(ctx context.Context, err error) error {
 	case anthropic.ErrorTypeOverloadedError, anthropic.ErrorTypeTimeoutError, anthropic.ErrorTypeAPIError:
 		transient = true
 	}
-	return &llm.ProviderFailure{Err: err, Transient: transient}
+	// An error event arrives on a stream that opened with a 200, which says nothing of why it
+	// failed: only a refusal's own status does.
+	failure := &llm.ProviderFailure{Err: err, Transient: transient, Code: string(refused.Type())}
+	if refused.StatusCode >= http.StatusBadRequest {
+		failure.Status = refused.StatusCode
+	}
+	return failure
 }
 
 // incomplete translates a stop reason into why a response stopped early, returning empty
@@ -1002,4 +1009,39 @@ func messageText(message llm.Message) string {
 		return message.Content
 	}
 	return llm.TextOf(message.Parts)
+}
+
+// lazyVertexTokenSource resolves Google Application Default Credentials on first Token()
+// call rather than inside newMessages(), so registry readiness probes never block on the GCE
+// metadata server and never cache an ADC discovery failure in Registry.ReadyAs.
+type lazyVertexTokenSource struct {
+	mu     sync.Mutex
+	source oauth2.TokenSource
+}
+
+func (l *lazyVertexTokenSource) Token() (*oauth2.Token, error) {
+	l.mu.Lock()
+	ts := l.source
+	l.mu.Unlock()
+	if ts == nil {
+		creds, err := google.FindDefaultCredentials(context.Background(), vertexScope)
+		if err != nil {
+			l.mu.Lock()
+			ts = l.source
+			l.mu.Unlock()
+			if ts == nil {
+				return nil, stack.Wrap(fmt.Errorf("anthropic: vertex credentials: %w", err))
+			}
+		} else {
+			ts = creds.TokenSource
+			l.mu.Lock()
+			if l.source == nil {
+				l.source = ts
+			} else {
+				ts = l.source
+			}
+			l.mu.Unlock()
+		}
+	}
+	return ts.Token()
 }

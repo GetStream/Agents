@@ -38,6 +38,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2cc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/slackapps"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/verifiers/hmacheader"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -95,14 +96,15 @@ func (s *AuthorizationsSuite) SetupSuite() {
 	environment := map[string]string{
 		"FAKE_MCP_CLIENT_ID": s.provider.ClientID, "FAKE_MCP_CLIENT_SECRET": s.provider.ClientSecret,
 		"GOOGLE_MCP_CLIENT_ID": s.provider.ClientID, "GOOGLE_MCP_CLIENT_SECRET": s.provider.ClientSecret,
+		"FAKE_MCP_SIGNING_SECRET": eventsSecret,
 	}
 	scheme, err := oauth2code.New(oauth2code.Config{
 		HTTP: s.provider.Client(),
 		// Built at each call, since the store and the sealer exist only once the router suite
 		// has started.
-		Clients: func(ctx context.Context, ref core.ConnectionRef, m core.ResolvedManifest, registration core.ClientRegistrationMethod) (oauth2code.Client, bool, error) {
+		Clients: s.afterReadingAClient(func(ctx context.Context, ref core.ConnectionRef, m core.ResolvedManifest, registration core.ClientRegistrationMethod) (oauth2code.Client, bool, error) {
 			return ConnectorClients(s.store, s.sealer, s.clientKeys.Load(), func(name string) string { return environment[name] })(ctx, ref, m, registration)
-		},
+		}),
 		PublicEndpoint: func(ctx context.Context, raw string) error {
 			if refused := s.endpointRefused.Load(); refused != nil {
 				return *refused
@@ -116,12 +118,16 @@ func (s *AuthorizationsSuite) SetupSuite() {
 	// request reaches Slack: a consent that cannot start never creates an app.
 	s.slackApps, err = slackapps.New(slackapps.Config{HTTP: s.provider.Client()})
 	s.Require().NoError(err)
+	// hmac_header verifies Slack connector events at the fake provider, on Stream's route and on the app's own route.
+	verifier := hmacheader.New()
 	s.connectors = core.Registry{
 		Schemes: map[string]core.Scheme{oauth2code.Name: scheme},
 		Hooks: map[string]core.Hook{refusingHook: func(context.Context, *core.HookContext) error {
 			return errors.New("the test hook refuses every callback")
 		}},
+		Verifiers: map[string]core.Verifier{verifier.Name(): verifier},
 	}
+	s.eventSecrets = ConnectorEventSecrets(func(name string) string { return environment[name] })
 	s.publicURL, s.dashboardURL = consentPublicURL, consentDashboard
 	// So a reconnect's MCP events can be seen restored (TestAReconnectRestoresTheEventSubscriptionsItsBindingsDeclare).
 	s.mcpEventsOn = true
@@ -3180,6 +3186,14 @@ func (s *AuthorizationsSuite) finishAs(owner *testClient, id string) string {
 
 // finishAsWithEmail is finishAs passing email in the AuthorizationRequest body when non-empty.
 func (s *AuthorizationsSuite) finishAsWithEmail(owner *testClient, id, email string) string {
+	b, callback := s.startedAsWithEmail(owner, id, email)
+	return b.finish(callback).Header.Get("Location")
+}
+
+// startedAsWithEmail is owner's backend starting a consent for their connection, passing email in the
+// AuthorizationRequest body when non-empty, and the browser and callback of whoever is signed in at the provider
+// approving it.
+func (s *AuthorizationsSuite) startedAsWithEmail(owner *testClient, id, email string) (*browser, *url.URL) {
 	var body any
 	if email != "" {
 		body = AuthorizationRequest{Email: email}
@@ -3188,7 +3202,7 @@ func (s *AuthorizationsSuite) finishAsWithEmail(owner *testClient, id, email str
 	s.Require().Equal(http.StatusCreated, s.serverClient.actingFor(owner).do(http.MethodPost,
 		"/v1/agents/connections/"+id+"/authorizations", body, &started))
 	b := s.browser()
-	return b.finish(s.consent(b.handOff(started))).Header.Get("Location")
+	return b, s.consent(b.handOff(started))
 }
 
 // assertNothingStored is a connection a consent left as it was made: pending, with no
@@ -3344,16 +3358,20 @@ func (l *lockedLog) lines(message, connection string) []string {
 	return found
 }
 
-// gaveUpReading are the lines of l that say a delete of connector gave up reading its grants.
-func (l *lockedLog) gaveUpReading(connector string) []string {
+// linesOfConnector are the lines of l with message that name connector.
+func (l *lockedLog) linesOfConnector(message, connector string) []string {
 	var found []string
 	for line := range strings.Lines(l.String()) {
-		if strings.Contains(line, `msg="a connector delete gave up reading the connector's grants"`) &&
-			strings.Contains(line, " connector="+connector+" ") {
+		if strings.Contains(line, `msg="`+message+`"`) && strings.Contains(line, " connector="+connector+" ") {
 			found = append(found, line)
 		}
 	}
 	return found
+}
+
+// gaveUpReading are the lines of l that say a delete of connector gave up reading its grants.
+func (l *lockedLog) gaveUpReading(connector string) []string {
+	return l.linesOfConnector("a connector delete gave up reading the connector's grants", connector)
 }
 
 // accessLine is the access line of the request sent under requestID. It is logged once the answer

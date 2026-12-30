@@ -934,6 +934,50 @@ func (s *StoreSuite) TestDeletingAUsersConnectionsUnlinksTheirAuditFromTheUser()
 	s.Equal("session", others[0].SessionID)
 }
 
+// TestDeletingAUsersConnectionsDropsTheTextOfTheirTakenToolEdits: a tool description can hold the
+// user's data, so only the names and digests stay. Bob's row and Alice's approve row keep theirs.
+func (s *StoreSuite) TestDeletingAUsersConnectionsDropsTheTextOfTheirTakenToolEdits() {
+	hers := s.consented(s.connection("acme-app", userOwned("alice")))
+	his := s.consented(s.connection("acme-app", userOwned("bob")))
+	text := &PinnedDefinition{SchemaDigest: digestOf("a"), Description: "Lists the tickets of alice@example.com."}
+	for _, connection := range []ConnectorConnection{hers, his} {
+		s.Require().NoError(s.store.ConnectorAuditEvents.Insert(s.ctx, &ConnectorAuditEvent{
+			CustomerID: "acme-app", ConnectionID: connection.ID, ConnectorID: "custom_acme", OwnerType: OwnerUser,
+			Action: AuditToolEditTaken, Tools: []ApprovedTool{
+				{Name: "tickets", SchemaDigest: digestOf("b"), PreviousSchemaDigest: digestOf("a"), Previous: text, Taken: text},
+				{Name: "search", SchemaDigest: digestOf("c"), PreviousSchemaDigest: digestOf("a"), Taken: text},
+			},
+		}))
+	}
+	approved := []ApprovedTool{{Name: "tickets", SchemaDigest: digestOf("b"), PreviousSchemaDigest: digestOf("a")}}
+	s.Require().NoError(s.store.ConnectorAuditEvents.Insert(s.ctx, &ConnectorAuditEvent{
+		CustomerID: "acme-app", ConnectionID: hers.ID, ConnectorID: "custom_acme", OwnerType: OwnerUser,
+		Action: AuditToolReapproved, Tools: approved,
+	}))
+
+	_, err := s.store.ConnectorConnections.DeleteUser(s.ctx, "acme-app", "alice")
+
+	s.Require().NoError(err)
+	kept, err := s.store.ConnectorAuditEvents.Select(s.ctx, "acme-app", AuditFilter{ConnectionID: hers.ID})
+	s.Require().NoError(err)
+	tools := map[string][]ApprovedTool{}
+	for _, event := range kept {
+		tools[event.Action] = event.Tools
+	}
+	s.Equal(map[string][]ApprovedTool{
+		AuditToolEditTaken: {
+			{Name: "tickets", SchemaDigest: digestOf("b"), PreviousSchemaDigest: digestOf("a")},
+			{Name: "search", SchemaDigest: digestOf("c"), PreviousSchemaDigest: digestOf("a")},
+		},
+		AuditToolReapproved: approved,
+	}, tools)
+	others, err := s.store.ConnectorAuditEvents.Select(s.ctx, "acme-app", AuditFilter{ConnectionID: his.ID})
+	s.Require().NoError(err)
+	s.Require().Len(others, 1)
+	s.Equal(text, others[0].Tools[0].Previous)
+	s.Equal(text, others[0].Tools[1].Taken)
+}
+
 func (s *StoreSuite) TestDeletingTheConnectionsOfAUserWithNoneDeletesNothing() {
 	s.connection("acme-app", userOwned("bob"))
 
@@ -1211,4 +1255,72 @@ func (s *StoreSuite) TestConnectorConnectionQueryBudgets() {
 		_, err := s.store.ConnectorConnections.DeleteUser(s.ctx, "acme-app", "alice")
 		s.Require().NoError(err)
 	}), "DeleteUser, with a job for each shard to delete its invocations")
+}
+
+// backdated sets the connection's updated_at to s.base, so a test sees whether a write moves it.
+func (s *StoreSuite) backdated(connection ConnectorConnection) {
+	_, err := s.store.GlobalDB().NewUpdate().Table("connector_connections").Set("updated_at = ?", s.base).
+		Where("id = ?", connection.ID).Exec(s.ctx)
+	s.Require().NoError(err)
+}
+
+func (s *StoreSuite) TestTakeToolEditsTurnsOnAndOffInOneQueryAndMovesUpdatedAt() {
+	connection := s.connection("acme-app", nil)
+	s.False(connection.TakeToolEdits)
+	s.backdated(connection)
+
+	var on ConnectorConnection
+	queries := s.countQueries(func() {
+		var err error
+		on, err = s.store.ConnectorConnections.SetTakeToolEdits(s.ctx, "acme-app", connection.ID, true)
+		s.Require().NoError(err)
+	})
+
+	s.Equal(1, queries)
+	s.True(on.TakeToolEdits)
+	s.Equal(connection.ID, on.ID)
+	s.True(on.UpdatedAt.After(s.base), on.UpdatedAt)
+	stored, err := s.store.ConnectorConnections.Get(s.ctx, "acme-app", connection.ID)
+	s.Require().NoError(err)
+	s.Equal(on, stored)
+
+	s.backdated(connection)
+	off, err := s.store.ConnectorConnections.SetTakeToolEdits(s.ctx, "acme-app", connection.ID, false)
+	s.Require().NoError(err)
+	s.False(off.TakeToolEdits)
+	s.True(off.UpdatedAt.After(s.base), off.UpdatedAt)
+}
+
+// A request sent twice gets the same connection back, so updated_at stays where the first write put it.
+func (s *StoreSuite) TestTakeToolEditsSetToTheStoredValueLeavesUpdatedAt() {
+	connection := s.connection("acme-app", nil)
+	s.backdated(connection)
+
+	off, err := s.store.ConnectorConnections.SetTakeToolEdits(s.ctx, "acme-app", connection.ID, false)
+	s.Require().NoError(err)
+	s.False(off.TakeToolEdits)
+	s.Equal(s.base, off.UpdatedAt.UTC())
+
+	on, err := s.store.ConnectorConnections.SetTakeToolEdits(s.ctx, "acme-app", connection.ID, true)
+	s.Require().NoError(err)
+	again, err := s.store.ConnectorConnections.SetTakeToolEdits(s.ctx, "acme-app", connection.ID, true)
+	s.Require().NoError(err)
+	s.Equal(on, again)
+}
+
+func (s *StoreSuite) TestTakeToolEditsOfAnotherCustomersOrADeletedConnectionFindsNone() {
+	mine := s.connection("acme-app", nil)
+	deleted := s.connection("acme-app", nil)
+	s.Require().NoError(s.store.ConnectorConnections.Delete(s.ctx, "acme-app", deleted.ID))
+
+	_, err := s.store.ConnectorConnections.SetTakeToolEdits(s.ctx, "other-app", mine.ID, true)
+	s.ErrorIs(err, ErrNoConnectorConnection)
+	_, err = s.store.ConnectorConnections.SetTakeToolEdits(s.ctx, "acme-app", deleted.ID, true)
+	s.ErrorIs(err, ErrNoConnectorConnection)
+	stored, err := s.store.ConnectorConnections.Get(s.ctx, "acme-app", mine.ID)
+	s.Require().NoError(err)
+	s.False(stored.TakeToolEdits)
+	gone, err := s.store.ConnectorConnections.GetAny(s.ctx, "acme-app", deleted.ID)
+	s.Require().NoError(err)
+	s.False(gone.TakeToolEdits)
 }

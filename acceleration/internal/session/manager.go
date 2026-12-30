@@ -276,7 +276,10 @@ type Manager struct {
 	// still writing how they ended, so a draining router waits on them and Shutdown keeps
 	// the recorders open for them (ended).
 	closing int
-	ended   sync.WaitGroup
+	// closingKeys are the ids of those sessions, by how many of them each names: a stop that
+	// finds no session held must not end the row of one still writing how it ended (CloseRow).
+	closingKeys map[Key]int
+	ended       sync.WaitGroup
 	// retiring holds the sessions retired (Retire) until they are closed (CloseRetired), or a
 	// look at them finds them ended.
 	retiring map[*Session]struct{}
@@ -319,6 +322,7 @@ func NewManager(options ManagerOptions) (*Manager, error) {
 		logger:        options.Logger,
 		sessions:      map[Key]*Session{},
 		opening:       map[Key]struct{}{},
+		closingKeys:   map[Key]int{},
 		localSlots:    map[string]int{},
 		conversations: options.Conversations,
 	}
@@ -376,7 +380,7 @@ func owner(spec Spec) routing.Owner {
 		CustomerID:  spec.CustomerID,
 		Attribution: spec.Attribution,
 		Caller:      spec.Caller,
-		AgentID:     spec.AgentID,
+		AgentID:     spendingAgent(spec),
 		CallID:      spec.CallID,
 		Region:      spec.Region,
 		Tags:        spec.Tags,
@@ -494,15 +498,23 @@ func (m *Manager) resolveThreadChannel(ctx context.Context, spec *Spec) (_ conte
 	return persistent.RouterOpensThread(ctx, spec.ConversationID), ""
 }
 
-// CheckSTT refuses a normalized spec whose transcriber could never start, as Create does: an
-// stt that names no model or shortcut of this deployment, or one that serves only recordings.
-// A caller can check it before it rings anyone. A spec in writing or on a speech-to-speech model
-// opens no transcriber and passes.
-func (m *Manager) CheckSTT(spec Spec) error {
-	if spec.Text || spec.Native() || m.options.STT == nil {
+// CheckVoiceModels refuses a normalized spec whose transcriber or voice could never start, as Create
+// does: an stt that names no model or shortcut of this deployment, or one that serves only
+// recordings, and then a tts that names no model or shortcut. A caller can check it before it
+// rings anyone. A spec in writing or on a speech-to-speech model opens neither and passes.
+func (m *Manager) CheckVoiceModels(spec Spec) error {
+	if spec.Text || spec.Native() {
 		return nil
 	}
-	return agent.CheckSTTStart(m.options.STT, spec.STTTarget)
+	if m.options.STT != nil {
+		if err := agent.CheckSTTStart(m.options.STT, spec.STTTarget); err != nil {
+			return err
+		}
+	}
+	if m.options.TTS != nil {
+		return agent.CheckTTS(m.options.TTS, spec.TTSTarget)
+	}
+	return nil
 }
 
 // Create joins a call and returns the session running it.
@@ -523,6 +535,10 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 	if spec.Attribution.APIKey == "" {
 		spec.Attribution = routing.AttributionFrom(ctx)
 	}
+	spec.Attribution = spec.Attributed()
+	if err := spec.uncovered(); err != nil {
+		return nil, err
+	}
 	spec.opener, _ = routing.ClientFrom(ctx)
 	categories, err := usage.WithTeam(spec.Attribution.UsageCategories, spec.Team)
 	if err != nil {
@@ -530,6 +546,10 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 	}
 	spec.Attribution.UsageCategories = categories
 	spec.Attribution.SessionID = spec.ID
+	if spec.within != nil {
+		// What an inline subagent spends is its parent's session's.
+		spec.Attribution.SessionID = spec.within.parent.ID()
+	}
 	// The check reads the merged spec, and Spec.features tells the features of the agent config
 	// from all the others.
 	if spec.Reopened.IsZero() {
@@ -550,7 +570,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		if m.options.TTS == nil {
 			return nil, stack.Wrap(notConfigured(errors.New("session: a tts router is required for voice sessions")))
 		}
-		if err := m.CheckSTT(spec); err != nil {
+		if err := m.CheckVoiceModels(spec); err != nil {
 			return nil, err
 		}
 	}
@@ -868,7 +888,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		return nil, stack.Wrap(err)
 	}
 
-	box, err := m.box(ctx, spec, connectors)
+	box, withheld, err := m.box(ctx, spec, connectors)
 	if err != nil {
 		return nil, stack.Wrap(err)
 	}
@@ -890,6 +910,9 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		}
 	}()
 	created := m.newSession(ctx, spec, conv, skills, opening, runtime)
+	if withheld != nil {
+		created.logOnly.Publish(*withheld)
+	}
 	created.loading = loading
 	created.closers = append(created.closers, func() {
 		// Sessions are closed one after another as the router stops, and a Redis that does not
@@ -1021,6 +1044,11 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 	created.toolSources = sources
 	// Last, so every other tool's name is taken first and a child cannot shadow one.
 	tools, runner = m.childAgents(spec, created, tools, runner)
+	var spendRound func(string) bool
+	if spec.within != nil {
+		tools, runner = append(tools, spec.within.tools...), spec.within
+		spendRound = spec.within.spend
+	}
 	if loading.summarises() {
 		runner = newProgressiveRunner(runner, created.summarised)
 	}
@@ -1124,7 +1152,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 			CustomerID:    spec.CustomerID,
 			Attribution:   spec.Attribution,
 			Caller:        spec.Caller,
-			AgentID:       spec.AgentID,
+			AgentID:       spendingAgent(spec),
 			ConfigID:      spec.ConfigID,
 			CallID:        spec.CallID,
 			Region:        spec.Region,
@@ -1132,6 +1160,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 			LLM:           m.options.LLM,
 			LLMTarget:     spec.LLMTarget,
 			LLMFallbacks:  spec.LLMFallbacks,
+			LLMDataPolicy: spec.LLMDataPolicy,
 			STT:           m.options.STT,
 			STTTarget:     spec.STTTarget,
 			TTS:           m.options.TTS,
@@ -1167,6 +1196,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 			Keyterms:           spec.Keyterms,
 			MaxTokens:          spec.MaxTokens,
 			MaxToolRounds:      spec.MaxToolRounds,
+			SpendToolRound:     spendRound,
 			Overwrites:         spec.LLMOverwrites(),
 			Memory:             remembering,
 			Knowledge:          m.options.Knowledge,
@@ -1235,6 +1265,9 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 	if !barred {
 		created.transcribedInto = spec.TranscriptChannel()
 	}
+	// refused is true when the channel is saved for a different customer. Then no transcript is
+	// written, as for a barred channel.
+	var refused atomic.Bool
 	if m.options.Transcript != nil && !spec.Incognito && !barred {
 		// A transcript that cannot be opened is not a reason to refuse the call. What was
 		// said is worth keeping; it is not worth not having the conversation for.
@@ -1245,6 +1278,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 				return nil
 			}
 			if err := transcript.Start(ctx); err != nil {
+				refused.Store(errors.Is(err, persistent.ErrChannelOfAnother))
 				m.logger.Warn("not storing the transcript", "call", spec.CallID, "error", err)
 				transcript.Close()
 				return nil
@@ -1254,6 +1288,10 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 	}
 	if !spec.Text && created.transcribe != nil {
 		created.transcript = created.transcribe(ctx, spec)
+		// The episode card names the channel the transcript went into, and it went into none.
+		if refused.Load() {
+			created.transcribedInto = ""
+		}
 	}
 
 	if conv == nil && spec.ConversationID != "" {
@@ -1382,7 +1420,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 			// here and lands on the row whenever it comes back.
 			// A session whose row the store refused (idTaken) has no call row to land on.
 			if !spec.NoReview && !created.idTaken.Load() {
-				m.reviews.Review(row(created), spec.Attribution, spec.Region, spec.reviewTarget(), spec.ReviewInstructions, created.conversation())
+				m.reviews.Review(row(created), spec.Attribution, spec.Region, spec.reviewTarget(), spec.LLMDataPolicy, spec.ReviewInstructions, created.conversation())
 			}
 		})
 		m.calls.Started(row(created))
@@ -1515,9 +1553,11 @@ func (m *Manager) supersede(spec Spec) {
 		if sameSeat(found.Spec(), spec) {
 			left = append(left, found)
 			delete(m.sessions, key)
+			m.closingKeys[key]++
 		}
 	}
 	m.mu.Unlock()
+	defer m.doneClosing(left)
 
 	for _, found := range left {
 		m.release(found)
@@ -1629,9 +1669,11 @@ func (m *Manager) takeOver(ctx context.Context, service *persistent.Service, own
 		if m.sessions[found.Key()] == found && found.unwatchedFor(cid) {
 			left = append(left, found)
 			delete(m.sessions, found.Key())
+			m.closingKeys[found.Key()]++
 		}
 		m.mu.Unlock()
 	}
+	defer m.doneClosing(left)
 
 	for _, found := range left {
 		m.release(found)
@@ -2076,6 +2118,124 @@ func (m *Manager) Close(id string, owner Owner) (bool, error) {
 	return true, err
 }
 
+// CloseRow ends a session its owner may have whose row says it runs while this process does
+// not hold it, reporting whether there was one: the row of a session whose router went away
+// before it could record the end. Nothing else will ever record it, so the row would say the
+// session runs forever while no router can stop it. The caller is the one to know no other
+// router holds it either; api's onOwningNode has sent a request about a session a router holds
+// to that router before this runs.
+//
+// A row that already ended, belongs to somebody else, or is not there is false, and so is one
+// written or beaten (Beat) under UnheldAfter ago. A session this process holds, is opening or is
+// closing is false too: Close's, or Create's.
+func (m *Manager) CloseRow(ctx context.Context, id string, owner Owner) (bool, error) {
+	if m.options.Store == nil || id == "" {
+		return false, nil
+	}
+	key := Key{owner.CustomerID, id}
+	m.mu.Lock()
+	_, held := m.sessions[key]
+	_, opening := m.opening[key]
+	closing := m.closingKeys[key] > 0
+	m.mu.Unlock()
+	// A Create here writes the row before it holds the session, and a session ending here is
+	// taken off the map before its end is queued, so neither is taken for one nobody holds.
+	if held || opening || closing {
+		return false, nil
+	}
+	// Why: rows are written behind the conversation, so the end of a session that closed here a
+	// moment ago, or a reopen of it, may still be queued; it lands first and is read below.
+	if err := m.FlushRecords(ctx); err != nil {
+		return false, err
+	}
+	row, err := m.options.Store.Sessions.Get(ctx, owner.CustomerID, id)
+	if errors.Is(err, store.ErrNoSession) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if row.State != store.SessionRunning ||
+		!owner.Reaches(Owner{CustomerID: row.CustomerID, UserID: row.UserID, Kind: auth.Kind(row.CallerKind)}) {
+		return false, nil
+	}
+	opened := row.OpenedAt
+	if opened.IsZero() {
+		opened = row.CreatedAt
+	}
+	// Why: a claim in the directory says a session runs only while Redis keeps it. A Redis
+	// failover, or a router stalled past the claim's 30 s, leaves a session that still runs with
+	// no claim, and a Create on another router writes the row before it claims the session. The
+	// row's last write and the beat of the router running it (Beat) are what say it ran lately.
+	beat, beaten, err := m.options.Store.SessionHeartbeats.HeldAt(ctx, owner.CustomerID, id)
+	if err != nil {
+		return false, err
+	}
+	last := row.UpdatedAt
+	if beaten && beat.After(last) {
+		last = beat
+	}
+	if time.Since(last) < UnheldAfter {
+		return false, nil
+	}
+	// The row's own opening, so a router that reopened it since this read keeps it open.
+	ended, err := m.options.Store.Sessions.CloseRunning(ctx, owner.CustomerID, id, opened, time.Now().UTC(), string(EndClosed))
+	if err != nil || !ended {
+		return false, err
+	}
+	m.logger.Info("ended the row of a session no router holds", "session", id, "reason", EndClosed)
+	return true, nil
+}
+
+// doneClosing says the sessions taken off the map, each counted in closingKeys, have closed.
+func (m *Manager) doneClosing(sessions []*Session) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, found := range sessions {
+		m.unmarkClosing(found.Key())
+	}
+}
+
+// unmarkClosing counts one session under key as closed. m.mu is held.
+func (m *Manager) unmarkClosing(key Key) {
+	if m.closingKeys[key]--; m.closingKeys[key] <= 0 {
+		delete(m.closingKeys, key)
+	}
+}
+
+// HeartbeatEvery is how often a router says again that it runs each of its sessions (Beat).
+const HeartbeatEvery = 5 * time.Minute
+
+// UnheldAfter is how long a session's row and its beat must have been quiet for CloseRow to end
+// it: three beats missed, so a router that missed one or two, or stalled for a while, keeps its
+// session. A session whose router went away is stoppable that long after its last beat.
+const UnheldAfter = 3 * HeartbeatEvery
+
+// heartbeatsKept is how long a beat is kept. One older says no more than none does: the row's
+// last write is then the only word, and it is older still.
+const heartbeatsKept = time.Hour
+
+// Beat says again, in one write, that this router runs each of the sessions it holds that keep a
+// row, and prunes the beats nobody renews. It runs every HeartbeatEvery.
+func (m *Manager) Beat(ctx context.Context) error {
+	if m.options.Store == nil {
+		return nil
+	}
+	m.mu.Lock()
+	held := make([]store.SessionKey, 0, len(m.sessions))
+	for key, found := range m.sessions {
+		if found.records != nil {
+			held = append(held, store.SessionKey{CustomerID: key.CustomerID, ID: key.ID})
+		}
+	}
+	m.mu.Unlock()
+	if err := m.options.Store.SessionHeartbeats.Beat(ctx, held, time.Now()); err != nil {
+		return err
+	}
+	_, err := m.options.Store.SessionHeartbeats.Prune(ctx, time.Now().Add(-heartbeatsKept))
+	return err
+}
+
 // close ends found and reports whether found was still the session registered under its id.
 // If another call ended it first, or a newer session now uses the same id, close leaves that
 // newer session and its claim in the directory alone.
@@ -2208,10 +2368,12 @@ func (m *Manager) take(found *Session) (done func(), held bool) {
 	}
 	delete(m.sessions, found.Key())
 	m.closing++
+	m.closingKeys[found.Key()]++
 	m.ended.Add(1)
 	return func() {
 		m.mu.Lock()
 		m.closing--
+		m.unmarkClosing(found.Key())
 		m.mu.Unlock()
 		m.ended.Done()
 	}, true
@@ -2441,9 +2603,27 @@ func (m *Manager) FlushRecords(ctx context.Context) error {
 	return m.records.Flush(ctx)
 }
 
+// ErrChannelDeleteFailed is returned by Delete when hard-deleting the Stream Chat transcript
+// channel of an unowned ephemeral session fails transiently; the session row is kept so a retry
+// or the hourly 24-hour sweep can finish cleanup without orphaning the channel.
+var ErrChannelDeleteFailed = errors.New("session: could not delete transcript channel")
+
+// PlaygroundRetention is how long an unowned ephemeral (playground/CLI test) session and its
+// router-created transcript channel are kept if the caller exits without calling DeleteSession.
+const PlaygroundRetention = 24 * time.Hour
+
+const (
+	playgroundChannelDeleteTimeout = 5 * time.Second
+	playgroundPruneBatchSize       = 100
+	playgroundPruneMaxBatches      = 5
+)
+
 // Delete stops a session if it is running and deletes it: its row, its turns, its scheduled
-// tasks, and what it taught the memory store. Whoever asks has to have checked the session is
-// the owner's, since one that ended is no longer here to check against.
+// tasks, and what it taught the memory store. For an unowned ephemeral session (ephemeral: true
+// with no owning user), it also hard-deletes the router-created agent:<id> Stream Chat channel
+// before removing the row so throwaway CLI/playground runs do not leave orphaned channels
+// behind. Whoever asks has to have checked the session is the owner's, since one that ended is
+// no longer here to check against.
 func (m *Manager) Delete(ctx context.Context, id string, owner Owner) error {
 	started := time.Now()
 	if _, err := m.Close(id, owner); err != nil {
@@ -2456,8 +2636,19 @@ func (m *Manager) Delete(ctx context.Context, id string, owner Owner) error {
 			return err
 		}
 	}
+	var row store.AgentSession
+	var hasRow bool
+	if m.options.Store != nil {
+		found, err := m.options.Store.Sessions.Get(ctx, owner.CustomerID, id)
+		if err != nil && !errors.Is(err, store.ErrNoSession) {
+			return err
+		}
+		if err == nil {
+			row, hasRow = found, true
+		}
+	}
 	// The memories go before the row, so a store that fails keeps the session to delete again.
-	if m.options.Memory != nil && m.mayRemember(ctx, owner.CustomerID, id) {
+	if m.options.Memory != nil && mayRememberRow(row, hasRow) {
 		// Why: a deletion forwarded to the node running the session is given 30 s by the node
 		// it reached first (forwardTimeout in internal/api), and closing the session can take
 		// most of it. The store waits for what it is still extracting only within what is left;
@@ -2467,6 +2658,14 @@ func (m *Manager) Delete(ctx context.Context, id string, owner Owner) error {
 		defer cancel()
 		if _, err := m.options.Memory.For(forgetting(ctx, owner.CustomerID)).ForgetRun(forgetCtx, owner.CustomerID, id); err != nil {
 			return memoryFailed(ctx, err)
+		}
+	}
+	// The channel also goes before the row for unowned ephemeral sessions, so a transient Chat
+	// failure keeps the row for the caller's retry or the hourly 24-hour sweep rather than
+	// orphaning the channel.
+	if hasRow && store.IsUnownedEphemeral(row) && row.ConversationID == streamapp.AgentChannelType+":"+id {
+		if err := m.deletePlaygroundChannel(ctx, row.CustomerID, row.StreamAppPK, row.ID); err != nil {
+			return fmt.Errorf("%w: %w", ErrChannelDeleteFailed, err)
 		}
 	}
 	if m.options.Store == nil {
@@ -2480,25 +2679,135 @@ func (m *Manager) Delete(ctx context.Context, id string, owner Owner) error {
 	return m.options.Store.Sessions.Delete(ctx, owner.CustomerID, id)
 }
 
+// mayRememberRow reports whether a session could have taught the memory store anything. Only a
+// stored row explicitly saying it was opened without a memory user id says no: asking the store
+// to forget is a no-op when it has nothing, whereas a row made before remembers was recorded
+// (nil), or a session whose row could not be read, must still be forgotten rather than risk
+// leaving memories behind.
+func mayRememberRow(row store.AgentSession, hasRow bool) bool {
+	return !hasRow || row.Remembers == nil || *row.Remembers
+}
+
+// deletePlaygroundChannel hard-deletes the router-created Stream Chat channel of an unowned
+// ephemeral session. Permanent non-resolvable app states (no Stream identity, moved/disconnected/
+// read-only app) and missing/permanently refused channels (400/401/403/404) are treated as
+// nothing reachable to delete so the session row is not stuck forever.
+func (m *Manager) deletePlaygroundChannel(ctx context.Context, customerID string, streamAppPK int64, sessionID string) error {
+	if m.options.Stream == nil {
+		return nil
+	}
+	deleteCtx, cancel := context.WithTimeout(ctx, playgroundChannelDeleteTimeout)
+	defer cancel()
+	bound, err := m.options.Stream.ForApp(deleteCtx, customerID, streamAppPK)
+	if err != nil {
+		if errors.Is(err, streamapp.ErrNoIdentity) ||
+			errors.Is(err, streamapp.ErrStreamAppMoved) ||
+			errors.Is(err, streamapp.ErrStreamAppDisconnected) ||
+			errors.Is(err, streamapp.ErrReadOnly) ||
+			errors.Is(err, streamapp.ErrDeploymentAppMismatch) {
+			return nil
+		}
+		return stack.Wrap(errors.New("stream app temporarily unavailable"))
+	}
+	hard := true
+	_, err = bound.Client.Chat().DeleteChannel(deleteCtx, streamapp.AgentChannelType, sessionID, &getstream.DeleteChannelRequest{
+		HardDelete: &hard,
+	})
+	if err == nil {
+		return nil
+	}
+	if refused, ok := errors.AsType[*getstream.StreamError](err); ok {
+		switch refused.StatusCode {
+		case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
+			return nil
+		}
+		return stack.Wrap(fmt.Errorf("stream chat delete channel: status %d (code %d)", refused.StatusCode, refused.Code))
+	}
+	return stack.Wrap(errors.New("stream chat delete channel failed"))
+}
+
+// PrunePlaygroundSessions sweeps unowned ephemeral (playground/CLI test) sessions on this shard
+// that have been inactive for longer than PlaygroundRetention (24h). It forgets memories and
+// hard-deletes the router-created Stream Chat channel before removing the Postgres row; if
+// either fails transiently, the row is kept so the next hourly sweep retries without orphaning
+// data.
+func (m *Manager) PrunePlaygroundSessions(ctx context.Context, now time.Time) (int, error) {
+	if m.options.Store == nil {
+		return 0, nil
+	}
+	cutoff := now.UTC().Add(-PlaygroundRetention)
+	heldAfter := now.UTC().Add(-UnheldAfter)
+	pruned := 0
+	var firstErr error
+	for range playgroundPruneMaxBatches {
+		rows, err := m.options.Store.Sessions.ExpiredPlayground(ctx, cutoff, heldAfter, playgroundPruneBatchSize)
+		if err != nil {
+			return pruned, err
+		}
+		if len(rows) == 0 {
+			break
+		}
+		progressed := 0
+		for _, row := range rows {
+			if m.isLive(row.CustomerID, row.ID) {
+				continue
+			}
+			if m.options.Memory != nil && mayRememberRow(row, true) {
+				forgetCtx, cancel := context.WithTimeout(ctx, deleteWithin)
+				_, err := m.options.Memory.For(forgetting(ctx, row.CustomerID)).ForgetRun(forgetCtx, row.CustomerID, row.ID)
+				cancel()
+				if err != nil {
+					m.logger.WarnContext(ctx, "could not forget expired ephemeral session memories; keeping session row to retry",
+						"session", row.ID, "app_id", row.CustomerID)
+					if firstErr == nil {
+						firstErr = err
+					}
+					continue
+				}
+			}
+			if row.ConversationID == streamapp.AgentChannelType+":"+row.ID {
+				if err := m.deletePlaygroundChannel(ctx, row.CustomerID, row.StreamAppPK, row.ID); err != nil {
+					m.logger.WarnContext(ctx, "could not delete expired playground channel; keeping session row to retry",
+						"session", row.ID, "app_id", row.CustomerID, "error", err)
+					if firstErr == nil {
+						firstErr = err
+					}
+					continue
+				}
+			}
+			if err := m.options.Store.ScheduledTasks.DeleteForSession(ctx, row.CustomerID, row.ID); err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			if err := m.options.Store.Sessions.Delete(ctx, row.CustomerID, row.ID); err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			pruned++
+			progressed++
+		}
+		if len(rows) < playgroundPruneBatchSize || progressed == 0 {
+			break
+		}
+	}
+	return pruned, firstErr
+}
+
+// isLive reports whether a session with id is currently held in memory and not ended.
+func (m *Manager) isLive(customerID, id string) bool {
+	m.mu.Lock()
+	s := m.sessions[Key{customerID, id}]
+	m.mu.Unlock()
+	return s != nil && s.State() != Ended
+}
+
 // deleteWithin is how long after Delete starts the memory store has to forget the session, under
 // the 30 s a forwarded deletion is given, keeping the rest for deleting its tasks and its row.
 const deleteWithin = 25 * time.Second
-
-// mayRemember is whether a session could have taught the memory store anything. Only a row
-// saying it was opened without a memory user id says no: asking the store to forget is a
-// retrieval its quota counts, and a session with nothing there need not depend on the store
-// answering. A row from before rows said, no row (an incognito session keeps none), or a row
-// that could not be read are forgotten as before, since skipping would leave memories behind.
-func (m *Manager) mayRemember(ctx context.Context, customerID, id string) bool {
-	if m.options.Store == nil {
-		return true
-	}
-	row, err := m.options.Store.Sessions.Get(ctx, customerID, id)
-	if err != nil {
-		return true
-	}
-	return row.Remembers == nil || *row.Remembers
-}
 
 // TruncateMemories deletes everything remembered about one of the customer's users, from
 // every session and every agent, and says how many memories it deleted: the user's, and those
@@ -2598,8 +2907,9 @@ func (m *Manager) Shutdown() error {
 	m.mu.Lock()
 	m.closed = true
 	running := make([]*Session, 0, len(m.sessions))
-	for _, found := range m.sessions {
+	for key, found := range m.sessions {
 		running = append(running, found)
+		m.closingKeys[key]++
 	}
 	m.sessions = map[Key]*Session{}
 	m.mu.Unlock()
@@ -2623,6 +2933,7 @@ func (m *Manager) Shutdown() error {
 		}(i, found)
 	}
 	halting.Wait()
+	m.doneClosing(running)
 	m.ended.Wait()
 
 	// The recorders go last so the endings those closes queued are written rather than
@@ -2654,36 +2965,37 @@ func (m *Manager) Shutdown() error {
 // is a credential handed to the broker before then.
 //
 // A sandbox bigger or more open than the organization's sandbox limits allow is not made: the
-// session runs without one, as a session configured with none does.
-func (m *Manager) box(ctx context.Context, spec Spec, connectors *dispatcher) (sandbox.Sandbox, error) {
+// session runs without one, as a session configured with none does, and withheld says why, for
+// the session's agent log.
+func (m *Manager) box(ctx context.Context, spec Spec, connectors *dispatcher) (box sandbox.Sandbox, withheld *SandboxWithheld, err error) {
 	if spec.Sandbox == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if spec.Sandbox != daytonaProvider {
-		return nil, stack.Wrap(invalid(fmt.Errorf("the sandbox provider %q does not exist", quote.Value(spec.Sandbox))))
+		return nil, nil, stack.Wrap(invalid(fmt.Errorf("the sandbox provider %q does not exist", quote.Value(spec.Sandbox))))
 	}
 	granted := connectors != nil && len(connectors.grants) > 0
 	slots, err := m.options.SandboxLimits.Sandbox(ctx, owner(spec), policy.SandboxAsk{Config: spec.SandboxOptions, Granted: granted})
 	if err != nil {
 		m.logger.Warn("the session runs without its sandbox, which its organization's sandbox limits do not allow",
 			"code", policy.SandboxLimitCode, "app_id", spec.CustomerID, "session", spec.ID, "error", err)
-		return nil, nil
+		return nil, &SandboxWithheld{Reason: err.Error()}, nil
 	}
 	asked := metered.SandboxSpec{Config: spec.SandboxOptions, Slots: slots}
 	if granted {
 		broker, err := m.broker(spec, connectors)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		asked.Grants, asked.Broker = connectors.grants, broker
 	}
-	box, err := m.options.Sandboxes.Open(ctx, owner(spec), asked)
+	box, err = m.options.Sandboxes.Open(ctx, owner(spec), asked)
 	if err != nil || connectors == nil || !slices.ContainsFunc(asked.Grants, func(grant sandbox.Grant) bool { return grant.Late }) &&
 		len(connectors.reconnect) == 0 {
-		return box, err
+		return box, nil, err
 	}
 	return &connecting{Sandbox: box, d: connectors, delayed: m.options.SandboxBroker != egress.BrokerName, asks: spec.Text,
-		opened: map[string]bool{}}, nil
+		opened: map[string]bool{}}, nil, nil
 }
 
 // reading reports whether this session has anything to look things up in, which is a
@@ -2713,10 +3025,10 @@ func (m *Manager) searching(spec Spec) bool {
 }
 
 // searchTarget is the target this session searches with, or empty for an agent that named
-// noSearch. The name stays on the spec, so that normalising it again does not put the
+// NoSearch. The name stays on the spec, so that normalising it again does not put the
 // default back.
 func (s Spec) searchTarget() string {
-	if s.SearchTarget == noSearch {
+	if s.SearchTarget == NoSearch {
 		return ""
 	}
 	return s.SearchTarget
@@ -2758,6 +3070,7 @@ func (m *Manager) guardrail(ctx context.Context, spec Spec, stream streamapp.Ide
 		},
 		Classifier: m.options.Classifier,
 		LLM:        m.options.LLM,
+		DataPolicy: spec.LLMDataPolicy,
 		Secret:     stream.Secret.Reveal(),
 		APIKey:     ownKey(spec.CustomerID, stream),
 		HTTPClient: m.options.GuardrailHTTP,

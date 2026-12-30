@@ -15,6 +15,7 @@ package openaicompat
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -46,6 +47,10 @@ import (
 // defaultTimeout bounds one response. A conversational turn that takes this long has
 // already failed as far as the listener is concerned.
 const defaultTimeout = 2 * time.Minute
+
+// defaultFirstTokenTimeout ends a request to a server that hangs, when the request may take
+// longer than defaultTimeout. It is longer than that, for a model that thinks without showing it.
+const defaultFirstTokenTimeout = 3 * time.Minute
 
 // replyTokens is the longest reply any model is documented to write: OpenAI's GPT-5 has
 // "128,000 max output tokens" (https://developers.openai.com/api/docs/models/gpt-5). The router
@@ -195,8 +200,9 @@ type Options struct {
 	// never asked for must not fail a turn that would have been answered without one.
 	DefaultMaxTokens func(llm.ResponseParams) int
 	// FirstTokenTimeout bounds the wait for the first token, from the moment the request is
-	// sent: headers, prompt processing and all. A server that hangs then fails the turn there,
-	// rather than after the whole Timeout in silence. Zero is no bound but Timeout.
+	// sent: headers, prompt processing and all. Thinking counts as a token. A server that hangs
+	// then fails the turn there, rather than after the whole timeout of the request in silence.
+	// Zero is defaultFirstTokenTimeout.
 	FirstTokenTimeout time.Duration
 	// ResultsFollowCalls is set for a server that refuses a conversation in which anything
 	// comes between a tool call and its results, as MiniMax's does with a 400: what the
@@ -252,6 +258,9 @@ func New(options Options) (*LLM, error) {
 	if options.Timeout == 0 {
 		options.Timeout = defaultTimeout
 	}
+	if options.FirstTokenTimeout == 0 {
+		options.FirstTokenTimeout = defaultFirstTokenTimeout
+	}
 	if options.StrictRoles {
 		options.SystemTurnsAsUser = true
 	}
@@ -303,7 +312,7 @@ func (l *LLM) Create(ctx context.Context, params llm.ResponseParams) (*llm.Strea
 		l.mu.Unlock()
 		return nil, stack.Wrap(fmt.Errorf("openaicompat: %s: provider is closed", l.options.Provider))
 	}
-	requestCtx, cancel := context.WithTimeout(keypool.Sending(ctx), l.options.Timeout)
+	requestCtx, cancel := context.WithTimeout(keypool.Sending(ctx), cmp.Or(params.Timeout, l.options.Timeout))
 	requestCtx, firstToken, cancel := l.firstTokenDeadline(requestCtx, cancel)
 	id := l.nextID.Add(1)
 	l.inFlight[id] = cancel
@@ -354,9 +363,6 @@ var errNoFirstToken = fmt.Errorf("openaicompat: no first token in time: %w", con
 // firstTokenDeadline arms FirstTokenTimeout on a request's context. The timer it returns is
 // stopped once the first token arrives, and the cancel it returns releases everything.
 func (l *LLM) firstTokenDeadline(ctx context.Context, cancel context.CancelFunc) (context.Context, *time.Timer, context.CancelFunc) {
-	if l.options.FirstTokenTimeout <= 0 {
-		return ctx, nil, cancel
-	}
 	ctx, cancelCause := context.WithCancelCause(ctx)
 	timer := time.AfterFunc(l.options.FirstTokenTimeout, func() { cancelCause(errNoFirstToken) })
 	return ctx, timer, func() {
@@ -388,7 +394,7 @@ func (l *LLM) open(ctx context.Context, params llm.ResponseParams, capped bool) 
 // so a 429 here is one that outlasted that. Every other status is left as the client gave it.
 func rateLimited(err error) error {
 	if refused, ok := errors.AsType[*openai.Error](err); ok && refused.StatusCode == http.StatusTooManyRequests {
-		return &llm.ProviderFailure{Err: err, Transient: true}
+		return &llm.ProviderFailure{Err: err, Transient: true, Status: http.StatusTooManyRequests, Code: refused.Code}
 	}
 	return err
 }
@@ -584,13 +590,14 @@ func named(ctx context.Context, err error) error {
 	if number == http.StatusTooManyRequests || code == "rate_limit_exceeded" {
 		keypool.RateLimitedInStream(ctx)
 	}
+	named := cmp.Or(code, event.Error.Type)
 	switch {
 	case number != 0:
-		return &llm.ProviderFailure{Err: err, Transient: llm.TransientStatus(number)}
+		return &llm.ProviderFailure{Err: err, Transient: llm.TransientStatus(number), Status: number, Code: event.Error.Type}
 	case code == "server_error" || code == "rate_limit_exceeded" || event.Error.Type == "server_error":
-		return &llm.ProviderFailure{Err: err, Transient: true}
+		return &llm.ProviderFailure{Err: err, Transient: true, Code: named}
 	case code != "" || event.Error.Type != "":
-		return &llm.ProviderFailure{Err: err}
+		return &llm.ProviderFailure{Err: err, Code: named}
 	}
 	return err
 }
@@ -677,7 +684,7 @@ type puller struct {
 	upstream *ssestream.Stream[openai.ChatCompletionChunk]
 	cancel   context.CancelFunc
 	// ctx is the request's, whose cause says whether FirstTokenTimeout ended it, and
-	// firstToken the timer that would, nil when there is none.
+	// firstToken the timer that would.
 	ctx        context.Context
 	firstToken *time.Timer
 	// chunks counts what the upstream streamed, so a stream that ended without a single chunk
@@ -695,10 +702,12 @@ type puller struct {
 	// they pass maxAnswerBytes, which ends the response: finish closes the request.
 	streamed int
 	tooLong  bool
-	// raw is the start of what the model streamed, before any splitting, for the debug log. It
-	// is kept only when debug is on.
-	debug bool
-	raw   strings.Builder
+	// raw is the start of what the model streamed, for the debug log. It is kept only when debug
+	// is on. It has the name of each tool call, but not its arguments: they can hold what the
+	// caller said, such as a PIN or a card number. argumentBytes is only how long they were.
+	debug         bool
+	raw           strings.Builder
+	argumentBytes int
 
 	// plain gathers the thinking before the answer, to report as one block once the answer
 	// starts. It is nil when no block is wanted, or once it has been reported.
@@ -723,7 +732,7 @@ func (p *puller) Advance(w *llm.ResponseWriter) bool {
 	chunk := p.upstream.Current()
 	p.chunks++
 	parts := p.contents(chunk)
-	if p.firstToken != nil && said(chunk, parts) {
+	if said(chunk, parts) {
 		p.firstToken.Stop()
 	}
 	if chunk.Usage.PromptTokens > 0 || chunk.Usage.CompletionTokens > 0 {
@@ -740,10 +749,9 @@ func (p *puller) Advance(w *llm.ResponseWriter) bool {
 	}
 	for i, choice := range chunk.Choices {
 		text, thought := parts[i].text, parts[i].thought
-		p.keep(text)
 		for _, call := range choice.Delta.ToolCalls {
 			p.keep(call.Function.Name)
-			p.keep(call.Function.Arguments)
+			p.argumentBytes += len(call.Function.Arguments)
 		}
 		if p.plain != nil {
 			p.think(w, thought, text != "" || len(choice.Delta.ToolCalls) > 0)
@@ -806,6 +814,7 @@ func (p *puller) text(w *llm.ResponseWriter, delta string) {
 		return
 	}
 	answer, thought := p.channel.Write(delta)
+	p.keep(thought)
 	w.ReasoningText(thought)
 	p.answer(w, answer)
 }
@@ -813,10 +822,12 @@ func (p *puller) text(w *llm.ResponseWriter, delta string) {
 // answer records a piece of what the model said, making any tool call written in it.
 func (p *puller) answer(w *llm.ResponseWriter, text string) {
 	if p.toolText == nil {
+		p.keep(text)
 		w.OutputText(p.speakable(text))
 		return
 	}
 	text, calls := p.toolText.Write(text)
+	p.keep(text)
 	w.OutputText(p.speakable(text))
 	for _, call := range calls {
 		p.textCall(w, call)
@@ -846,10 +857,12 @@ var gemmaControl = strings.NewReplacer(
 func (p *puller) textCall(w *llm.ResponseWriter, call string) {
 	name, arguments, ok := parseGemmaCall(call)
 	if !ok {
-		p.llm.logger.Warn("a tool call written as text could not be read", "text", call)
+		p.llm.logger.Warn("a tool call written as text could not be read", "turn", p.turn, "call_bytes", len(call))
 		w.ReasoningText(call)
 		return
 	}
+	p.keep(name)
+	p.argumentBytes += len(arguments)
 	// A random id: a provider can be built per request, so nothing it counts is unique across
 	// the conversation the call is replayed in.
 	id := "call_" + strings.ToLower(rand.Text())
@@ -963,15 +976,16 @@ func (p *puller) Close() error {
 // finish releases the upstream and works out what ended it.
 func (p *puller) finish(w *llm.ResponseWriter) {
 	p.done = true
-	p.llm.logger.Debug("the model streamed", "turn", p.turn, "raw", p.raw.String())
 	p.endThought(w)
 	if p.channel != nil {
 		answer, thought := p.channel.Flush()
+		p.keep(thought)
 		w.ReasoningText(thought)
 		p.answer(w, answer)
 	}
 	if p.toolText != nil {
 		answer, calls, unfinished := p.toolText.Flush()
+		p.keep(answer)
 		w.OutputText(p.speakable(answer))
 		for _, call := range calls {
 			p.textCall(w, call)
@@ -980,6 +994,7 @@ func (p *puller) finish(w *llm.ResponseWriter) {
 			p.textCall(w, unfinished)
 		}
 	}
+	p.llm.logger.Debug("the model streamed", "turn", p.turn, "raw", p.raw.String(), "tool_argument_bytes", p.argumentBytes)
 
 	err := p.upstream.Err()
 	if late := context.Cause(p.ctx); err != nil && errors.Is(late, errNoFirstToken) {

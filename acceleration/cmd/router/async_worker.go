@@ -40,6 +40,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox/daytona"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/simulation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/simulation/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/slowclient"
@@ -156,6 +157,7 @@ type asyncTaskDeps struct {
 	pgStore        *store.Store
 	retention      time.Duration
 	server         *api.Server
+	sessions       *session.Manager
 	channels       *channels.Service
 	pages          *urls.Service
 	uploads        *files.Service
@@ -235,11 +237,31 @@ func registerAsyncTasks(reg *tasks.Registry, deps asyncTaskDeps) {
 		maint.PruneScheduledTasks = func(ctx context.Context) error {
 			return pruneScheduledTasksOnce(ctx, deps.pgStore, deps.logger)
 		}
+		maint.PruneConversationsShard = func(ctx context.Context) error {
+			return pruneConversationsShardOnce(ctx, deps.pgStore, deps.logger)
+		}
+		maint.PruneConversationsGlobal = func(ctx context.Context) error {
+			return pruneConversationsGlobalOnce(ctx, deps.pgStore, deps.logger)
+		}
+		if deps.sessions != nil {
+			sessions := deps.sessions
+			logger := deps.logger
+			maint.PrunePlaygroundSessions = func(ctx context.Context) error {
+				pruned, err := sessions.PrunePlaygroundSessions(ctx, time.Now().UTC())
+				if pruned > 0 {
+					logger.Info("pruned expired playground sessions", "sessions", pruned)
+				}
+				return err
+			}
+		}
 		maint.RedactToolOutput = func(ctx context.Context) error {
 			return redactToolOutputOnce(ctx, deps.pgStore, deps.logger)
 		}
 		if deps.server != nil {
 			srv := deps.server
+			maint.SyncChatRetention = func(ctx context.Context) error {
+				return srv.SyncAllChatRetention(ctx)
+			}
 			maint.DrainLegacyChatInbound = func(ctx context.Context) error {
 				return srv.DrainLegacyChatInbound(ctx)
 			}
@@ -390,6 +412,44 @@ func redactToolOutputOnce(ctx context.Context, pgStore *store.Store, logger *slo
 	}
 	if redacted > 0 {
 		logger.Info("redacted tool output", "rows", redacted, "ceiling", redactBatch*redactBatches)
+	}
+	return nil
+}
+
+func pruneConversationsShardOnce(ctx context.Context, pgStore *store.Store, logger *slog.Logger) error {
+	counts, err := pgStore.PruneShardConversations(ctx, time.Now().UTC(), store.ConversationPruneOptions{})
+	if err != nil {
+		logger.Error("could not prune expired shard conversations", "error", err)
+		return err
+	}
+	if counts.Total() > 0 {
+		logger.Info("pruned expired shard conversations",
+			"sessions", counts.Sessions,
+			"documents", counts.ConversationDocuments,
+			"calls", counts.Calls,
+			"call_bridges", counts.CallBridges,
+			"call_legs", counts.CallLegs,
+			"call_participants", counts.CallParticipants,
+			"recordings", counts.Recordings,
+			"requests", counts.Requests,
+		)
+	}
+	return nil
+}
+
+func pruneConversationsGlobalOnce(ctx context.Context, pgStore *store.Store, logger *slog.Logger) error {
+	counts, err := pgStore.PruneGlobalConversations(ctx, time.Now().UTC(), store.ConversationPruneOptions{})
+	if err != nil {
+		logger.Error("could not prune expired global conversations", "error", err)
+		return err
+	}
+	if counts.Total() > 0 {
+		logger.Info("pruned expired global conversations",
+			"episodes", counts.Episodes,
+			"channel_threads", counts.ChannelThreads,
+			"channel_thread_messages", counts.ChannelThreadMessages,
+			"channel_turns", counts.ChannelTurns,
+		)
 	}
 	return nil
 }

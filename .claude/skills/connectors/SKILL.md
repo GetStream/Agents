@@ -31,7 +31,7 @@ One word, one meaning. The full table is in `acceleration/internal/connectors/co
 connector (linear)
   └── connection (Ann's Linear login, owner: user ann)
         ▲
-binding on agent config "support": name linear, connection.type session, tools [list_issues]
+binding on agent config "support": name linear, connection.type session, tools [ListIssues]
 ```
 
 ## 1. Turn connectors on in the router
@@ -76,6 +76,21 @@ The same with the API (operations in `acceleration/api/openapi.yaml`):
 | OAuth consent | `POST /v1/agents/connections/{id}/authorizations` → open `launch_url` in a popup |
 | A token or key | `PUT /v1/agents/connections/{id}/credentials` |
 | Check it | `POST /v1/agents/connections/{id}/validate`, then `GET /v1/agents/connections/{id}/tools` |
+| A tool the provider changed | The validate answers `needs_reapproval`. `tool_changes` has the pinned and the listed version of each tool, and `instructions_change` the server instructions. Approve them with `POST /v1/agents/connections/{id}/tools/approve` |
+| Take a custom connector's tool edits with no approval | `PUT /v1/agents/connections/{id}/take-tool-edits` with `{"take_tool_edits": true}` (see below) |
+
+A connection of a custom connector can take tool edits with no approval: a tool or the instructions
+that the MCP server changed. The next validate or session then uses a changed tool or changed
+instructions. A validate takes a changed tool that the connection pinned even if an agent config
+sets its `schema_digest`, but a session does not use that tool until the config is saved with the
+new digest. The connector audit (`GET /v1/agents/connector-audit`) records each change as
+`tool_edit_taken`, with the text before and after. A version longer than 64 KiB is kept in part: its
+first 32 KiB, a marker of the bytes left out, and its last 32 KiB. The app's backend sets it. For a
+user's connection, the backend must act for that user. A connection of a built-in connector gets a
+400. Turn it on only for a server that you control: a server that someone else controls, or that is
+hacked, can then give your agents new instructions or parameters, and nobody checks them first. A
+tool marked `read_only` or in `read_only_tools` is used after an edit too, which matters when the
+agent also has a sensitive connector.
 
 A consent whose `return_url` is http on a loopback host, such as a CLI's local page, can also open
 `launch_url#handoff_token=<handoff_token>` with no popup. Some browsers (webviews, an editor's
@@ -195,10 +210,14 @@ another app. Since revision 10, a consent of an app with no client of its own is
    Library › Connectors › Slack asks for all four and saves them when you click Connect; once
    a client is stored, change them in the connector's OAuth client dialog. Save them before the
    next step: Slack checks the Request URL at once, and the router needs the signing secret to answer.
-3. **Turn on events.** In **Event Subscriptions**, set the Request URL to
-   `<ROUTER_PUBLIC_URL>/v1/connectors/events/slack/<slack app id>`, and subscribe to
+   The answer has `events_url`, the URL the router chose for this client; the dashboard shows it
+   as Events URL once the client is saved.
+3. **Turn on events.** In **Event Subscriptions**, set the Request URL to that `events_url`
+   (`GET /v1/agents/connectors/slack/oauth-client` returns it too), and subscribe to
    `tokens_revoked` and `app_uninstalled`. When a person revokes the app, or a workspace
-   uninstalls it, the router then asks that person to log in again.
+   uninstalls it, the router then asks that person to log in again. A client saved before
+   events URLs keeps `<ROUTER_PUBLIC_URL>/v1/connectors/events/slack/<slack app id>`, and `events_url`
+   shows that URL. It gets a new URL when its `provider_app_id` changes.
 4. **Connect.** New `slack` connections now sign in through your app.
 
 Revisions 5 to 7 of `slack` took only Stream's app, so a connection made on one of them logged in
@@ -213,7 +232,7 @@ Stream's app issued. Stream's own deployment still sets `SLACK_MCP_CLIENT_ID`,
 
 Each Slack app's events end only the logins that app made. An event at
 `/v1/agents/connectors/events/slack` ends logins made through Stream's app. An event at
-`/v1/connectors/events/slack/<slack app id>` ends that app's logins in your app alone.
+your app's `events_url` ends that app's logins in your app alone.
 
 ### Ask for fewer scopes
 
@@ -291,7 +310,7 @@ With the API, the binding goes in `connectors[]` of the agent config
   "name": "linear",
   "connector_id": "linear",
   "connection": {"type": "session"},
-  "tools": [{"name": "list_issues"}]
+  "tools": [{"name": "ListIssues"}]
 }
 ```
 
@@ -625,8 +644,9 @@ in the thread. It needs more than tools:
    with the client id, secret, `provider_app_id` and `signing_secret` (dashboard: Library ›
    Connectors › Slack bot › OAuth client). Do this before the next step: Slack checks the
    Request URL at once, and the router must already hold the signing secret.
-   Then, in the Slack app's **Event Subscriptions**, set the Request URL to
-   `<ROUTER_PUBLIC_URL>/v1/connectors/events/slack_bot/<slack app id>`.
+   Then, in the Slack app's **Event Subscriptions**, set the Request URL to the `events_url` of
+   that answer (Events URL in the dashboard). `PUT /v1/agents/connectors/slack_bot/provider-app`
+   sets it by itself on the app it creates.
 3. **A connection.** New connection › Slack bot › install the app into the workspace.
 4. **One live agent per connection.** Bind it `fixed` on exactly one agent config. With two,
    the bridge does not know which agent answers.
@@ -668,9 +688,8 @@ Check the router log first (`docker compose logs -f router` locally).
 | `GET /v1/agents/connections?owner_type=user` lists every user's connections instead of one user's | The server JWT omitted the `user_id` claim, which lists every user's connections | Set the `user_id` claim in the backend's server JWT |
 | The consent popup finishes, the dashboard keeps waiting | `DASHBOARD_BASE_URL` is unset or another origin | Set it to the dashboard origin |
 | `no_oauth_client` (400) on consent: «the connector with ID "<id>" has no OAuth client: set your own OAuth client with PUT /v1/agents/connectors/<id>/oauth-client (client_id, client_secret), and add the redirect URI "<url>" to the client». If the provider refused a registration, the text starts with «the provider did not register an OAuth client» and then gives the provider's reason | The app has no OAuth client for this connector. For `slack` and `slack_bot` the text also names `provider_app_id` and `signing_secret`. For `slack_bot` on a deployment that serves provider apps, it also offers `PUT …/provider-app` | Set the app's own client with `PUT /v1/agents/connectors/<id>/oauth-client` and add the redirect URI to it. For `slack_bot`, `PUT …/provider-app` also works. On your own deployment, a connector that lists `operator` can use `<ENV>_MCP_CLIENT_ID` and `<ENV>_MCP_CLIENT_SECRET` instead (variables table, section 1; for `slack_bot` only an app linked there) |
-| 409 «Another customer's record already names this provider app» | That Slack app is registered to another customer on this router | Use another Slack app, or remove the old record |
 | A 401 on `/v1/connectors/events/…` with the text `api_key is required` | The gateway in front does not allow the route. The router's own refusal is a different body: it checks the provider's signature | Allowlist the events routes on the gateway |
-| A 401 «the request is not signed by the provider» on `/v1/connectors/events/<connector>/<app id>` | The router answers this for a bad signature. It gives the same answer when no app holds that provider app ID with a signing secret, when the customer has no definition of the connector, when the connector does not read the app's events, or when this router cannot check the connector's signature kind | Check that the app ID in the URL is the `provider_app_id` you put, and that `signing_secret` is the provider's current one. The router log says which case it was |
+| A 401 «the request is not signed by the provider» on `/v1/connectors/events/<connector>/<id>` | The router answers this for a bad signature. It gives the same answer when no record with a signing secret has that URL, when the customer has no definition of the connector, when the connector does not read the app's events, or when this router cannot check the connector's signature kind | Check that the URL is the `events_url` that `GET /v1/agents/connectors/<connector>/oauth-client` returns, and that `signing_secret` is the provider's current one. The router log says which case it was |
 | A message written straight into the thread channel gets no reply (a Slack message does not need delivery: step 4.5). The router you expect logs nothing, and the router the hook points at logs «an arriving message's channel names a config nobody in its app holds» | Stream Chat delivers the app's messages to another router (the shard's `AGENTS_ROUTER_URL`), or an old message hook of the app still points at one | Delivery goes to the router the shard names (step 4.5); drop an old message hook with `phone hooks -remove`. Also check that two configs do not bind the connection, and, for a Slack message, that the mention did not come from an app (steps 4.4, 4.6) |
 | A `session` binding opens with no tools | The user has no connected connection, or the caller is not a verified end user | Connect from Playground; check the user header |
 | Validate says failed | The provider refused the credential | Replace the token, or Reconnect for OAuth |

@@ -275,6 +275,9 @@ type RouterSuite struct {
 	manager *session.Manager
 	// library is the voice libraries the suite's router reads, empty until a test registers one.
 	library *voices.Catalogue
+	// afterClientRead is run once, by the next lookup of a connector's client that afterReadingAClient wraps, after it
+	// read the client.
+	afterClientRead atomic.Pointer[func()]
 
 	// appMode runs the suite's Stream through app mode's own source, over the suite's
 	// database and keyring, with the deployment's app as the fallback: behind a gateway,
@@ -952,6 +955,7 @@ func (s *RouterSuite) SetupSuite() {
 		Live:            liveClient,
 		Auth:            s.authenticator(),
 		AuthMode:        s.authMode(),
+		SigningKeys:     s.proxyKeys(),
 		Permissions:     s.permissions,
 		ShardRouting:    s.shardRouting,
 		Shards:          s.shards,
@@ -1551,6 +1555,10 @@ func (s *RouterSuite) routers(limiter *quota.Limiter, gate routing.Gate, logger 
 	reasoning.Register("unfit", func(routing.Spec) (llmrouter.Provider, error) {
 		return nil, routing.Refused(errors.New("unfit: this model does not take the request"))
 	})
+	// A model whose every reply its token cap cuts off.
+	reasoning.Register("capped", func(routing.Spec) (llmrouter.Provider, error) {
+		return &scriptedLLM{reply: "First, unplug the", cuts: llm.ReasonMaxOutputTokens}, nil
+	})
 	// A model whose every request fails with the prompt injection screen's refusal, for a
 	// run whose input the screen refused: the suite routes no screen of its own.
 	reasoning.Register("screened", func(routing.Spec) (llmrouter.Provider, error) {
@@ -1592,6 +1600,10 @@ func (s *RouterSuite) routers(limiter *quota.Limiter, gate routing.Gate, logger 
 			ID: store.NewID(), Name: lookupOrder, Arguments: `{"order":"12"}`,
 		}}}, nil
 	})
+	// Hands its first turn to the subagent ask, then recites what came back.
+	reasoning.Register("delegating", func(routing.Spec) (llmrouter.Provider, error) {
+		return &scriptedLLM{recites: true, calls: []llm.ToolCall{{ID: "ask-0", Name: "ask", Arguments: `{"input":"ask the crm"}`}}}, nil
+	})
 	// tooling with a call id longer than a frame repeats back, as a provider's may be.
 	reasoning.Register("long-tooling", func(routing.Spec) (llmrouter.Provider, error) {
 		return &scriptedLLM{reply: "Let me check.", calls: []llm.ToolCall{{
@@ -1617,10 +1629,15 @@ func (s *RouterSuite) routers(limiter *quota.Limiter, gate routing.Gate, logger 
 	reasoning.Register("logging-in", func(routing.Spec) (llmrouter.Provider, error) { return &loggingInLLM{}, nil })
 	// A customer's own model, answering with where it was told to go, so a test reads back
 	// that the stored endpoint and key reached the provider. One serving acme/down refuses
-	// every request, as a deployment that is down or scaling up does.
+	// every request, as a deployment that is down or scaling up does, and one serving
+	// acme/unfunded as an account out of quota does, quoting the key it was sent.
 	reasoning.Register(routing.CustomProvider, func(spec routing.Spec) (llmrouter.Provider, error) {
-		if spec.Endpoint.Model == "acme/down" {
+		switch spec.Endpoint.Model {
+		case "acme/down":
 			return &scriptedLLM{refuses: errors.New("custom: the deployment is down")}, nil
+		case "acme/unfunded":
+			return &scriptedLLM{refuses: &llm.ProviderFailure{Status: http.StatusTooManyRequests, Code: "insufficient_quota",
+				Err: fmt.Errorf("custom: %s (Authorization: Bearer %s)", unfundedQuota, spec.Endpoint.APIKey)}}, nil
 		}
 		return &scriptedLLM{reply: spec.Endpoint.BaseURL + " " + spec.Endpoint.Model + " " + spec.Endpoint.APIKey}, nil
 	})
@@ -1981,13 +1998,18 @@ func (s *RouterSuite) shippingWriter(gate routing.Gate, logger *slog.Logger) *ro
 	return writer
 }
 
+// proxyKeys are the keys the suite's proxy signs its tokens with.
+func (s *RouterSuite) proxyKeys() auth.KeySet {
+	keys, err := auth.ParseKeySet(suiteProxyKeyID + ":" + suiteProxySigningKey)
+	s.Require().NoError(err)
+	return keys
+}
+
 // authenticator resolves credentials the way the configured mode does: HS256 signing secret
 // lookup in api_key mode, HS256 signing keys in proxy mode, or unsigned JWTs in noauth mode.
 func (s *RouterSuite) authenticator() auth.Authenticator {
 	if s.proxied {
-		keys, err := auth.ParseKeySet(suiteProxyKeyID + ":" + suiteProxySigningKey)
-		s.Require().NoError(err)
-		authenticator, err := auth.New(auth.Options{Mode: auth.Proxy, SigningKeys: keys})
+		authenticator, err := auth.New(auth.Options{Mode: auth.Proxy, SigningKeys: s.proxyKeys()})
 		s.Require().NoError(err)
 		return authenticator
 	}
@@ -2280,6 +2302,7 @@ func (s *RouterSuite) otherNodeHolding(workers *dispatch.Pool, keyring *auth.Sea
 		Live:            s.live,
 		Auth:            s.authenticator(),
 		AuthMode:        s.authMode(),
+		SigningKeys:     s.proxyKeys(),
 		Permissions:     permissions,
 		Stream:          s.stream,
 		HookSecret:      suiteStreamSecret,
@@ -2859,9 +2882,8 @@ func (c *testClient) requestURL(base, path string) string {
 	return u.String()
 }
 
-// call is do without decoding, for a test reading the error it was answered with.
-// raw is a request's whole answer, headers and all, its body already read.
-func (c *testClient) raw(method, path string, body any) *http.Response {
+// request is the client's request with body as JSON, not yet sent.
+func (c *testClient) request(method, path string, body any) *http.Request {
 	require := c.suite.Require()
 	payload := bytes.NewReader(nil)
 	if body != nil {
@@ -2873,7 +2895,14 @@ func (c *testClient) raw(method, path string, body any) *http.Response {
 	require.NoError(err)
 	request.Header = c.header.Clone()
 	request.Header.Set("Content-Type", "application/json")
-	response, err := c.suite.server.Client().Do(request)
+	return request
+}
+
+// call is do without decoding, for a test reading the error it was answered with.
+// raw is a request's whole answer, headers and all, its body already read.
+func (c *testClient) raw(method, path string, body any) *http.Response {
+	require := c.suite.Require()
+	response, err := c.suite.server.Client().Do(c.request(method, path, body))
 	require.NoError(err)
 	defer response.Body.Close()
 	read, err := readAll(response)
@@ -2884,18 +2913,7 @@ func (c *testClient) raw(method, path string, body any) *http.Response {
 
 func (c *testClient) call(method, path string, body any) (int, []byte) {
 	require := c.suite.Require()
-	payload := bytes.NewReader(nil)
-	if body != nil {
-		encoded, err := encode(body)
-		require.NoError(err)
-		payload = bytes.NewReader(encoded)
-	}
-	request, err := http.NewRequest(method, c.requestURL(c.base(), path), payload)
-	require.NoError(err)
-	request.Header = c.header.Clone()
-	request.Header.Set("Content-Type", "application/json")
-
-	response, err := c.suite.server.Client().Do(request)
+	response, err := c.suite.server.Client().Do(c.request(method, path, body))
 	require.NoError(err)
 	defer response.Body.Close()
 	answered, err := readAll(response)
@@ -3458,4 +3476,20 @@ func (s *RouterSuite) lockDefinition(connector string) bun.Tx {
 func (s *RouterSuite) boundRevoke(wait time.Duration) {
 	s.router.revokeTimeout = wait
 	s.T().Cleanup(func() { s.router.revokeTimeout = revokeTimeout })
+}
+
+// awaitLockWait waits until a statement whose text contains query and id waits on a lock. The id
+// is a row of this test, so a statement of a suite that runs beside it does not end the wait.
+// The wait ends at once when the statement waits, so its long bound only matters to a test that fails.
+func (s *RouterSuite) awaitLockWait(query, id string) {
+	s.Require().Eventually(func() bool { return s.lockWaiting(query, id) }, 60*time.Second, 10*time.Millisecond)
+}
+
+// lockWaiting says whether a statement whose text contains query and id waits on a lock now.
+func (s *RouterSuite) lockWaiting(query, id string) bool {
+	var waiting int
+	_ = s.store.GlobalDB().QueryRowContext(context.Background(), "SELECT count(*) FROM pg_stat_activity "+
+		"WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE ? AND query LIKE ?",
+		"%"+query+"%", "%"+id+"%").Scan(&waiting)
+	return waiting > 0
 }

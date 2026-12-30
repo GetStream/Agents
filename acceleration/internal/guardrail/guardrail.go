@@ -28,6 +28,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/decisionrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -71,10 +72,14 @@ const DefaultThreshold = 0.6
 // DefaultRefusal is what an agent says when the policy does not say.
 const DefaultRefusal = "I can't help with that."
 
-// checkTimeout bounds one check. It is short on purpose: in parallel mode this is how long
-// a finished reply may be held, and a guardrail that has not answered by now is one whose
-// verdict has stopped being worth waiting for.
+// checkTimeout bounds one classifier or webhook check, because in parallel mode this is how
+// long a finished reply may be held and a guardrail that has not answered by now has stopped
+// being worth waiting for.
 const checkTimeout = 2 * time.Second
+
+// llmCheckTimeout gives an LLM judge longer than a classifier or webhook, because a language
+// model reads the policy as prose and generates a JSON reply rather than scoring a fixed head.
+const llmCheckTimeout = 5 * time.Second
 
 // Policy is a parsed guardrail.md.
 type Policy struct {
@@ -176,6 +181,8 @@ type Deps struct {
 	Classifier *decisionrouter.Router
 	// LLM routes a KindLLM check.
 	LLM *llmrouter.Router
+	// DataPolicy is what a KindLLM check's model has to do with the turns it reads.
+	DataPolicy options.DataPolicy
 	// Secret signs a webhook, so the customer's server can tell our request from anyone
 	// who found the URL.
 	Secret string

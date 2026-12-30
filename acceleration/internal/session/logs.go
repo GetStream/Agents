@@ -6,8 +6,10 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -169,6 +171,22 @@ func (p logPublisher) Publish(event Event) {
 		row.Details["turn_id"] = e.TurnID
 		row.Details["probability"] = e.Probability
 		row.Details["held_ms"] = e.HeldMs
+	case agent.GuardrailFailed:
+		// A failed check lets the turn through, so logging it at warn surfaces an
+		// unchecked turn to a developer filtering for warnings.
+		row.EventType = "guardrail_failed"
+		row.Severity = "warn"
+		row.Source = "system"
+		if e.TimedOut {
+			row.Message = "Guardrail check timed out; the turn was answered without screening"
+		} else {
+			row.Message = "Guardrail check failed; the turn was answered without screening"
+		}
+		row.Details["turn_id"] = e.TurnID
+		row.Details["kind"] = e.Kind
+		row.Details["mode"] = e.Mode
+		row.Details["latency_ms"] = e.LatencyMs
+		row.Details["timed_out"] = e.TimedOut
 	case agent.ToolStarted:
 		row.EventType = "tool_started"
 		row.Source = "tool"
@@ -183,6 +201,11 @@ func (p logPublisher) Publish(event Event) {
 		if e.Err != nil {
 			row.Severity = "error"
 			row.Details["error_message"] = e.Err.Error()
+			// The model is told the limit alone; the developer also reads who set it and how many
+			// sandboxes run.
+			if busy, refused := errors.AsType[*policy.SandboxesBusy](e.Err); refused {
+				row.Details["error_message"] = busy.Error()
+			}
 			row.Message = e.Tool + " failed"
 		} else if e.Tool == sandbox.ToolName && e.Refused != nil {
 			// The code ran, so the call succeeded, but a connection it opened was likely
@@ -207,6 +230,12 @@ func (p logPublisher) Publish(event Event) {
 		row.Message = e.State.Tool + " " + string(e.State.Status)
 		if e.State.Status == ToolCallFailed {
 			row.Severity = "error"
+		} else if e.State.EgressRefused {
+			// The call succeeded, as the tool_finished row beside it says, so this row does not
+			// read as a plain success next to that row's warning.
+			row.Severity = "warn"
+			row.Message += ", but its output suggests the sandbox refused a connection"
+			row.Details["egress_refused"] = true
 		}
 		row.Details["tool_call_id"] = e.State.ID
 		row.Details["turn_id"] = e.State.TurnID
@@ -238,6 +267,11 @@ func (p logPublisher) Publish(event Event) {
 		row.EventType = "task_cancelled"
 		row.Message = e.Skill + " cancelled"
 		row.Details["tool_call_id"] = e.TaskID
+	case SandboxWithheld:
+		row.EventType = "sandbox_withheld"
+		row.Severity = "warn"
+		row.Source = "system"
+		row.Message = "The session runs without its sandbox: " + e.Reason
 	case agent.Error:
 		row.EventType = "runtime_error"
 		row.Severity = "error"
@@ -246,6 +280,12 @@ func (p logPublisher) Publish(event Event) {
 		}
 		row.Source = "system"
 		row.Message = "Agent runtime failed: " + store.SafeLogText(e.Context)
+		// A model provider's failure says which kind it was in the row's message too, which a
+		// page of logs shows without the details.
+		if reason := vendorReason(e.Err); reason != "" {
+			row.Details["error_code"] = reason
+			row.Message += ": " + llm.FailureReasonText(reason)
+		}
 		row.Details["context"] = e.Context
 	default:
 		return
@@ -270,6 +310,10 @@ func (p logPublisher) Publish(event Event) {
 // refusalHint tells the developer what the sandbox's proxy lets code reach, and how to allow a
 // host.
 func refusalHint(refused sandbox.Refusal) string {
+	if len(refused.Reachable) == 0 && !refused.Router {
+		return "Code in this sandbox reaches no network. To allow a host, add it to sandbox_options.allowed_domains " +
+			"and run `getstream agents sync`."
+	}
 	reaches := "only the hosts in sandbox_options.allowed_domains and its connectors' hosts"
 	if refused.Router {
 		reaches += ", by name (no IP address), on port 443"
@@ -282,7 +326,8 @@ func refusalHint(refused sandbox.Refusal) string {
 // the message of an error that carries the HTTP status a caller is answered with (the API's
 // refusals, which the socket frame shows too), the code of a refusal about money, the error's
 // own words when it is a refusal the caller can correct, the prompt injection screen's fixed
-// words for a turn it refused, and otherwise only that something went wrong.
+// words for a turn it refused, a model provider's own words for a failure on the customer's own
+// account, and otherwise only that something went wrong.
 // The agent and the session log err itself where it happened.
 func failureText(err error) string {
 	if errors.Is(err, policy.ErrScreenUnchecked) {
@@ -303,10 +348,28 @@ func failureText(err error) string {
 	switch {
 	case errors.Is(err, ErrInvalid), errors.Is(err, persistent.ErrInvalid), errors.Is(err, agent.ErrInvalid),
 		errors.Is(err, harness.ErrInvalid), errors.Is(err, harness.ErrCorrectable),
-		errors.Is(err, routing.ErrRequest), errors.Is(err, routing.ErrModelNotAllowed):
+		errors.Is(err, routing.ErrRequest), errors.Is(err, routing.ErrModelNotAllowed),
+		errors.Is(err, quota.ErrExhausted):
 		return err.Error()
 	case errors.Is(err, policy.ErrPromptInjection):
 		return policy.ErrPromptInjection.Error()
+	case ProviderFailed(err):
+		// The failed requests' own words when every one ran on the customer's own account,
+		// redacted as every row's are (SafeLogText): the customer reads here why its model
+		// failed. What a provider said of the deployment's own account, or what the router says
+		// of its own settings around them, is not theirs to read.
+		if said, own := llm.OnCustomerAccount(err); own {
+			return said
+		}
 	}
 	return "something went wrong"
+}
+
+// vendorReason is the kind of a model provider's failure in err (llm.FailureReason), or "" when
+// err is not a provider's failure.
+func vendorReason(err error) string {
+	if err == nil || !ProviderFailed(err) {
+		return ""
+	}
+	return llm.FailureReason(err)
 }

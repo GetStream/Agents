@@ -58,12 +58,7 @@ func (s *RouterSuite) stallTheRecordWriter() (release func()) {
 	_, err = tx.ExecContext(ctx, "SELECT 1 FROM agent_sessions WHERE id = ? FOR UPDATE", earlier.Id)
 	s.Require().NoError(err)
 	s.client.updateSession(earlier.Id, UpdateSessionRequest{Title: pointerTo("Stalls the writer")})
-	s.Require().Eventually(func() bool {
-		var waiting int
-		_ = s.store.GlobalDB().QueryRowContext(ctx, "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "+
-			"AND wait_event_type = 'Lock' AND query LIKE 'UPDATE \"agent_sessions\"%'").Scan(&waiting)
-		return waiting > 0
-	}, 10*time.Second, 10*time.Millisecond)
+	s.awaitLockWait(`UPDATE "agent_sessions"`, earlier.Id)
 	return func() { s.Require().NoError(tx.Commit()) }
 }
 
@@ -165,7 +160,7 @@ func (s *STTTargetSuite) TestMovingACallOffSpeechToSpeechOntoATranscriberThatDoe
 			Stt: pointerTo(madeUpSTT)})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(unknownSTT("stt", sttDoesNotExist), refused)
+	s.Equal(unknownModel("stt", sttDoesNotExist), refused)
 	s.Equal(SessionModeNative, value(s.serverClient.getSession(opened.Id).Mode), "the session stays on its speech-to-speech model")
 }
 
@@ -178,7 +173,59 @@ func (s *STTTargetSuite) TestMovingACallOffSpeechToSpeechOntoItsConfigsSTTThatDo
 		UpdateSessionRequest{Sts: pointerTo(""), Llm: pointerTo("stub/stub-model"), Tts: pointerTo("stub/stub-model")})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(unknownSTT("stt", `the stt model "`+madeUpSTT+
-		`" of the agent config does not exist: send stt`), refused)
+	s.Equal(unknownModel("stt", `the stt model "`+madeUpSTT+
+		`" of the session does not exist: send stt`), refused)
+	s.Equal(SessionModeNative, value(s.serverClient.getSession(opened.Id).Mode), "the session stays on its speech-to-speech model")
+}
+
+func (s *STTTargetSuite) TestMovingACallOffSpeechToSpeechOntoAVoiceThatDoesNotExistIsRefused() {
+	opened := s.serverClient.createSession(CreateSessionRequest{StartVoice: pointerTo(true), Sts: pointerTo("sts-fast")})
+
+	status, refused := s.serverClient.failureDetail(http.MethodPatch, "/v1/agents/sessions/"+opened.Id,
+		UpdateSessionRequest{Sts: pointerTo(""), Llm: pointerTo("stub/stub-model"), Stt: pointerTo("stub/stub-model"),
+			Tts: pointerTo(madeUpTTS)})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(unknownModel("tts", ttsDoesNotExist), refused)
+	s.Equal(SessionModeNative, value(s.serverClient.getSession(opened.Id).Mode), "the session stays on its speech-to-speech model")
+}
+
+func (s *STTTargetSuite) TestMovingACallOffSpeechToSpeechOntoItsConfigsTTSThatDoesNotExistIsToldToSendOne() {
+	config := s.storedSpeakingConfig("support", madeUpTTS)
+	opened := s.serverClient.createSession(CreateSessionRequest{StartVoice: pointerTo(true), ConfigId: &config.ID,
+		Sts: pointerTo("sts-fast")})
+
+	status, refused := s.serverClient.failureDetail(http.MethodPatch, "/v1/agents/sessions/"+opened.Id,
+		UpdateSessionRequest{Sts: pointerTo(""), Llm: pointerTo("stub/stub-model"), Stt: pointerTo("stub/stub-model")})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(unknownModel("tts", `the tts model "`+madeUpTTS+
+		`" of the session does not exist: send tts`), refused)
+	s.Equal(SessionModeNative, value(s.serverClient.getSession(opened.Id).Mode), "the session stays on its speech-to-speech model")
+}
+
+func (s *STTTargetSuite) TestMovingACallOffSpeechToSpeechOntoItsOwnTTSThatDoesNotExistIsToldToSendOne() {
+	opened := s.serverClient.createSession(CreateSessionRequest{StartVoice: pointerTo(true), Sts: pointerTo("sts-fast"),
+		Tts: pointerTo(madeUpTTS)})
+
+	status, refused := s.serverClient.failureDetail(http.MethodPatch, "/v1/agents/sessions/"+opened.Id,
+		UpdateSessionRequest{Sts: pointerTo(""), Llm: pointerTo("stub/stub-model"), Stt: pointerTo("stub/stub-model")})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(unknownModel("tts", `the tts model "`+madeUpTTS+
+		`" of the session does not exist: send tts`), refused)
+	s.Equal(SessionModeNative, value(s.serverClient.getSession(opened.Id).Mode), "the session stays on its speech-to-speech model")
+}
+
+func (s *STTTargetSuite) TestMovingACallOffSpeechToSpeechOntoItsOwnSTTThatDoesNotExistIsToldToSendOne() {
+	opened := s.serverClient.createSession(CreateSessionRequest{StartVoice: pointerTo(true), Sts: pointerTo("sts-fast"),
+		Stt: pointerTo(madeUpSTT)})
+
+	status, refused := s.serverClient.failureDetail(http.MethodPatch, "/v1/agents/sessions/"+opened.Id,
+		UpdateSessionRequest{Sts: pointerTo(""), Llm: pointerTo("stub/stub-model"), Tts: pointerTo("stub/stub-model")})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(unknownModel("stt", `the stt model "`+madeUpSTT+
+		`" of the session does not exist: send stt`), refused)
 	s.Equal(SessionModeNative, value(s.serverClient.getSession(opened.Id).Mode), "the session stays on its speech-to-speech model")
 }

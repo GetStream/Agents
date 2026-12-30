@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/anthropic"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/deepseek"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/llmtest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing/pricingtest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -89,8 +91,10 @@ func (s *LLMRouterSuite) SetupTest() {
 }
 
 // newRouter routes over the built-in LLM config, which is what a deployment gets when it
-// sets no config file.
+// sets no config file. Every catalog provider's env var is set so resolution tests measure
+// the catalog's own ranking regardless of which keys the test shell happens to hold.
 func (s *LLMRouterSuite) newRouter() *Router {
+	s.configure()
 	config, err := routing.DefaultConfig()
 	s.Require().NoError(err)
 
@@ -177,8 +181,19 @@ func (s *LLMRouterSuite) TestLLMFastGoesToTheModelItPins() {
 	candidates, err := router.Resolve(s.ctx, "llm-fast", nil)
 	s.Require().NoError(err)
 
-	s.Equal("gemini/gemini-3.8-flash", candidates[0].Config.Name())
-	s.Greater(len(candidates), 1, "the rest of the tier has to stay behind it as failover")
+	s.Equal("gemini/gemini-3.5-flash-lite", candidates[0].Config.Name())
+	s.True(slices.ContainsFunc(candidates, func(candidate routing.Candidate) bool {
+		return candidate.Config.Name() == "gemini/gemini-3.8-flash"
+	}), "3.8 Flash stays behind it as failover")
+}
+
+func (s *LLMRouterSuite) TestTheSimulationCallerGetsTheModelThatLLMFastPrefers() {
+	router := s.newRouter()
+
+	candidates, err := router.Resolve(s.ctx, "llm-scenario-runner", nil)
+	s.Require().NoError(err)
+
+	s.Equal("gemini/gemini-3.5-flash-lite", candidates[0].Config.Name())
 }
 
 func (s *LLMRouterSuite) TestLLMThinkingGoesToTheModelItPins() {
@@ -187,8 +202,33 @@ func (s *LLMRouterSuite) TestLLMThinkingGoesToTheModelItPins() {
 	candidates, err := router.Resolve(s.ctx, "llm-thinking", nil)
 	s.Require().NoError(err)
 
-	s.Equal("openai/gpt-6.2-sol", candidates[0].Config.Name())
+	s.Equal("anthropic/claude-opus-5-6", candidates[0].Config.Name())
 	s.Greater(len(candidates), 1, "the rest of the tier has to stay behind it as failover")
+}
+
+func (s *LLMRouterSuite) TestTheQualityShortcutsPinAModelInEveryRegion() {
+	// Claude has no EU entry, so without a second pin the EU would get whichever of the
+	// tier is healthiest.
+	s.T().Setenv("OPENAI_EU_API_KEY", "eu-key")
+	router := s.newRouter()
+
+	for target, want := range map[string]struct{ us, eu string }{
+		"llm-smart":    {"anthropic/claude-opus-5-6", "openai/gpt-6.3-astra"},
+		"llm-thinking": {"anthropic/claude-opus-5-6", "openai/gpt-6.2-sol"},
+	} {
+		candidates, err := router.Resolve(s.ctx, target, nil)
+		s.Require().NoError(err)
+
+		first := map[string]string{}
+		for _, candidate := range candidates {
+			if _, met := first[candidate.Config.Region]; !met {
+				first[candidate.Config.Region] = candidate.Config.Name()
+			}
+		}
+		s.Equal(want.us, first[pricing.RegionUS], target)
+		s.Equal(want.eu, first[pricing.RegionEU], target)
+		s.Equal(want.eu, candidates[1].Config.Name(), "%s fails over to its second pin first", target)
+	}
 }
 
 func (s *LLMRouterSuite) TestLLMThinkingResolvesToAQualityModel() {
@@ -729,4 +769,43 @@ func (s *LLMRouterSuite) TestDirectModelSendsConfiguredReasoningToProvider() {
 	response, err := llm.Collect(stream)
 	s.Require().NoError(err)
 	s.Equal("Configured", response.OutputText)
+}
+
+// An agent that asks for zero retention and names no model still needs one for each kind of work
+// the router does for it: its answers, its floor decisions, its hard parts and its review.
+func (s *LLMRouterSuite) TestDefaultShortcutsHaveAUSModelThatNeitherTrainsNorRetains() {
+	config, err := routing.DefaultConfig()
+	s.Require().NoError(err)
+	router, err := New(Options{Registry: DefaultRegistry(), Config: config[routing.LLM]})
+	s.Require().NoError(err)
+	s.T().Cleanup(router.Close)
+	no := false
+
+	for _, target := range []string{"llm-fast", "llm-flow", "llm-thinking", "multilingual-high-accuracy"} {
+		met, err := router.Meets(s.ctx, "acme", target, "", options.DataPolicy{AllowTraining: &no, Retention: options.RetentionNone})
+		s.Require().NoError(err)
+		s.True(met, target)
+	}
+}
+
+// An agent for health data asks for a BAA too, which only OpenAI has signed.
+func (s *LLMRouterSuite) TestDefaultShortcutsHaveAModelForHealthData() {
+	config, err := routing.DefaultConfig()
+	s.Require().NoError(err)
+	router, err := New(Options{Registry: DefaultRegistry(), Config: config[routing.LLM]})
+	s.Require().NoError(err)
+	s.T().Cleanup(router.Close)
+	no, yes := false, true
+	policy := options.DataPolicy{AllowTraining: &no, Retention: options.RetentionNone, HIPAA: &yes}
+
+	for _, region := range []string{pricing.RegionUS, pricing.RegionEU} {
+		for _, target := range []string{"openai/gpt-5.6-luna", "llm-fast", "llm-flow", "llm-thinking", "multilingual-high-accuracy"} {
+			met, err := router.Meets(s.ctx, "acme", target, region, policy)
+			s.Require().NoError(err)
+			s.True(met, "%s in %s", target, region)
+		}
+	}
+	for _, provider := range config[routing.LLM].Providers {
+		s.Equal(provider.Provider == "openai", provider.Permits(policy), provider.Name())
+	}
 }

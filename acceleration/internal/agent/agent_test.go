@@ -372,9 +372,22 @@ type stubLLM struct {
 	// holdCompose, if set, is waited on before a line is handed back, so a test can let the
 	// moment it was asked for pass first.
 	holdCompose <-chan struct{}
+	// composeTakes is how long the model takes for each line. The n-th request uses the n-th
+	// value, and later requests use the last one.
+	composeTakes []time.Duration
+	// composeCut is how many requests for a line ended before the model answered.
+	composeCut int
 	// composed are the requests for a line, kept apart from asked so a test counting the
 	// turns the model was asked for is not thrown by them.
 	composed []llm.ResponseParams
+	// composedAt is when each line was asked for.
+	composedAt []time.Time
+
+	// weighs, if set, answers whether a person refuses a transfer, from what they have said. Without it the model
+	// gives no clear answer.
+	weighs func(ctx context.Context, said string) (string, error)
+	// weighed holds those requests outside asked, so a test that counts replies does not count them.
+	weighed []llm.ResponseParams
 
 	// capabilities are what the model says it takes: text alone unless a test says more.
 	capabilities llm.Capabilities
@@ -393,7 +406,10 @@ func (s *stubLLM) Start(context.Context) error { return nil }
 
 func (s *stubLLM) Create(ctx context.Context, params llm.ResponseParams) (*llm.Stream, error) {
 	if strings.HasPrefix(params.ID, composePrefix) {
-		return s.compose(params)
+		return s.compose(ctx, params)
+	}
+	if params.Purpose == llm.PurposeTransfer {
+		return s.weigh(ctx, params)
 	}
 	s.mu.Lock()
 	s.asked = append(s.asked, params)
@@ -506,18 +522,33 @@ func screened(stream *llm.Stream, screen func([]llm.Message) error, input []llm.
 	return stream.Screen(context.Background(), verdict)
 }
 
-func (s *stubLLM) compose(params llm.ResponseParams) (*llm.Stream, error) {
+func (s *stubLLM) compose(ctx context.Context, params llm.ResponseParams) (*llm.Stream, error) {
 	s.mu.Lock()
 	s.composed = append(s.composed, params)
+	s.composedAt = append(s.composedAt, time.Now())
 	var line string
 	if len(s.composes) > 0 {
 		line = s.composes[min(len(s.composed), len(s.composes))-1]
 	}
-	fails, hold := s.composeFails, s.holdCompose
+	var takes time.Duration
+	if len(s.composeTakes) > 0 {
+		takes = s.composeTakes[min(len(s.composed), len(s.composeTakes))-1]
+	}
+	fails, hold, screen := s.composeFails, s.holdCompose, s.screen
 	s.mu.Unlock()
 
 	if hold != nil {
 		<-hold
+	}
+	if takes > 0 {
+		select {
+		case <-time.After(takes):
+		case <-ctx.Done():
+			s.mu.Lock()
+			s.composeCut++
+			s.mu.Unlock()
+			return nil, ctx.Err()
+		}
 	}
 	if fails != nil {
 		return nil, fails
@@ -527,7 +558,26 @@ func (s *stubLLM) compose(params llm.ResponseParams) (*llm.Stream, error) {
 		script.OutputText(line)
 	}
 	script.Done()
-	return script.Stream(), nil
+	return screened(script.Stream(), screen, harness.WithoutNotes(params.Input)), nil
+}
+
+func (s *stubLLM) weigh(ctx context.Context, params llm.ResponseParams) (*llm.Stream, error) {
+	s.mu.Lock()
+	s.weighed = append(s.weighed, params)
+	weighs, screen := s.weighs, s.screen
+	s.mu.Unlock()
+
+	var answer string
+	if weighs != nil {
+		var err error
+		if answer, err = weighs(ctx, params.Input[0].Content); err != nil {
+			return nil, err
+		}
+	}
+	script := llmtest.New(llm.StreamOptions{ResponseID: params.ID, Provider: s.Provider(), Model: s.Model()})
+	script.OutputText(answer)
+	script.Done()
+	return screened(script.Stream(), screen, params.Input), nil
 }
 
 // composeRequests are the requests the agent made for a line of its own.
@@ -1413,6 +1463,9 @@ func (s *AgentSuite) joinText() {
 	s.model.reply = []string{"Hello there. ", "How are you?"}
 
 	logger := slog.New(slog.DiscardHandler)
+	if s.logs != nil {
+		logger = slog.New(slog.NewJSONHandler(s.logs, &slog.HandlerOptions{Level: slog.LevelDebug, ReplaceAttr: store.RedactJSONLogAttr}))
+	}
 
 	var subagentTarget string
 	if s.subagent != nil {
@@ -4088,6 +4141,31 @@ func (s *AgentSuite) TestAMessageAfterATurnWithPhotosLeavesTheTurnsWordsAsTheyWe
 	s.Equal(late.Content, replay[2].Content, "the late result is sent as it came")
 }
 
+func (s *AgentSuite) TestAReplyCutOffAtTheTokenCapIsReportedWithWhy() {
+	s.joinText()
+	s.model.reply = nil
+
+	id, err := s.agent.RespondTo(s.ctx, "list every step", nil, options.LLM{})
+	s.Require().NoError(err)
+	script := s.model.opened(id)
+	script.OutputText("First, unplug the")
+	script.Incomplete(llm.ReasonMaxOutputTokens)
+	script.Done()
+
+	var responded Responded
+	s.eventually(func() bool {
+		for _, event := range s.reported() {
+			if done, ok := event.(Responded); ok && done.TurnID == id {
+				responded = done
+				return true
+			}
+		}
+		return false
+	}, "the reply was never reported")
+	s.Equal("First, unplug the", responded.Text)
+	s.Equal(llm.ReasonMaxOutputTokens, responded.IncompleteReason)
+}
+
 func (s *AgentSuite) TestAnAgentWithAVisionSkillSeesImages() {
 	s.subagent = newStubLLM()
 	s.skills = harness.Skills{Skills: []harness.Skill{{
@@ -6189,6 +6267,11 @@ func (s *AgentSuite) TestTheFloorHearsEveryFrameOfACallerWhoseTranscriberFailsTo
 // buildTranscribing builds an agent whose transcriber is pinned to target, over a config
 // that also declares the batch model stub/batch.
 func (s *AgentSuite) buildTranscribing(target string) (*Agent, *atomic.Int64) {
+	return s.buildSpeaking(target, "en-low-latency")
+}
+
+// buildSpeaking is buildTranscribing with the voice on ttsTarget.
+func (s *AgentSuite) buildSpeaking(sttTarget, ttsTarget string) (*Agent, *atomic.Int64) {
 	s.edge = newLoopbackEdge()
 	s.model = newStubLLM()
 	s.flow = newStubLLM()
@@ -6215,8 +6298,8 @@ func (s *AgentSuite) buildTranscribing(target string) (*Agent, *atomic.Int64) {
 	agent, err := New(Options{
 		Edge: s.edge, Instructions: "be brief", CustomerID: "acme",
 		LLM: s.reasoner(logger), LLMTarget: "en-low-latency",
-		STT: transcriber, STTTarget: target,
-		TTS: speaker, TTSTarget: "en-low-latency", Logger: logger,
+		STT: transcriber, STTTarget: sttTarget,
+		TTS: speaker, TTSTarget: ttsTarget, Logger: logger,
 	})
 	s.Require().NoError(err)
 	return agent, &built

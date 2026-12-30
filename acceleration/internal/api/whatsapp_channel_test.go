@@ -55,13 +55,17 @@ type WhatsAppChannelSuite struct {
 	RouterSuite
 
 	meta *fakeMeta
-	// app is the Meta app's id, which is also its Verify Token; secret its App Secret; token
-	// the business number's access token; unit the number's phone_number_id; and connection
-	// and config the connection and the agent that answers on it.
-	app        string
-	secret     string
-	token      string
-	unit       string
+	// app: the Meta app's id, which is also its Verify Token.
+	app string
+	// events: the last segment of the app's events URL.
+	events string
+	// secret: its App Secret.
+	secret string
+	// token: the business number's access token.
+	token string
+	// unit: the number's phone_number_id.
+	unit string
+	// connection, config: the connection and the agent that answers on it.
 	connection Connection
 	config     store.AgentConfig
 	// logged is what the router logged, at debug and up.
@@ -104,6 +108,7 @@ func (s *WhatsAppChannelSuite) SetupTest() {
 	s.meta.authorization = "Bearer " + s.token
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPut, oauthClientPath("whatsapp"),
 		ConnectorOAuthClientRequest{ProviderAppID: s.app, SigningSecret: s.secret}, nil))
+	s.events = s.eventsIDOf("whatsapp")
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections",
 		appOwned("whatsapp", "phone_number_id", s.unit), &s.connection))
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+s.connection.ID+"/credentials",
@@ -126,9 +131,9 @@ func (s *WhatsAppChannelSuite) TestTheConnectionsAccountIsItsPhoneNumberID() {
 }
 
 // The connection SetupTest makes, with phone_number_id alone and its token saved again, is on
-// the latest revision, 7, and has no waba_id: no value for it, not an empty one.
+// the latest revision, 9, and has no waba_id: no value for it, not an empty one.
 func (s *WhatsAppChannelSuite) TestAConnectionWithoutAWABAIDIsMadeOnTheLatestRevision() {
-	s.Equal(8, s.connection.DefinitionRevision)
+	s.Equal(9, s.connection.DefinitionRevision)
 	s.Equal(map[string]string{"phone_number_id": s.unit}, s.connection.Inputs)
 	s.Equal(store.ConnectionConnected, string(s.connection.Status))
 }
@@ -140,14 +145,14 @@ func (s *WhatsAppChannelSuite) TestAConnectionWithAWABAIDKeepsIt() {
 	var created Connection
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections",
 		appOwned("whatsapp", "phone_number_id", unit, "waba_id", waba), &created))
-	s.Equal(8, created.DefinitionRevision)
+	s.Equal(9, created.DefinitionRevision)
 	s.Equal(map[string]string{"phone_number_id": unit, "waba_id": waba}, created.Inputs)
 
 	var saved Connection
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+created.ID+"/credentials",
 		map[string]any{"expected_revision": created.Revision, "values": map[string]string{bearer.SuppliedToken: s.token}}, &saved))
 
-	s.Equal(8, saved.DefinitionRevision)
+	s.Equal(9, saved.DefinitionRevision)
 	s.Equal(map[string]string{"phone_number_id": unit, "waba_id": waba}, saved.Inputs)
 	s.Equal(store.ConnectionConnected, string(saved.Status))
 	s.Equal(unit, saved.AccountID)
@@ -198,7 +203,7 @@ func (s *WhatsAppChannelSuite) TestARevision3ConnectionAnswersAndMovesToTheLates
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+s.connection.ID+"/credentials",
 		map[string]any{"expected_revision": pinned.Revision, "values": map[string]string{bearer.SuppliedToken: s.token}}, &saved))
 
-	s.Equal(8, saved.DefinitionRevision)
+	s.Equal(9, saved.DefinitionRevision)
 	s.Equal(map[string]string{"phone_number_id": s.unit}, saved.Inputs)
 	s.Equal(store.ConnectionConnected, string(saved.Status))
 }
@@ -206,7 +211,7 @@ func (s *WhatsAppChannelSuite) TestARevision3ConnectionAnswersAndMovesToTheLates
 // Meta's Verify Token check (hooks): hub.mode subscribe, the app id as the token, and an int
 // to echo, answered as text/plain with nosniff.
 func (s *WhatsAppChannelSuite) TestMetasHandshakeIsAnsweredWithItsChallenge() {
-	response, body := s.handshake(s.app, url.Values{"hub.mode": {"subscribe"}, "hub.verify_token": {s.app}, "hub.challenge": {"1158201444"}})
+	response, body := s.handshake(s.events, url.Values{"hub.mode": {"subscribe"}, "hub.verify_token": {s.app}, "hub.challenge": {"1158201444"}})
 
 	s.Equal(http.StatusOK, response.StatusCode)
 	s.Equal("1158201444", body)
@@ -214,11 +219,10 @@ func (s *WhatsAppChannelSuite) TestMetasHandshakeIsAnsweredWithItsChallenge() {
 	s.Equal("nosniff", response.Header.Get("X-Content-Type-Options"))
 }
 
-// TestTheCatalogsCallbackURLAndVerifyTokenAreWhatMetasHandshakeIsAnsweredOn (AI-2915): what a
-// dashboard shows a person to paste at Meta, the catalog's events URL prefix followed by the app
-// id as the Callback URL and the app id as the Verify token, is answered with the challenge, on a
-// router whose ROUTER_PUBLIC_URL is the test's server.
-func (s *WhatsAppChannelSuite) TestTheCatalogsCallbackURLAndVerifyTokenAreWhatMetasHandshakeIsAnsweredOn() {
+// This checks what a dashboard shows a person to paste at Meta: the events_url of the app's OAuth
+// client as the Callback URL, and the app id as the Verify token. The router answers with the
+// challenge. ROUTER_PUBLIC_URL is the test's server.
+func (s *WhatsAppChannelSuite) TestTheEventsURLAndVerifyTokenAreWhatMetasHandshakeIsAnsweredOn() {
 	public := s.router.publicURL
 	s.T().Cleanup(func() { s.router.publicURL = public })
 	s.router.publicURL = s.server.URL
@@ -226,9 +230,12 @@ func (s *WhatsAppChannelSuite) TestTheCatalogsCallbackURLAndVerifyTokenAreWhatMe
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/whatsapp", nil, &whatsapp))
 	s.Require().NotNil(whatsapp.ProviderApp)
 	s.Require().True(whatsapp.ProviderApp.VerifyToken)
+	var stored StoredConnectorOAuthClient
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, oauthClientPath("whatsapp"), nil, &stored))
+	s.Require().Equal(whatsapp.ProviderApp.EventsURLPrefix+s.events, stored.EventsURL)
 
 	query := url.Values{"hub.mode": {"subscribe"}, "hub.verify_token": {s.app}, "hub.challenge": {"1158201444"}}
-	response, err := http.Get(whatsapp.ProviderApp.EventsURLPrefix + s.app + "?" + query.Encode())
+	response, err := http.Get(stored.EventsURL + "?" + query.Encode())
 
 	s.Require().NoError(err)
 	defer response.Body.Close()
@@ -248,14 +255,13 @@ func (s *WhatsAppChannelSuite) TestAHandshakeTheURLDoesNotAgreeWithIsAnsweredAsA
 		"unsubscribe":         {"hub.mode": {"unsubscribe"}, "hub.verify_token": {s.app}, "hub.challenge": {"1158201444"}},
 		"a challenge of html": {"hub.mode": {"subscribe"}, "hub.verify_token": {s.app}, "hub.challenge": {"<b>1158201444</b>"}},
 	} {
-		response, body := s.handshake(s.app, query)
+		response, body := s.handshake(s.events, query)
 		nobodys, nobodysBody := s.handshake(unknown, query)
 
 		s.Equal(http.StatusMethodNotAllowed, response.StatusCode, name)
 		s.Equal("application/json", response.Header.Get("Content-Type"), name)
 		s.Empty(response.Header.Get("Allow"), name)
-		s.Equal(`{"error":{"message":"the method \"GET\" is not allowed on this route","type":"method_not_allowed","code":"method_not_allowed","doc_url":"https://getstream.io/agents/docs/api/errors/#method_not_allowed"}}`,
-			withoutDuration([]byte(body)), name)
+		s.Equal(methodNotAllowedBody, withoutDuration([]byte(body)), name)
 		s.Equal(slices.Sorted(maps.Keys(nobodys.Header)), slices.Sorted(maps.Keys(response.Header)), name)
 		s.Equal(nobodys.StatusCode, response.StatusCode, name)
 		s.Equal(withoutDuration([]byte(nobodysBody)), withoutDuration([]byte(body)), name)
@@ -267,7 +273,7 @@ func (s *WhatsAppChannelSuite) TestAHandshakeTheURLDoesNotAgreeWithIsAnsweredAsA
 func (s *WhatsAppChannelSuite) TestAHandshakeIsAnsweredForAnAppWhoseSigningSecretDoesNotOpen() {
 	s.sealSigningSecretUnopenably()
 
-	response, body := s.handshake(s.app, url.Values{"hub.mode": {"subscribe"}, "hub.verify_token": {s.app}, "hub.challenge": {"1158201444"}})
+	response, body := s.handshake(s.events, url.Values{"hub.mode": {"subscribe"}, "hub.verify_token": {s.app}, "hub.challenge": {"1158201444"}})
 
 	s.Equal(http.StatusOK, response.StatusCode)
 	s.Equal("1158201444", body)
@@ -282,7 +288,7 @@ func (s *WhatsAppChannelSuite) TestAHandshakeTheURLDoesNotAgreeWithIsAnsweredAsA
 		{"hub.mode": {"subscribe"}, "hub.challenge": {"1158201444"}},
 		{"hub.mode": {"unsubscribe"}, "hub.verify_token": {s.app}, "hub.challenge": {"1158201444"}},
 	} {
-		response, body := s.handshake(s.app, query)
+		response, body := s.handshake(s.events, query)
 		nobodys, nobodysBody := s.handshake(unknown, query)
 
 		s.Equal(http.StatusMethodNotAllowed, response.StatusCode, query.Encode())
@@ -300,7 +306,7 @@ func (s *WhatsAppChannelSuite) TestAHandshakeOfAnAppWithoutASigningSecretIsAnswe
 	s.Require().NoError(err)
 	query := url.Values{"hub.mode": {"subscribe"}, "hub.verify_token": {s.app}, "hub.challenge": {"1158201444"}}
 
-	response, body := s.handshake(s.app, query)
+	response, body := s.handshake(s.events, query)
 	nobodys, nobodysBody := s.handshake(s.digits(), url.Values{"hub.mode": {"subscribe"}, "hub.verify_token": {s.app}, "hub.challenge": {"1158201444"}})
 
 	s.Equal(http.StatusMethodNotAllowed, response.StatusCode)
@@ -315,7 +321,7 @@ func (s *WhatsAppChannelSuite) TestAHandshakeOfAnAppWithoutASigningSecretIsAnswe
 func (s *WhatsAppChannelSuite) TestAHandshakeWhereNoneIsDeclaredAnswersAsOnBase() {
 	telnyx := "profile-" + s.utils.uuid()
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPut, oauthClientPath("telnyx"),
-		ConnectorOAuthClientRequest{ProviderAppID: telnyx, SigningSecret: "c2lnbmluZw=="}, nil))
+		ConnectorOAuthClientRequest{ProviderAppID: telnyx, SigningSecret: telnyxSigningSecret}, nil))
 	for _, route := range []string{"telnyx/" + telnyx, "whatsapp/" + s.digits(), "slack_bot/A1"} {
 		token := strings.SplitN(route, "/", 2)[1]
 		response, body := s.handshakeOn(route, url.Values{"hub.mode": {"subscribe"}, "hub.verify_token": {token}, "hub.challenge": {"987"}})
@@ -323,7 +329,7 @@ func (s *WhatsAppChannelSuite) TestAHandshakeWhereNoneIsDeclaredAnswersAsOnBase(
 		s.Equal(http.StatusMethodNotAllowed, response.StatusCode, route)
 		s.Equal("application/json", response.Header.Get("Content-Type"), route)
 		s.Empty(response.Header.Get("Allow"), route)
-		s.Contains(body, `"error":{"message":"the method \"GET\" is not allowed on this route","type":"method_not_allowed","code":"method_not_allowed","doc_url":"https://getstream.io/agents/docs/api/errors/#method_not_allowed"}}`, route)
+		s.Equal(methodNotAllowedBody, withoutDuration([]byte(body)), route)
 	}
 }
 
@@ -767,7 +773,7 @@ func (s *WhatsAppChannelSuite) TestAPhotoAloneStreamChatWillNotStoreIsNotWritten
 	s.Contains(s.logged.String(), `level=WARN msg="an inbound message that is only files none of which could be stored is not written or answered" connector=whatsapp`)
 }
 
-// An attempt whose write Stream Chat already holds (alreadyWritten) hands the model the photo
+// An attempt whose write Stream Chat already holds (conversation.AlreadyWritten) hands the model the photo
 // this attempt uploaded: the refusal carries no message, and the rebuilt one never has Meta's
 // URLs, which only the token reads.
 func (s *WhatsAppChannelSuite) TestAPhotoStreamChatAlreadyHoldsReachesTheModelFromItsUpload() {
@@ -1535,7 +1541,7 @@ func (s *WhatsAppChannelSuite) revision3() []byte {
 	tapEnd := strings.Index(string(raw), tap)
 	s.Require().True(tapStart >= 0 && tapEnd > tapStart)
 	check := credentialCheckBlock(s.T(), string(raw))
-	older := strings.NewReplacer("\nrevision: 8\n", "\nrevision: 3\n", string(raw)[start:end+len(waba)], "",
+	older := strings.NewReplacer("\nrevision: 9\n", "\nrevision: 3\n", string(raw)[start:end+len(waba)], "",
 		string(raw)[tapStart:tapEnd+len(tap)], "", check, "").Replace(withoutOwners(s.T(), string(raw)))
 	s.Require().NotContains(older, "\n  credential_check: ")
 	s.Require().NotContains(older, "name: waba_id")
@@ -1672,7 +1678,7 @@ func (s *WhatsAppChannelSuite) deliver(body []byte) int {
 func (s *WhatsAppChannelSuite) deliverSigned(body []byte, secret string) int {
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write(body)
-	request, err := http.NewRequest(http.MethodPost, s.server.URL+providerAppEventsPath+"whatsapp/"+s.app, bytes.NewReader(body))
+	request, err := http.NewRequest(http.MethodPost, s.eventsURL("whatsapp", s.events), bytes.NewReader(body))
 	s.Require().NoError(err)
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
@@ -1688,7 +1694,7 @@ func (s *WhatsAppChannelSuite) deliverSigned(body []byte, secret string) int {
 func (s *WhatsAppChannelSuite) hangUp(body []byte, wait time.Duration) {
 	mac := hmac.New(sha256.New, []byte(s.secret))
 	mac.Write(body)
-	request, err := http.NewRequest(http.MethodPost, s.server.URL+providerAppEventsPath+"whatsapp/"+s.app, bytes.NewReader(body))
+	request, err := http.NewRequest(http.MethodPost, s.eventsURL("whatsapp", s.events), bytes.NewReader(body))
 	s.Require().NoError(err)
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
@@ -1717,7 +1723,7 @@ func (s *WhatsAppChannelSuite) sealSigningSecretUnopenably() {
 	_, err := s.store.GlobalDB().NewRaw(`UPDATE connector_oauth_clients SET signing_secret_sealed = ? WHERE customer_id = ? AND connector_id = 'whatsapp'`,
 		[]byte("not sealed by this router"), s.customerID()).Exec(context.Background())
 	s.Require().NoError(err)
-	_, _, err = ProviderApp(context.Background(), s.store, s.sealer, nil, "whatsapp", s.app)
+	_, _, err = ProviderApp(context.Background(), s.store, s.sealer, nil, "whatsapp", s.events)
 	s.Require().Error(err, "the secret no longer opens")
 }
 

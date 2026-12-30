@@ -13,7 +13,34 @@ import (
 // (harness.Tools.Deferred). A speech-to-speech model is offered its tools once, when it
 // opens, so it is offered the deferred ones whole instead (offeredDeferred).
 func (a *Agent) defers() bool {
-	return len(a.tools().Deferred) > 0 && !a.native()
+	return len(a.deferredTools()) > 0 && !a.native()
+}
+
+// deferredTools are the deferred tools this agent offers: when it draws, the built-in
+// generate_image replaces a caller's own by that name as it does in a regular group, so
+// loading or restoring it never duplicates the built-in tool.
+func (a *Agent) deferredTools() []harness.Tool {
+	deferred := a.tools().Deferred
+	if !a.draws() {
+		return deferred
+	}
+	var kept []harness.Tool
+	for _, tool := range deferred {
+		if tool.Name != GenerateImageTool {
+			kept = append(kept, tool)
+		}
+	}
+	return kept
+}
+
+// callerHas reports whether a tool of the caller's, offered or deferred, is named name. The
+// router's own tool by a name the caller has is not offered: a tool in a deferred group keeps
+// its name as one in any other group does, and once the model loaded it the two would be
+// offered by one name.
+func (a *Agent) callerHas(name string) bool {
+	tools := a.tools()
+	_, offered := tools.Lookup(name)
+	return offered || slices.ContainsFunc(tools.Deferred, func(tool harness.Tool) bool { return tool.Name == name })
 }
 
 // offeredDeferred is what the model is offered for its deferred tools: search_tool,
@@ -21,7 +48,7 @@ func (a *Agent) defers() bool {
 // end of what it is offered and leaves the rest in place. A speech-to-speech model gets them
 // all.
 func (a *Agent) offeredDeferred() []harness.Tool {
-	deferred := a.tools().Deferred
+	deferred := a.deferredTools()
 	if len(deferred) == 0 {
 		return nil
 	}
@@ -39,7 +66,7 @@ func (a *Agent) offeredDeferred() []harness.Tool {
 
 // runDeferred answers search_tool and load_tool.
 func (a *Agent) runDeferred(call llm.ToolCall) (string, error) {
-	deferred := a.tools().Deferred
+	deferred := a.deferredTools()
 	if call.Name == harness.SearchToolName {
 		var arguments struct {
 			Query string `json:"query"`

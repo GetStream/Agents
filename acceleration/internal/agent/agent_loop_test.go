@@ -176,7 +176,7 @@ func (s *AgentSuite) TestActInterruptFollowedByAnswerDoesNotFireRespondQueued() 
 
 	s.agent.act([]Action{
 		{Kind: ActInterrupt, Participant: p, TurnID: "turn-A"},
-		{Kind: ActAnswer, Participant: p, Candidate: candidate{ID: "turn-B", Participant: p, Text: "new barge-in request"}},
+		{Kind: ActAnswer, Participant: p, Candidate: candidate{ID: "turn-B", Participant: p, Text: "new barge-in request", ReadyAt: time.Now()}},
 	})
 
 	s.eventually(func() bool { return len(s.model.requests()) == 1 }, "turn-B never ran")
@@ -471,7 +471,7 @@ func (s *AgentSuite) TestSpeakWholeAndCloseUtteranceHandleTTSInterruptedWithoutF
 	s.agent.mu.Unlock()
 
 	// 3. sayComposed
-	s.agent.sayComposed(p, "Still checking on that.", idlePurpose, time.Now().Add(time.Second))
+	s.agent.sayComposed(s.ctx, p, "Still checking on that.", idlePurpose, time.Now().Add(time.Second))
 	s.agent.mu.Lock()
 	s.Empty(s.agent.history, "interrupted sayComposed must not remain in history")
 	s.Empty(s.agent.speakingTurn)

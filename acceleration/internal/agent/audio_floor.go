@@ -594,6 +594,7 @@ func (p pauseAsker) Overheard(participant stt.Participant, ruled audiofloor.Rule
 	a := p.a
 	left, ok := a.droppingEcho(transcriptOf(participant, ruled), "a check over the agent")
 	if !ok {
+		a.suppressPlayoutPauseForEcho(participant.ID)
 		a.resumePlayoutFor(participant.ID)
 		return false
 	}
@@ -606,9 +607,11 @@ func (p pauseAsker) Overheard(participant stt.Participant, ruled audiofloor.Rule
 	if a.isShortEchoPrefix(transcriptOf(participant, ruled), left) {
 		a.logger.Debug("a check over the agent ruled on a two-word echo prefix, waiting for more words",
 			"participant", participant.ID, "text", left, "floor", ruled.Ruling.Floor)
+		a.suppressPlayoutPauseForEcho(participant.ID)
 		a.resumePlayoutFor(participant.ID)
 		return false
 	}
+	a.clearPlayoutEchoSuppression(participant.ID)
 	state := a.floor()
 	if state.Quiet && state.PlayoutPending {
 		state.Quiet = false
@@ -636,6 +639,15 @@ func (p pauseAsker) Overheard(participant stt.Participant, ruled audiofloor.Rule
 func (p pauseAsker) PausePlayout(participant string)  { p.a.pausePlayout(participant) }
 func (p pauseAsker) ResumePlayout(participant string) { p.a.resumePlayoutFor(participant) }
 
+// pauseState is an immutable snapshot of playout soft-pause accounting published under
+// Agent.mu so lock-free readers on the edge publish path can capture cumulative muted time
+// without acquiring Agent.mu.
+type pauseState struct {
+	total  time.Duration
+	paused bool
+	from   time.Time
+}
+
 // maxPlayoutPause bounds how long playout can stay muted waiting on a floor check.
 const maxPlayoutPause = 800 * time.Millisecond
 
@@ -650,6 +662,10 @@ func (a *Agent) pausePlayout(participant string) {
 	now := time.Now()
 	a.mu.Lock()
 	turnID := a.speakingTurn
+	if participant != "" && turnID != "" && a.playoutEchoSuppressed[participant] == turnID {
+		a.mu.Unlock()
+		return
+	}
 	if a.playoutPaused {
 		if participant != "" && !a.closed && !a.switching.Load() && !a.interrupting && turnID != "" && turnID == a.playoutPausedTurn {
 			if a.playoutHolds == nil {
@@ -673,14 +689,12 @@ func (a *Agent) pausePlayout(participant string) {
 	}
 
 	a.mu.Lock()
-	if !a.canSoftPauseLocked(turnID) {
+	if !a.canSoftPauseLocked(turnID) || (participant != "" && a.playoutEchoSuppressed[participant] == turnID) {
 		a.mu.Unlock()
 		playout.ResumeSpeech()
 		return
 	}
-	a.playoutPaused = true
-	a.playoutPausedTurn = turnID
-	a.playoutPausedFrom = now
+	a.startPlayoutPauseLocked(turnID, now)
 	if participant != "" {
 		if a.playoutHolds == nil {
 			a.playoutHolds = map[string]struct{}{}
@@ -701,12 +715,37 @@ func (a *Agent) pausePlayout(participant string) {
 	a.logger.Debug("muted agent playout on caller speech onset", "turn", turnID, "participant", participant)
 }
 
+func (a *Agent) suppressPlayoutPauseForEcho(participant string) {
+	if participant == "" {
+		return
+	}
+	a.mu.Lock()
+	if a.speakingTurn != "" {
+		if a.playoutEchoSuppressed == nil {
+			a.playoutEchoSuppressed = map[string]string{}
+		}
+		// Confirmed echo on this turn suppresses repeat soft pauses, because an uncancelled line would otherwise mute every onset for maxPlayoutPause.
+		a.playoutEchoSuppressed[participant] = a.speakingTurn
+	}
+	a.mu.Unlock()
+}
+
+func (a *Agent) clearPlayoutEchoSuppression(participant string) {
+	if participant == "" {
+		return
+	}
+	a.mu.Lock()
+	delete(a.playoutEchoSuppressed, participant)
+	a.mu.Unlock()
+}
+
 func (a *Agent) canSoftPauseLocked(turnID string) bool {
 	if _, abandoned := a.abandoned[turnID]; abandoned {
 		return false
 	}
 	return !a.closed && !a.switching.Load() && !a.interrupting && !a.playoutPaused &&
-		turnID != "" && a.speakingTurn == turnID && !strings.HasPrefix(turnID, backchannelPrefix) && a.unheard.turnID != turnID
+		turnID != "" && a.speakingTurn == turnID && !strings.HasPrefix(turnID, backchannelPrefix) && a.unheard.turnID != turnID &&
+		!a.introduction.started()
 }
 
 func (a *Agent) resumePlayout() { a.resumePlayoutAt("", true, time.Time{}) }
@@ -750,6 +789,13 @@ func (a *Agent) resumePlayoutAt(participant string, force bool, pausedAt time.Ti
 	}
 }
 
+func (a *Agent) startPlayoutPauseLocked(turnID string, now time.Time) {
+	a.playoutPaused = true
+	a.playoutPausedTurn = turnID
+	a.playoutPausedFrom = now
+	a.syncPauseSnapshotLocked()
+}
+
 func (a *Agent) clearPlayoutPauseLocked(now time.Time) (paused bool, pausedFrom time.Time) {
 	if a.playoutPauseTimer != nil {
 		timer := a.playoutPauseTimer
@@ -768,7 +814,31 @@ func (a *Agent) clearPlayoutPauseLocked(now time.Time) (paused bool, pausedFrom 
 	}
 	a.playoutPaused = false
 	a.playoutPausedFrom = time.Time{}
+	a.syncPauseSnapshotLocked()
 	return paused, pausedFrom
+}
+
+func (a *Agent) syncPauseSnapshotLocked() {
+	a.pauseSnapshot.Store(&pauseState{
+		total:  a.pausedTotal,
+		paused: a.playoutPaused,
+		from:   a.playoutPausedFrom,
+	})
+}
+
+func (a *Agent) pausedTotalSnapshotAt(now time.Time) time.Duration {
+	if a == nil {
+		return 0
+	}
+	state := a.pauseSnapshot.Load()
+	if state == nil {
+		return 0
+	}
+	paused := state.total
+	if state.paused && !state.from.IsZero() && now.After(state.from) {
+		paused += now.Sub(state.from)
+	}
+	return paused
 }
 
 func (a *Agent) pausedTotalAtLocked(now time.Time) time.Duration {

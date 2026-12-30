@@ -25,11 +25,12 @@ import (
 const connectorEventsPath = routes.Version + routes.ConnectorEventsPath
 
 // providerAppEventsPath is where a provider delivers the events of one customer's provider app,
-// followed by the connector id and the app's id, such as a customer's Slack app's Request URL
-// (T38, AI-878; channels.md on connectors/planning, «Integration modes: one Slack app for each
-// customer»). The URL names the app, and with it the customer and the signing secret, so no
-// lookup by account picks the customer. It names the connector too, because an app id is
-// unique only among one connector's records (connector_oauth_clients_provider_app).
+// followed by the connector id and the record's events id, such as a customer's Slack app's
+// Request URL (T38, AI-878; channels.md on connectors/planning, «Integration modes: one Slack app
+// for each customer»). A record saved before events ids has the app's id there instead. The URL
+// names the record, and with it the customer and the signing secret, so no lookup by account
+// picks the customer. It names the connector too, because an app id is unique only among one
+// connector's records that have no events id (connector_oauth_clients_provider_app).
 const providerAppEventsPath = routes.Version + routes.ProviderAppEventsPath
 
 // providerAppEventsURLPrefix is the URL a connector's provider apps deliver to, without the
@@ -41,6 +42,20 @@ func providerAppEventsURLPrefix(publicURL, connectorID string) string {
 		return ""
 	}
 	return base + providerAppEventsPath + connectorID + "/"
+}
+
+// providerAppEventsURL is the URL a record's provider app delivers to, or empty when the record
+// has none. readsEvents says whether the connector gets events from a provider app. A record
+// saved before events ids is still served on its provider app id.
+func providerAppEventsURL(publicURL string, readsEvents bool, record store.ConnectorOAuthClient) string {
+	prefix := providerAppEventsURLPrefix(publicURL, record.ConnectorID)
+	if prefix == "" || record.ProviderAppID == "" || !readsEvents {
+		return ""
+	}
+	if record.EventsID != "" {
+		return prefix + record.EventsID
+	}
+	return prefix + record.ProviderAppID
 }
 
 // maxConnectorEventBytes caps the body read before it is verified. Slack's pages name no
@@ -92,13 +107,16 @@ func ConnectorEventSecrets(getenv func(string) string) EventSecretLookup {
 // It calls bindings only when it needs the agent's bindings to decide.
 // Hold keeps the reply to a command from being sent, so the caller sends it itself.
 // Send sends a reply on the caller and returns why it did not go out.
-// Replies do not pass here: the conversation on a thread channel hands its finished replies to the
-// bridge itself (conversation.Service.OnFinishedReply).
+// Reply sends a reply in the background, as the bridge sends a finished one. Replies do not pass
+// here: the conversation on a thread channel hands its finished replies to the bridge itself
+// (conversation.Service.OnFinishedReply). Only the notice for a turn that failed does
+// (noticeFailedTurn).
 type ChannelBridge interface {
 	Deliver(ctx context.Context, app store.ConnectorOAuthClient, messages, unread []core.InboundMessage, unanswered *eventforward.Event) (answered bool, err error)
 	Reachable(ctx context.Context, thread store.ChannelThread, bindings func(context.Context) ([]store.ConnectorBinding, error)) (templateOnly bool, err error)
 	Hold(commandID string) (<-chan conversation.FinishedReply, func())
 	Send(reply conversation.FinishedReply) error
+	Reply(reply conversation.FinishedReply)
 }
 
 // droppingBridge is the bridge of a deployment without one: it logs that messages came and
@@ -126,6 +144,8 @@ func (b droppingBridge) Hold(string) (<-chan conversation.FinishedReply, func())
 func (b droppingBridge) Send(conversation.FinishedReply) error {
 	return errors.New("this router has no channel bridge to reply on a thread with")
 }
+
+func (b droppingBridge) Reply(conversation.FinishedReply) {}
 
 // receiveConnectorEvent is the inbound handler for a built-in connector's provider events,
 // verified with the operator's secret. It is unauthenticated: the provider is no customer, and
@@ -207,7 +227,7 @@ func (s *Server) receiveProviderAppEvent(w http.ResponseWriter, r *http.Request)
 	definition, err := s.store.ConnectorDefinitions.Latest(r.Context(), app.CustomerID, connectorID)
 	if errors.Is(err, store.ErrNoConnectorDefinition) {
 		s.logger.Info("dropped a provider app's event: the customer has no definition of the connector",
-			"connector", connectorID, "provider_app", appID, "app_id", app.CustomerID)
+			"connector", connectorID, "provider_app", app.ProviderAppID, "app_id", app.CustomerID)
 		writeError(w, errUnsigned)
 		return
 	}
@@ -218,7 +238,7 @@ func (s *Server) receiveProviderAppEvent(w http.ResponseWriter, r *http.Request)
 	manifest := definition.Manifest
 	if !manifest.ReadsProviderAppEvents() {
 		s.logger.Info("dropped a provider app's event: the connector reads no provider app's events",
-			"connector", connectorID, "provider_app", appID, "app_id", app.CustomerID)
+			"connector", connectorID, "provider_app", app.ProviderAppID, "app_id", app.CustomerID)
 		countEvent(manifest.ID, eventRefused)
 		writeError(w, errUnsigned)
 		return
@@ -229,7 +249,7 @@ func (s *Server) receiveProviderAppEvent(w http.ResponseWriter, r *http.Request)
 // answerProviderAppHandshake is the GET a provider checks a provider app's events URL with
 // before it delivers to it, such as Meta's Verify Token check (T51, AI-879). Only a connector
 // whose manifest declares channel.handshake answers it, and the verify token is the provider
-// app's id, which the URL names (wave 3d Q1): nothing else is stored for it, since every
+// app's id of the record that the URL names (wave 3d Q1): nothing else is stored for it, since every
 // delivery is still verified with the app's own secret. Every other GET here, and every GET
 // with connectors off, is answered as the route answered before it served one.
 //

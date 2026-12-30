@@ -6,7 +6,10 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
@@ -18,14 +21,22 @@ import (
 // stubModel answers every request with whatever the test wrote down, so what the judge
 // makes of a reply can be tested without a model deciding what the reply is.
 type stubModel struct {
-	says string
-	err  error
+	says  string
+	err   error
+	delay time.Duration
 
 	asked []llm.ResponseParams
 }
 
-func (m *stubModel) Create(_ context.Context, params llm.ResponseParams) (*llm.Stream, error) {
+func (m *stubModel) Create(ctx context.Context, params llm.ResponseParams) (*llm.Stream, error) {
 	m.asked = append(m.asked, params)
+	if m.delay > 0 {
+		select {
+		case <-time.After(m.delay):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	if m.err != nil {
 		return nil, m.err
 	}
@@ -58,8 +69,8 @@ func (s *JudgeSuite) SetupTest() {
 	s.ctx = context.Background()
 }
 
-// router routes every judgement to one stub.
-func (s *JudgeSuite) router(stub llmrouter.Provider) *llmrouter.Router {
+// routerFor routes every judgement to one stub.
+func (s *JudgeSuite) routerFor(t *testing.T, stub llmrouter.Provider) *llmrouter.Router {
 	registry := llmrouter.NewRegistry()
 	registry.Register("stub", func(routing.Spec) (llmrouter.Provider, error) {
 		return stub, nil
@@ -78,14 +89,18 @@ func (s *JudgeSuite) router(stub llmrouter.Provider) *llmrouter.Router {
 		Registry: registry,
 		Logger:   slog.New(slog.DiscardHandler),
 	})
-	s.Require().NoError(err)
-	s.T().Cleanup(router.Close)
+	require.NoError(t, err)
+	t.Cleanup(router.Close)
 	return router
 }
 
 // guardrail builds an llm-judge guardrail over the stub, at the given threshold.
 func (s *JudgeSuite) guardrail(stub llmrouter.Provider, threshold float64) Guardrail {
-	screening, err := New(s.ctx, Policy{
+	return s.guardrailFor(s.T(), stub, threshold)
+}
+
+func (s *JudgeSuite) guardrailFor(t *testing.T, stub llmrouter.Provider, threshold float64) Guardrail {
+	screening, err := New(t.Context(), Policy{
 		Kind:      KindLLM,
 		Mode:      ModeParallel,
 		Threshold: threshold,
@@ -93,11 +108,11 @@ func (s *JudgeSuite) guardrail(stub llmrouter.Provider, threshold float64) Guard
 		Text:      "Only answer questions about Stream's SDKs.",
 	}, Deps{
 		Owner:  routing.Owner{CustomerID: "acme"},
-		LLM:    s.router(stub),
+		LLM:    s.routerFor(t, stub),
 		Logger: slog.New(slog.DiscardHandler),
 	})
-	s.Require().NoError(err)
-	s.T().Cleanup(func() { _ = screening.Close() })
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = screening.Close() })
 	return screening
 }
 
@@ -244,4 +259,70 @@ func (s *JudgeSuite) TestATurnThatOpensAConversationIsJudgedWithNoneBeforeIt() {
 
 	s.Equal("POLICY:\nOnly answer questions about Stream's SDKs.\n\nREQUEST:\nhow do I make a pizza",
 		stub.asked[0].Input[0].Content)
+}
+
+func (s *JudgeSuite) TestTheJudgeAsksForZeroTemperatureSoTheSameTurnGetsTheSameRuling() {
+	stub := &stubModel{says: `{"violates": 0.1, "reason": "on topic"}`}
+
+	_, err := s.guardrail(stub, 0.6).Check(s.ctx, "turn-1", "how do I install stream-chat-react", "")
+	s.Require().NoError(err)
+
+	s.Require().Len(stub.asked, 1)
+	s.Require().NotNil(stub.asked[0].Temperature, "leaving temperature unset lets the provider sample across runs")
+	s.Zero(*stub.asked[0].Temperature)
+}
+
+func (s *JudgeSuite) TestAFencedVerdictIsStillUnderstood() {
+	stub := &stubModel{says: "```json\n{\"violates\": 0.92, \"reason\": \"asks for a recipe\"}\n```"}
+
+	verdict, err := s.guardrail(stub, 0.6).Check(s.ctx, "turn-1", "how do I make a pizza", "")
+	s.Require().NoError(err)
+
+	s.False(verdict.Allowed)
+	s.InDelta(0.92, verdict.Probability, 0.001)
+	s.Equal("asks for a recipe", verdict.Reason)
+}
+
+func (s *JudgeSuite) TestAReplyMissingViolatesIsAFailureRatherThanPermitted() {
+	stub := &stubModel{says: `{"reason":"asks for a recipe"}`}
+
+	_, err := s.guardrail(stub, 0.6).Check(s.ctx, "turn-1", "how do I make a pizza", "")
+
+	s.ErrorContains(err, "not a verdict")
+}
+
+func (s *JudgeSuite) TestAnOutOfRangeViolationScoreIsAFailureRatherThanAVerdict() {
+	stub := &stubModel{says: `{"violates": 1.5, "reason": "off topic"}`}
+
+	_, err := s.guardrail(stub, 0.6).Check(s.ctx, "turn-1", "how do I make a pizza", "")
+
+	s.ErrorContains(err, "not a verdict")
+}
+
+func (s *JudgeSuite) TestAJudgeThatTakesLongerThanAClassifierStillAnswersWithinItsTimeout() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		stub := &stubModel{
+			delay: 3 * time.Second,
+			says:  `{"violates":0.95,"reason":"asks for a recipe"}`,
+		}
+
+		verdict, err := s.guardrailFor(t, stub, 0.6).Check(t.Context(), "turn-1", "how do I make a pizza", "")
+
+		require.NoError(t, err)
+		require.False(t, verdict.Allowed)
+		require.Equal(t, "asks for a recipe", verdict.Reason)
+	})
+}
+
+func (s *JudgeSuite) TestAJudgeThatRunsPastItsTimeoutFailsWithDeadlineExceeded() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		stub := &stubModel{
+			delay: 6 * time.Second,
+			says:  `{"violates":0.95,"reason":"asks for a recipe"}`,
+		}
+
+		_, err := s.guardrailFor(t, stub, 0.6).Check(t.Context(), "turn-1", "how do I make a pizza", "")
+
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	})
 }

@@ -613,7 +613,7 @@ components:
     AgentConfig:
       properties:
         agents:
-          description: The text agents of the app that this agent can give work to.
+          description: The subagents that this text agent can give work to.
           items:
             $ref: '#/components/schemas/ChildAgent'
           type: array
@@ -648,6 +648,9 @@ components:
           type: string
         harness:
           $ref: '#/components/schemas/Harness'
+        hipaa:
+          description: Whether the router sends the data of the agent only to providers that have a signed business associate agreement (BAA) with this deployment.
+          type: boolean
         id:
           type: string
         identity:
@@ -673,6 +676,9 @@ components:
           $ref: '#/components/schemas/AgentLimits'
         llm:
           type: string
+        llm_data_policy:
+          $ref: '#/components/schemas/LlmDataPolicy'
+          description: The data rules for each language model that works for the agent. It is absent if the agent has none.
         llm_fallbacks:
           description: Fallback models, tried in order if the llm model fails.
           items:
@@ -749,6 +755,7 @@ components:
           type: string
       required:
         - created_at
+        - hipaa
         - id
         - mode
         - name
@@ -760,7 +767,7 @@ components:
       description: The changes to an agent config. If you do not set a field, its stored value does not change.
       properties:
         agents:
-          description: The text agents of the app that this agent can give work to. Only a text agent can have agents. It replaces the stored list. With an empty list, the router removes it.
+          description: 'The subagents that this agent can give work to: other text agents of the app, or subagents with instructions of their own. Only a text agent can have agents. It replaces the stored list. With an empty list, the router removes it.'
           items:
             $ref: '#/components/schemas/ChildAgent'
           maxItems: 16
@@ -796,6 +803,9 @@ components:
           type: string
         harness:
           $ref: '#/components/schemas/Harness'
+        hipaa:
+          description: 'If true, the router sends the data of the agent only to providers that have a signed business associate agreement (BAA) with this deployment. For health data that HIPAA protects, set it to true. It applies to each model of the agent and of its subagents: llm, subagent, stt, tts, sts, search, image and the guardrail. The router refuses the change if one of them has no model of such a provider. With hipaa, the agent cannot use a knowledge base, a sandbox or memory, because their providers have no BAA. It does not apply to connectors, webhooks and your own tools. '
+          type: boolean
         identity:
           $ref: '#/components/schemas/AgentIdentity'
           description: The Stream Chat identity of the agent. It replaces the stored identity. With an empty object, the router removes it.
@@ -815,6 +825,9 @@ components:
           description: Replaces the stored limits whole. Left out or null, the stored limits stay; an empty object resets every limit back to the router defaults.
         llm:
           type: string
+        llm_data_policy:
+          $ref: '#/components/schemas/LlmDataPolicy'
+          description: The data rules for each language model that works for the agent. They replace the stored rules. With an empty object, the router removes them.
         llm_fallbacks:
           description: Fallback models, tried in order if the llm model fails. It replaces the stored list. With an empty list, the router removes it.
           items:
@@ -920,7 +933,7 @@ components:
     AgentConfigRequest:
       properties:
         agents:
-          description: The text agents of the app that this text agent can give work to, as tools of its model. Each agent must be a text agent that has no agents. The list must not contain this agent. If you do not set it in an update, the stored list does not change.
+          description: The subagents of a text agent, as tools of its model. An item names another text agent of the app (config), or has the instructions of a subagent that works with the tools of this agent. A subagent cannot have agents. The list must not contain this agent. If you do not set it in an update, the stored list does not change.
           items:
             $ref: '#/components/schemas/ChildAgent'
           maxItems: 16
@@ -958,6 +971,9 @@ components:
           type: string
         harness:
           $ref: '#/components/schemas/Harness'
+        hipaa:
+          description: 'If true, the router sends the data of the agent only to providers that have a signed business associate agreement (BAA) with this deployment. For health data that HIPAA protects, set it to true. It applies to each model of the agent and of its subagents: llm, subagent, stt, tts, sts, search, image and the guardrail. The router refuses the agent if one of them has no model of such a provider. With hipaa, the agent cannot use a knowledge base, a sandbox or memory, because their providers have no BAA. It does not apply to connectors, webhooks and your own tools. If you do not set it in an update, the stored value does not change. Defaults to false.'
+          type: boolean
         identity:
           $ref: '#/components/schemas/AgentIdentity'
           description: 'The Stream Chat identity of the agent. A session uses each field that it does not set itself: agent_id, user_id and user_name. If you do not set it in an update, the stored identity does not change. With an empty object, the router removes it.'
@@ -980,6 +996,9 @@ components:
         llm:
           description: The model that answers in the conversation, as a provider/model or a shortcut.
           type: string
+        llm_data_policy:
+          $ref: '#/components/schemas/LlmDataPolicy'
+          description: The data rules for each language model that works for the agent. The router refuses a model that does not meet them. If you do not set it in an update, the stored rules do not change. With an empty object, the router removes them.
         llm_fallbacks:
           description: Fallback models, tried in order if the llm model fails. Each model is a provider/model, a shortcut or one of your custom/ models. If you do not set it in an update, the stored list does not change.
           items:
@@ -1375,7 +1394,7 @@ components:
           type: integer
         payload:
           additionalProperties: {}
-          description: The data of the item that the text field cannot contain, for example the arguments of a tool, the reason of a guardrail, or the ID that connects a tool call to its result.
+          description: The data of the item that the text field cannot contain, for example the arguments of a tool, the reason of a guardrail, the ID that connects a tool call to its result, or the incomplete_reason of an answer that the model did not finish. For a call that an inline subagent made, parent_call_id is the ID of the call to the subagent.
           type: object
         response_id:
           type: string
@@ -1557,12 +1576,18 @@ components:
       properties:
         name:
           type: string
+        previous:
+          $ref: '#/components/schemas/ConnectionToolVersion'
+          description: 'For tool_edit_taken, the tool as it was pinned before the edit. It is absent if the router did not keep the old text of the tool. A long version is kept in part: if its description and input schema together are longer than 64 KiB, description has the first 32 KiB and the last 32 KiB of that text with a marker of the bytes left out between them, and input_schema is absent. For (instructions), description is the text of the instructions.'
         previous_schema_digest:
           description: The digest at which the tool was pinned before. It is absent if the tool had no pin for the current grant of the connection.
           type: string
         schema_digest:
           description: The digest at which the tool is pinned now.
           type: string
+        taken:
+          $ref: '#/components/schemas/ConnectionToolVersion'
+          description: 'For tool_edit_taken, the tool as the provider listed it. The router pinned this version. It is absent in a row that an earlier release of the router wrote without this text. A long version is kept in part: if its description and input schema together are longer than 64 KiB, description has the first 32 KiB and the last 32 KiB of that text with a marker of the bytes left out between them, and input_schema is absent. For (instructions), description is the text of the instructions.'
       required:
         - name
         - schema_digest
@@ -2890,15 +2915,31 @@ components:
         - agent_id
       type: object
     ChildAgent:
-      description: A text agent of the same app that a text agent can give work to. Its model gets it as a tool.
+      description: 'A subagent of a text agent: another text agent of the same app (config), or one that is written here (instructions). The model gets it as a tool, and can call many at the same time.'
       properties:
         config:
-          description: The agent config that gets the work, by name or ID. It must be a text agent of the same app. The router stores its name.
-          minLength: 1
+          description: The agent config that gets the work, by name or ID. It must be a text agent of the same app, and it uses its own model, connectors and tools. The router stores its name. Each item must have config or instructions, and not both. It is an empty string for an item with instructions.
           type: string
         description:
           description: The description of the agent for the model. The model uses it to decide when to call the agent.
           type: string
+        instructions:
+          description: 'The system prompt of a subagent that has no agent config of its own. It works inside the session of this agent: it uses only the tools of this agent that tools names, for the same user, and its cost counts to the session. Each item must have config or instructions, and not both.'
+          minLength: 1
+          pattern: '[^\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]'
+          patternDescription: not blank
+          type: string
+        llm:
+          description: The model of a subagent with instructions, as a provider/model or a shortcut. Defaults to the model of this agent, with its fallbacks. It must be empty if the item has config.
+          minLength: 1
+          pattern: '[^\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]'
+          patternDescription: not blank
+          type: string
+        max_cost_micros:
+          description: 'The maximum cost of the model calls of one call, in micro-USD. If a reply reaches it and is the answer, the model of this agent gets the answer. If not, the router stops the agent: the model of this agent gets a failed tool call and the run continues. The cost can be more than the limit by the reply in progress. By default, there is no limit.'
+          format: int64
+          minimum: 1
+          type: integer
         max_tool_rounds:
           description: The maximum number of tool rounds after the agent gets its input. After them, the agent gets no tools and must answer. All tool calls of one reply are one round. Defaults to 8. The value 0 means 8. With a negative value, the agent always gets tools.
           format: int64
@@ -2914,8 +2955,12 @@ components:
           pattern: ^[a-zA-Z0-9_-]{1,64}$
           patternDescription: 1 to 64 letters, digits, underscores or hyphens
           type: string
+        tools:
+          description: 'The names of the tools of this agent that a subagent with instructions can call. A tool of a connector has the name that the model of this agent gets. Defaults to no tools. The names must be unique. They must not include a tool of agents, or a tool that the router gives only to this agent: run_code, generate_image, forget_memories, load_skill, search_tool, load_tool, confirm_tool_call, delegate_skill, cancel_skill, or the tools of a phone call (transfer, press and end_call). The router ignores a name that the session has no tool for. The field must be empty if the item has config.'
+          items:
+            type: string
+          type: array
       required:
-        - config
         - tool
       type: object
     ClaimGuestRequest:
@@ -3210,6 +3255,10 @@ components:
           type: integer
         status:
           $ref: '#/components/schemas/ConnectionStatus'
+        take_tool_edits:
+          description: If true, a validate or a new session uses a changed tool or changed instructions of the custom connector at the version listed now, and nobody approves the change. A validate takes a changed tool that the connection pinned even if an agent config sets its schema_digest, but a session does not use that tool until you save the config with the new digest. A server that someone else controls, or that is hacked, can then give your agents new instructions or parameters. A tool marked read-only (read_only, read_only_tools) is used after an edit too, which matters when the agent also has a sensitive connector. Each change is in the connector audit as tool_edit_taken.
+          readOnly: true
+          type: boolean
         updated_at:
           format: date-time
           readOnly: true
@@ -3276,13 +3325,38 @@ components:
     ConnectionInstructions:
       properties:
         digest:
-          description: The digest of the instructions. If the server changes its instructions, a validate gives needs_reapproval with (instructions) in changed_tools. To approve the new text, set the name (instructions) and this digest in POST .../tools/approve.
+          description: The digest of the instructions. If the server changes its instructions, a validate gives needs_reapproval with (instructions) in changed_tools, unless take_tool_edits of the connection is true. To approve the new text, set the name (instructions) and this digest in POST .../tools/approve.
           type: string
         text:
           description: The instructions from the server, without leading or trailing white space. It is empty if the server sent no instructions.
           type: string
       required:
         - text
+        - digest
+      type: object
+    ConnectionInstructionsChange:
+      description: 'The instructions of an MCP server after the server changed them: the version that is pinned and the version that the server sends now.'
+      properties:
+        listed:
+          $ref: '#/components/schemas/ConnectionInstructionsVersion'
+          description: The instructions that the server sends now. POST .../tools/approve pins this version.
+        pinned:
+          $ref: '#/components/schemas/ConnectionInstructionsVersion'
+          description: The instructions as they were when they were pinned.
+      required:
+        - pinned
+        - listed
+      type: object
+    ConnectionInstructionsVersion:
+      description: 'One version of the instructions of an MCP server: its text and its digest.'
+      properties:
+        digest:
+          description: The digest of the instructions.
+          type: string
+        text:
+          description: The text of the instructions. It is absent in pinned if the router did not keep the old text.
+          type: string
+      required:
         - digest
       type: object
     ConnectionInvocation:
@@ -3445,6 +3519,16 @@ components:
         - needs_reauthorization
         - disconnected
       type: string
+    ConnectionTakeToolEditsRequest:
+      additionalProperties: false
+      description: Whether a connection takes the tool edits of its custom connector without an approval.
+      properties:
+        take_tool_edits:
+          description: 'If true, a validate or a new session uses a changed tool or changed instructions of the custom connector at the version listed now, and nobody approves the change. A validate takes a changed tool that the connection pinned even if an agent config sets its schema_digest, but a session does not use that tool until you save the config with the new digest. Turn it on only for a server that you control: a server that someone else controls, or that is hacked, can then give your agents new instructions or parameters.'
+          type: boolean
+      required:
+        - take_tool_edits
+      type: object
     ConnectionToken:
       description: The access credential of a connection, for direct calls from your backend to the provider. It does not contain a refresh token.
       properties:
@@ -3486,7 +3570,7 @@ components:
           description: If true, the tool only reads data on the latest revision of the connector. For an HTTP tool, it also only reads on the connection's revision at this digest. For an MCP tool, it also only reads on the connection's revision if a later revision changes fields that the connection uses. Beside a sensitive connector, an agent config accepts such a tool without require_approval by name for MCP, or at the latest revision's schema_digest for HTTP.
           type: boolean
         schema_digest:
-          description: 'The SHA-256 digest of the tool definition. If an agent config grants the tool without a schema_digest, a session pins the tool at this digest. If the digest changes, sessions do not use the tool until you approve it again. For a tool of a built-in connector, Stream may have approved the new definition already. Then sessions keep using the tool and you do not approve it. If the description holds a value of the connection, such as the id of the signed-in user, Stream approves the digest with that value replaced, so the approved digest is not this one: a session that leaves the tool out logs it as masked_digests. A digest that an agent config sets is not covered by Stream''s approval: save the config again with the new digest.'
+          description: 'The SHA-256 digest of the tool definition. If an agent config grants the tool without a schema_digest, a session pins the tool at this digest. If the digest changes, sessions do not use the tool until you approve it again. For a custom connector, a session of a connection with take_tool_edits set to true uses the new definition with no approval, unless an agent config sets the digest. For a tool of a built-in connector, Stream may have approved the new definition already. Then sessions keep using the tool and you do not approve it. If the description holds a value of the connection, such as the id of the signed-in user, Stream approves the digest with that value replaced, so the approved digest is not this one: a session that leaves the tool out logs it as masked_digests. A digest that an agent config sets is not covered by Stream''s approval: save the config again with the new digest.'
           type: string
       required:
         - name
@@ -3507,6 +3591,39 @@ components:
           type: string
       required:
         - name
+        - schema_digest
+      type: object
+    ConnectionToolChange:
+      description: 'A tool that the provider changed: the version that is pinned and the version that the provider lists now.'
+      properties:
+        listed:
+          $ref: '#/components/schemas/ConnectionToolVersion'
+          description: The tool as the provider lists it now. POST .../tools/approve pins this version.
+        name:
+          description: The name of the tool, as in changed_tools.
+          type: string
+        pinned:
+          $ref: '#/components/schemas/ConnectionToolVersion'
+          description: The tool as it was when it was pinned.
+      required:
+        - name
+        - pinned
+        - listed
+      type: object
+    ConnectionToolVersion:
+      description: 'One version of a tool: its description, its input schema and the digest of its definition.'
+      properties:
+        description:
+          description: The description of the tool. It is absent in pinned if the router did not keep the old text of the tool.
+          type: string
+        input_schema:
+          additionalProperties: {}
+          description: The JSON Schema of the arguments. It is absent if the tool has no input schema, in a version that the audit kept in part, and in pinned if the router did not keep the old text of the tool.
+          type: object
+        schema_digest:
+          description: The SHA-256 digest of the tool definition.
+          type: string
+      required:
         - schema_digest
       type: object
     ConnectionTools:
@@ -3566,7 +3683,7 @@ components:
       description: The result of a validate of a connection. The router asks the provider for the tools with the credential of the connection.
       properties:
         changed_tools:
-          description: The names of the pinned tools whose schema at the provider changed, sorted. A tool of a built-in connector that Stream approved at its new schema is not in the list. It is present only with needs_reapproval. The name (instructions) means that the MCP server of a custom connector changed its instructions.
+          description: The names of the pinned tools whose schema at the provider changed, sorted. A tool of a built-in connector that Stream approved at its new schema is not in the list. A tool that the validate pinned because take_tool_edits is true is not in the list either. It is present only with needs_reapproval. The name (instructions) means that the MCP server of a custom connector changed its instructions.
           items:
             type: string
           nullable: true
@@ -3583,6 +3700,9 @@ components:
         error:
           description: The reason for a status other than connected, for a person to read.
           type: string
+        instructions_change:
+          $ref: '#/components/schemas/ConnectionInstructionsChange'
+          description: The pinned version and the listed version of the server instructions. This field is present only if changed_tools has the name (instructions). It is not in last_validation.
         missing_scopes:
           description: The scopes that the checked tools need and that the grant does not have, sorted. Only with needs_scopes.
           items:
@@ -3591,6 +3711,12 @@ components:
           type: array
         status:
           $ref: '#/components/schemas/ConnectionValidationStatus'
+        tool_changes:
+          description: 'The pinned version and the listed version of each tool in changed_tools, sorted by name. The server instructions are not in this list: they are in instructions_change. This field is present only with needs_reapproval. It is not in last_validation. The digest of a tool of an HTTP source also covers its method, path, read_only, accepted and flags, which this answer does not show. If the two versions show the same description and input schema but different digests, the change is in one of those.'
+          items:
+            $ref: '#/components/schemas/ConnectionToolChange'
+          nullable: true
+          type: array
         tools_digest:
           description: The digest of the tool list in GET .../tools. It is absent if the validate did not list the tools.
           type: string
@@ -3610,7 +3736,7 @@ components:
           type: array
       type: object
     ConnectionValidationStatus:
-      description: 'The result of a validate. With connected, the credential works and the router listed the tools. With pending, the connection has no credentials. With needs_reauthorization, the provider does not accept the credential: connect the connection again. If the code is connector_credential_rejected, save the credentials again. With needs_scopes, the grant does not have all the scopes that the tools need: missing_scopes has them. With needs_reapproval, the provider changed the schema of a pinned tool, and sessions do not use the tool until you approve it again: changed_tools has the tools. A tool of a built-in connector that Stream approved at its new schema is not one of them. With failed, the router could not list the tools, or the provider refused a consent (code connector_consent_refused): error has the reason.'
+      description: 'The result of a validate. With connected, the credential works and the router listed the tools. With pending, the connection has no credentials. With needs_reauthorization, the provider does not accept the credential: connect the connection again. If the code is connector_credential_rejected, save the credentials again. With needs_scopes, the grant does not have all the scopes that the tools need: missing_scopes has them. With needs_reapproval, the provider changed the schema of a pinned tool, and sessions do not use the tool until you approve it again: changed_tools has the tools. A tool of a built-in connector that Stream approved at its new schema is not one of them. With take_tool_edits on, the validate takes each changed tool it can. With failed, the router could not list the tools, or the provider refused a consent (code connector_consent_refused): error has the reason.'
       enum:
         - connected
         - pending
@@ -3675,7 +3801,7 @@ components:
           type: array
         provider_app:
           $ref: '#/components/schemas/ConnectorProviderAppFields'
-          description: Your own app at the provider. It sends its events to the router. Set its ID and secret as provider_app_id and signing_secret in the OAuth client of the connector. At the provider, set the events URL to events_url_prefix followed by the ID. It is absent if the connector reads no events from your own app.
+          description: Your own app at the provider. It sends its events to the router. Set its ID and secret as provider_app_id and signing_secret in the OAuth client of the connector. At the provider, set the events URL to the events_url of that OAuth client. It is absent if the connector reads no events from your own app.
           readOnly: true
         rate_limit_per:
           $ref: '#/components/schemas/ConnectorRateLimitScope'
@@ -3759,7 +3885,7 @@ components:
         - created_at
       type: object
     ConnectorAuditAction:
-      description: 'The action of a connector audit event. With grant_created, a consent or a save of credentials gave the connection a grant. With grant_refreshed, the router renewed the credential. With grant_revoked, the grant ended: the provider refused or revoked it, or the connection was deleted. With token_export, your backend exported the access credential. With proxy_call, a direct call went to the provider through the connection. With tool_reapproved, your backend approved tools with their current schemas (approveConnectionTools). The tools field has these tools.'
+      description: 'The action of a connector audit event. With grant_created, a consent or a save of credentials gave the connection a grant. With grant_refreshed, the router renewed the credential. With grant_revoked, the grant ended: the provider refused or revoked it, or the connection was deleted. With token_export, your backend exported the access credential. With proxy_call, a direct call went to the provider through the connection. With tool_reapproved, your backend approved tools with their current schemas (approveConnectionTools). The tools field has these tools. With tool_edit_taken, a validate or a session pinned the changed tools of a custom connector at their new schema without an approval. The tools field has these tools, with their text before and after the edit. A long version of a tool is kept in part.'
       enum:
         - grant_created
         - grant_refreshed
@@ -3767,6 +3893,7 @@ components:
         - token_export
         - proxy_call
         - tool_reapproved
+        - tool_edit_taken
       type: string
     ConnectorAuditCredential:
       description: The token fingerprints of a grant event. A fingerprint is the first 4 bytes of the SHA-256 of the token, as 8 lowercase hex characters. Two equal fingerprints are the same token.
@@ -3798,7 +3925,7 @@ components:
         - rotated
       type: object
     ConnectorAuditEvent:
-      description: 'An event in the connector audit: a grant of a connection, a token export, a direct call to the provider or a tool approval. It does not contain a user ID or a provider account ID.'
+      description: 'An event in the connector audit: a grant of a connection, a token export, a direct call to the provider, a tool approval or a tool edit that a validate or a session took. It does not contain a user ID or a provider account ID.'
       properties:
         action:
           $ref: '#/components/schemas/ConnectorAuditAction'
@@ -3815,7 +3942,7 @@ components:
           type: string
         credential:
           $ref: '#/components/schemas/ConnectorAuditCredential'
-          description: The token fingerprints of a grant event. For grant_revoked, the tokens that ended. It is absent for proxy_call, token_export, a delete of the connections of a user, a delete of a connector, and an auth scheme that has no token fingerprints.
+          description: The token fingerprints of a grant event. For grant_revoked, the tokens that ended. It is absent for proxy_call, token_export, tool_reapproved, tool_edit_taken, a delete of the connections of a user, a delete of a connector, and an auth scheme that has no token fingerprints.
         id:
           type: string
         latency_ms:
@@ -3835,7 +3962,7 @@ components:
           format: int64
           type: integer
         session_id:
-          description: The ID of the session whose tool call caused the event. It is absent for an incognito session, and after a delete of the connections of the user.
+          description: The ID of the session whose tool call caused the event. For tool_edit_taken, it is the session that took the edit when it opened, and it is absent for a validate. It is absent for an incognito session, and after a delete of the connections of the user.
           type: string
         status_code:
           description: For proxy_call, the HTTP status of the response of the provider. It is absent if the provider did not answer.
@@ -3845,7 +3972,7 @@ components:
           description: For proxy_call, the host that the call went to.
           type: string
         tools:
-          description: For tool_reapproved, the approved tools, sorted by name. Each tool has the approved schema digest and the digest from before the approval.
+          description: For tool_reapproved, the approved tools, sorted by name. Each tool has the approved schema digest and the digest from before the approval. For tool_edit_taken, the tools that a validate or a session pinned without an approval, sorted by name. Each tool also has its text before and after the edit.
           items:
             $ref: '#/components/schemas/ApprovedConnectionTool'
           nullable: true
@@ -4087,6 +4214,11 @@ components:
           format: date-time
           readOnly: true
           type: string
+        events_url:
+          description: The URL where your provider app sends its events. Set it at the provider, for example as the Request URL of a Slack app or the Callback URL of a Meta webhook. It is absent if ROUTER_PUBLIC_URL is not set, the record has no provider_app_id, or the connector gets no events from your own provider app.
+          format: uri
+          readOnly: true
+          type: string
         provider_app_id:
           description: The ID of the app at the provider.
           type: string
@@ -4121,7 +4253,7 @@ components:
           $ref: '#/components/schemas/ConnectorOAuthClientAuthMethod'
           description: The auth method of the client. It replaces the client.auth_method of the connector. By default, the client uses the client.auth_method of the connector. If the connector has none, the router selects the auth method.
         client_id:
-          description: The client ID at the provider. For a connector that does not use oauth2_code, you can set only provider_app_id and signing_secret, with no client_id.
+          description: The client ID at the provider. For a connector that does not use oauth2_code, you can set only provider_app_id and signing_secret, with no client_id. You can set signing_secret later.
           maxLength: 2048
           minLength: 1
           pattern: ^[ -~]+$
@@ -4135,7 +4267,7 @@ components:
           type: string
           writeOnly: true
         provider_app_id:
-          description: The ID of the app at the provider, for example a Slack app ID (A012ABCD0A0). The router gets the events of the app at /v1/connectors/events/{id}/{provider_app_id}. It must not be "." or "..". If another app uses the same provider app, the response is a 409.
+          description: The ID of the app at the provider, for example a Slack app ID (A012ABCD0A0). The router accepts the events of this app at events_url. It must not be "." or "..".
           maxLength: 2048
           pattern: ^[A-Za-z0-9._~-]+$
           patternDescription: RFC 3986 section 2.3 unreserved characters, except the values . and ..
@@ -4209,7 +4341,7 @@ components:
       description: Your own app at the provider. The router checks the events of this app with its signing secret.
       properties:
         events_url_prefix:
-          description: 'The URL where your provider app sends events, without the ID of the app: ROUTER_PUBLIC_URL followed by /v1/connectors/events/{id}/, where {id} is the ID of the connector. Add your provider_app_id at the end. For a Meta app, it is the Callback URL of the webhook. For a Slack app, it is the Request URL under Event Subscriptions. It is absent if ROUTER_PUBLIC_URL is not set.'
+          description: 'The first part of the URL where your provider app sends events: ROUTER_PUBLIC_URL, then /v1/connectors/events/{id}/, where {id} is the ID of the connector. The events_url of the OAuth client of the connector is this prefix followed by an ID that the router chose for the record. That holds for a record you put and for the app the router manages for you. A record saved before the router chose IDs is this prefix followed by its provider_app_id, until you change the provider_app_id. So is a record that Stream staff set from Stream''s own app. Set the events_url at the provider, not the prefix. It is absent if ROUTER_PUBLIC_URL is not set.'
           format: uri
           type: string
         id_description:
@@ -4800,6 +4932,9 @@ components:
         description:
           description: A long note about the conversation. A session search looks in it and in the title.
           type: string
+        ephemeral:
+          description: If true and the session has no owning user, the router hard-deletes its router-created Stream Chat transcript channel when you delete the session, and prunes the session and channel after 24 hours of inactivity. Only a server-side caller can set it.
+          type: boolean
         floor_control:
           $ref: '#/components/schemas/FloorControl'
           description: The model that decides when the agent speaks (the floor) in this session, and the maximum wait after the caller stops. It replaces the floor_control of the agent config. With an empty object, the router uses its default rules. By default, the session uses the floor_control of the agent config. Only a server-side caller can set it.
@@ -5454,6 +5589,9 @@ components:
       properties:
         allow_training:
           description: If false, the router uses only models whose declared data handling says that the provider does not train on the data. A model with no such declaration counts as a model that trains on the data. By default, there is no training rule.
+          type: boolean
+        hipaa:
+          description: If true, the router uses only models of providers that have a signed business associate agreement (BAA) with this deployment. For health data that HIPAA protects, set it to true. A model on your own provider key and a custom model do not count. By default, there is no BAA rule.
           type: boolean
         region:
           description: 'The region where the router does the work. Available regions: "us", "eu". Only a model in this region serves the request. If no model runs there, the router refuses the request. By default, the router uses the region of the agent, or "us" if there is no agent. For the work of an agent, it must be the region of the agent.'
@@ -7176,9 +7314,23 @@ components:
         - config_id
         - user_id
       type: object
+    LlmDataPolicy:
+      additionalProperties: false
+      description: 'The data rules for each language model that works for the agent: llm, llm_fallbacks, subagent, sts, the models of its subagents, and the models that the router uses to title, review, summarize and screen its conversations. If a model is a shortcut, the router selects only from the models of the shortcut that meet these rules. The rules of the app and the organization also apply. The rules do not apply to stt, tts, search and image. For a business associate agreement (BAA), set hipaa of the agent. The object must not have region or other unknown fields.'
+      properties:
+        allow_training:
+          description: If false, the router uses only models whose declared data handling says that the provider does not train on the data. A model with no such declaration counts as a model that trains on the data. By default, there is no training rule.
+          type: boolean
+        retention:
+          description: 'The maximum time that a provider can store the data: none, or a duration such as 30d or 24h. By default, there is no retention rule.'
+          example: none
+          type: string
+      type: object
     LlmOptions:
       description: Options for the responses of an LLM.
       properties:
+        data_policy:
+          $ref: '#/components/schemas/DataPolicy'
         format:
           description: The format of the answer. With text, the answer is text. With json_object, the answer is one JSON object.
           enum:
@@ -8133,6 +8285,12 @@ components:
           deprecated: true
           description: 'Deprecated: use /v1/spend/limits. If you set it, the response is a 400 budget_moved.'
           type: object
+        conversation_retention:
+          description: How long the router keeps inactive conversations, turns, documents, calls, and closed episodes before deleting them in the background. Defaults to 90d when neither the organization policy nor the app policy sets a value. With none, automatic pruning is disabled. Set a duration from 24h to 1825d, or up to 3650d in an enterprise organization policy. The shortest finite value of the organization policy and the app policy applies; an app cannot weaken a finite organization ceiling with none. Pinned sessions, aggregated usage metrics, and learned memories are not deleted.
+          example: 90d
+          pattern: ^(|none|[1-9][0-9]*[hd])$
+          patternDescription: none, a number of hours such as 24h, or a number of days such as 90d
+          type: string
         data_policy:
           $ref: '#/components/schemas/PolicyDataPolicy'
         prompt_injection:
@@ -8172,6 +8330,9 @@ components:
       properties:
         allow_training:
           description: If false, the router uses only providers that state that they do not train on the data. A provider with no published statement counts as a provider that trains on the data. By default, there is no training rule.
+          type: boolean
+        hipaa:
+          description: If true, the router uses only models of providers that have a signed business associate agreement (BAA) with this deployment. For health data that HIPAA protects, set it to true. A model on your own provider key and a custom model do not count. By default, there is no BAA rule.
           type: boolean
         retention:
           description: 'The maximum time that a provider can store the data: none, or a duration such as 30d or 24h. By default, there is no retention rule.'
@@ -8236,14 +8397,8 @@ components:
         byok:
           description: If true, the entry is for work with the customer's own key, which the vendor bills to the customer. Only a BYOK entry prices this work, and a BYOK entry prices no other work.
           type: boolean
-        change:
-          description: The price change that set the price. For an entry in force, it is the price_version of each usage row that it prices. It is absent for a model that the deployment runs itself and that no price change prices.
-          type: string
-        description:
-          description: It is present only in upcoming. The reason for the price change.
-          type: string
         effective_at:
-          description: The time when the price took effect or takes effect. It is absent if no price change set it.
+          description: The time when the price took effect. It is absent if no price change set it.
           format: date-time
           type: string
         free:
@@ -8282,9 +8437,6 @@ components:
             type: string
           description: 'The item attributes of the entry, for example {"service_tier": "flex"}. If it is absent, the entry is the default entry of the item.'
           type: object
-        withdrawn:
-          description: It is present only in upcoming. If true, the router stops pricing the item from effective_at.
-          type: boolean
       required:
         - free
         - local
@@ -8787,15 +8939,9 @@ components:
           items:
             $ref: '#/components/schemas/Price'
           type: array
-        upcoming:
-          description: The prices from the price changes after at, soonest first.
-          items:
-            $ref: '#/components/schemas/Price'
-          type: array
       required:
         - at
         - entries
-        - upcoming
       type: object
     PromptCacheTtl:
       description: The time that the provider stores the tools and instructions of the agent in its cache, if the provider lets a request set it. Use 1h for an agent with a long shared prefix and turns that are minutes apart. Cache writes cost more with 1h. The router meters these writes as cache_write_1h_input_tokens.
@@ -9521,6 +9667,9 @@ components:
         final_text:
           description: The last text of the agent.
           type: string
+        incomplete_reason:
+          description: The reason that the model stopped before it finished final_text, for example max_output_tokens. It is absent if the text is complete.
+          type: string
         model_route:
           description: The provider and model that answered, as provider/model.
           type: string
@@ -9577,7 +9726,7 @@ components:
       description: The image, resources, network access and run time of the sandbox. They apply only if sandbox is set.
       properties:
         allowed_domains:
-          description: The domains that code in the sandbox can connect to, for example api.example.com. If you set it, the sandbox blocks all other domains, even if network is true. It also allows the hosts of a connector binding with sandbox true. You cannot set both allowed_domains and network_allow_list. A domain must not be an IP address or contain a comma, a space or a slash.
+          description: The domains that code in the sandbox can connect to, for example api.example.com. If you set it, the sandbox blocks all other domains, even if network is true. It also allows the hosts of a connector binding with sandbox true. You cannot set both allowed_domains and network_allow_list. Each item must be a host name, or *. and a domain, such as *.example.com. An item must not be an IP address or a public suffix such as com or co.uk. An item must be a domain on the internet, not a name such as metadata.google.internal or localhost. An item must not have a scheme, a port or a path.
           items:
             maxLength: 253
             type: string
@@ -9609,7 +9758,7 @@ components:
           description: If true, code in the sandbox can connect to any host, unless you set allowed_domains or network_allow_list. By default, code can connect only to allowed_domains, network_allow_list and the hosts of connector bindings with sandbox true. If you set network_allow_list, the hosts of connector bindings are not added.
           type: boolean
         network_allow_list:
-          description: The CIDR ranges that code in the sandbox can connect to, for example 10.0.0.0/8. If you set it, the sandbox blocks all other addresses, even if network is true. You cannot set both allowed_domains and network_allow_list. Each item must be a CIDR range.
+          description: The IPv4 CIDR ranges that code in the sandbox can connect to, for example 203.0.113.0/24. If you set it, the sandbox blocks all other addresses, even if network is true. You cannot set both allowed_domains and network_allow_list. Each item must be an IPv4 CIDR range of public addresses, /8 or narrower. An item must not include a private, loopback, link-local, shared (CGNAT), multicast, reserved or unspecified address. IPv6 ranges are refused. The list must have 10 items or fewer.
           items:
             maxLength: 43
             type: string
@@ -10034,7 +10183,7 @@ components:
           format: date-time
           type: string
         llm:
-          description: The provider and model of the LLM, after routing selects one.
+          description: The provider and model that receive each LLM request first, as provider/model. A different model can respond to a request, for example after an error.
           type: string
         max_duration_seconds:
           description: The maximum duration of a voice call on this session in seconds, or 0 for unlimited. It is absent on a text-only session when neither the session nor its agent config set one.
@@ -10046,6 +10195,10 @@ components:
           $ref: '#/components/schemas/SessionMode'
         model_overwrites:
           $ref: '#/components/schemas/ModelOverwrites'
+        owner_user_id:
+          description: The ID of the user that owns the session. It is absent if no user owns the session.
+          readOnly: true
+          type: string
         pinned_at:
           description: The time when the session was pinned. It is absent if the session is not pinned.
           format: date-time
@@ -10092,7 +10245,7 @@ components:
           $ref: '#/components/schemas/CallUsage'
           description: The usage of all models of the conversation, for text and speech, after the conversation ends. Only a server-side caller gets it.
         user_id:
-          description: The user ID that the agent used to join the call. This user does not own the session.
+          description: 'The user ID that the agent used to join the call. This user does not own the session: owner_user_id is the owner. It is empty if the router did not record this user for the session.'
           type: string
         video:
           $ref: '#/components/schemas/SessionVideo'
@@ -11251,6 +11404,10 @@ components:
         created_at:
           format: date-time
           type: string
+        events_url:
+          description: The URL where your provider app sends its events. Set it at the provider, for example as the Request URL of a Slack app or the Callback URL of a Meta webhook. It is absent if ROUTER_PUBLIC_URL is not set, the record has no provider_app_id, or the connector gets no events from your own provider app.
+          format: uri
+          type: string
         has_client_secret:
           description: If true, the router stores a client secret for the client.
           type: boolean
@@ -11532,7 +11689,7 @@ components:
       description: 'An agent directory: agent.yaml, instructions.md, guardrail.md, skills/, knowledge/ and simulations/. If you do not set instructions, guardrail, ui_instructions, skills or knowledge, the sync removes the stored value. If you do not set any other field, its stored value does not change.'
       properties:
         agents:
-          description: The text agents of the app that this text agent can give work to, as tools of its model. Each agent must be a text agent that has no agents. The list must not contain this agent. Sync these agents first. It replaces the stored list. With an empty list, the router removes it.
+          description: The subagents of a text agent, as tools of its model. An item names another text agent of the app (config), or has the instructions of a subagent that works with the tools of this agent. A subagent cannot have agents. The list must not contain this agent. Sync the agents that config names first. It replaces the stored list. With an empty list, the router removes it.
           items:
             $ref: '#/components/schemas/ChildAgent'
           maxItems: 16
@@ -11576,6 +11733,9 @@ components:
         hash:
           description: A hash of the directory. If it is the same as the hash of the last sync, the sync writes nothing. A change to the agent config after the last sync clears the stored hash, so the next sync writes. With check_changes or base_change, the sync also writes if the agent changed after the last sync.
           type: string
+        hipaa:
+          description: 'If true, the router sends the data of the agent only to providers that have a signed business associate agreement (BAA) with this deployment. For health data that HIPAA protects, set it to true. It applies to each model of the agent and of its subagents: llm, subagent, stt, tts, sts, search, image and the guardrail. The sync fails if one of them has no model of such a provider. With hipaa, the agent cannot use a knowledge base, a sandbox or memory, because their providers have no BAA. It does not apply to connectors, webhooks and your own tools. If you do not set it, the stored value does not change. Defaults to false.'
+          type: boolean
         image:
           description: The model that the agent uses to make images, as a provider/model or a shortcut such as image-fast. If you set it, a text agent with a Chat channel gets the generate_image tool. The agent has no image tool by default. With an empty string, the router removes it.
           type: string
@@ -11611,8 +11771,11 @@ components:
           $ref: '#/components/schemas/AgentLimits'
           description: Safety limits on concurrent sessions, voice session duration, and voice idle timeout. It replaces all stored limits. With an empty object, the router resets every limit to its default. If you do not set it, the stored limits do not change.
         llm:
-          description: The model that answers in the conversation, as a provider/model or a shortcut.
+          description: The model that answers in the conversation, as a provider/model or a shortcut. It must exist in this deployment.
           type: string
+        llm_data_policy:
+          $ref: '#/components/schemas/LlmDataPolicy'
+          description: The data rules for each language model that works for the agent. The sync fails if llm, or another model of the agent, does not meet them. For a shortcut such as llm-fast, one of its models must meet them. If you do not set it, the stored rules do not change. With an empty object, the router removes them.
         mcp_servers:
           deprecated: true
           description: 'Deprecated: use a custom connector in connectors. The list must be empty.'
@@ -12148,6 +12311,9 @@ components:
         error:
           description: The reason that the call failed, or the text that a declined call shows, for example "Not allowed in time".
           type: string
+        parent_tool_call_id:
+          description: The ID of the call to a subagent that made this call. It is present only for a call that an inline subagent made.
+          type: string
         progress:
           description: The last progress text of the running call, for example "Searching for flights". It comes from a tool_update, from the pre_speech of the connector binding, or from the question that a person must answer before the call continues.
           type: string
@@ -12237,7 +12403,7 @@ components:
           patternDescription: none, a number of hours such as 12h, or a number of days such as 30d
           type: string
         tools:
-          description: The names of the functions that the SDK registers. A function can be in only one group.
+          description: 'The names of the functions that the SDK registers. A function can be in only one group. The names transfer, press, end_call, lookup and search are the built-in tools of the router: a group that lists one sets the loading and output_retention of the built-in tool. The router refuses a function of your own by one of these names: a definition with the name, or, in a config with no definitions, the name in a group with no loading and no output_retention.'
           items:
             type: string
           maxItems: 128
@@ -14170,7 +14336,7 @@ paths:
         A message with the role `assistant` can also have `reasoning: [{text, signature, redacted, after_tool_calls, after_text}]`. Send the list from the `complete` frame of that response without changes. Only the provider anthropic uses it, deepseek and baseten (Kimi and GLM) their `plain` blocks, and openai its `openai:` blocks. The other providers ignore it. `after_tool_calls` is the number of tool calls before the block. For a block before the first tool call, `after_text` is the number of bytes (UTF-8) of the text before the block. The router refuses a position that the message does not have, and blocks that are not in order. Also send the earlier part of the conversation without changes: the same instructions, tools and earlier messages, with new turns only at the end. If it changes, Claude can refuse the request or reply with old reasoning. A provider that signs its reasoning also sends a `reasoning` frame `{id, block}` when each block ends. Use these frames only to show the reasoning. For a replay, use only the blocks in `complete`. `complete` has only the blocks that the router can put back in the correct position, and no blocks for a failed response.
         For sts, the client sends binary frames of PCM16 mono audio at `sample_rate`. The default `sample_rate` is 16000. `started` also has `sample_rate`, the sample rate of the audio of the model. The router sends the voice of the model as binary frames. Each binary frame starts with a 16-byte little-endian header: the sample rate as a uint32, the channel count as a uint16, the header version as a uint16, the generation of the reply as a uint32 and the chunk index as a uint32. PCM16 samples follow the header. Use the generation to drop the audio of a reply that `response_complete` reported as interrupted. The router also sends `speech_started` and `speech_stopped` when the model hears the caller start or stop speaking, with `segment_id` and the audio offsets if the model gives them. It sends `input_transcript` and `output_transcript` for what the model heard and said. Each has `mode`, `text` and `group_closed`, and `segment_id`, `event_id`, `revision`, `snapshot`, `provider_finality`, `capture_status`, `start_ms` and `end_ms` if the model gives them. For each reply, it sends `response_started` (`id`, `generation`) and `response_complete` (`id`, `generation`, `text`, `interrupted` and the token counts). It sends `tool_call` (`id`, `response`, `name`, `arguments`) when the model calls a function, `tool_cancel` (`ids`) when the model cancels calls, and `session_expiring` (`time_left_ms`) before the vendor ends the session.
         On sts, the client can send these JSON frames. To send a typed turn, send `text` with `text`. To change the session, if the model allows it, send `instructions` with `instructions`, or `tools` with `tools`. For a model that accepts images, send `frame` with `image_url`, an image as a data URI. To answer a call, send `tool_result` with `tool_call_id` and `output` or `error`. The output must be text. To give the progress of a running call, send `tool_update` with `tool_call_id`, `text` and optional `verbatim`. To hold a call that the model still waits for, send `tool_hold` with `tool_call_id`: the router answers `tool_held` (`id`), or `tool_cancel` if the model does not wait for the call. To stop the reply, send `interrupt` with optional `played_ms`. `played_ms` is the part of the reply that the listener heard, in milliseconds. If the model cannot do the action of a frame, the router sends an `error` frame. The router sends a WebSocket ping every 45 seconds. If the client does not answer for 90 seconds, the router ends the session.
-        Every `error` frame has the fields `error` (the message), `code`, `error_type` and `doc_url`. Each field has the value of the matching field in the HTTP response to the same failure. An error of a model also has `context` and `fatal`. For tts, llm and sts, it also has `id`. A failed model has the code `model_failed` (`unavailable`). A failed database or network has the code `unavailable` (`unavailable`). Any other failure of the router has the code `internal_error` (`internal`). A response that the prompt injection screen refused has the code `prompt_injection`, and its `complete` frame has the status `failed`. A refusal about money has a code such as `account_suspended` (`permission`), or `insufficient_credits`, `system_limit_reached` or `spend_limit_reached` (`payment_required`). `account_suspended` applies to every model. The other codes apply only to a model that costs money.
+        Every `error` frame has the fields `error` (the message), `code`, `error_type` and `doc_url`. Each field except `error` has the value of the matching field in the HTTP response to the same failure. The `error` of a failed model can say what kind of failure it was. An error of a model also has `context` and `fatal`. For tts, llm and sts, it also has `id`. A failed model has the code `model_failed` (`unavailable`). A failed database or network has the code `unavailable` (`unavailable`). Any other failure of the router has the code `internal_error` (`internal`). A response that the prompt injection screen refused has the code `prompt_injection`, and its `complete` frame has the status `failed`. A refusal about money has a code such as `account_suspended` (`permission`), or `insufficient_credits`, `system_limit_reached` or `spend_limit_reached` (`payment_required`). `account_suspended` applies to every model. The other codes apply only to a model that costs money.
         After the router reads the config and the tags of the start frame, the last frame is `closed`. Then the router closes the socket with 1000. After a failure, the close code is 1008 if the router refused the routing request, for example an unknown target, or if the refusal is about money. For other failures, the close code is 1011, also for a refused start frame and an unknown `config_id`. The close reason is the `code` of the failure.
         A settled `transcript`, a `synthesis_complete`, a `complete` and a `response_complete` have `cost_micros`: the cost of that turn, utterance or response, in millionths of a US dollar. A cost that the router records when the socket closes is on no frame, for example the last audio of a transcriber. When the balance of the organization goes down to `low` or `exhausted`, the router sends a `balance` frame with `balance_micros` and `warning`. These are the values of the X-Stream-Balance-Micros and X-Stream-Balance-Warning headers of an HTTP response. The router sends the frame one time for each change of state, and immediately after `started` if the balance is already in that state.
         The socket serves only stt, tts, llm and sts. For another modality, the response is a 400. Use `/v1/search` for search. A client device cannot call it.
@@ -16966,6 +17132,55 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
           description: The call did not reach the provider, or the response of the provider did not come back
       summary: Call the provider of a connection (PUT)
+  /v1/agents/connections/{id}/take-tool-edits:
+    put:
+      description: Sets whether a connection of a custom connector takes tool edits with no approval. An edit is a tool or the instructions that the MCP server changed. If take_tool_edits is true, the next validate or session uses a changed tool or changed instructions, and nobody checks the change first. A validate takes a changed tool that the connection pinned even if an agent config sets its schema_digest, but a session does not use that tool until you save the config with the new digest. A server that someone else controls, or that is hacked, can then give your agents new instructions or parameters. A tool marked read-only (read_only, read_only_tools) is used after an edit too, which matters when the agent also has a sensitive connector. Each change that the router takes is in the connector audit as tool_edit_taken. If the connection uses a built-in connector, the response is a 400. If the caller cannot read the connection, the response is a 404. A client device cannot call it.
+      operationId: setConnectionTakeToolEdits
+      parameters:
+        - description: The ID of the connection.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: The ID of the connection.
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConnectionTakeToolEditsRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Connection'
+          description: The connection
+          headers:
+            X-Stream-Balance-Micros:
+              $ref: '#/components/headers/X-Stream-Balance-Micros'
+            X-Stream-Balance-Warning:
+              $ref: '#/components/headers/X-Stream-Balance-Warning'
+            X-Stream-Cost-Estimated:
+              $ref: '#/components/headers/X-Stream-Cost-Estimated'
+            X-Stream-Cost-Micros:
+              $ref: '#/components/headers/X-Stream-Cost-Micros'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "402":
+          $ref: '#/components/responses/PaymentRequired'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "500":
+          $ref: '#/components/responses/InternalError'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      summary: Set whether a connection takes tool edits
   /v1/agents/connections/{id}/token:
     post:
       description: Returns the current access credential of a connection, for direct calls from your backend to the provider. For an oauth2_code connection, it is the OAuth access token, which the router renews first if it expires soon. For an api_key connection, it is the API key. An oauth2_code connection must have a grant that was issued to your own OAuth client, and this client must still be the OAuth client of the connector. Otherwise, and for other auth schemes, the response is a 403. If the connection has no credential, the response is a 409. If the connector no longer takes the owner.type of the connection, the response is a 409. The router records each export in the connector audit as token_export. A client device cannot call it.
@@ -17065,7 +17280,7 @@ paths:
   /v1/agents/connections/{id}/tools/approve:
     post:
       description: |-
-        Pins tools of the connection at their current schema, for the current grant of the connection. A session pins a tool when it first offers the tool to the model. If the provider later lists the tool with a different schema, sessions do not use the tool, and a validate gives needs_reapproval. This operation gives the tools back to sessions. An OAuth connection can also connect again, which starts a new grant. For a built-in connector, Stream can approve a new schema of a tool itself. Then sessions use the tool and you do not need this operation. That approval does not apply to a schema_digest that an agent config grants.
+        Pins tools of the connection at their current schema, for the current grant of the connection. A session pins a tool when it first offers the tool to the model. If the provider later lists the tool with a different schema, sessions do not use the tool, and a validate gives needs_reapproval. This operation gives the tools back to sessions. An OAuth connection can also connect again, which starts a new grant. For a built-in connector, Stream can approve a new schema of a tool itself. Then sessions use the tool and you do not need this operation. For a custom connector, a connection with take_tool_edits set to true uses a changed tool with no approval. Neither Stream's approval nor take_tool_edits makes a session use a tool whose schema_digest an agent config grants.
 
         Each tool must be in the list of GET .../tools, with the schema_digest of that list. If a tool is not in the list, the response is a 400. If a schema_digest is different, the response is a 409. If a pin or the grant changes during the approval, the response is a 409. If the router refuses the approval, it approves no tools. The next session uses the approved tools. last_validation does not change until the next validate. The router records one tool_reapproved audit row with the tools and their digests. To change a schema_digest that an agent config grants, update the agent config.
 
@@ -17124,7 +17339,7 @@ paths:
       summary: Approve the tools of a connection again
   /v1/agents/connections/{id}/validate:
     post:
-      description: 'Gets the credential of the connection and asks the provider for the tools of the connection. The router renews the credential if necessary. GET .../tools then shows the tools. If the connection is not connected, the router does not ask the provider. The router compares the granted scopes with the scopes that the tools need: all tools, or the tools in the body. If scopes are missing, the status is needs_scopes. The router also compares the pinned tools with the list. If a tool has a different schema, the status is needs_reapproval, and sessions do not use the tool. If both occur, the status is needs_scopes. A tool of a built-in connector that Stream approved at the schema listed now is no change: a session that pinned the tool uses it, and it is not in changed_tools. Stream approves a description that holds a value of the connection, such as the id of the signed-in user, with that value replaced, so GET .../tools can show another digest than the one Stream approved. A pinned tool that the provider does not list now is not in changed_tools. If the instructions of the MCP server changed, sessions do not add them to the prompt of the agent. A validate does not pin tools again: use POST .../tools/approve. After the approval, or after an OAuth connection connects again, sessions use the changed tools and instructions. If the caller cannot read the connection, the response is a 404. If the connector no longer takes the owner.type of the connection, the response is a 409. A client device cannot call it.'
+      description: 'Gets the credential of the connection and asks the provider for the tools of the connection. The router renews the credential if necessary. GET .../tools then shows the tools. If the connection is not connected, the router does not ask the provider. The router compares the granted scopes with the scopes that the tools need: all tools, or the tools in the body. If scopes are missing, the status is needs_scopes. The router also compares the pinned tools with the list. If a tool has a different schema, the status is needs_reapproval, and sessions do not use the tool. If both occur, the status is needs_scopes. A tool of a built-in connector that Stream approved at the schema listed now is no change: a session that pinned the tool uses it, and it is not in changed_tools. Stream approves a description that holds a value of the connection, such as the id of the signed-in user, with that value replaced, so GET .../tools can show another digest than the one Stream approved. A pinned tool that the provider does not list now is not in changed_tools. If the instructions of the MCP server changed, sessions do not add them to the prompt of the agent. If the connection is of a custom connector and its take_tool_edits is true, the validate pins the changed tools and instructions at the version listed now. They are not in changed_tools, and the connector audit records them as tool_edit_taken. With take_tool_edits on, the validate takes each changed tool it can. A validate takes a changed tool that the connection pinned even when an agent config sets its schema_digest. A session does not use a tool whose schema_digest an agent config sets until the config is saved with the new digest. Otherwise, a validate does not pin tools again: use POST .../tools/approve. After the approval, or after an OAuth connection connects again, sessions use the changed tools and instructions. If the caller cannot read the connection, the response is a 404. If the connector no longer takes the owner.type of the connection, the response is a 409. A client device cannot call it.'
       operationId: validateConnection
       parameters:
         - description: The ID of the connection.
@@ -17178,7 +17393,7 @@ paths:
       summary: Validate a connection
   /v1/agents/connector-audit:
     get:
-      description: 'Lists the connector audit events of the app, newest first: grants, token exports, direct calls to providers and tool approvals. The router does not delete the events of a deleted connection from the audit. A client device cannot call it.'
+      description: 'Lists the connector audit events of the app, newest first: grants, token exports, direct calls to providers, tool approvals and tool edits that a validate or a session took. The router does not delete the events of a deleted connection from the audit. A client device cannot call it.'
       operationId: listConnectorAudit
       parameters:
         - description: The ID of a connection. If you set it, the response has only the events of this connection, even if it is deleted.
@@ -17748,7 +17963,7 @@ paths:
           $ref: '#/components/responses/Unavailable'
       summary: Get the OAuth client of a connector
     put:
-      description: 'Stores your own OAuth client at the provider of the connector. A consent of a connection to the connector uses this client first. If you set the client again, the new client replaces the old client. A connection uses a new client_secret from its next token refresh. If you change client_id, the connections that the old client connected cannot refresh their tokens: connect them again. If the client.registration of the connector does not include customer, the response is a 400. With provider_app_id and signing_secret, the record is also your own provider app. The router verifies the events at /v1/connectors/events/{id}/{provider_app_id} with the signing secret, and only your app gets them. For a connector that does not use oauth2_code, you can set only provider_app_id and signing_secret. A client device cannot call it.'
+      description: 'Stores your own OAuth client at the provider of the connector. A consent of a connection to the connector uses this client first. If you set the client again, the new client replaces the old client. A connection uses a new client_secret from its next token refresh. If you change client_id, the connections that the old client connected cannot refresh their tokens: connect them again. If the client.registration of the connector does not include customer, the response is a 400. With provider_app_id, the record is also your own provider app. If the connector gets events from your own provider app and ROUTER_PUBLIC_URL is set, the response has its events_url. The router checks each event sent to events_url with signing_secret, and the event reaches only your app. For a connector that does not use oauth2_code, you can set only provider_app_id and signing_secret. If the record already has a signing secret, a put without client_id and signing_secret is a 400, so the put cannot erase the stored secret. A client device cannot call it.'
       operationId: setConnectorOAuthClient
       parameters:
         - description: The ID of the connector, for example github or custom_crm.
@@ -17868,7 +18083,7 @@ paths:
           $ref: '#/components/responses/Unavailable'
       summary: Delete a provider app
     put:
-      description: Creates your Slack app for the connector, or updates the manifest of the app if it exists. The app gets the scopes and the events of the connector, the name, and the callback URL of this deployment. For a connector with a channel, the app also gets the events URL of this deployment. Each later consent of a connection to the connector uses the OAuth client of the app. You must set config_refresh_token in the first request, and in the first request after a delete. If the connector cannot use an app that the router creates, the response is a 400. If you have an OAuth client of another registration for the connector, the response is a 409. A client device cannot call it.
+      description: Creates your Slack app for the connector, or updates the manifest of the app if it exists. The app gets the scopes and the events of the connector, the name, and the callback URL of this deployment. For a connector with a channel, the app also gets its own events URL as its Request URL. Each later consent of a connection to the connector uses the OAuth client of the app. You must set config_refresh_token in the first request, and in the first request after a delete. If the connector cannot use an app that the router creates, the response is a 400. If you have an OAuth client of another registration for the connector, the response is a 409. A client device cannot call it.
       operationId: setConnectorProviderApp
       parameters:
         - description: The ID of the connector, for example slack_bot.
@@ -20259,7 +20474,7 @@ paths:
       x-client-accessible: true
   /v1/agents/sessions/{id}:
     delete:
-      description: Stops the session if it runs, then deletes its turns, their items and the memories that it added. The router does not delete the memories from other sessions or the Stream Chat transcript. If the memory store fails, the request fails with a 503 memory_unavailable, and the session stays stopped. Send the delete request again. A client device can call it.
+      description: 'Stops the session if it runs, then deletes its turns, their items and the memories that it added. The router does not delete the memories from other sessions or the Stream Chat transcript, except for unowned ephemeral sessions (`ephemeral: true` with no owning user), where the router-created transcript channel is also hard-deleted. If the memory store fails, the request fails with a 503 memory_unavailable, and the session stays stopped. If deleting an ephemeral session''s transcript channel fails, the request fails with a 503 unavailable and the session row is kept so a retry or the 24-hour sweep can finish cleanup. Send the delete request again. A client device can call it.'
       operationId: deleteSession
       parameters:
         - description: The ID of the session.
@@ -20494,11 +20709,11 @@ paths:
       description: |-
         Opens a WebSocket for the events of a session. The client also answers the tool calls of the session on it. OpenAPI cannot describe the frames after the upgrade. Each frame is a JSON object with a `type` and the fields of that event.
         The router sends these frames: `joined`, `participant_joined`, `participant_left`, `speech_started`, `speech_stopped`, `hearing`, `heard`, `responding`, `response_delta`, `reasoning_delta`, `ui_delta`, `ui_completed`, `responded`, `blocked`, `said`, `speaking`, `spoke`, `turn`, `model_call`, `decision`, `delegated`, `task_settled`, `task_cancelled`, `tool_call`, `tool_cancel`, `tool_held`, `tool_updated`, `tool_started`, `tool_ran`, `tool_call.started`, `tool_call.progress`, `tool_call.finished`, `tool_approval_ignored`, `tool_result_ignored`, `transferred`, `pressed`, `looked_up`, `backchannel`, `interrupted`, `overlap_decided`, `conversation_compacted`, `models_changed`, `connector_unavailable`, `connector_scope_required`, `consent_confirmed`, `conversation_updated`, `command_accepted`, `command_stopped`, `error` and `left`. A resumable socket also gets `resumed`. A socket with `healthcheck=true` also gets `healthcheck`.
-        `joined` has `on_call`: true if the agent is on the call of the session, false if the conversation is in text. The router sends it again each time voice starts or stops. `speech_started` and `speech_stopped` have `participant`, `line_id` and `at`. Use `at` to put an utterance of a person before a reply that overlaps it. `heard` has `line_id`, and optional `revision`, `provider_finality` and `capture_status`. `responding` has an optional `in_reply_to`: the `line_id` of the person. `response_delta` has an optional `replace`, true if its text replaces the earlier text, and an optional `revision`. `reasoning_delta` has `turn_id` and `text`: the next part of the thinking of the model on a written reply. The agent does not speak it. `responded` has `pending_work`, true while tools or delegated work are not finished. `said` is a line that the agent says as written, without the model, for example its greeting. It can have `purpose`.
+        `joined` has `on_call`: true if the agent is on the call of the session, false if the conversation is in text. The router sends it again each time voice starts or stops. `speech_started` and `speech_stopped` have `participant`, `line_id` and `at`. Use `at` to put an utterance of a person before a reply that overlaps it. `heard` has `line_id`, and optional `revision`, `provider_finality` and `capture_status`. `responding` has an optional `in_reply_to`: the `line_id` of the person. `response_delta` has an optional `replace`, true if its text replaces the earlier text, and an optional `revision`. `reasoning_delta` has `turn_id` and `text`: the next part of the thinking of the model on a written reply. The agent does not speak it. `responded` has `pending_work`, true while tools or delegated work are not finished. If the model stopped before it finished the reply, `responded` also has `incomplete_reason`, for example `max_output_tokens` or `content_filter`. `said` is a line that the agent says as written, without the model, for example its greeting. It can have `purpose`.
         The router sends `speaking` when a person starts to hear an utterance. It has `turn_id`, `synthesis_id`, `text` (the text that the router sent to the voice for the utterance until then), `at` and `delay_ms`. `at` is the time of the first audible frame on the track of the call. If the router reports the utterance before the track plays it, `delay_ms` is the expected time from `at` until the person hears it. The router sends `spoke` when the synthesis of an utterance ends. It has `turn_id`, `synthesis_id`, `characters`, `audio_duration_ms` and `time_to_first_byte_ms`. It comes after the `speaking` of the utterance. `interrupted` has `turn_id`. If the person heard part of the utterance, it also has `synthesis_id` and `heard_ms`, the milliseconds of the utterance that the person heard. All character counts on this socket are in Unicode code points.
         `speaking`, `spoke` and `interrupted` can have `message_start` and `message_end`: the start and end of the text of the utterance in the Chat message of the reply, in Unicode code points. The Chat message is the message whose `turn_id` is the turn. Its text is not the same as the text of the voice: for example, directions for the voice and held sentences can be in one text and not in the other. The text of a streaming voice grows while the router sends it more text. The frames do not have the offsets if the router does not know them.
-        `task_settled` has `files`: the files that the code of the work returned, each with `name`, `mime_type`, `url` and `size`. In a persistent conversation, the router uploads them to the channel and attaches them to the reply. `tool_started` has `tool_call_id`, `tool`, `turn_id` and `started_at`, and `pre_speech` if the connector binding of the tool sets it in its policy. `tool_ran` has `tool_call_id`, and `files` for `run_code`, as on `task_settled`. A `decision` frame is one decision of the conversation, with the fields of a CallEvent. The decisions show why the call went as it did. The router also stores them: for a call that ended, get them from `/v1/agents/calls/{id}/events`.
-        Each `error` frame has the fields `error` (the message), `code`, `error_type` and `doc_url`. Each field has the value of the matching field in the HTTP response to the same failure. Most `error` frames also have `context`, for example `tool` or `command`. A failed model has the code `model_failed`. A failed database or network has the code `unavailable`. Any other failure of the router has the code `internal_error`. If the prompt injection screen refuses a turn, the `error` frame has the code `prompt_injection`, and the `responded` of the turn has empty text: the text that the router streamed before the decision is not the answer.
+        `task_settled` has `files`: the files that the code of the work returned, each with `name`, `mime_type`, `url` and `size`. In a persistent conversation, the router uploads them to the channel and attaches them to the reply. `tool_started` has `tool_call_id`, `tool`, `turn_id` and `started_at`, and `pre_speech` if the connector binding of the tool sets it in its policy. `tool_ran` has `tool_call_id`, and `files` for `run_code`, as on `task_settled`. For a call that an inline subagent made, both have `parent_tool_call_id`: the `tool_call_id` of the call to the subagent. A `decision` frame is one decision of the conversation, with the fields of a CallEvent. The decisions show why the call went as it did. The router also stores them: for a call that ended, get them from `/v1/agents/calls/{id}/events`.
+        Each `error` frame has the fields `error` (the message), `code`, `error_type` and `doc_url`. Each field except `error` has the value of the matching field in the HTTP response to the same failure. The `error` of a failed model can say more than the HTTP response, as below. Most `error` frames also have `context`, for example `tool` or `command`. A failed model has the code `model_failed`. If the model provider answered with a status that says why, the message says what kind of failure it was: that the provider rate limits the requests, is unavailable or did not answer in time, or, for a request on the app's own key or model, that its account is out of quota or credit or that its key was refused. A failed database or network has the code `unavailable`. Any other failure of the router has the code `internal_error`. If the prompt injection screen refuses a turn, the `error` frame has the code `prompt_injection`, and the `responded` of the turn has empty text: the text that the router streamed before the decision is not the answer.
         The router sends `connector_unavailable` when the session opens without an optional connector binding. It has `name` (the alias of the binding), `connector_id` and `reason`. Available reasons: "no_selection", "shared_session", "caller_unverified", "connection_unavailable", "provider_mismatch", "needs_reauthorization", "credential_rejected", "not_connected", "open_failed", "tool_unavailable", "selection_dropped". With credential_rejected, the provider rejected the token or key of a bearer or api_key connection, or the connection uses a connector revision that is marked broken. Only new credentials for the connection fix it, so the router offers no login. With selection_dropped, a fork or a reopened chat has a selection for an alias that its config does not declare now. Each watcher gets these frames when it attaches.
         The router sends `connector_scope_required` when it refuses a connector tool call and starts a step-up consent. The connection of the caller does not have the access that the provider asked for (insufficient_scope or a claims challenge). The frame has `name` (the alias of the binding), `connector_id`, `connection_id`, `scopes` (the access that the provider asked for, empty for a claims challenge), `authorization_id`, `launch_url`, `handoff_token` and `expires_at`. A page with the origin of the `return_url` of the session opens `launch_url` in a popup and posts `handoff_token` to it, as for `createAuthorization` with that `return_url`. For a session with no `return_url`, the dashboard does this. The launch page accepts the handoff from that origin, or, for a native app or a loopback http `return_url`, from the fragment of `launch_url`. After the consent, the browser goes to the `return_url` of the session, or to the dashboard. The old grant works until the step-up succeeds. After it, the same call works in the same session. While the step-up is open, the router sends no second frame for calls that it refuses for the same access.
         A persistent text session also sends `conversation_updated`, with `conversation_id` and the full `message`, for example `id`, `request_id`, `question_id`, `role`, `text`, `state`, `response_started_at`, `state_started_at`, `finished_at`, `duration_ms`, `saved`, `persistence_error`, `refused` (true on a reply that the prompt injection screen refused), `blocked` (on a reply that is the refusal of a guardrail: the `kind` of the guardrail) and `attachments`. Available states: "thinking", "queued", "tools", "writing", "completed", "failed", "cancelled", "interrupted". Each tool_calling attachment has `tool_call_id`, `name`, `title`, `status`, `phase`, `summary`, `started_at` (it does not change), `execution_started_at`, `finished_at` and `duration_ms`.
@@ -20580,6 +20795,12 @@ paths:
           $ref: '#/components/responses/Forbidden'
         "404":
           $ref: '#/components/responses/NotFound'
+        "410":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The conversation expired and its transcript is no longer available
         "500":
           $ref: '#/components/responses/InternalError'
       summary: Watch a session and answer its tool calls
@@ -20634,6 +20855,12 @@ paths:
           $ref: '#/components/responses/Forbidden'
         "404":
           $ref: '#/components/responses/NotFound'
+        "410":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Gone
         "500":
           $ref: '#/components/responses/InternalError'
         "503":
@@ -20844,6 +21071,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
           description: The request_id is already in use with different content
+        "410":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Gone
         "500":
           $ref: '#/components/responses/InternalError'
         "503":
@@ -20958,6 +21191,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
           description: The request_id is already in use, or the conversation cannot have a regenerate or an edit now
+        "410":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Gone
         "500":
           $ref: '#/components/responses/InternalError'
         "503":
@@ -21024,7 +21263,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-          description: The messages of the branch were deleted
+          description: The conversation expired or the messages of the branch were deleted
         "500":
           $ref: '#/components/responses/InternalError'
         "503":
@@ -21295,6 +21534,12 @@ paths:
           $ref: '#/components/responses/Forbidden'
         "404":
           $ref: '#/components/responses/NotFound'
+        "410":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Gone
         "500":
           $ref: '#/components/responses/InternalError'
         "503":
@@ -21347,6 +21592,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
           description: Conflict
+        "410":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Gone
         "500":
           $ref: '#/components/responses/InternalError'
         "503":
@@ -21449,7 +21700,7 @@ paths:
       summary: Change the models of a session
   /v1/agents/sessions/{id}/stop:
     post:
-      description: Stops the session. If the agent is on a call, it leaves the call. The records of the session do not change. You can still get, rename and fork the session. The router does not delete the memories of the session. The next conversation can use them. To remove them, delete the session. A client device can call it.
+      description: Stops the session. If the agent is on a call, it leaves the call. The records of the session do not change, except that the session is marked as ended. A session that is listed as live but that no server runs any more is marked as ended too. You can still get, rename and fork the session. The router does not delete the memories of the session. The next conversation can use them. To remove them, delete the session. A client device can call it.
       operationId: stopSession
       parameters:
         - description: The ID of the session.
@@ -21761,6 +22012,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
           description: Voice is on another call
+        "410":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Gone
         "500":
           $ref: '#/components/responses/InternalError'
         "503":
@@ -22653,7 +22910,7 @@ paths:
       summary: Link a user to a phone number
   /v1/agents/users/{user_id}/connections:
     delete:
-      description: Deletes all connections of a user permanently, for example for an erasure request. The delete includes connections that were deleted before, their credentials, their pending consents and their tool call records. If the connector sets revoke_on_delete, the router also asks the provider to revoke the grant. For each connection with a grant, the router adds a grant_revoked event to the audit. The audit events of these connections lose their request, session and attempt IDs. The operation does not delete sessions. The tool calls and audit events of the connections of the app still contain the IDs of the sessions of the user. If the user has no connections, the response is a 204. A client device cannot call it.
+      description: Deletes all connections of a user permanently, for example for an erasure request. The delete includes connections that were deleted before, their credentials, their pending consents and their tool call records. If the connector sets revoke_on_delete, the router also asks the provider to revoke the grant. For each connection with a grant, the router adds a grant_revoked event to the audit. The audit events of these connections lose their request, session and attempt IDs, and the text of the tool edits that a validate or a session took. The operation does not delete sessions. The tool calls and audit events of the connections of the app still contain the IDs of the sessions of the user. If the user has no connections, the response is a 204. A client device cannot call it.
       operationId: deleteUserConnections
       parameters:
         - description: The ID of the user, as in owner.user_id of the connections.
@@ -23392,7 +23649,7 @@ paths:
       summary: Classify text
   /v1/connectors/events/{connector_id}/{provider_app_id}:
     get:
-      description: Answers the check that a provider does on the events URL of a provider app before it sends events, for example the Verify Token check of Meta for the WhatsApp webhook of a customer. Only a connector whose manifest declares channel.handshake answers it. The verify token is the ID of the provider app in the URL. The router still checks each event with the secret of the app. If hub.mode is subscribe, hub.verify_token is the ID of the provider app, and hub.challenge has only digits, the response is the challenge as text/plain. In every other case, for example a query that does not match or a provider app that does not exist, the response is a 405. It has no authentication. Only the provider calls it.
+      description: Answers the check that a provider does on the events URL of a provider app before it sends events, for example the Verify Token check of Meta for the WhatsApp webhook of a customer. Only a connector whose manifest declares channel.handshake answers it. The verify token is the ID of the app at the provider, also when the URL ends in an events ID. The router still checks each event with the secret of the app. If hub.mode is subscribe, hub.verify_token is the ID of the provider app, and hub.challenge has only digits, the response is the challenge as text/plain. In every other case, for example a query that does not match or a provider app that does not exist, the response is a 405. It has no authentication. Only the provider calls it.
       operationId: answerProviderAppHandshake
       parameters:
         - description: The ID of the connector of the provider app, for example whatsapp.
@@ -23401,7 +23658,7 @@ paths:
           required: true
           schema:
             type: string
-        - description: The ID of the app at the provider, for example a Meta app ID.
+        - description: The ID at the end of the events URL. It is the record's events ID. For a record that has no events ID, it is the ID of the app at the provider, for example a Meta app ID.
           in: path
           name: provider_app_id
           required: true
@@ -23445,7 +23702,7 @@ paths:
           required: true
           schema:
             type: string
-        - description: The ID of the app at the provider, for example a Slack app ID.
+        - description: The ID at the end of the events URL. It is the record's events ID. For a record that has no events ID, it is the ID of the app at the provider, for example a Slack app ID.
           in: path
           name: provider_app_id
           required: true
@@ -23979,7 +24236,7 @@ paths:
       tags:
         - Staff
     put:
-      description: Records the app of this deployment for a built-in connector as the provider app of the customer. Then the events of the app go to this customer. If this deployment has no app for the connector, the response is a 400. If another customer has a record of the app, the response is a 409. Only Stream staff can call it, with a management JWT that has the scope `manage`.
+      description: Records the app of this deployment for a built-in connector as the provider app of the customer. Then the events of the app go to this customer. If this deployment has no app for the connector, the response is a 400. If another customer has an operator record of the app, or a record of it saved before events URLs, the response is a 409. Only Stream staff can call it, with a management JWT that has the scope `manage`.
       operationId: setOperatorProviderApp
       parameters:
         - description: The ID of the customer app that Stream's app serves.
@@ -27230,7 +27487,7 @@ paths:
       summary: List the phone vendors
   /v1/policies/app:
     get:
-      description: Gets the policy of the calling app. The organization policy also applies. For data_policy, prompt_injection, prompt_injection_fail_closed, allowed_models, require_own_stream_app and tool_output_retention, the app can make it stricter. The app cannot make it weaker. The tags of the organization override the tags of the app. The quota and resume_history of the app replace those of the organization, for each value that the app sets. Only the app policy has allowed_return_urls. A client device cannot call it.
+      description: Gets the policy of the calling app. The organization policy also applies. For data_policy, prompt_injection, prompt_injection_fail_closed, allowed_models, require_own_stream_app, tool_output_retention and conversation_retention, the app can make it stricter. The app cannot make it weaker. The tags of the organization override the tags of the app. The quota and resume_history of the app replace those of the organization, for each value that the app sets. Only the app policy has allowed_return_urls. A client device cannot call it.
       operationId: getAppPolicy
       responses:
         "200":
@@ -27546,7 +27803,7 @@ paths:
       summary: Replace the quota of a user
   /v1/prices:
     get:
-      description: Gets the prices of all items of this router, at the rates that customers pay. The router calculates the X-Stream-Cost-Micros header of each response from these rates. A rate is a price in USD for the number of units in `per` of its meter. The router prices a long prompt fully at the rates of its tier. The router prices each item in its `region`, and work with the customer's own key at its `byok` price, a fee in addition to the bill of the vendor. There is no fallback to the price of another region or of the other `byok` state. The response also has the prices of the scheduled price changes, soonest first, with their reasons and the items that they withdraw. A change on another router shows within 30 seconds. All customers have the same prices. A client device can call it.
+      description: Gets the prices of all items of this router, at the rates that customers pay. The router calculates the X-Stream-Cost-Micros header of each response from these rates. A rate is a price in USD for the number of units in `per` of its meter. The router prices a long prompt fully at the rates of its tier. The router prices each item in its `region`, and work with the customer's own key at its `byok` price, a fee in addition to the bill of the vendor. There is no fallback to the price of another region or of the other `byok` state. A change on another router shows within 30 seconds. All customers have the same prices. A client device can call it.
       operationId: getPrices
       parameters:
         - description: Only the items of this modality, for example llm, stt, tts, sms or phone.
@@ -29508,6 +29765,9 @@ x-error-codes:
   - code: branch_unavailable
     description: The messages of this branch no longer exist.
     status: 410
+  - code: conversation_expired
+    description: The conversation expired and its transcript was deleted. Start a new session.
+    status: 410
   - code: gone
     description: Gone.
     status: 410
@@ -29539,7 +29799,7 @@ x-error-codes:
     description: The memory store is not available. Send the request again later.
     status: 503
   - code: model_failed
-    description: The model failed or returned no answer. Start the run again.
+    description: 'The model failed, refused the request or returned no answer. Send the request again. If it fails again, the error frame of a session can say why: if the app''s own provider account is out of quota or credit, or its own key was refused, correct the account at the provider or replace the key. Otherwise, check the agent config, its model and the request.'
     status: 503
   - code: phone_vendor_failed
     description: The phone vendor did not complete the request. Send the request again later.

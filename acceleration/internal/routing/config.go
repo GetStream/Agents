@@ -276,6 +276,9 @@ type ProviderConfig struct {
 	// admin switched zero retention on. A request naming a data policy is only routed to
 	// a model that meets it.
 	DataPolicy options.DataHandling `yaml:"data_policy"`
+	// BAA is a model of a vendor the config's hipaa_providers names, reached on the deployment's
+	// own account. A customer's own key or model is not covered by an agreement of ours.
+	BAA bool `yaml:"-"`
 	// Price is what a customer's own model costs, which its stored config carries. The router
 	// prices every other model from its price list, so it ignores a price: block in its
 	// routing config, with a warning; router prices export moves one into a price file.
@@ -332,7 +335,7 @@ func (p ProviderConfig) Supports(terms []options.Term) bool {
 // model that has declared nothing permits nothing, since the alternative is answering a
 // request that asked to stay away from providers whose policy is unknown.
 func (p ProviderConfig) Permits(policy options.DataPolicy) bool {
-	return policy.SatisfiedBy(p.DataPolicy)
+	return policy.SatisfiedBy(p.DataPolicy) && (p.BAA || !policy.NeedsBAA())
 }
 
 // Name is the registry key, for example "deepgram/flux-general-en". It is what a target, a
@@ -421,6 +424,9 @@ type Alias struct {
 	// available. It is how a shortcut names the model it means while keeping the rest of
 	// the tier as failover; empty leaves the order to health alone.
 	Prefer string `yaml:"prefer"`
+	// PreferNext is the "provider/model" that goes ahead of the ranking where Prefer cannot:
+	// in a region Prefer is not declared in, and while it is unavailable.
+	PreferNext string `yaml:"prefer_next"`
 }
 
 // unnamed is the model as a shortcut or a vendor's name reaches it.
@@ -515,6 +521,23 @@ func (c ModalityConfig) Provider(name string) (ProviderConfig, bool) {
 	return ProviderConfig{}, false
 }
 
+// Members returns the models a shortcut routes over, one declaration per instance, in config
+// order and before health or preference orders them. It is nil for a name that is not a
+// shortcut.
+func (c ModalityConfig) Members(alias string) []ProviderConfig {
+	a, ok := c.Aliases[alias]
+	if !ok {
+		return nil
+	}
+	var members []ProviderConfig
+	for _, provider := range c.Providers {
+		if a.matches(provider) {
+			members = append(members, provider)
+		}
+	}
+	return members
+}
+
 // Instances returns every declaration of a "provider/model" name, one per region it runs
 // in, in config order.
 func (c ModalityConfig) Instances(name string) []ProviderConfig {
@@ -536,7 +559,9 @@ func (c ModalityConfig) Declares(vendor string) bool {
 }
 
 // Names reports whether this is something a priority list may hold: a vendor, one of
-// their models, or a capability shortcut.
+// their models, or a capability shortcut. A vendor alone names only its models that are not
+// reached by name alone, as resolveEntry routes it, so a vendor whose every model is
+// explicit_only is refused rather than saved as a list that can never route.
 func (c ModalityConfig) Names(target string) bool {
 	if _, ok := c.Aliases[target]; ok {
 		return true
@@ -544,7 +569,9 @@ func (c ModalityConfig) Names(target string) bool {
 	if _, ok := c.Provider(target); ok {
 		return true
 	}
-	return c.Declares(target)
+	return slices.ContainsFunc(c.Providers, func(provider ProviderConfig) bool {
+		return provider.Provider == target && !provider.ExplicitOnly
+	})
 }
 
 // Spoken reports whether any of the languages is not English: the one question that decides
@@ -795,17 +822,19 @@ func (c ModalityConfig) validate() error {
 				return fmt.Errorf("alias %s names %s, which does not meet its own requirements", name, only)
 			}
 		}
-		if alias.Prefer == "" {
-			continue
-		}
-		// A pin that no candidate answers to would be silently ignored, which is the one
-		// way this config can lie about where a request goes.
-		preferred, ok := c.Provider(alias.Prefer)
-		if !ok {
-			return fmt.Errorf("alias %s prefers %s, which is not declared", name, alias.Prefer)
-		}
-		if !alias.matches(preferred) {
-			return fmt.Errorf("alias %s prefers %s, which does not meet its own requirements", name, alias.Prefer)
+		for _, pin := range []string{alias.Prefer, alias.PreferNext} {
+			if pin == "" {
+				continue
+			}
+			// A pin that no candidate answers to would be silently ignored, which is the one
+			// way this config can lie about where a request goes.
+			preferred, ok := c.Provider(pin)
+			if !ok {
+				return fmt.Errorf("alias %s prefers %s, which is not declared", name, pin)
+			}
+			if !alias.matches(preferred) {
+				return fmt.Errorf("alias %s prefers %s, which does not meet its own requirements", name, pin)
+			}
 		}
 	}
 
@@ -856,9 +885,16 @@ func LoadConfig(path string) (Config, error) {
 }
 
 func parseConfig(raw []byte) (Config, error) {
-	var config Config
-	if err := yaml.Unmarshal(raw, &config); err != nil {
+	var file struct {
+		BAAProviders []string                  `yaml:"hipaa_providers"`
+		Sections     map[string]ModalityConfig `yaml:",inline"`
+	}
+	if err := yaml.Unmarshal(raw, &file); err != nil {
 		return nil, fmt.Errorf("routing: parse config: %w", err)
+	}
+	config := make(Config, len(file.Sections))
+	for modality, section := range file.Sections {
+		config[Modality(modality)] = section
 	}
 	for _, section := range config {
 		for i := range section.Providers {
@@ -870,7 +906,26 @@ func parseConfig(raw []byte) (Config, error) {
 	if err := config.Validate(); err != nil {
 		return nil, err
 	}
+	for _, vendor := range file.BAAProviders {
+		if !config.coverByBAA(vendor) {
+			return nil, fmt.Errorf("routing: hipaa_providers names %q, which serves no model of this config", vendor)
+		}
+	}
 	return config, nil
+}
+
+// coverByBAA marks every model of vendor as under a business associate agreement, and reports
+// whether there is one.
+func (c Config) coverByBAA(vendor string) bool {
+	found := false
+	for _, section := range c {
+		for i := range section.Providers {
+			if section.Providers[i].Provider == vendor {
+				section.Providers[i].BAA, found = true, true
+			}
+		}
+	}
+	return found
 }
 
 // Validate checks every modality section.

@@ -291,6 +291,7 @@ func (e DataChangeOp) Valid() bool {
 type DataPolicy struct {
 	AllowTraining *bool   `json:"allow_training,omitempty" doc:"If false, the router uses only models whose declared data handling says that the provider does not train on the data. A model with no such declaration counts as a model that trains on the data. By default, there is no training rule."`
 	Retention     *string `json:"retention,omitempty" doc:"The maximum time that a provider can store the data: none, or a duration such as 30d or 24h. By default, there is no retention rule." example:"none"`
+	Hipaa         *bool   `json:"hipaa,omitempty" doc:"If true, the router uses only models of providers that have a signed business associate agreement (BAA) with this deployment. For health data that HIPAA protects, set it to true. A model on your own provider key and a custom model do not count. By default, there is no BAA rule."`
 	Region        *string `json:"region,omitempty" pattern:"^[a-z][a-z0-9-]{0,31}$" patternDescription:"a letter and up to 31 of a-z, 0-9 and hyphens, such as us or eu" example:"eu" doc:"The region where the router does the work. Available regions: \"us\", \"eu\". Only a model in this region serves the request. If no model runs there, the router refuses the request. By default, the router uses the region of the agent, or \"us\" if there is no agent. For the work of an agent, it must be the region of the agent."`
 }
 
@@ -515,6 +516,7 @@ type KnowledgePassage struct {
 
 // LlmOptions How this config answers. The names are the response parameters the router already speaks rather than a second vocabulary for the same things. The system prompt is not among them: what the model answers under belongs to the agent asking, not to the config that decides where the asking goes.
 type LlmOptions struct {
+	DataPolicy      *DataPolicy                `json:"data_policy,omitempty"`
 	Format          *LlmOptionsFormat          `json:"format,omitempty" doc:"The format of the answer. With text, the answer is text. With json_object, the answer is one JSON object." enum:"text,json_object"`
 	MaxOutputTokens *int                       `json:"max_output_tokens,omitempty"`
 	Metadata        *map[string]string         `json:"metadata,omitempty" doc:"Key-value pairs for the provider. Only some providers get them."`
@@ -722,13 +724,13 @@ func (e Sandbox) Valid() bool {
 
 // SandboxOptions How the sandbox is built and how long code may run in it. Only meaningful with a sandbox. Omit it for the provider's own Python sandbox and a 30 second run.
 type SandboxOptions struct {
-	AllowedDomains   *[]string `json:"allowed_domains,omitempty" doc:"The domains that code in the sandbox can connect to, for example api.example.com. If you set it, the sandbox blocks all other domains, even if network is true. It also allows the hosts of a connector binding with sandbox true. You cannot set both allowed_domains and network_allow_list. A domain must not be an IP address or contain a comma, a space or a slash." maxItems:"64"`
+	AllowedDomains   *[]string `json:"allowed_domains,omitempty" doc:"The domains that code in the sandbox can connect to, for example api.example.com. If you set it, the sandbox blocks all other domains, even if network is true. It also allows the hosts of a connector binding with sandbox true. You cannot set both allowed_domains and network_allow_list. Each item must be a host name, or *. and a domain, such as *.example.com. An item must not be an IP address or a public suffix such as com or co.uk. An item must be a domain on the internet, not a name such as metadata.google.internal or localhost. An item must not have a scheme, a port or a path." maxItems:"64"`
 	Cpu              *int      `json:"cpu,omitempty" doc:"The number of CPUs of the sandbox. The value 0 means the default of the provider." minimum:"0" maximum:"16"`
 	DiskGb           *int      `json:"disk_gb,omitempty" doc:"The disk size of the sandbox, in GiB. The value 0 means the default of the provider." minimum:"0" maximum:"100"`
 	Image            *string   `json:"image,omitempty" doc:"The container image of the sandbox, for example python:3.13-slim-bookworm. It must have Python. If you set setup, cpu, memory_gb or disk_gb and no image, the sandbox uses a slim Python 3.13 image." maxLength:"256"`
 	MemoryGb         *int      `json:"memory_gb,omitempty" doc:"The memory of the sandbox, in GiB. The value 0 means the default of the provider." minimum:"0" maximum:"64"`
 	Network          *bool     `json:"network,omitempty" doc:"If true, code in the sandbox can connect to any host, unless you set allowed_domains or network_allow_list. By default, code can connect only to allowed_domains, network_allow_list and the hosts of connector bindings with sandbox true. If you set network_allow_list, the hosts of connector bindings are not added."`
-	NetworkAllowList *[]string `json:"network_allow_list,omitempty" doc:"The CIDR ranges that code in the sandbox can connect to, for example 10.0.0.0/8. If you set it, the sandbox blocks all other addresses, even if network is true. You cannot set both allowed_domains and network_allow_list. Each item must be a CIDR range." maxItems:"64"`
+	NetworkAllowList *[]string `json:"network_allow_list,omitempty" doc:"The IPv4 CIDR ranges that code in the sandbox can connect to, for example 203.0.113.0/24. If you set it, the sandbox blocks all other addresses, even if network is true. You cannot set both allowed_domains and network_allow_list. Each item must be an IPv4 CIDR range of public addresses, /8 or narrower. An item must not include a private, loopback, link-local, shared (CGNAT), multicast, reserved or unspecified address. IPv6 ranges are refused. The list must have 10 items or fewer." maxItems:"64"`
 	Setup            *[]string `json:"setup,omitempty" doc:"Shell commands that run once on the image when the provider builds it, for example to install packages. The provider stores the built image, so only the first sandbox with the same setup waits for the build. Each command must contain a character that is not white space." maxItems:"32"`
 	TimeoutMs        *int      `json:"timeout_ms,omitempty" doc:"The maximum time of one run of code, in milliseconds. Defaults to 30000. The value 0 means 30000. For code that a skill runs, the deadline of the skill also applies." minimum:"0" maximum:"1800000"`
 }

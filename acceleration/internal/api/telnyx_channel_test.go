@@ -51,13 +51,17 @@ type telnyxLine struct {
 	// late send from an earlier test and the condition goroutine a Never or Eventually leaves
 	// behind read it while the next SetupTest replaces it.
 	fake atomic.Pointer[fakeTelnyx]
-	// app is the Telnyx account's provider app id, private the key the test signs events
-	// with, apiKey the number's bearer key, line the number, and connection and config the
-	// connection and the agent that answers on it.
-	app        string
-	private    ed25519.PrivateKey
-	apiKey     string
-	line       string
+	// app: the Telnyx account's provider app id.
+	app string
+	// events: the last segment of its events URL.
+	events string
+	// private: the key the test signs events with.
+	private ed25519.PrivateKey
+	// apiKey: the number's bearer key.
+	apiKey string
+	// line: the number.
+	line string
+	// connection, config: the connection and the agent that answers on it.
 	connection Connection
 	config     store.AgentConfig
 	// logged is what the router logged, at debug and up.
@@ -110,6 +114,7 @@ func (s *telnyxLine) SetupTest() {
 	s.fake.Store(newFakeTelnyx(s.T(), "Bearer "+s.apiKey))
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPut, oauthClientPath("telnyx"),
 		ConnectorOAuthClientRequest{ProviderAppID: s.app, SigningSecret: base64.StdEncoding.EncodeToString(public)}, nil))
+	s.events = s.eventsIDOf("telnyx")
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections",
 		appOwned("telnyx", "phone_number", s.line), &s.connection))
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+s.connection.ID+"/credentials",
@@ -589,21 +594,23 @@ func (s *telnyxLine) deliver(body []byte, at time.Time) int {
 	return s.deliverSigned(body, at, s.private)
 }
 
-// deliverSigned posts body to the app's events URL as Telnyx does, signed at at with key: the
-// base64 Ed25519 signature of {timestamp}|{body} (webhooks).
+// deliverSigned posts body to the app's events URL as Telnyx does, signed at at with key.
 func (s *telnyxLine) deliverSigned(body []byte, at time.Time, key ed25519.PrivateKey) int {
+	status, _, _ := s.post(eventsPath("telnyx", s.events), s.telnyxSigned(body, at, key))
+	return status
+}
+
+// telnyxSigned is body as Telnyx sends it, signed at at with key: the base64 Ed25519 signature
+// of {timestamp}|{body} (webhooks).
+func (s *RouterSuite) telnyxSigned(body []byte, at time.Time, key ed25519.PrivateKey) *http.Request {
 	timestamp := strconv.FormatInt(at.Unix(), 10)
 	signature := ed25519.Sign(key, append([]byte(timestamp+"|"), body...))
-	request, err := http.NewRequest(http.MethodPost, s.server.URL+providerAppEventsPath+"telnyx/"+s.app, bytes.NewReader(body))
+	request, err := http.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
 	s.Require().NoError(err)
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Telnyx-Signature-Ed25519", base64.StdEncoding.EncodeToString(signature))
 	request.Header.Set("Telnyx-Timestamp", timestamp)
-	response, err := http.DefaultClient.Do(request)
-	s.Require().NoError(err)
-	defer response.Body.Close()
-	_, _ = io.Copy(io.Discard, response.Body)
-	return response.StatusCode
+	return request
 }
 
 // threadChannel is the thread channel the test's customer has for a person's number, once the

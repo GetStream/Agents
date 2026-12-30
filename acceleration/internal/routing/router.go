@@ -69,6 +69,7 @@ type Inspector interface {
 	Providers(ctx context.Context) []Candidate
 	Resolve(ctx context.Context, target string, languageHints []string) ([]Candidate, error)
 	InRegion(ctx context.Context, target, region string, languageHints []string) (bool, error)
+	Meets(ctx context.Context, customerID, target, region string, policy options.DataPolicy) (bool, error)
 }
 
 // ErrVoiceNotPrepared says a customer's own voice exists but this provider was never
@@ -89,9 +90,10 @@ type VoiceResolver interface {
 
 // VoiceVetter is a VoiceResolver asked once per request, before any candidate is tried,
 // which providers may not be handed the voice as asked. A provider that cannot look a voice
-// up takes any id and fails on the first line spoken, so once one that can says the voice
-// does not exist, the others may take it only if their own library vouches for it. Asking
-// before the first candidate is what keeps the answer the same in whatever order health
+// up takes any id and fails on the first line spoken, so once one that can confirms the
+// voice is its own, every other provider is left out, and once one says the voice does not
+// exist, the others may take it only if their own library vouches for it. Asking before the
+// first candidate is what keeps the answer the same in whatever order health or Failed
 // ranked them. A provider it names is left out; a provider it never names refuses the voice
 // itself, in ResolveVoice.
 type VoiceVetter interface {
@@ -742,7 +744,8 @@ func (r *Router[P]) Providers(ctx context.Context) []Candidate {
 // capability shortcut resolves to every provider that meets its requirements, ranked by
 // availability, then error rate, then average latency. Providers with no recent history keep
 // their config order rather than jumping the queue on an unmeasured zero latency. A shortcut
-// that names a preferred model puts that one first instead, for as long as it is available.
+// that names a preferred model puts that one first instead, for as long as it is available,
+// and the one it prefers next right behind it.
 // Which region serves a request is Walk's to say, so every region's instances are here.
 func (r *Router[P]) Resolve(ctx context.Context, target string, languageHints []string) ([]Candidate, error) {
 	if target == "" {
@@ -777,6 +780,8 @@ func (r *Router[P]) Resolve(ctx context.Context, target string, languageHints []
 
 	candidates := r.candidates(ctx, matching)
 	rank(candidates)
+	// The sort is stable, so the pin applied last leads and the other stands right behind it.
+	prefer(candidates, alias.PreferNext)
 	prefer(candidates, alias.Prefer)
 	return candidates, nil
 }
@@ -797,6 +802,23 @@ func (r *Router[P]) InRegion(ctx context.Context, target, region string, languag
 		return false, err
 	}
 	_, err = regional(candidates, region)
+	return err == nil, nil
+}
+
+// Meets reports whether a request of the customer's naming target, asking for policy, could be
+// served in region, empty being pricing.DefaultRegion: whether one of the instances it resolves
+// to both runs there and handles data as the policy asks, which are the filters Walk applies. A
+// target that resolves to nothing is the resolution's error, an ErrRequest when no model
+// answers to the name.
+func (r *Router[P]) Meets(ctx context.Context, customerID, target, region string, policy options.DataPolicy) (bool, error) {
+	candidates, err := r.resolveEntry(ctx, customerID, target, nil)
+	if err != nil {
+		return false, err
+	}
+	if candidates, err = regional(candidates, region); err != nil {
+		return false, nil
+	}
+	_, err = permitted(candidates, policy)
 	return err == nil, nil
 }
 
@@ -853,6 +875,9 @@ func (r *Router[P]) Walk(ctx context.Context, request Request, use func(P, Provi
 		return ProviderConfig{}, Refused(err)
 	}
 	request.DataPolicy = request.DataPolicy.Stricter(admission.DataPolicy)
+	if request.Attribution.HIPAA {
+		request.DataPolicy.HIPAA = &request.Attribution.HIPAA
+	}
 
 	candidates, err := r.Candidates(ctx, request)
 	if err != nil {
@@ -1079,6 +1104,9 @@ func (r *Router[P]) owned(ctx context.Context, request Request, candidates []Can
 func (r *Router[P]) ownInstance(ctx context.Context, candidate Candidate, key string) Candidate {
 	config := candidate.Config
 	config.BYOK = true
+	// The account is the customer's, so what our own agreements promise does not hold on it.
+	config.BAA = false
+	config.DataPolicy = config.DataPolicy.OnOwnKey()
 	health := candidate.Health
 	// The deployment's instance reads as unavailable when it cannot be built, which the
 	// customer's key can be.
@@ -1462,10 +1490,14 @@ func (r *Router[P]) instanceSpec(candidate Candidate) Spec {
 
 // ready is Registry.Ready for one of the deployment's instances, built as its requests are.
 func (r *Router[P]) ready(config ProviderConfig) error {
-	if !config.BYOK {
-		if envVar, missing := r.missingKeys[instanceOf(config)]; missing {
-			return fmt.Errorf("%s names its key in %s, which is not set", instanceOf(config), envVar)
-		}
+	// A customer's own model carries its endpoint and key per request, and a BYOK instance
+	// carries the customer's key rather than the deployment's, so neither is probed against
+	// the deployment's environment.
+	if config.Provider == CustomProvider || config.BYOK {
+		return nil
+	}
+	if envVar, missing := r.missingKeys[instanceOf(config)]; missing {
+		return fmt.Errorf("%s names its key in %s, which is not set", instanceOf(config), envVar)
 	}
 	return r.registry.ReadyAs(config.Provider, r.instanceSpec(Candidate{Config: config}))
 }
@@ -1661,6 +1693,9 @@ func permitted(candidates []Candidate, policy options.DataPolicy) ([]Candidate, 
 		}) {
 			unmet = append(unmet, fmt.Sprintf("retention %q", policy.Retention))
 		}
+	}
+	if policy.NeedsBAA() && !slices.ContainsFunc(candidates, func(candidate Candidate) bool { return candidate.Config.BAA }) {
+		unmet = append(unmet, "hipaa true")
 	}
 	if len(unmet) == 0 {
 		return nil, Refused(stack.Wrap(errors.New("no model for the request meets the data policy")))

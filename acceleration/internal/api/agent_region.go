@@ -33,10 +33,10 @@ func agentRegionComplaint(region *string) (string, bool) {
 //
 // was is the agent before this save, nil for a new one. A model, a knowledge base or a sandbox
 // the save leaves as it was, in the region it was in, is not asked about again, so an agent
-// stored before the check stays editable, as liveSTTComplaint leaves it. An stt that does not
-// exist is refused by liveSTTComplaint. Any other target this deployment does not route at all
-// is left to the session to refuse, as before regions. A read that fails is the error, and the
-// caller tries again.
+// stored before the check stays editable, as voiceModelComplaint leaves it. An stt or a tts that
+// does not exist, on a config that opens a voice, is refused by voiceModelComplaint. Any other target
+// this deployment does not route at all is left to the session to refuse, as before regions. A read
+// that fails is the error, and the caller tries again.
 func (s *Server) regionComplaint(ctx context.Context, config store.AgentConfig, was *store.AgentConfig) (APIError, bool, error) {
 	region := cmp.Or(config.Region, pricing.DefaultRegion)
 	moved := was == nil || cmp.Or(was.Region, pricing.DefaultRegion) != region
@@ -72,6 +72,13 @@ func (s *Server) regionComplaint(ctx context.Context, config store.AgentConfig, 
 			stood = target
 		}
 		models = append(models, setting{"llm_fallbacks", routing.LLM, target, stood})
+	}
+	for i, child := range config.Agents {
+		var stood string
+		if slices.ContainsFunc(was.Agents, func(before store.ChildAgent) bool { return before.LLM == child.LLM }) {
+			stood = child.LLM
+		}
+		models = append(models, setting{fmt.Sprintf("agents[%d].llm", i), routing.LLM, child.LLM, stood})
 	}
 	for _, model := range models {
 		if model.target == "" || (!moved && model.target == model.stood) {
@@ -212,8 +219,12 @@ func (s *Server) routingPolicyRefusal(ctx context.Context, config store.AgentCon
 		return bodyFieldRefusal("region", fmt.Sprintf("the region %q is outside %s, where %s keeps the work: %s",
 			region, geographyName(geography), named, fix), region), true, nil
 	}
-	// A child runs its models in its own region, inside this agent's conversation.
+	// A child runs its models in its own region, inside this agent's conversation. An inline one
+	// has its parent's.
 	for i, child := range config.Agents {
+		if child.Config == "" {
+			continue
+		}
 		found, err := s.store.AgentConfigs.GetByName(ctx, config.CustomerID, child.Config)
 		if errors.Is(err, store.ErrNoAgentConfig) {
 			continue

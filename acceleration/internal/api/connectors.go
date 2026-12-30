@@ -19,6 +19,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation/field"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
@@ -62,7 +63,7 @@ type Connector struct {
 	RedirectURI string                      `json:"redirect_uri,omitempty" readOnly:"true" format:"uri" doc:"The redirect URI to register in the OAuth client at the provider. After a consent, the provider sends the browser to this URI. Only a connector with the scheme oauth2_code has it. It is absent if this deployment has no public URL."`
 	Channel     bool                        `json:"channel" readOnly:"true" doc:"If true, the connector is an inbound channel. The provider sends messages to the router, and agents answer them."`
 	Sandbox     *ConnectorSandbox           `json:"sandbox,omitempty" readOnly:"true" doc:"Access to the API of the provider from the sandbox of an agent. The code in the sandbox does not get the credential of the connection. It is absent if the connector gives no access from a sandbox."`
-	ProviderApp *ConnectorProviderAppFields `json:"provider_app,omitempty" readOnly:"true" doc:"Your own app at the provider. It sends its events to the router. Set its ID and secret as provider_app_id and signing_secret in the OAuth client of the connector. At the provider, set the events URL to events_url_prefix followed by the ID. It is absent if the connector reads no events from your own app."`
+	ProviderApp *ConnectorProviderAppFields `json:"provider_app,omitempty" readOnly:"true" doc:"Your own app at the provider. It sends its events to the router. Set its ID and secret as provider_app_id and signing_secret in the OAuth client of the connector. At the provider, set the events URL to the events_url of that OAuth client. It is absent if the connector reads no events from your own app."`
 	SyncHash    string                      `json:"sync_hash,omitempty" readOnly:"true" doc:"The fingerprint of the file of the last CLI sync of the connector. It is absent for a built-in connector, and if the last write of the connector was not a sync."`
 	CreatedAt   time.Time                   `json:"created_at" readOnly:"true" doc:"The time when the router stored this revision."`
 	BoundBy     *[]ConnectorBindingUse      `json:"bound_by,omitempty" readOnly:"true" maxItems:"100" doc:"The bindings of the agent configs of the app that name this connector, sorted by config name and then alias. A forced delete does not change them, so read them before a forced delete. Only a get of one connector returns it, not the list. It is absent if no agent config binds the connector."`
@@ -156,11 +157,10 @@ func (*ConnectorSandbox) TransformSchema(_ huma.Registry, schema *huma.Schema) *
 // ConnectorProviderAppFields is what a dashboard shows beside the provider app's id and secret
 // fields: the events URL and the names of the fields.
 //
-// The events URL is a prefix and not a template with a {provider_app_id} placeholder, so a
-// client appends the id the person typed. The id needs no escaping, since it is one path
-// segment of RFC 3986 unreserved characters (the pattern of ConnectorOAuthClientRequest).
+// The events URL of a record is the events_url of its OAuth client, so a client shows it once the
+// record is saved. The prefix is what that URL starts with.
 type ConnectorProviderAppFields struct {
-	EventsURLPrefix   string `json:"events_url_prefix,omitempty" format:"uri" doc:"The URL where your provider app sends events, without the ID of the app: ROUTER_PUBLIC_URL followed by /v1/connectors/events/{id}/, where {id} is the ID of the connector. Add your provider_app_id at the end. For a Meta app, it is the Callback URL of the webhook. For a Slack app, it is the Request URL under Event Subscriptions. It is absent if ROUTER_PUBLIC_URL is not set."`
+	EventsURLPrefix   string `json:"events_url_prefix,omitempty" format:"uri" doc:"The first part of the URL where your provider app sends events: ROUTER_PUBLIC_URL, then /v1/connectors/events/{id}/, where {id} is the ID of the connector. The events_url of the OAuth client of the connector is this prefix followed by an ID that the router chose for the record. That holds for a record you put and for the app the router manages for you. A record saved before the router chose IDs is this prefix followed by its provider_app_id, until you change the provider_app_id. So is a record that Stream staff set from Stream's own app. Set the events_url at the provider, not the prefix. It is absent if ROUTER_PUBLIC_URL is not set."`
 	VerifyToken       bool   `json:"verify_token" doc:"If true, the provider checks the events URL with a verify token before it sends events, as Meta does for a webhook. Use your provider_app_id as the token."`
 	IDLabel           string `json:"id_label,omitempty" doc:"The name of the app ID at the provider, for example Meta App ID. It is absent if the manifest does not give it."`
 	IDDescription     string `json:"id_description,omitempty" doc:"Where a person finds the app ID at the provider. It is absent if the manifest does not give it."`
@@ -234,16 +234,7 @@ func (*ConnectorClient) TransformSchema(_ huma.Registry, schema *huma.Schema) *h
 }
 
 // ConnectorClientRegistrationMethod is one way an OAuth client is registered.
-type ConnectorClientRegistrationMethod string
-
-func (ConnectorClientRegistrationMethod) Schema(registry huma.Registry) *huma.Schema {
-	return namedEnum(registry, "ConnectorClientRegistrationMethod",
-		"How an OAuth client is registered. With operator, the client is the client of this deployment. "+
-			"With customer, you registered the client. With managed, the router created the client for you "+
-			"(PUT /v1/agents/connectors/{id}/provider-app). With dcr, the router registers a client at the "+
-			"consent (RFC 7591). With cimd, a client ID metadata document identifies the client.",
-		string(core.ClientOperator), string(core.ClientCustomer), string(core.ClientManaged), string(core.ClientDCR), string(core.ClientCIMD))
-}
+type ConnectorClientRegistrationMethod = schema.ConnectorClientRegistrationMethod
 
 // ConnectorClientAuthMethod is how an OAuth client authenticates at the token endpoint.
 type ConnectorClientAuthMethod string

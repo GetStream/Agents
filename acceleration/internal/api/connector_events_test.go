@@ -534,22 +534,28 @@ func (s *ConnectorEventsSuite) deliver(connector string, request *http.Request) 
 // deliverToApp sends request to the events route of the slack app appID, as Slack does for an
 // app's own Slack app.
 func (s *ConnectorEventsSuite) deliverToApp(appID string, request *http.Request) (int, string) {
-	status, answer, _ := s.post(providerAppEventsPath+"slack/"+appID, request)
+	status, answer, _ := s.post(eventsPath("slack", appID), request)
 	return status, answer
 }
 
 // ownSlackApp is the test app's own Slack app for slack, put as its backend puts it: a client,
-// the app's id and the secret Slack signs the app's events with.
-func (s *RouterSuite) ownSlackApp() (appID, signingSecret string) {
-	appID = "A" + strings.ToUpper(strings.ReplaceAll(s.utils.uuid(), "-", ""))
-	signingSecret = "synthetic-own-app-signing-" + s.utils.uuid()
-	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPut, oauthClientPath("slack"), ConnectorOAuthClientRequest{
-		ClientID: ownSlackClient, ClientSecret: "client-secret", ProviderAppID: appID, SigningSecret: signingSecret,
-	}, nil))
-	return appID, signingSecret
+// the app's id and the secret Slack signs the app's events with. It returns the last segment of
+// the app's events URL and the secret.
+func (s *RouterSuite) ownSlackApp() (events, signingSecret string) {
+	return s.ownSlackAppOf("slack", ownSlackClient, "client-secret")
 }
 
-func (s *ConnectorEventsSuite) post(path string, request *http.Request) (int, string, http.Header) {
+// ownSlackAppOf does what ownSlackApp does, for connector, with the OAuth client clientID and its secret.
+func (s *RouterSuite) ownSlackAppOf(connector, clientID, clientSecret string) (events, signingSecret string) {
+	appID := "A" + strings.ToUpper(strings.ReplaceAll(s.utils.uuid(), "-", ""))
+	signingSecret = "synthetic-own-app-signing-" + s.utils.uuid()
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPut, oauthClientPath(connector), ConnectorOAuthClientRequest{
+		ClientID: clientID, ClientSecret: clientSecret, ProviderAppID: appID, SigningSecret: signingSecret,
+	}, nil))
+	return s.eventsIDOf(connector), signingSecret
+}
+
+func (s *RouterSuite) post(path string, request *http.Request) (int, string, http.Header) {
 	target, err := http.NewRequest(http.MethodPost, s.server.URL+path, request.Body)
 	s.Require().NoError(err)
 	target.Header = request.Header
@@ -568,7 +574,7 @@ func (s *ConnectorEventsSuite) signed(body []byte, at time.Time) *http.Request {
 
 // signedWith signs body the way Slack's page says: v0= and the hex HMAC-SHA256 of
 // v0:{timestamp}:{body}.
-func (s *ConnectorEventsSuite) signedWith(body []byte, at time.Time, secret string) *http.Request {
+func (s *RouterSuite) signedWith(body []byte, at time.Time, secret string) *http.Request {
 	timestamp := strconv.FormatInt(at.Unix(), 10)
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write([]byte("v0:" + timestamp + ":"))
@@ -637,6 +643,8 @@ func (d *deliveries) Hold(string) (<-chan conversation.FinishedReply, func()) {
 func (d *deliveries) Send(conversation.FinishedReply) error {
 	return errors.New("deliveries keeps no threads")
 }
+
+func (d *deliveries) Reply(conversation.FinishedReply) {}
 
 // of is the messages delivered for one provider unit.
 func (d *deliveries) of(unit string) []core.InboundMessage {

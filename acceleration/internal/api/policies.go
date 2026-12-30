@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -48,6 +49,7 @@ type Policy struct {
 	AllowedReturnURLs          []string          `json:"allowed_return_urls,omitempty" maxItems:"32" uniqueItems:"true" example:"[\"https://app.example/connected\",\"com.example.app:/connected\"]" doc:"The return URLs that a client device of the app can send as return_url when it creates a session. A return_url from a client device must match one entry, so with no entry a device cannot set one. A return_url from your backend needs no entry. When you continue or fork a session that a client device opened, the new session keeps the return_url only while an entry still matches it. Otherwise the return_url is dropped, and the continue or fork still succeeds. A fork that a client device makes is checked the same way, whoever opened the session it forks. An entry matches a URL with the same scheme, host, port and path, and the router ignores the query of the URL. An entry that ends in /* also matches each path under it, for example https://app.example/connected/*. An http loopback entry with no port matches each port. An entry must not have a query. Set this list only in the app policy."`
 	RequireConsentConfirmation *bool             `json:"require_consent_confirmation,omitempty" doc:"If true, a consent that a session starts with a return_url of a native app scheme or a loopback http URL connects only after the user of the session confirms it. The browser goes back to return_url with status awaiting_confirmation, authorization_id and confirmation_code, and the client of the session sends them in a confirm_consent frame on the events socket of the session (/v1/agents/sessions/{id}/events). Set it only in the app policy."`
 	ToolOutputRetention        *string           `json:"tool_output_retention,omitempty" pattern:"^(|none|[1-9][0-9]*[hd])$" patternDescription:"none, a number of hours such as 12h, or a number of days such as 30d" example:"30d" doc:"How long a session stores the tool data of its recorded turns: the tool arguments and result, the search query and the tool error text. With none, the session stores no tool data. With a duration from 1h to 3650d, such as 12h or 30d, the router removes the data within minutes after that time from the call. The item still has its tool name, time, call ID and failure state, so the item order and the tool usage do not change. By default, or with an empty string, the session stores the data for its full life. The shortest value of the organization policy, the app policy and the output_retention of the tool group or connector binding applies. A change applies to the tool calls that the router records after it. When you delete a session, the router deletes all its data at once."`
+	ConversationRetention      *string           `json:"conversation_retention,omitempty" pattern:"^(|none|[1-9][0-9]*[hd])$" patternDescription:"none, a number of hours such as 24h, or a number of days such as 90d" example:"90d" doc:"How long the router keeps inactive conversations, turns, documents, calls, and closed episodes before deleting them in the background. Defaults to 90d when neither the organization policy nor the app policy sets a value. With none, automatic pruning is disabled. Set a duration from 24h to 1825d, or up to 3650d in an enterprise organization policy. The shortest finite value of the organization policy and the app policy applies; an app cannot weaken a finite organization ceiling with none. Pinned sessions, aggregated usage metrics, and learned memories are not deleted."`
 }
 
 func (*Policy) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
@@ -63,12 +65,16 @@ func (p *Policy) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
 	if p.Budget != nil {
 		return []error{errBudgetMoved}
 	}
-	var retention *huma.ErrorDetail
+	var retention, conversationRetention *huma.ErrorDetail
 	if message, ok := toolOutputRetentionComplaint("tool_output_retention", options.Retention(value(p.ToolOutputRetention))); !ok {
 		retention = invalid(prefix, "tool_output_retention", message, nil)
 	}
+	if message, ok := conversationRetentionComplaint("conversation_retention", options.Retention(value(p.ConversationRetention))); !ok {
+		conversationRetention = invalid(prefix, "conversation_retention", message, nil)
+	}
 	found := problems(
 		retention,
+		conversationRetention,
 		errorDetailFrom(prefix, "data_policy", toStorePolicyDataPolicy(p.DataPolicy).Floor().Validate()),
 		errorDetailFrom(prefix, "tags", routing.Tags(p.Tags).Validate()),
 	)
@@ -86,6 +92,7 @@ func (p *Policy) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
 type PolicyDataPolicy struct {
 	AllowTraining *bool   `json:"allow_training,omitempty" doc:"If false, the router uses only providers that state that they do not train on the data. A provider with no published statement counts as a provider that trains on the data. By default, there is no training rule."`
 	Retention     *string `json:"retention,omitempty" doc:"The maximum time that a provider can store the data: none, or a duration such as 30d or 24h. By default, there is no retention rule." example:"none"`
+	Hipaa         *bool   `json:"hipaa,omitempty" doc:"If true, the router uses only models of providers that have a signed business associate agreement (BAA) with this deployment. For health data that HIPAA protects, set it to true. A model on your own provider key and a custom model do not count. By default, there is no BAA rule."`
 }
 
 func (*PolicyDataPolicy) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
@@ -102,14 +109,14 @@ func toStorePolicyDataPolicy(sent *PolicyDataPolicy) store.PolicyDataPolicy {
 	if sent == nil {
 		return store.PolicyDataPolicy{}
 	}
-	return store.PolicyDataPolicy{AllowTraining: sent.AllowTraining, Retention: options.Retention(value(sent.Retention))}
+	return store.PolicyDataPolicy{AllowTraining: sent.AllowTraining, Retention: options.Retention(value(sent.Retention)), HIPAA: sent.Hipaa}
 }
 
 func policyDataPolicyFor(stored store.PolicyDataPolicy) *PolicyDataPolicy {
 	if !stored.Floor().Asks() {
 		return nil
 	}
-	return &PolicyDataPolicy{AllowTraining: stored.AllowTraining, Retention: optional(string(stored.Retention))}
+	return &PolicyDataPolicy{AllowTraining: stored.AllowTraining, Retention: optional(string(stored.Retention)), Hipaa: stored.HIPAA}
 }
 
 // Quota is what one end user may spend in a UTC day: on an organization's policy the default
@@ -148,8 +155,8 @@ func (s *Server) registerPolicies(route *apirouting.Router) {
 		OperationID: "getAppPolicy",
 		Summary:     "Get the app policy",
 		Description: "Gets the policy of the calling app. The organization policy also applies. For data_policy, " +
-			"prompt_injection, prompt_injection_fail_closed, allowed_models, require_own_stream_app and " +
-			"tool_output_retention, the app can make it stricter. The app cannot make it weaker. The tags of the organization " +
+			"prompt_injection, prompt_injection_fail_closed, allowed_models, require_own_stream_app, " +
+			"tool_output_retention and conversation_retention, the app can make it stricter. The app cannot make it weaker. The tags of the organization " +
 			"override the tags of the app. The quota and resume_history of the app replace those of the " +
 			"organization, for each value that the app sets. Only the app policy has allowed_return_urls. A client device cannot call it.",
 		Responses: map[string]*huma.Response{
@@ -273,6 +280,7 @@ func (s *Server) savePolicy(ctx context.Context, scope store.PolicyScope, id str
 		RequireOwnStreamApp:        sent.RequireOwnStreamApp,
 		BalanceWarningMicros:       sent.BalanceWarningMicros,
 		ToolOutputRetention:        options.Retention(value(sent.ToolOutputRetention)),
+		ConversationRetention:      options.Retention(value(sent.ConversationRetention)),
 		AllowedReturnURLs:          sent.AllowedReturnURLs,
 		RequireConsentConfirmation: sent.RequireConsentConfirmation,
 	}
@@ -306,6 +314,23 @@ func (s *Server) savePolicy(ctx context.Context, scope store.PolicyScope, id str
 		}
 		document.RequireOwnStreamApp = nil
 	}
+	// Retention above 1825d (up to 3650d) is reserved for enterprise organization policies.
+	if document.ConversationRetention != "" && document.ConversationRetention != options.RetentionNone {
+		if window, ok := document.ConversationRetention.Window(); ok && window > store.MaxConversationRetention {
+			if scope != store.ScopeOrganization {
+				return Policy{}, validationError(field.List(field.Invalid("body.conversation_retention",
+					"must be none or a duration from 24h to 1825d (values up to 3650d require an enterprise organization policy)", nil)).Err())
+			}
+			tier, err := s.store.Organizations.Tier(ctx, id)
+			if err != nil {
+				return Policy{}, err
+			}
+			if !isEnterpriseTier(tier) {
+				return Policy{}, validationError(field.List(field.Invalid("body.conversation_retention",
+					"must be none or a duration from 24h to 1825d (values up to 3650d require an enterprise organization)", nil)).Err())
+			}
+		}
+	}
 	for _, model := range value(sent.AllowedModels) {
 		if !s.routes(model) {
 			return Policy{}, invalidRequest(fmt.Sprintf("the model %q in allowed_models is not available on this deployment", quote.Value(model)))
@@ -323,6 +348,14 @@ func (s *Server) savePolicy(ctx context.Context, scope store.PolicyScope, id str
 		ResourceType: store.AuditPolicy, ResourceID: id, ResourceName: string(scope),
 		Action: store.AuditUpdated, Changes: auditDiff(before, document),
 	})
+	if before.ConversationRetention != document.ConversationRetention {
+		switch scope {
+		case store.ScopeApp:
+			s.syncChatRetentionForApp(ctx, id)
+		case store.ScopeOrganization:
+			s.syncChatRetentionForOrg(ctx, id, auditedAs)
+		}
+	}
 	return s.loadPolicy(ctx, scope, id)
 }
 
@@ -356,6 +389,7 @@ func (s *Server) loadPolicy(ctx context.Context, scope store.PolicyScope, id str
 		ResumeHistory:              renderedResumeHistory(value(document.ResumeHistory)),
 		BalanceWarningMicros:       document.BalanceWarningMicros,
 		ToolOutputRetention:        optional(string(document.ToolOutputRetention)),
+		ConversationRetention:      optional(string(document.ConversationRetention)),
 		AllowedReturnURLs:          document.AllowedReturnURLs,
 		RequireConsentConfirmation: document.RequireConsentConfirmation,
 	}, nil
@@ -380,6 +414,26 @@ func toolOutputRetentionComplaint(field string, retention options.Retention) (st
 		return fmt.Sprintf("%s must be none or a duration from 1h to 3650d, for example 30d", field), false
 	}
 	return "", true
+}
+
+// conversationRetentionComplaint refuses a conversation retention that is not none, empty, or
+// a duration within the outer 24h..3650d bounds; the 1825d standard cap is enforced per scope
+// and organization tier in savePolicy.
+func conversationRetentionComplaint(field string, retention options.Retention) (string, bool) {
+	if retention == "" || retention == options.RetentionNone {
+		return "", true
+	}
+	window, ok := retention.Window()
+	if !ok || window < store.MinConversationRetention || window > store.MaxEnterpriseConversationRetention {
+		return fmt.Sprintf("%s must be none or a duration from 24h to 1825d (up to 3650d for enterprise organizations), for example 90d", field), false
+	}
+	return "", true
+}
+
+// isEnterpriseTier reports whether an organization's billing tier grants enterprise overrides.
+func isEnterpriseTier(tier string) bool {
+	lower := strings.ToLower(strings.TrimSpace(tier))
+	return lower == "enterprise" || strings.HasPrefix(lower, "enterprise-") || strings.HasPrefix(lower, "enterprise_")
 }
 
 // toStoreQuota is a sent quota as it is stored. One that sets neither number is no opinion.

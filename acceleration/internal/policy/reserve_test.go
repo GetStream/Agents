@@ -4,12 +4,10 @@ package policy
 
 import (
 	"context"
-	"net"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -19,6 +17,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/redisready"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage/usagetest"
@@ -34,89 +33,20 @@ func sharing(redis rueidis.Client) func(*Settings) {
 	}
 }
 
-// redisProxy is the suites' Redis behind a TCP proxy the test controls: held, every command
-// waits at the proxy until it is let go; down, every connection is closed and new ones refused.
-type redisProxy struct {
-	listener net.Listener
-	held     atomic.Bool
-	down     atomic.Bool
-	mu       sync.Mutex
-	conns    []net.Conn
-}
-
 // redis is a client of the suites' Redis through a proxy of the test's own.
-func (s *PolicySuite) redis() (*redisProxy, rueidis.Client) {
+func (s *PolicySuite) redis() (*testenv.RedisProxy, rueidis.Client) {
 	target := os.Getenv("ROUTER_REDIS_ADDR")
 	if target == "" {
 		s.T().Skip("ROUTER_REDIS_ADDR not set")
 	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	s.Require().NoError(err)
-	p := &redisProxy{listener: listener}
-	s.T().Cleanup(func() {
-		_ = listener.Close()
-		p.stop()
-	})
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			if p.down.Load() {
-				_ = conn.Close()
-				continue
-			}
-			upstream, err := net.Dial("tcp", target)
-			if err != nil {
-				_ = conn.Close()
-				continue
-			}
-			p.mu.Lock()
-			p.conns = append(p.conns, conn, upstream)
-			p.mu.Unlock()
-			go p.pump(upstream, conn)
-			go p.pump(conn, upstream)
-		}
-	}()
-	options, err := rueidis.ParseURL("redis://" + listener.Addr().String() + "/" + strconv.Itoa(usagetest.RedisDB))
+	p := testenv.NewRedisProxy(s.T(), target)
+	options, err := rueidis.ParseURL("redis://" + p.Addr() + "/" + strconv.Itoa(usagetest.RedisDB))
 	s.Require().NoError(err)
 	options.DisableCache = true
 	client, err := redisready.NewClient(options)
 	s.Require().NoError(err)
 	s.T().Cleanup(client.Close)
 	return p, client
-}
-
-// pump copies one direction of a connection, waiting while the proxy holds it.
-func (p *redisProxy) pump(to, from net.Conn) {
-	defer func() { _ = to.Close() }()
-	buf := make([]byte, 32<<10)
-	for {
-		n, err := from.Read(buf)
-		for p.held.Load() && !p.down.Load() {
-			time.Sleep(time.Millisecond)
-		}
-		if n > 0 && !p.down.Load() {
-			if _, werr := to.Write(buf[:n]); werr != nil {
-				return
-			}
-		}
-		if err != nil || p.down.Load() {
-			return
-		}
-	}
-}
-
-// stop takes Redis away: every connection through the proxy is closed, and every one after.
-func (p *redisProxy) stop() {
-	p.down.Store(true)
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for _, conn := range p.conns {
-		_ = conn.Close()
-	}
-	p.conns = nil
 }
 
 // direct is a client of the suites' Redis, for reading and deleting the test's own keys.
@@ -129,11 +59,12 @@ func (s *PolicySuite) direct() rueidis.Client {
 	return client
 }
 
-// eachHold calls visit with every shared hold hash of the organization, and nothing of anyone else's.
-func (s *PolicySuite) eachHold(client rueidis.Client, organization string, visit func(hash string)) {
+// eachKey calls visit with every key of the organization that starts with prefix, as the shared
+// holds (holdPrefix) or the routers' totals (holdTotalsPrefix), and nothing of anyone else's.
+func (s *PolicySuite) eachKey(client rueidis.Client, prefix, organization string, visit func(hash string)) {
 	var cursor uint64
 	for {
-		entry, err := client.Do(s.ctx, client.B().Scan().Cursor(cursor).Match(holdPrefix+":{"+organization+"}:*").Count(1000).Build()).AsScanEntry()
+		entry, err := client.Do(s.ctx, client.B().Scan().Cursor(cursor).Match(prefix+":{"+organization+"}:*").Count(1000).Build()).AsScanEntry()
 		s.Require().NoError(err)
 		for _, hash := range entry.Elements {
 			visit(hash)
@@ -149,7 +80,7 @@ func (s *PolicySuite) eachHold(client rueidis.Client, organization string, visit
 // it, and nothing of anyone else's.
 func (s *PolicySuite) dropHolds(client rueidis.Client, organization string) int {
 	dropped := 0
-	s.eachHold(client, organization, func(hash string) {
+	s.eachKey(client, holdPrefix, organization, func(hash string) {
 		s.Require().NoError(client.Do(s.ctx, client.B().Del().Key(hash).Build()).Error())
 		dropped++
 	})
@@ -160,7 +91,10 @@ func (s *PolicySuite) dropHolds(client rueidis.Client, organization string) int 
 func (s *PolicySuite) sharer(redis rueidis.Client, change ...func(*Settings)) *reading {
 	s.loadScripts()
 	enforcer := s.billed(append([]func(*Settings){sharing(redis)}, change...)...)
-	s.T().Cleanup(func() { s.dropHolds(s.direct(), s.org) })
+	s.T().Cleanup(func() {
+		s.dropHolds(s.direct(), s.org)
+		s.dropTotals(s.direct(), s.org)
+	})
 	s.joinTier(enforcer, s.app, s.org, openTier)
 	s.read(enforcer.Enforcer, s.org)
 	return enforcer
@@ -210,8 +144,8 @@ func (s *PolicySuite) TestAReservationCountsAtOnce() {
 	proxy, redis := s.redis()
 	s.usage().Credit(s.T(), s.org, 1_000_000)
 	enforcer := s.sharer(redis)
-	proxy.held.Store(true)
-	defer proxy.held.Store(false)
+	proxy.Held.Store(true)
+	defer proxy.Held.Store(false)
 
 	started := time.Now()
 	first := enforcer.Reserve(s.owner(), newID(), 600_000, time.Minute)
@@ -391,7 +325,7 @@ func (s *PolicySuite) TestRedisDownAdmitsFromMemoryThenRefuses() {
 	proxy, redis := s.redis()
 	s.usage().Credit(s.T(), s.org, 100_000_000)
 	enforcer := s.sharer(redis, func(settings *Settings) { settings.FlushMaxLag = 200 * time.Millisecond })
-	proxy.stop()
+	proxy.Stop()
 	stopped := time.Now()
 
 	s.NoError(enforcer.Reserve(s.owner(), newID(), 1_000, time.Minute), "admitted from memory")
@@ -411,7 +345,7 @@ func (s *PolicySuite) TestRedisDownAdmitsFromMemoryThenRefuses() {
 	},
 		2*time.Second, 5*time.Millisecond, "logged once the flush gives up")
 
-	proxy.down.Store(false)
+	proxy.Down.Store(false)
 	restored := time.Now()
 	s.eventually(func() bool { return enforcer.Reserve(s.owner(), newID(), 1_000, time.Minute) == nil }, 5*time.Second, 5*time.Millisecond)
 	s.Less(time.Since(restored), 2*time.Second, "admitted again once a flush lands")
@@ -599,20 +533,12 @@ func (s *PolicySuite) TestTheScriptExpiresHoldsByRedisClock() {
 		return values
 	}
 
-	// redisNow is Redis's clock, in milliseconds.
-	redisNow := func() int64 {
-		clock, err := client.Do(s.ctx, client.B().Time().Build()).AsStrSlice()
-		s.Require().NoError(err)
-		seconds, _ := strconv.ParseInt(clock[0], 10, 64)
-		micros, _ := strconv.ParseInt(clock[1], 10, 64)
-		return seconds*1000 + micros/1000
-	}
 	// A second, so the other router's count lands before the expiry however slow the machine.
 	const ttl = 1000
 
-	before := redisNow()
+	before := s.redisMillis(client)
 	exec("a", "u1", "5:"+strconv.Itoa(ttl))
-	after := redisNow()
+	after := s.redisMillis(client)
 	stored, err := client.Do(s.ctx, client.B().Hget().Key(key).Field("u1:a").Build()).ToString()
 	s.Require().NoError(err)
 	expires, _ := strconv.ParseInt(strings.SplitN(stored, ":", 2)[1], 10, 64)
@@ -620,7 +546,7 @@ func (s *PolicySuite) TestTheScriptExpiresHoldsByRedisClock() {
 	s.LessOrEqual(expires, after+ttl)
 
 	s.Equal([]int64{5, 1}, exec("b"), "another router counts it")
-	for redisNow() <= expires {
+	for s.redisMillis(client) <= expires {
 		time.Sleep(10 * time.Millisecond)
 	}
 	s.Equal([]int64{0, 0}, exec("b"), "gone at its expiry, by Redis's clock")
@@ -672,9 +598,7 @@ func (s *PolicySuite) TestAFlushOfOneChunkIsOneRoundTrip() {
 	})
 	reserve := func(users int) {
 		for range users {
-			owner := s.owner()
-			owner.UserID = "user-" + uuid.NewString()
-			s.Require().NoError(enforcer.Reserve(owner, newID(), 1_000, time.Minute))
+			s.Require().NoError(enforcer.Reserve(s.userOwner(), newID(), 1_000, time.Minute))
 		}
 	}
 	// Loads the script, which Redis may not have yet.
@@ -740,8 +664,8 @@ func (s *PolicySuite) TestAPassOfManyChunksGivesUpByItsDeadlineWhenRedisHangs() 
 		owner.UserID = "user-" + strconv.Itoa(i)
 		s.Require().NoError(enforcer.Reserve(owner, newID(), 1, time.Minute))
 	}
-	proxy.held.Store(true)
-	defer proxy.held.Store(false)
+	proxy.Held.Store(true)
+	defer proxy.Held.Store(false)
 	// The flush loop may hold some of the keys; a pass of its own takes the rest.
 	enforcer.money.mu.Lock()
 	enforcer.money.refreshedAt = time.Time{}
@@ -788,7 +712,7 @@ func (s *PolicySuite) TestAGrantHeldOnOneRouterIsHeldOnEvery() {
 // NOSCRIPT, so the write the test waits for never lands.
 func (s *PolicySuite) loadScripts() {
 	client := s.direct()
-	for _, source := range []string{holdsSource, reserveSource} {
+	for _, source := range []string{holdsLua, reserveLua} {
 		s.Require().NoError(client.Do(s.ctx, client.B().ScriptLoad().Script(source).Build()).Error())
 	}
 }
