@@ -15,6 +15,7 @@ var configuration = map[string]string{
 	"AZURE_MAI_API_KEY":  "key",
 	"BASETEN_API_KEY":    "key",
 	"CARTESIA_API_KEY":   "key",
+	"COHERE_API_KEY":     "key",
 	"DEEPGRAM_API_KEY":   "key",
 	"ELEVENLABS_API_KEY": "key",
 	"FISH_API_KEY":       "key",
@@ -90,4 +91,8 @@ func (s *STTRouterSuite) TestABatchModelWithoutItsKeyIsNotReady() {
 	s.T().Setenv("AZURE_MAI_SPEECH_ENDPOINT", "")
 	s.ErrorContains(DefaultTranscriberRegistry().Ready("microsoft", "MAI-Transcribe-2.5"),
 		"microsoft: endpoint is required (set AZURE_MAI_ENDPOINT)")
+
+	s.configure("COHERE_API_KEY")
+	s.ErrorContains(DefaultTranscriberRegistry().Ready("cohere", "cohere-transcribe-2.0-nano"),
+		"cohere: api key is required (set COHERE_API_KEY)")
 }

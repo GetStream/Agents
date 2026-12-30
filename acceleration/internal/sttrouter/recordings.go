@@ -8,6 +8,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stt/cohere"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt/deepgram"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt/gemini"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt/microsoft"
@@ -60,6 +61,15 @@ func DefaultTranscriberRegistry() *Transcribers {
 			Logger: spec.Logger,
 		})
 	})
+
+	registry.Register(cohere.ProviderName, func(spec routing.Spec) (stt.Transcriber, error) {
+		return cohere.NewPrerecorded(cohere.PrerecordedOptions{
+			APIKey:  spec.APIKey,
+			BaseURL: spec.BaseURL,
+			Model:   spec.Model,
+			Logger:  spec.Logger,
+		})
+	}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 
 	return registry
 }
