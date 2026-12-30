@@ -187,9 +187,7 @@ func (b *Bridge) ApplyStatus(ctx context.Context, status bridgetasks.Status) err
 		count("stale")
 		return nil
 	}
-	thread, err := b.store.ChannelThreads.GetByKey(ctx, status.CustomerID, store.ChannelThreadKey{
-		ConnectorID: store.WhatsAppConnector, ProviderUnitID: message.PhoneNumberID, ThreadKey: strings.TrimPrefix(message.Recipient, "+"),
-	})
+	thread, err := b.threadOf(ctx, message)
 	// Why: the person's data was erased since the message was sent; there is no channel left.
 	if errors.Is(err, store.ErrNoChannelThread) {
 		count("no_thread")
@@ -197,6 +195,31 @@ func (b *Bridge) ApplyStatus(ctx context.Context, status bridgetasks.Status) err
 	}
 	if err != nil {
 		return err
+	}
+	// Why: Chat froze or deleted the message's channel since it was sent, so staff no longer
+	// write there and Chat may refuse a notice or mark into it; the status is recorded above. A
+	// failure still marks the message itself (DeliveryField), as the worker marks one it drops.
+	if !thread.ClosedAt.IsZero() {
+		outcome := "closed"
+		if status.Status == "failed" {
+			// Why: with no notice in a closed channel the mark is staff's only sign; a Chat error
+			// is retried (a retry gets past the stale check above), a refusal for good is not.
+			err := b.markUndelivered(ctx, thread, message.ChatMessageID, strconv.Itoa(status.ErrorCode))
+			limit, _ := tasks.MaxRetry(ctx)
+			// Logged once, on the attempt that ends the status, whatever attempts failed before.
+			if accountFailures[status.ErrorCode] && (err == nil || refusedForGood(err) || retried >= limit) {
+				b.logger.Error("WhatsApp refused a staff message for a reason that fails the whole business account",
+					"app_id", thread.CustomerID, "channel", thread.ChannelID, "message", message.ChatMessageID, "code", status.ErrorCode)
+			}
+			if err != nil {
+				return chatOutcome(err)
+			}
+			if accountFailures[status.ErrorCode] {
+				outcome = "account"
+			}
+		}
+		count(outcome)
+		return nil
 	}
 	if status.Status == "failed" {
 		return b.failed(ctx, thread, message, status, count)
@@ -213,6 +236,18 @@ func (b *Bridge) ApplyStatus(ctx context.Context, status bridgetasks.Status) err
 	}
 	count("marked")
 	return nil
+}
+
+// threadOf is the thread a staff message was sent in: its channel's, which may have closed since
+// while the key went on to a new channel, else, for a row from before the channel was recorded,
+// the key's.
+func (b *Bridge) threadOf(ctx context.Context, message store.BridgeMessage) (store.ChannelThread, error) {
+	if message.ChannelID != "" {
+		return b.store.ChannelThreads.Get(ctx, message.ChannelID)
+	}
+	return b.store.ChannelThreads.GetByKey(ctx, message.CustomerID, store.ChannelThreadKey{
+		ConnectorID: store.WhatsAppConnector, ProviderUnitID: message.PhoneNumberID, ThreadKey: strings.TrimPrefix(message.Recipient, "+"),
+	})
 }
 
 // mark marks the thread channel delivered or read up to a message, as the WhatsApp person's

@@ -3,10 +3,14 @@
 package store
 
 import (
+	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/uptrace/bun"
 )
 
 // thread is a link for a Slack-shaped thread of the acme-app customer, which a test changes
@@ -265,16 +269,17 @@ func (s *StoreSuite) TestThreadsByThreadKeyCoverEveryLine() {
 	s.ElementsMatch([]string{"thread-one", "thread-two"}, channels)
 }
 
-// Catches a router of this release and one of the release before writing one WhatsApp person
-// as two Chat users while both run: a person's first thread is the unsalted user both derive.
-func (s *StoreSuite) TestAWhatsAppPersonsFirstThreadIsTheUserTheReleaseBeforeWrites() {
+// A WhatsApp person's first thread is a salted user, not the one derived from their number
+// alone, so a person whose threads an erasure deleted comes back as a new user.
+func (s *StoreSuite) TestAWhatsAppPersonsFirstThreadIsASaltedUser() {
 	first := &ChannelThread{ChannelID: "thread-first", CustomerID: "acme-app", ConnectorID: WhatsAppConnector,
 		ProviderUnitID: "PNID", ThreadKey: "15550003", ConnectionID: "connection-one"}
 
 	_, err := s.store.ChannelThreads.Link(s.ctx, first)
 
 	s.Require().NoError(err)
-	s.Equal(ChannelAuthorUserID("acme-app", WhatsAppConnector, "PNID", "15550003"), first.PersonUserID())
+	s.NotEmpty(first.PersonSalt)
+	s.NotEqual(ChannelAuthorUserID("acme-app", WhatsAppConnector, "PNID", "15550003"), first.PersonUserID())
 }
 
 // Catches a WhatsApp thread linked before bridge channels orphaned by them: its channel is of
@@ -304,34 +309,10 @@ func (s *StoreSuite) TestAWhatsAppThreadFromBeforeBridgeChannelsKeepsItsAgentCha
 	s.Equal(BridgeChannelType+":thread-fresh", stored.CID())
 }
 
-// Defect: dropping channel_threads_thread in the release that adds the open-thread index broke
-// every router of the release before, which links with ON CONFLICT on the thread's columns and
-// no predicate: Postgres infers no partial index from that. Its link still finds the thread.
-func (s *StoreSuite) TestALinkOfTheReleaseBeforeStillFindsTheThread() {
-	_, err := s.store.ChannelThreads.Link(s.ctx, thread("thread-one", "C0000CHAN:1"))
-	s.Require().NoError(err)
-
-	before := thread("thread-two", "C0000CHAN:1")
-	before.ConnectionID = "connection-two"
-	before.ThreadParts = map[string]string{}
-	_, err = s.store.global.NewInsert().Model(before).
-		On("CONFLICT (customer_id, connector_id, provider_unit_id, thread_key) DO UPDATE").
-		Set("connection_id = EXCLUDED.connection_id").
-		Set("last_inbound_at = EXCLUDED.last_inbound_at").
-		Returning("*").
-		Exec(s.ctx)
-
-	s.Require().NoError(err)
-	s.Equal("thread-one", before.ChannelID)
-	found, err := s.store.ChannelThreads.Get(s.ctx, "thread-one")
-	s.Require().NoError(err)
-	s.Equal("connection-two", found.ConnectionID)
-}
-
-// Defect: while channel_threads_thread stands, a link after the thread's channel closed would
-// try a second row for the thread and fail on it. It keeps the closed channel instead, as the
-// release before does, until the contract migration drops that index.
-func (s *StoreSuite) TestAThreadLinkedAfterItsChannelClosedKeepsItWhileTheFullIndexStands() {
+// Defect: a person writing after Chat froze or deleted their thread channel was written into
+// that closed channel. Once channel_threads_thread is gone, the next link opens a second row on a
+// new channel and the closed row stays, as erasure and notices need it.
+func (s *StoreSuite) TestAThreadLinkedAfterItsChannelClosedGetsANewChannel() {
 	_, err := s.store.ChannelThreads.Link(s.ctx, thread("thread-one", "C0000CHAN:1"))
 	s.Require().NoError(err)
 	s.Require().NoError(s.store.ChannelThreads.SetState(s.ctx, "thread-one", ChannelFrozen, time.Now()))
@@ -340,12 +321,15 @@ func (s *StoreSuite) TestAThreadLinkedAfterItsChannelClosedKeepsItWhileTheFullIn
 	created, err := s.store.ChannelThreads.Link(s.ctx, again)
 
 	s.Require().NoError(err)
-	s.False(created)
-	s.Equal("thread-one", again.ChannelID)
-	s.False(again.ClosedAt.IsZero(), "the closed channel is not reopened")
+	s.True(created)
+	s.Equal("thread-two", again.ChannelID)
+	s.True(again.ClosedAt.IsZero())
 	threads, err := s.store.ChannelThreads.ByThreadKey(s.ctx, "acme-app", "acme", "C0000CHAN:1")
 	s.Require().NoError(err)
-	s.Len(threads, 1)
+	s.Len(threads, 2, "the closed thread is kept")
+	open, err := s.store.ChannelThreads.GetByKey(s.ctx, "acme-app", ChannelThreadKey{ConnectorID: "acme", ProviderUnitID: "T0000TEAM", ThreadKey: "C0000CHAN:1"})
+	s.Require().NoError(err)
+	s.Equal("thread-two", open.ChannelID)
 }
 
 // orders are every order of the events 0 to n-1.
@@ -398,4 +382,165 @@ func (s *StoreSuite) TestEveryArrivalOrderOfFreezesKeepsTheOpenStretchesAndTheLa
 			}
 		}
 	}
+}
+
+// Catches thread-key lookups that scan every thread once channel_threads_thread is dropped. Three
+// lookups need an index: a status of a message sent before the channel closed (GetByKey), every
+// line's threads with a number (ByThreadKey), and an erasure of a thread's rows, closed ones
+// included. The two by key need channel_threads_key; the erasure reads one customer's threads,
+// which channel_threads_retention_idx (customer_id first) serves as well, so the planner may take
+// either and the test asks only that an index narrow it to the customer.
+func (s *StoreSuite) TestAThreadsRowsAreReadByTheirKeyByAnIndex() {
+	for name, query := range map[string]string{
+		"by key":        "SELECT * FROM channel_threads ct WHERE ct.customer_id = 'acme-app' AND ct.connector_id = 'acme' AND ct.provider_unit_id = 'T0000TEAM' AND ct.thread_key = 'C0000CHAN:1' ORDER BY ct.closed_at DESC NULLS FIRST LIMIT 1",
+		"by thread key": "SELECT * FROM channel_threads ct WHERE ct.customer_id = 'acme-app' AND ct.connector_id = 'acme' AND ct.thread_key = 'C0000CHAN:1'",
+		"erasure":       "SELECT * FROM channel_threads ct WHERE ct.customer_id = 'acme-app' AND ct.connector_id = 'acme'",
+	} {
+		var plan []string
+		err := s.store.global.RunInTx(s.ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+			if _, err := tx.ExecContext(ctx, "SET LOCAL enable_seqscan = off"); err != nil {
+				return err
+			}
+			return tx.NewRaw("EXPLAIN " + query).Scan(ctx, &plan)
+		})
+
+		s.Require().NoError(err, name)
+		if name == "erasure" {
+			s.True(slices.ContainsFunc(plan, func(line string) bool {
+				return strings.Contains(line, "Index Cond:") && strings.Contains(line, "customer_id = 'acme-app'")
+			}), "%s: %s", name, strings.Join(plan, "\n"))
+			continue
+		}
+		s.Contains(strings.Join(plan, "\n"), "channel_threads_key", name)
+	}
+}
+
+// RetireAgentThread closes only an open agent thread whose last inbound message is older than
+// before, so a Link that wrote to the thread since, a bridge thread or a closed one is left as is.
+func (s *StoreSuite) TestOnlyAQuietOpenAgentThreadIsRetired() {
+	key := func(t *ChannelThread) ChannelThreadKey {
+		return ChannelThreadKey{ConnectorID: t.ConnectorID, ProviderUnitID: t.ProviderUnitID, ThreadKey: t.ThreadKey}
+	}
+	agent := thread("thread-agent", "C0000CHAN:1")
+	_, err := s.store.ChannelThreads.Link(s.ctx, agent)
+	s.Require().NoError(err)
+	bridged := thread("thread-bridge", "C0000CHAN:2")
+	bridged.Type = BridgeChannelType
+	_, err = s.store.ChannelThreads.Link(s.ctx, bridged)
+	s.Require().NoError(err)
+
+	retired, err := s.store.ChannelThreads.RetireAgentThread(s.ctx, agent.CustomerID, key(agent), time.Now().Add(-24*time.Hour))
+	s.Require().NoError(err)
+	s.False(retired, "written to inside the window")
+	retired, err = s.store.ChannelThreads.RetireAgentThread(s.ctx, bridged.CustomerID, key(bridged), time.Now().Add(time.Minute))
+	s.Require().NoError(err)
+	s.False(retired, "a bridge thread")
+
+	retired, err = s.store.ChannelThreads.RetireAgentThread(s.ctx, agent.CustomerID, key(agent), time.Now().Add(time.Minute))
+	s.Require().NoError(err)
+	s.True(retired)
+	found, err := s.store.ChannelThreads.Get(s.ctx, "thread-agent")
+	s.Require().NoError(err)
+	s.False(found.ClosedAt.IsZero())
+	retired, err = s.store.ChannelThreads.RetireAgentThread(s.ctx, agent.CustomerID, key(agent), time.Now().Add(time.Minute))
+	s.Require().NoError(err)
+	s.False(retired, "closed already")
+}
+
+// Defect: a thread whose channel closed got a new row with no retired salts, or only the latest
+// row's, so erasing a user the person wrote as before reached the new row only if an older row
+// was read first; and an SMS person lost their salt and wrote as the user they had moved away from.
+func (s *StoreSuite) TestAThreadOpenedAfterAClosedOneKeepsItsPersonsSalts() {
+	for _, connector := range []string{WhatsAppConnector, "telnyx"} {
+		s.Run(connector, func() {
+			link := func(channelID string) ChannelThread {
+				thread := &ChannelThread{ChannelID: channelID, CustomerID: "acme-app", ConnectorID: connector,
+					ProviderUnitID: "PNID", ThreadKey: "15550004", ConnectionID: "connection-one"}
+				_, err := s.store.ChannelThreads.Link(s.ctx, thread)
+				s.Require().NoError(err)
+				found, err := s.store.ChannelThreads.Get(s.ctx, thread.ChannelID)
+				s.Require().NoError(err)
+				return found
+			}
+			first := link("thread-salt-" + connector + "-1")
+			set, err := s.store.ChannelThreads.SetPersonSalt(s.ctx, first.ChannelID, first.PersonSalt, "moved")
+			s.Require().NoError(err)
+			s.Require().True(set)
+			s.Require().NoError(s.store.ChannelThreads.SetState(s.ctx, first.ChannelID, ChannelFrozen, time.Now()))
+
+			second := link("thread-salt-" + connector + "-2")
+
+			s.NotEqual(first.ChannelID, second.ChannelID)
+			s.Equal("moved", second.PersonSalt)
+			s.Equal([]string{first.PersonSalt}, second.RetiredPersonSalts)
+
+			// A row a PR 2 router linked during the rollout keeps no retired salts.
+			_, err = s.store.global.ExecContext(s.ctx, "UPDATE channel_threads SET retired_person_salts = '{}' WHERE channel_id = ?", second.ChannelID)
+			s.Require().NoError(err)
+			s.Require().NoError(s.store.ChannelThreads.SetState(s.ctx, second.ChannelID, ChannelFrozen, time.Now()))
+
+			third := link("thread-salt-" + connector + "-3")
+
+			s.Equal("moved", third.PersonSalt)
+			s.Equal([]string{first.PersonSalt}, third.RetiredPersonSalts)
+		})
+	}
+}
+
+// ClaimedElsewhere finds a claim of the message in another channel of the thread only while Claim
+// keeps it, so a delivery a day later is taken again as in the open channel, not sent into a
+// closed one.
+func (s *StoreSuite) TestAClaimIsFoundElsewhereOnlyWhileItIsKept() {
+	closed := thread("thread-claimed-closed", "C0000CHAN:9")
+	_, err := s.store.ChannelThreads.Link(s.ctx, closed)
+	s.Require().NoError(err)
+	key := ChannelThreadKey{ConnectorID: closed.ConnectorID, ProviderUnitID: closed.ProviderUnitID, ThreadKey: closed.ThreadKey}
+	for _, id := range []string{"fresh", "old"} {
+		_, err := s.store.ChannelThreadMessages.Claim(s.ctx, closed.ChannelID, ClaimInbound, id)
+		s.Require().NoError(err)
+	}
+	_, err = s.store.global.ExecContext(s.ctx, `UPDATE channel_thread_messages SET created_at = now() - interval '25 hours'
+		WHERE channel_id = ? AND message_id = 'old'`, closed.ChannelID)
+	s.Require().NoError(err)
+
+	found, err := s.store.ChannelThreadMessages.ClaimedElsewhere(s.ctx, closed.CustomerID, key, ClaimInbound, "fresh", "")
+	s.Require().NoError(err)
+	s.Equal(closed.ChannelID, found)
+	found, err = s.store.ChannelThreadMessages.ClaimedElsewhere(s.ctx, closed.CustomerID, key, ClaimInbound, "old", "")
+	s.Require().NoError(err)
+	s.Empty(found, "past channelMessageKeep")
+	found, err = s.store.ChannelThreadMessages.ClaimedElsewhere(s.ctx, closed.CustomerID, key, ClaimInbound, "fresh", closed.ChannelID)
+	s.Require().NoError(err)
+	s.Empty(found, "the channel left out")
+}
+
+// Defect: after the person's thread moved to a new channel, the closed row kept its own last
+// inbound, so a task scheduled in the old channel found the reply window closed while the person
+// wrote in the new one. A closed row reads the person's latest inbound, of its own key alone.
+func (s *StoreSuite) TestAClosedThreadReadsItsPersonsLatestInbound() {
+	link := func(channelID string) {
+		_, err := s.store.ChannelThreads.Link(s.ctx, &ChannelThread{ChannelID: channelID, CustomerID: "acme-app",
+			ConnectorID: WhatsAppConnector, ProviderUnitID: "PNID", ThreadKey: "15550005", ConnectionID: "connection-one"})
+		s.Require().NoError(err)
+	}
+	link("thread-inbound-old")
+	_, err := s.store.global.ExecContext(s.ctx,
+		"UPDATE channel_threads SET last_inbound_at = now() - interval '25 hours' WHERE channel_id = 'thread-inbound-old'")
+	s.Require().NoError(err)
+	s.Require().NoError(s.store.ChannelThreads.SetState(s.ctx, "thread-inbound-old", ChannelFrozen, time.Now()))
+	link("thread-inbound-new")
+	open, err := s.store.ChannelThreads.Get(s.ctx, "thread-inbound-new")
+	s.Require().NoError(err)
+	// The same number on another line of the customer is another person's thread, written later.
+	_, err = s.store.ChannelThreads.Link(s.ctx, &ChannelThread{ChannelID: "thread-inbound-elsewhere", CustomerID: "acme-app",
+		ConnectorID: WhatsAppConnector, ProviderUnitID: "PNID-2", ThreadKey: "15550005", ConnectionID: "connection-one"})
+	s.Require().NoError(err)
+	_, err = s.store.global.ExecContext(s.ctx,
+		"UPDATE channel_threads SET last_inbound_at = now() + interval '1 hour' WHERE channel_id = 'thread-inbound-elsewhere'")
+	s.Require().NoError(err)
+
+	old, err := s.store.ChannelThreads.Get(s.ctx, "thread-inbound-old")
+
+	s.Require().NoError(err)
+	s.WithinDuration(open.LastInboundAt, old.LastInboundAt, time.Millisecond)
 }

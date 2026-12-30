@@ -5,6 +5,7 @@ package chatbridge_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -752,4 +753,33 @@ func (s *DeliverSuite) TestAMessageFromTheThreadsPersonIsIgnored() {
 	s.Require().NoError(err)
 	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, answer)
 	s.Empty(s.queued())
+}
+
+// Defect: a channel unfrozen after the person's next message opened a new one stayed closed with
+// nothing said, so staff wrote there to nobody. Staff are told, and each message there is
+// IGNORED, which Chat marks.
+func (s *DeliverSuite) TestAnUnfreezeAfterThePersonMovedOnTellsStaffAndIgnoresTheirMessages() {
+	cid := s.linked(servedApp)
+	_, channel, _ := strings.Cut(cid, ":")
+	old, err := s.Store.ChannelThreads.Get(s.Ctx, channel)
+	s.Require().NoError(err)
+	freeze := channelEvent(cid, &bridgev1.ChannelFrozen{Frozen: true})
+	s.deliverInTurn(freeze)
+	created, err := s.Store.ChannelThreads.Link(s.Ctx, &store.ChannelThread{
+		ChannelID: uuid.NewString(), CustomerID: old.CustomerID, ConnectorID: old.ConnectorID,
+		ProviderUnitID: old.ProviderUnitID, ThreadKey: old.ThreadKey, ConnectionID: old.ConnectionID, StreamAppPK: old.StreamAppPK,
+	})
+	s.Require().NoError(err)
+	s.Require().True(created, "the person's next message opened a new channel")
+	id := uuid.NewString()
+
+	unfrozen, err := s.deliver(s.at(cid, &bridgev1.ChannelFrozen{Frozen: false}, freeze, 1000))
+	s.Require().NoError(err)
+	written, err := s.deliver(s.at(cid, &bridgev1.MessageNew{MessageId: id}, freeze, 2000))
+	s.Require().NoError(err)
+
+	s.Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, unfrozen)
+	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, written, "the channel stays closed")
+	s.Eventually(func() bool { return slices.Contains(s.events.of(channel), "open elsewhere") }, 5*time.Second, 10*time.Millisecond)
+	s.Contains(s.events.of(channel), "open elsewhere") // names what was recorded, should the wait fail
 }

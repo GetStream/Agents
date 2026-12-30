@@ -78,7 +78,7 @@ func userBridgeOf(ctx context.Context, db bun.IDB, appID string, streamApp *int6
 	}
 	known := slices.Collect(maps.Keys(addresses))
 	// A user the bridge writes as is "<connector>-<digest>" (ChannelAuthorUserID), and the
-	// digest has no "-". Equality on the connector uses channel_threads_thread (customer_id,
+	// digest has no "-". Equality on the connector uses channel_threads_key (customer_id,
 	// connector_id, ...), where a starts_with on the column scanned every thread of the customer.
 	connector := ""
 	if cut := strings.LastIndex(userID, "-"); cut > 0 {

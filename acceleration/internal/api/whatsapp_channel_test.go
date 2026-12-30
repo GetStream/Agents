@@ -2324,6 +2324,74 @@ func (s *WhatsAppChannelSuite) TestALinkedThreadsMessageIsTakenWhileStreamCannot
 	s.took(2) // the reply to it leaves before the next test's provider is in place
 }
 
+// Defect: a WhatsApp thread linked to an agent channel before its app was bridged stayed there,
+// and Chat sends no staff events of an agent channel, so staff could never reach the person.
+// Once its 24-hour window has closed, the person's next message opens a bridge channel; inside
+// the window the conversation stays where it is.
+func (s *WhatsAppChannelSuite) TestALegacyAgentThreadMovesToABridgeChannelAfterItsWindow() {
+	ctx := context.Background()
+	link := func(person string) string {
+		channel := "thread-" + s.utils.uuid()
+		_, err := s.store.ChannelThreads.Link(ctx, &store.ChannelThread{
+			ChannelID: channel, CustomerID: s.customerID(), ConnectorID: store.WhatsAppConnector, ProviderUnitID: s.unit,
+			ThreadKey: person, ThreadParts: map[string]string{"from": person}, ConnectionID: s.connection.ID, StreamAppPK: 1,
+			Type: streamapp.AgentChannelType,
+		})
+		s.Require().NoError(err)
+		return channel
+	}
+	quiet, active := s.digits(), s.digits()
+	old := link(quiet)
+	s.pastTheWindow(old)
+	kept := link(active)
+
+	s.Equal(http.StatusOK, s.deliver(s.received(s.unit, quiet, "hello again")))
+	s.Equal(http.StatusOK, s.deliver(s.received(s.unit, active, "one more thing")))
+	s.settled()
+
+	moved, err := s.store.ChannelThreads.Get(ctx, s.threadChannel(quiet))
+	s.Require().NoError(err)
+	s.NotEqual(old, moved.ChannelID)
+	s.Equal(store.BridgeChannelType, moved.ChannelType())
+	s.Equal(kept, s.threadChannel(active), "inside its window the conversation stays")
+	sent := s.took(2)
+	s.ElementsMatch([]string{"+" + quiet, "+" + active}, []string{sent[0].to, sent[1].to}, "both are answered")
+}
+
+// Defect: a Stream outage while an old agent thread moved kept it in place and marked it written
+// to now, so it stayed in its agent channel for another window. Its message fails for Meta to
+// deliver again, and the next delivery moves it.
+func (s *WhatsAppChannelSuite) TestAnOldAgentThreadThatStreamCannotTypeMovesOnTheNextDelivery() {
+	ctx := context.Background()
+	person := s.digits()
+	old := "thread-" + s.utils.uuid()
+	_, err := s.store.ChannelThreads.Link(ctx, &store.ChannelThread{
+		ChannelID: old, CustomerID: s.customerID(), ConnectorID: store.WhatsAppConnector, ProviderUnitID: s.unit,
+		ThreadKey: person, ThreadParts: map[string]string{"from": person}, ConnectionID: s.connection.ID, StreamAppPK: 1,
+		Type: streamapp.AgentChannelType,
+	})
+	s.Require().NoError(err)
+	s.pastTheWindow(old)
+	options := s.channelBridgeOptions(slog.New(slog.DiscardHandler))
+	options.Stream = streamapp.NewClients(s.apps, streamapp.ClientsOptions{})
+	fresh, err := channelbridge.New(options)
+	s.Require().NoError(err)
+	kept := s.router.channelBridge
+	s.serveWith(fresh)
+	body := s.received(s.unit, person, "hello again")
+	s.chat.Fail(http.MethodGet, "/api/v2/app")
+
+	s.NotEqual(http.StatusOK, s.deliver(body), "left for Meta to deliver again")
+	s.Equal(old, s.threadChannel(person))
+
+	s.chat.Heal(http.MethodGet, "/api/v2/app")
+	s.router.channelBridge = kept
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+	s.settled()
+	s.NotEqual(old, s.threadChannel(person), "moved on the next delivery")
+	s.took(1)
+}
+
 // Catches a new WhatsApp thread written into a bridge channel on a deployment without ChatBridge
 // (chat.bridge_addr): nothing there creates that channel type or sends its staff events, so an
 // app without a safe bridge type would stop being answered. The thread stays in an agent channel.
@@ -2357,4 +2425,69 @@ func (s *WhatsAppChannelSuite) serveWith(bridge *channelbridge.Bridge) {
 		s.router.channelBridge = kept
 		bridge.Close()
 	})
+}
+
+// useFreshBridge puts in a bridge of its own until the test ends, whose Stream clients have not
+// kept what an app held before.
+func (s *WhatsAppChannelSuite) useFreshBridge() {
+	options := s.channelBridgeOptions(slog.New(slog.DiscardHandler))
+	options.Stream = streamapp.NewClients(s.apps, streamapp.ClientsOptions{})
+	fresh, err := channelbridge.New(options)
+	s.Require().NoError(err)
+	s.serveWith(fresh)
+}
+
+// linkAgentThread links person's thread to a new agent channel, as a release before bridge
+// channels did, quiet past its window.
+func (s *WhatsAppChannelSuite) linkAgentThread(person string) string {
+	channel := "thread-" + s.utils.uuid()
+	_, err := s.store.ChannelThreads.Link(context.Background(), &store.ChannelThread{
+		ChannelID: channel, CustomerID: s.customerID(), ConnectorID: store.WhatsAppConnector, ProviderUnitID: s.unit,
+		ThreadKey: person, ThreadParts: map[string]string{"from": person}, ConnectionID: s.connection.ID, StreamAppPK: 1,
+		Type: streamapp.AgentChannelType,
+	})
+	s.Require().NoError(err)
+	s.pastTheWindow(channel)
+	return channel
+}
+
+// Only an agent thread may move: a quiet bridge thread's message asks Stream nothing, so it is
+// taken while Stream fails.
+func (s *WhatsAppChannelSuite) TestAQuietBridgeThreadIsTakenWhileStreamCannotSayTheTypes() {
+	person := s.digits()
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "hello")))
+	s.took(1)
+	channel := s.threadChannel(person)
+	s.pastTheWindow(channel)
+	s.useFreshBridge()
+	s.chat.Fail(http.MethodGet, "/api/v2/app")
+	s.T().Cleanup(func() { s.chat.Heal(http.MethodGet, "/api/v2/app") })
+
+	s.Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "one more thing")))
+
+	s.Equal(channel, s.threadChannel(person))
+	s.chat.Heal(http.MethodGet, "/api/v2/app")
+	s.took(2) // the reply to it leaves before the next test's provider is in place
+}
+
+// A quiet agent thread on an app without the bridge type stays in its channel: moving it would
+// only open another agent channel.
+func (s *WhatsAppChannelSuite) TestAQuietAgentThreadOfAnAppWithoutTheBridgeTypeStays() {
+	bound, err := s.stream.ForApp(context.Background(), s.customerID(), 1)
+	s.Require().NoError(err)
+	key := bound.Identity.APIKey
+	app := s.chat.AppFor(key)
+	s.T().Cleanup(func() { s.chat.SetAppFor(key, app) })
+	without := app
+	without.ChannelTypes = maps.Clone(app.ChannelTypes)
+	delete(without.ChannelTypes, store.BridgeChannelType)
+	s.chat.SetAppFor(key, without)
+	s.useFreshBridge()
+	person := s.digits()
+	channel := s.linkAgentThread(person)
+
+	s.Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "hello again")))
+
+	s.Equal(channel, s.threadChannel(person))
+	s.took(1)
 }

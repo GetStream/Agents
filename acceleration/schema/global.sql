@@ -159,6 +159,7 @@ TABLE audit_log
     CREATE INDEX audit_log_resource_idx ON public.audit_log USING btree (customer_id, resource_type, created_at DESC, id DESC)
 
 TABLE bridge_messages
+    channel_id text
     chat_message_id text NOT NULL
     created_at timestamp with time zone NOT NULL DEFAULT now()
     customer_id text NOT NULL
@@ -460,10 +461,10 @@ TABLE channel_threads
     thread_parts jsonb NOT NULL DEFAULT '{}'::jsonb
     unfrozen_at timestamp with time zone
     CONSTRAINT channel_threads_pkey PRIMARY KEY (channel_id)
+    CREATE INDEX channel_threads_key ON public.channel_threads USING btree (customer_id, connector_id, provider_unit_id, thread_key)
     CREATE INDEX channel_threads_last_inbound_idx ON public.channel_threads USING btree (last_inbound_at)
     CREATE UNIQUE INDEX channel_threads_open_thread ON public.channel_threads USING btree (customer_id, connector_id, provider_unit_id, thread_key) WHERE (closed_at IS NULL)
     CREATE INDEX channel_threads_retention_idx ON public.channel_threads USING btree (customer_id, GREATEST(created_at, last_inbound_at))
-    CREATE UNIQUE INDEX channel_threads_thread ON public.channel_threads USING btree (customer_id, connector_id, provider_unit_id, thread_key)
 
 TABLE channel_turns
     cid text NOT NULL

@@ -21,6 +21,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatbridge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatbridge/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
@@ -956,6 +957,228 @@ func (s *WhatsAppChannelSuite) TestThePersonsChatUserIsNotNamedByTheirNumber() {
 	}
 }
 
+// Defect: a person writing after Chat froze or deleted their thread channel was written into
+// that closed channel, which staff no longer see. The closed thread lets go of the number: the
+// next message opens a new thread channel, and unfreezing the old one afterwards takes nothing
+// back from the new one.
+func (s *WhatsAppChannelSuite) TestAPersonWritingAfterTheirChannelClosedGetsANewOne() {
+	ctx := context.Background()
+	person := s.digits()
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "Hi")))
+	first := s.threadChannel(person)
+	closedAt := time.Now()
+	s.Require().NoError(s.store.ChannelThreads.SetState(ctx, first, store.ChannelFrozen, closedAt))
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "Hello again")))
+
+	second := s.threadChannel(person)
+	s.NotEqual(first, second)
+	thread, err := s.store.ChannelThreads.Get(ctx, second)
+	s.Require().NoError(err)
+	s.writtenText(thread, "Hello again")
+	before, err := s.store.ChannelThreads.Get(ctx, first)
+	s.Require().NoError(err)
+	s.Equal(before.PersonUserID(), thread.PersonUserID(), "the same Chat user")
+	for _, message := range s.chat.Stored(first) {
+		s.NotEqual("Hello again", message["text"])
+	}
+	s.Require().ErrorIs(s.store.ChannelThreads.SetState(ctx, first, store.ChannelOpen, closedAt.Add(time.Second)), store.ErrOpenElsewhere)
+	s.Equal(second, s.threadChannel(person))
+}
+
+// Defect: Meta delivering again a message taken before its channel closed opened a new channel,
+// or was taken again in the one the person opened since, and answered there again, since its
+// claim was on the closed channel. It is dropped as a retry, before and after the person writes
+// again.
+func (s *WhatsAppChannelSuite) TestAMessageDeliveredAgainAfterItsChannelClosedIsTakenOnce() {
+	ctx := context.Background()
+	person := s.digits()
+	key := store.ChannelThreadKey{ConnectorID: store.WhatsAppConnector, ProviderUnitID: s.unit, ThreadKey: person}
+	body := s.received(s.unit, person, "Hi")
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+	first := s.threadChannel(person)
+	s.took(1)
+	s.Require().NoError(s.store.ChannelThreads.SetState(ctx, first, store.ChannelFrozen, time.Now()))
+
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+	s.settled()
+	latest, err := s.store.ChannelThreads.GetByKey(ctx, s.customerID(), key)
+	s.Require().NoError(err)
+	s.Equal(first, latest.ChannelID, "no channel opened after the closed one")
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "Hello again")))
+	second := s.threadChannel(person)
+	s.Require().NotEqual(first, second)
+	s.took(2)
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+	s.settled()
+
+	s.Equal(2, strings.Count(s.logged.String(), "dropped a retried inbound message"), "each retry is handled, as a retry")
+	for _, message := range s.chat.Stored(second) {
+		s.NotEqual("Hi", message["text"])
+	}
+	s.Never(func() bool { return len(s.meta.sent()) > 2 }, dropped, 20*time.Millisecond)
+}
+
+// Catches a status of a staff message sent before its channel closed acting on the channel the
+// thread opened after, or written into the closed one, which Chat may refuse: the failure is
+// recorded on the message and marks it not delivered, and no notice is written into either
+// channel. Also catches a failure that leaves the message unmarked.
+func (s *WhatsAppChannelSuite) TestAStatusOfAMessageSentBeforeItsChannelClosedIsOnlyRecorded() {
+	ctx := context.Background()
+	thread, _ := s.staffThread()
+	id := s.staffWritten(thread, "We ship it in blue.")
+	s.Require().NoError(s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: id, Text: "We ship it in blue."})))
+	s.took(2)
+	s.Require().NoError(s.store.ChannelThreads.SetState(ctx, thread.ChannelID, store.ChannelFrozen, time.Now()))
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, thread.ThreadKey, "Hello again")))
+	next := s.threadChannel(thread.ThreadKey)
+	s.Require().NotEqual(thread.ChannelID, next)
+
+	wamid := s.meta.sentID(2)
+
+	s.Equal(http.StatusOK, s.deliver(s.statusOf(wamid, "failed", 131026)))
+
+	stored, err := s.store.BridgeMessages.Get(ctx, thread.CustomerID, wamid)
+	s.Require().NoError(err)
+	s.Equal("failed", stored.Status)
+	quoting := func(channel string) (n int) {
+		for _, notice := range s.notices(channel) {
+			if notice["quoted_message_id"] == id {
+				n++
+			}
+		}
+		return n
+	}
+	s.Zero(quoting(thread.ChannelID))
+	s.Zero(quoting(next))
+	s.Equal(map[string]any{"status": "not_delivered", "reason": "131026"}, s.bridgeDelivery(thread, id),
+		"the message itself says WhatsApp did not deliver it")
+}
+
+// A delivered or read status of a message whose channel froze sets no read or delivered mark: not
+// in that channel, and not in the new channel the person's thread moved to. Catches a closed check
+// that covers failed statuses only.
+func (s *WhatsAppChannelSuite) TestAReadOrDeliveredStatusOfAMessageWhoseChannelClosedMarksNoChannel() {
+	ctx := context.Background()
+	thread, _ := s.staffThread()
+	id := s.staffWritten(thread, "We ship it in blue.")
+	s.Require().NoError(s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: id, Text: "We ship it in blue."})))
+	s.took(2)
+	s.Require().NoError(s.store.ChannelThreads.SetState(ctx, thread.ChannelID, store.ChannelFrozen, time.Now()))
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, thread.ThreadKey, "Hello again")))
+	next, err := s.store.ChannelThreads.Get(ctx, s.threadChannel(thread.ThreadKey))
+	s.Require().NoError(err)
+	s.Require().NotEqual(thread.ChannelID, next.ChannelID)
+	wamid := s.meta.sentID(2)
+
+	status := func() string {
+		stored, err := s.store.BridgeMessages.Get(ctx, thread.CustomerID, wamid)
+		s.Require().NoError(err)
+		return stored.Status
+	}
+
+	s.Equal(http.StatusOK, s.deliver(s.statusOf(wamid, "delivered", 0)))
+	s.Equal("delivered", status())
+	s.Equal(http.StatusOK, s.deliver(s.statusOf(wamid, "read", 0)))
+	s.Equal("read", status())
+
+	s.Empty(s.marks(thread))
+	s.Empty(s.marks(next))
+	s.Nil(s.bridgeDelivery(thread, id), "a delivered or read status does not mark the message undelivered")
+}
+
+// A row an older router wrote has no channel_id. When the channel of its thread froze, a failed
+// status of that row's message writes no notice. Catches a closed check that covers only rows
+// with a channel_id.
+func (s *WhatsAppChannelSuite) TestAFailedStatusOfARowWithoutAChannelInAClosedChannelWritesNoNotice() {
+	ctx := context.Background()
+	thread, _ := s.staffThread()
+	id := s.staffWritten(thread, "We ship it in blue.")
+	s.Require().NoError(s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: id, Text: "We ship it in blue."})))
+	s.took(2)
+	wamid := s.meta.sentID(2)
+	_, err := s.store.GlobalDB().ExecContext(ctx, "UPDATE bridge_messages SET channel_id = NULL WHERE wamid = ?", wamid)
+	s.Require().NoError(err)
+	s.Require().NoError(s.store.ChannelThreads.SetState(ctx, thread.ChannelID, store.ChannelFrozen, time.Now()))
+
+	s.Equal(http.StatusOK, s.deliver(s.statusOf(wamid, "failed", 131026)))
+
+	for _, notice := range s.notices(thread.ChannelID) {
+		s.NotEqual(id, notice["quoted_message_id"], "no notice quotes the message")
+	}
+	stored, err := s.store.BridgeMessages.Get(ctx, thread.CustomerID, wamid)
+	s.Require().NoError(err)
+	s.Equal("failed", stored.Status)
+	s.Equal(map[string]any{"status": "not_delivered", "reason": "131026"}, s.bridgeDelivery(thread, id))
+}
+
+// A STOP after the person's channel closed is announced in their open channel alone: staff no
+// longer write in the closed one. Catches the notice written into every row of the key.
+func (s *WhatsAppChannelSuite) TestAnOptOutIsNotAnnouncedInAClosedChannel() {
+	ctx := context.Background()
+	person := s.digits()
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "Hi")))
+	first := s.threadChannel(person)
+	s.Require().NoError(s.store.ChannelThreads.SetState(ctx, first, store.ChannelFrozen, time.Now()))
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "Hello again")))
+	next := s.threadChannel(person)
+	s.Require().NotEqual(first, next)
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "STOP")))
+	s.settled()
+
+	s.Equal([]string{optedOutNotice}, s.noticeTexts(next))
+	s.NotContains(s.noticeTexts(first), optedOutNotice)
+}
+
+// An agent's reply to a message of a channel that froze, finishing after the person's STOP, is
+// refused as opted out and writes no notice into the frozen channel. Catches the refusal notice
+// written without the closed check the opt-out announcement has.
+func (s *WhatsAppChannelSuite) TestARefusedLateReplyAnnouncesNothingInAClosedChannel() {
+	ctx := context.Background()
+	person := s.digits()
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "Hi")))
+	first := s.threadChannel(person)
+	s.Require().NoError(s.store.ChannelThreads.SetState(ctx, first, store.ChannelFrozen, time.Now()))
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "Hello again")))
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "STOP")))
+	s.settled()
+	closed, err := s.store.ChannelThreads.Get(ctx, first)
+	s.Require().NoError(err)
+
+	_ = s.bridge.(*channelbridge.Bridge).Send(conversation.FinishedReply{
+		Customer: s.customerID(), CID: closed.CID(), MessageID: s.utils.uuid(), Text: "Here is your answer.",
+	})
+
+	s.NotContains(s.noticeTexts(first), optedOutNotice)
+}
+
+// An agent's reply to a message of a channel that froze, refused because its window closed,
+// writes no window notice into the frozen channel. Catches a closed check on the opt-out notice
+// alone.
+func (s *WhatsAppChannelSuite) TestAReplyPastTheWindowAnnouncesNothingInAClosedChannel() {
+	ctx := context.Background()
+	person := s.digits()
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "Hi")))
+	first := s.threadChannel(person)
+	s.Require().NoError(s.store.ChannelThreads.SetState(ctx, first, store.ChannelFrozen, time.Now()))
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "Hello again")))
+	s.settled()
+	// The window is the person's: a closed row reads their latest inbound on any row of the key.
+	s.pastTheWindow(first)
+	s.pastTheWindow(s.threadChannel(person))
+	closed, err := s.store.ChannelThreads.Get(ctx, first)
+	s.Require().NoError(err)
+
+	err = s.bridge.(*channelbridge.Bridge).Send(conversation.FinishedReply{
+		Customer: s.customerID(), CID: closed.CID(), MessageID: s.utils.uuid(), Text: "Here is your answer.",
+	})
+
+	s.Require().ErrorIs(err, channelbridge.ErrOutsideWindow, "the reply reaches the window refusal")
+	s.NotContains(s.noticeTexts(first), windowClosedNotice)
+}
+
 // Defect: Chat never learned when the person's 24-hour window ends, so staff could not see it.
 // Each message the person writes sets bridge.window_expires_at on their member of the thread
 // channel to 24 hours after it, the end the Router sends by.
@@ -984,6 +1207,28 @@ func (s *WhatsAppChannelSuite) TestEachMessageMovesTheWindowsEndOnThePersonsMemb
 	s.Require().Eventually(func() bool { return ends().After(first) }, settleFor, 10*time.Millisecond)
 }
 
+// Defect: after Chat hard-deleted a WhatsApp person's user and the router erased their thread,
+// the person writing again was written under the same user id, derived from their number alone,
+// and, the id known to the router already, with no name. Erasure unlinks: the returning person is
+// a new user, named from their WhatsApp profile.
+func (s *WhatsAppChannelSuite) TestAPersonWritingAfterTheirErasureIsANewNamedUser() {
+	ctx := context.Background()
+	thread, _ := s.staffThread()
+	old := thread.PersonUserID()
+	s.Require().NoError(s.userDeleted(thread, old))
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, thread.ThreadKey, "I'm back")))
+
+	channel := s.threadChannel(thread.ThreadKey)
+	now, err := s.store.ChannelThreads.Get(ctx, channel)
+	s.Require().NoError(err)
+	s.NotEqual(old, now.PersonUserID(), "the erased person's id is never used again")
+	s.Equal(now.PersonUserID(), s.writtenText(now, "I'm back")["user_id"])
+	user, ok := s.chat.User(now.PersonUserID())
+	s.Require().True(ok)
+	s.Equal("Sheena Nelson", user["name"])
+}
+
 // Defect: a message racing the person's own STOP never reached Chat, so staff lost the person's
 // last words. Whichever is taken first, both are written into the channel.
 func (s *WhatsAppChannelSuite) TestAMessageRacingItsStopStillReachesStaff() {
@@ -1004,4 +1249,3 @@ func (s *WhatsAppChannelSuite) TestAMessageRacingItsStopStillReachesStaff() {
 		s.writtenText(thread, "STOP")
 	}
 }
-

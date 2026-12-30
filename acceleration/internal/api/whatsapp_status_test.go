@@ -85,8 +85,13 @@ func person(thread store.ChannelThread) string {
 // queuedBridge is a bridge like the suite's whose statuses are queued on runner, which the test
 // runs by hand, as the async worker runs them in production.
 func (s *WhatsAppChannelSuite) queuedBridge() (*channelbridge.Bridge, *taskstest.Runner) {
+	return s.queuedBridgeLogging(slog.New(slog.DiscardHandler))
+}
+
+// queuedBridgeLogging is queuedBridge writing its logs to logger.
+func (s *WhatsAppChannelSuite) queuedBridgeLogging(logger *slog.Logger) (*channelbridge.Bridge, *taskstest.Runner) {
 	runner := taskstest.New(s.T(), taskstest.Manual())
-	options := s.channelBridgeOptions(slog.New(slog.DiscardHandler))
+	options := s.channelBridgeOptions(logger)
 	options.Tasks = tasks.NewManager(runner)
 	bridge, err := channelbridge.New(options)
 	s.Require().NoError(err)
@@ -579,4 +584,141 @@ func (s *WhatsAppChannelSuite) TestAResendAfterTheChannelClosedSendsNothing() {
 	s.Require().NoError(runner.Drain(context.Background()))
 
 	s.Len(s.meta.sent(), 2, "only the person's answer and the first send")
+}
+
+// Defect: in a closed channel the not-delivered mark is staff's only sign of a failed send, yet
+// a Chat error while setting it was only logged and the status task ended, so the message never
+// said it. The task fails and its retry sets the mark.
+func (s *WhatsAppChannelSuite) TestAFailedStatusInAClosedChannelSetsItsMarkOnARetry() {
+	bridge, runner := s.queuedBridge()
+	thread, id, wamid := s.sentStaffMessage()
+	s.Require().NoError(s.store.ChannelThreads.SetState(context.Background(), thread.ChannelID, store.ChannelFrozen, time.Now()))
+	s.chat.Fail(http.MethodGet, "/messages/"+id)
+	defer s.chat.Heal(http.MethodGet, "/messages/"+id)
+
+	s.Require().NoError(bridge.Statuses(context.Background(), s.customerID(), s.statusOf(wamid, "failed", 131026)))
+	first, ran := runner.RunNext(context.Background())
+	s.Require().True(ran)
+	s.Require().Error(first.Err)
+	s.Require().False(first.SkippedRetry)
+	s.Nil(s.bridgeDelivery(thread, id))
+	s.chat.Heal(http.MethodGet, "/messages/"+id)
+	runner.Advance(time.Hour)
+	second, ran := runner.RunNext(context.Background())
+
+	s.Require().True(ran)
+	s.NoError(second.Err)
+	s.Equal(map[string]any{"status": "not_delivered", "reason": "131026"}, s.bridgeDelivery(thread, id))
+}
+
+// A failure that fails the whole business account is logged at ERROR in a closed channel too, so
+// a restricted or unpaid account is not hidden behind frozen channels.
+func (s *WhatsAppChannelSuite) TestAnAccountFailureInAClosedChannelIsLogged() {
+	thread, id, wamid := s.sentStaffMessage()
+	s.Require().NoError(s.store.ChannelThreads.SetState(context.Background(), thread.ChannelID, store.ChannelFrozen, time.Now()))
+
+	s.Equal(http.StatusOK, s.deliver(s.statusOf(wamid, "failed", 131031)))
+
+	s.Eventually(func() bool {
+		for _, line := range strings.Split(s.logged.String(), "\n") {
+			if strings.Contains(line, "level=ERROR") && strings.Contains(line, "fails the whole business account") &&
+				strings.Contains(line, "message="+id) {
+				return true
+			}
+		}
+		return false
+	}, 5*time.Second, 10*time.Millisecond)
+	s.Equal(map[string]any{"status": "not_delivered", "reason": "131031"}, s.bridgeDelivery(thread, id))
+}
+
+// An account failure whose mark Chat failed is logged once, not again on the status task's retry.
+func (s *WhatsAppChannelSuite) TestAnAccountFailureInAClosedChannelIsLoggedOnceAcrossRetries() {
+	logged := &lockedLog{}
+	bridge, runner := s.queuedBridgeLogging(slog.New(slog.NewTextHandler(logged, nil)))
+	thread, id, wamid := s.sentStaffMessage()
+	s.Require().NoError(s.store.ChannelThreads.SetState(context.Background(), thread.ChannelID, store.ChannelFrozen, time.Now()))
+	s.chat.Fail(http.MethodGet, "/messages/"+id)
+	defer s.chat.Heal(http.MethodGet, "/messages/"+id)
+
+	s.Require().NoError(bridge.Statuses(context.Background(), s.customerID(), s.statusOf(wamid, "failed", 131031)))
+	first, ran := runner.RunNext(context.Background())
+	s.Require().True(ran)
+	s.Require().Error(first.Err)
+	s.chat.Heal(http.MethodGet, "/messages/"+id)
+	runner.Advance(time.Hour)
+	second, ran := runner.RunNext(context.Background())
+
+	s.Require().True(ran)
+	s.NoError(second.Err)
+	s.Equal(1, strings.Count(logged.String(), "fails the whole business account"))
+}
+
+// An account failure is logged even when the attempt that applies it is a retry: here the status
+// came before its wamid was recorded, so its first attempt ended before the closed check.
+func (s *WhatsAppChannelSuite) TestAnAccountFailureAppliedOnARetryIsLogged() {
+	logged := &lockedLog{}
+	bridge, runner := s.queuedBridgeLogging(slog.New(slog.NewTextHandler(logged, nil)))
+	thread, _ := s.staffThread()
+	id := s.staffWritten(thread, "We ship it in blue.")
+	s.Require().NoError(s.store.ChannelThreads.SetState(context.Background(), thread.ChannelID, store.ChannelFrozen, time.Now()))
+
+	s.Require().NoError(bridge.Statuses(context.Background(), s.customerID(), s.statusOf("wamid.account", "failed", 131031)))
+	first, ran := runner.RunNext(context.Background())
+	s.Require().True(ran)
+	s.Require().ErrorIs(first.Err, store.ErrNoBridgeMessage)
+	s.Require().NoError(s.store.BridgeMessages.Insert(context.Background(), &store.BridgeMessage{
+		WAMID: "wamid.account", CustomerID: thread.CustomerID, ChatMessageID: id, PhoneNumberID: thread.ProviderUnitID,
+		Recipient: "+" + thread.ThreadKey, ChannelID: thread.ChannelID,
+	}))
+	runner.Advance(bridgetasks.StatusPendingWait)
+	second, ran := runner.RunNext(context.Background())
+
+	s.Require().True(ran)
+	s.NoError(second.Err)
+	s.Equal(1, strings.Count(logged.String(), "fails the whole business account"))
+	s.Equal(map[string]any{"status": "not_delivered", "reason": "131031"}, s.bridgeDelivery(thread, id))
+}
+
+// An account failure whose mark Chat refuses for good is still logged once, on that attempt.
+func (s *WhatsAppChannelSuite) TestAnAccountFailureWhoseMarkIsRefusedIsLogged() {
+	s.Equal([]int{1}, s.accountFailureLogsWhileMarkingFails(http.StatusNotFound))
+}
+
+// An account failure whose mark keeps failing is still logged once, on the last retry alone.
+func (s *WhatsAppChannelSuite) TestAnAccountFailureWhoseMarkKeepsFailingIsLoggedOnTheLastRetry() {
+	s.Equal([]int{0, 0, 0, 1}, s.accountFailureLogsWhileMarkingFails(http.StatusInternalServerError))
+}
+
+// accountFailureLogsWhileMarkingFails runs an account failure of a message in a closed channel
+// while Chat answers its mark with status, to the end of its retries, and returns the ERROR logs
+// of it after each attempt.
+func (s *WhatsAppChannelSuite) accountFailureLogsWhileMarkingFails(status int) []int {
+	logged := &lockedLog{}
+	bridge, runner := s.queuedBridgeLogging(slog.New(slog.NewTextHandler(logged, nil)))
+	thread, id, wamid := s.sentStaffMessage()
+	s.Require().NoError(s.store.ChannelThreads.SetState(context.Background(), thread.ChannelID, store.ChannelFrozen, time.Now()))
+	s.chat.FailWith(http.MethodGet, "/messages/"+id, status)
+	defer s.chat.Heal(http.MethodGet, "/messages/"+id)
+	errorLogs := func() (n int) {
+		for _, line := range strings.Split(logged.String(), "\n") {
+			if strings.Contains(line, "level=ERROR") && strings.Contains(line, "fails the whole business account") {
+				n++
+			}
+		}
+		return n
+	}
+
+	s.Require().NoError(bridge.Statuses(context.Background(), s.customerID(), s.statusOf(wamid, "failed", 131031)))
+	var logs []int
+	for {
+		if _, ran := runner.RunNext(context.Background()); !ran {
+			break
+		}
+		logs = append(logs, errorLogs())
+		runner.Advance(time.Hour)
+	}
+
+	s.Require().Zero(runner.PendingCount())
+	s.Require().Nil(s.bridgeDelivery(thread, id))
+	return logs
 }
