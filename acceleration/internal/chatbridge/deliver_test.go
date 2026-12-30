@@ -176,6 +176,21 @@ func (q *probingQueue) Publish(ctx context.Context, t tasks.Task, opts ...tasks.
 
 // Catches a key recorded before its task is queued: a router that stops between the two would
 // answer Chat's retry DUPLICATE, and the event would never be sent.
+// Catches a key space shared by every event of an app: a reaction and a message of one channel
+// that Chat sent with the same idempotency key are two events, and both are accepted.
+func (s *DeliverSuite) TestAReactionAndAMessageWithOneKeyAreBothAccepted() {
+	cid := s.linked(servedApp)
+	reaction := messageNew(cid, "m-1")
+	reaction.Event = &bridgev1.DeliverRequest_MessageReaction{MessageReaction: &bridgev1.MessageReaction{MessageId: "m-0", Emoji: "👍"}}
+
+	status, err := s.deliver(reaction)
+	s.Require().NoError(err)
+	s.Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, status, "the reaction")
+	status, err = s.deliver(messageNew(cid, "m-1"))
+	s.Require().NoError(err)
+	s.Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, status, "the message, with the reaction's key")
+}
+
 func (s *DeliverSuite) TestAnEventsKeyIsRecordedOnlyAfterItsTaskIsQueued() {
 	cid := s.linked(servedApp)
 	key := "4242:" + cid + ":message_new:m-1"
