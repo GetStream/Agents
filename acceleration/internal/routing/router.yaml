@@ -43,7 +43,7 @@
 # one, and require_tools keeps a shortcut free of them. A response offering tools is also
 # failed over and hedged only to models that call them, whatever its target.
 
-hipaa_providers: [openai, vertex]
+hipaa_providers: [openai, vertex, turbopuffer]
 
 stt:
   providers:

@@ -53,7 +53,7 @@ func (s *RoutingSuite) TestTheBuiltInListNamesOnlyTheVendorsThatSigned() {
 	signed, err := LoadBAAs("")
 
 	s.Require().NoError(err)
-	s.Equal(BAAs{"openai", "vertex"}, signed)
+	s.Equal(BAAs{"openai", "vertex", "turbopuffer"}, signed)
 }
 
 func (s *RoutingSuite) TestARequestNoVendorUnderABAACanServeIsRefused() {
