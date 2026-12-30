@@ -13,6 +13,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/deepseek"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/gemini"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/qwen"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/subquadratic"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/xai"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 )
@@ -50,6 +51,7 @@ func (s *LLMRouterSuite) TestARefusedCustomerKeyIsCountedUnderTheVendorsVariable
 		{name: "xai", provider: xai.ProviderName, keyVar: "XAI_API_KEY"},
 		{name: "deepseek", provider: deepseek.ProviderName, keyVar: "BASETEN_API_KEY"},
 		{name: "qwen", provider: qwen.ProviderName, keyVar: "DASHSCOPE_API_KEY"},
+		{name: "subquadratic", provider: subquadratic.ProviderName, keyVar: "SUBQUADRATIC_API_KEY"},
 	} {
 		s.Run(tc.name, func() {
 			if tc.compat {
