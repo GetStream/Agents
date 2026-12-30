@@ -538,6 +538,7 @@ func TestSignedVendorsSuite(t *testing.T) {
 }
 
 func (s *SignedVendorsSuite) SetupSuite() {
+	s.withKnowledgeURLs = true
 	s.signed = routing.BAAs{"kept", daytona.Provider}
 	s.daytona = daytonatest.Start(s.T())
 	s.llmInstances = []routing.ProviderConfig{{Provider: "signed", Model: "signed-model", Languages: []string{"la"}, BAA: true}}
@@ -557,4 +558,17 @@ func (s *SignedVendorsSuite) TestAnAgentWithHipaaUsesTheVendorsThatSignedABAA() 
 
 	s.Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/sessions",
 		map[string]any{"config_id": synced.Config.Id, "memory": map[string]any{"enabled": true, "user_id": "alice"}}, nil))
+
+	// Even when the knowledge store has a BAA, reading web pages into a HIPAA agent's namespace is refused because Exa has none.
+	status, detail := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/knowledge/urls",
+		map[string]any{"namespace": "nurse", "url": "https://example.com/hours"})
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(detail.Message, "reading web pages into a knowledge base is not available with hipaa")
+
+	status, detail = s.serverClient.failureDetail(http.MethodPost, "/v1/agents/sync", map[string]any{
+		"name": "nurse-urls", "hash": s.utils.uuid(), "mode": "text", "hipaa": true, "llm": "signed/signed-model",
+		"knowledge_urls": []any{map[string]any{"url": "https://example.com/hours"}},
+	})
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(detail.Message, "reading web pages into a knowledge base is not available with hipaa")
 }

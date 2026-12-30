@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/guardrail"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/metered"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
@@ -86,6 +87,25 @@ func (s *Server) regionComplaint(ctx context.Context, config store.AgentConfig, 
 			stood = child.LLM
 		}
 		models = append(models, setting{fmt.Sprintf("agents[%d].llm", i), routing.LLM, child.LLM, stood})
+	}
+	if guardrail.Screens(config.Guardrail) {
+		if screening, err := guardrail.Parse(config.Guardrail); err == nil {
+			var target string
+			var modality routing.Modality
+			switch screening.Kind {
+			case guardrail.KindDecisionModel:
+				modality, target = routing.DecisionModel, s.guardrailClassifierTarget(screening)
+			case guardrail.KindLLM:
+				modality, target = routing.LLM, cmp.Or(screening.Target, llmDefaultTarget)
+			}
+			var stood string
+			if config.Guardrail == was.Guardrail {
+				stood = target
+			}
+			if target != "" {
+				models = append(models, setting{"guardrail", modality, target, stood})
+			}
+		}
 	}
 	for _, model := range models {
 		if model.target == "" || (!moved && model.target == model.stood) {

@@ -43,14 +43,14 @@
 # one, and require_tools keeps a shortcut free of them. A response offering tools is also
 # failed over and hedged only to models that call them, whatever its target.
 
-hipaa_providers: [openai, vertex, turbopuffer, typesafe]
+hipaa_providers: [openai, vertex, turbopuffer, typesafe, deepgram]
 
 stt:
   providers:
     # Deepgram do not store transcripts, and a request whose data policy, its own or its
-    # customer's, refuses training or names a retention carries mip_opt_out=true, which is
-    # what excludes it from the Model Improvement Partnership Program - their only route
-    # from an API request into a training set.
+    # customer's, refuses training, names a retention, or requires HIPAA carries
+    # mip_opt_out=true, which is what excludes it from the Model Improvement Partnership
+    # Program - their only route from an API request into a training set.
     # Opted-out requests are "retained only for the duration necessary to process the
     # request", and show as opted out in their own usage logs, so this is auditable
     # rather than taken on trust.
@@ -1664,7 +1664,7 @@ stt:
         - cartesia/ink-2
         - inworld/inworld-stt-1
         - together-nemotron/nvidia/nemotron-3-asr-streaming-0.6b
-        # For an agent with hipaa, which none of the others may serve.
+        # Failover for an agent with hipaa, alongside Deepgram.
         - vertex/gemini-transcribe-live-1
 
     # Accurate: the same live path, ordered by how well it hears rather than how quickly.
@@ -1709,7 +1709,7 @@ stt:
         - assemblyai/assemblyai-stt-3-7-realtime-agent
         - grok/grok-stt
         - muse/muse-voice-transcribe-1.0
-        # For an agent with hipaa, which none of the others may serve.
+        # Failover for an agent with hipaa, alongside Deepgram.
         - vertex/gemini-transcribe-live-1
 
     multilingual-low-latency:
@@ -5626,6 +5626,7 @@ llm:
         - gemma/gemma-4-26B-A4B-it
         - meta/muse-ember-1.0
         - openai/gpt-5.6-luna
+        - vertex/gemini-3.5-flash-lite
 
     # A fast answer, in whatever language. The shorthand a caller reaches for when the only
     # thing that matters is that the answer starts arriving.
@@ -6308,13 +6309,30 @@ ocr:
         trains_on_data: "no"
         retention: unspecified
 
+    - provider: vertex
+      model: gemini-3.8-flash
+      hipaa_only: true
+      regions:
+        us:
+          endpoint: https://aiplatform.us.rep.googleapis.com
+        eu:
+          endpoint: https://aiplatform.eu.rep.googleapis.com
+      description: "Gemini 3.8 Flash on Google Cloud asked to transcribe the page or summarise its figures, for HIPAA workloads."
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: false
+      tier: low-latency
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: 90d
+
   aliases:
-    # The default: Mistral OCR, failing over to the two vision models and nothing else, so a
+    # The default: Mistral OCR, failing over to the vision models and nothing else, so a
     # page never goes to a model that cannot read one.
     ocr-default:
       title: OCR
       description: "Mistral OCR, with GPT-6 Luna and Gemini 3.8 Flash as fallbacks."
-      only: [mistral/mistral-ocr-4-1, openai/gpt-6-luna, gemini/gemini-3.8-flash]
+      only: [mistral/mistral-ocr-4-1, openai/gpt-6-luna, gemini/gemini-3.8-flash, vertex/gemini-3.8-flash]
       prefer: mistral/mistral-ocr-4-1
 
     ocr-vision:
@@ -6331,7 +6349,7 @@ ocr:
     ocr-figures:
       title: OCR with figures summarised
       description: "GPT-6 Luna reads the page and summarises its charts, diagrams and pictures, with Claude Haiku 5.5, Gemini 3.8 Flash and then Mistral OCR as fallbacks."
-      only: [openai/gpt-6-luna, anthropic/claude-haiku-5-5, gemini/gemini-3.8-flash, mistral/mistral-ocr-4-1]
+      only: [openai/gpt-6-luna, anthropic/claude-haiku-5-5, gemini/gemini-3.8-flash, vertex/gemini-3.8-flash, mistral/mistral-ocr-4-1]
       prefer: openai/gpt-6-luna
 
     # The four shortcuts every modality answers to.

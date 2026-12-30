@@ -251,11 +251,19 @@ func (s *Server) ruledTargets(config, prior store.AgentConfig) []modelTarget {
 	model := modelTarget{field: "guardrail", path: "guardrail", stored: config.Guardrail == prior.Guardrail}
 	switch screening.Kind {
 	case guardrail.KindDecisionModel:
-		model.modality, model.target = routing.DecisionModel, cmp.Or(screening.Target, options.Classifier{}.Route())
+		model.modality, model.target = routing.DecisionModel, s.guardrailClassifierTarget(screening)
 	case guardrail.KindLLM:
 		model.modality, model.target = routing.LLM, cmp.Or(screening.Target, llmDefaultTarget)
 	}
 	return append(named, model)
+}
+
+func (s *Server) guardrailClassifierTarget(screening guardrail.Policy) string {
+	var classifierConfig routing.ModalityConfig
+	if router, ok := s.routers[routing.DecisionModel]; ok {
+		classifierConfig = router.Config()
+	}
+	return guardrail.ClassifierTarget(screening, classifierConfig)
 }
 
 // unmetRule says why no model named routes to in region meets config's data rules, empty when one

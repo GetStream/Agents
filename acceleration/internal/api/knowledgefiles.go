@@ -58,8 +58,14 @@ func (s *Server) uploadKnowledgeFile(w http.ResponseWriter, r *http.Request) {
 	}
 	// Reading the file is paid for, so a customer who may spend nothing is told now, as a
 	// text ingest would be, rather than once the file is sent and the worker refuses it.
-	writer := s.knowledgeFor(r.Context(), customerID, "")
-	err := writer.Covered(r.Context(), namespace)
+	owner, err := s.knowledgeOwner(r.Context(), customerID, "", namespace)
+	if err != nil {
+		s.logger.Warn("could not admit a knowledge file", "namespace", namespace, "error", err)
+		writeError(w, unavailable("the router cannot accept the file now: try again later"))
+		return
+	}
+	writer := s.knowledge.For(owner)
+	err = writer.Covered(r.Context(), namespace)
 	if errors.Is(err, metered.ErrNoBAA) {
 		writeError(w, invalidRequest(err.Error()))
 		return

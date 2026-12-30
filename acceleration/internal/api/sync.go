@@ -571,6 +571,9 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	if knows || keepsUploads {
 		regional.KnowledgeNamespace = name
 	}
+	// The guardrail this sync writes, which config is given only once syncConflict has read the
+	// stored one.
+	regional.Guardrail = value(body.Guardrail)
 	if failure, refused, err := s.routingPolicyRefusal(ctx, config); err != nil {
 		return nil, err
 	} else if refused {
@@ -592,14 +595,18 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 			return nil, modelRefusal(named, problem)
 		}
 	}
-	// The guardrail this sync writes, which config is given only once syncConflict has read the
-	// stored one.
 	ruled := regional
-	ruled.Guardrail = value(body.Guardrail)
 	if failure, refused, err := s.dataRulesRefusal(ctx, ruled, prior); err != nil {
 		return nil, err
 	} else if refused {
 		return nil, failure
+	}
+	if body.KnowledgeUrls != nil && len(*body.KnowledgeUrls) > 0 && s.pages != nil && s.knowledge != nil {
+		urlOwner := routing.Owner{CustomerID: customerID, Attribution: routing.AttributionFrom(ctx), Region: config.Region}
+		urlOwner.HIPAA = urlOwner.HIPAA || ruled.HIPAA
+		if err := knowledgeRefusal(s.pages.Covered(ctx, urlOwner, name)); err != nil {
+			return nil, err
+		}
 	}
 
 	skills := derefSkills(body.Skills)

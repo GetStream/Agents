@@ -98,3 +98,26 @@ func (s *BAASuite) TestAnOpenedSandboxIsRefusedOnceItsAppSetsHipaa() {
 	s.ErrorIs(err, ErrNoBAA)
 	s.ErrorIs(err, routing.ErrRequest)
 }
+
+func (s *BAASuite) TestCoveredFeatureRefusesUnsignedVendorEvenWhenKnowledgeBaseIsCovered() {
+	yes := true
+	knowledge := NewKnowledge(&turbopuffer.Store{}, nil, nil).WithBAAs(BAAs{
+		Signed:   routing.BAAs{"turbopuffer"},
+		Policies: appPolicies{policy: options.DataPolicy{HIPAA: &yes}},
+	})
+	owned := knowledge.For(routing.Owner{CustomerID: "acme"})
+
+	s.NoError(owned.Covered(context.Background(), "docs"))
+	err := owned.CoveredFeature(context.Background(), "reading web pages into a knowledge base", "exa")
+	s.ErrorIs(err, ErrNoBAA)
+	s.ErrorIs(err, routing.ErrRequest)
+	s.ErrorContains(err, "provider exa has no signed BAA")
+
+	// Agent-level HIPAA without app-level policy still refuses unsigned feature vendors.
+	agentOnly := NewKnowledge(&turbopuffer.Store{}, nil, nil).WithBAAs(BAAs{
+		Signed: routing.BAAs{"turbopuffer"},
+	}).For(routing.Owner{CustomerID: "acme", Attribution: routing.Attribution{HIPAA: true}})
+	s.NoError(agentOnly.Covered(context.Background(), "docs"))
+	err = agentOnly.CoveredFeature(context.Background(), "reading web pages into a knowledge base", "exa")
+	s.ErrorIs(err, ErrNoBAA)
+}

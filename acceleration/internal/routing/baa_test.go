@@ -53,7 +53,72 @@ func (s *RoutingSuite) TestTheBuiltInListNamesOnlyTheVendorsThatSigned() {
 	signed, err := LoadBAAs("")
 
 	s.Require().NoError(err)
-	s.Equal(BAAs{"openai", "vertex", "turbopuffer", "typesafe"}, signed)
+	s.Equal(BAAs{"openai", "vertex", "turbopuffer", "typesafe", "deepgram"}, signed)
+}
+
+func (s *RoutingSuite) TestDeepgramIsUnderABAAInUSAndEU() {
+	config, err := DefaultConfig()
+	s.Require().NoError(err)
+
+	var us, eu int
+	for _, provider := range config[STT].Providers {
+		if provider.Provider != "deepgram" {
+			continue
+		}
+		s.True(provider.BAA, provider.Name())
+		s.Equal(options.ClaimNo, provider.DataPolicy.TrainsOnData, provider.Name())
+		s.Equal(options.RetentionNone, provider.DataPolicy.Retention, provider.Name())
+		switch provider.Region {
+		case "", pricing.RegionUS:
+			us++
+		case pricing.RegionEU:
+			eu++
+		}
+	}
+	s.Positive(us, "Deepgram US STT models are covered")
+	s.Positive(eu, "Deepgram EU STT models are covered")
+
+	registry := NewRegistry[*stubProvider]()
+	for _, provider := range config[STT].Providers {
+		registry.Register(provider.Provider, func(Spec) (*stubProvider, error) { return &stubProvider{}, nil }, OverrideBaseURL, OverrideAPIKey)
+	}
+	router, err := New(Options[*stubProvider]{
+		Modality: STT,
+		Config:   config[STT],
+		Registry: registry,
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(router.Close)
+
+	yes := true
+	zdrHIPAA := options.DataPolicy{HIPAA: &yes, Retention: options.RetentionNone}
+	for _, region := range []string{pricing.RegionUS, pricing.RegionEU} {
+		live, err := router.Candidates(s.ctx, Request{
+			CustomerID: "acme",
+			Target:     "stt-fast",
+			Region:     region,
+			DataPolicy: zdrHIPAA,
+		})
+		s.Require().NoError(err)
+		live, err = permitted(live, zdrHIPAA)
+		s.Require().NoError(err)
+		live, err = regional(live, region)
+		s.Require().NoError(err)
+		s.Equal([]string{"deepgram/flux-general-en", "deepgram/flux-general-multi"}, names(live), "stt-fast in %s", region)
+
+		batch, err := router.Candidates(s.ctx, Request{
+			CustomerID: "acme",
+			Target:     "en-recorded",
+			Region:     region,
+			DataPolicy: zdrHIPAA,
+		})
+		s.Require().NoError(err)
+		batch, err = permitted(batch, zdrHIPAA)
+		s.Require().NoError(err)
+		batch, err = regional(batch, region)
+		s.Require().NoError(err)
+		s.Equal([]string{"deepgram/nova-3"}, names(batch), "en-recorded in %s", region)
+	}
 }
 
 func (s *RoutingSuite) TestTypeSafeIsUnderABAAInTheUSOnly() {
@@ -289,6 +354,45 @@ func (s *RoutingSuite) TestEverySpeechShortcutServesAHIPAAAgentInTheUSAndTheEU()
 					return provider.BAA && regionOf(provider) == region && alias.matches(provider)
 				}), "%s %s in %s", modality, name, region)
 			}
+		}
+	}
+}
+
+func (s *RoutingSuite) TestHIPAAConversationalAndOCRShortcutsHaveCrossVendorFallbacksInUSAndEU() {
+	config, err := DefaultConfig()
+	s.Require().NoError(err)
+
+	vendorsFor := func(modality Modality, shortcut, region string, hipaa bool) []string {
+		alias, ok := config[modality].Aliases[shortcut]
+		s.Require().True(ok, "%s missing shortcut %s", modality, shortcut)
+		seen := map[string]bool{}
+		for _, provider := range config[modality].Providers {
+			if regionOf(provider) != region || !alias.matches(provider) {
+				continue
+			}
+			if hipaa && !provider.BAA {
+				continue
+			}
+			if !hipaa && provider.HIPAAOnly {
+				continue
+			}
+			seen[provider.Provider] = true
+		}
+		vendors := make([]string, 0, len(seen))
+		for vendor := range seen {
+			vendors = append(vendors, vendor)
+		}
+		slices.Sort(vendors)
+		return vendors
+	}
+
+	for _, region := range []string{pricing.RegionUS, pricing.RegionEU} {
+		s.Equal([]string{"openai", "vertex"}, vendorsFor(LLM, "llm-conversational", region, true), "llm-conversational HIPAA in %s", region)
+		s.NotContains(vendorsFor(LLM, "llm-conversational", region, false), "vertex", "vertex stays hipaa_only for llm-conversational in %s", region)
+
+		for _, shortcut := range []string{"ocr-default", "ocr-vision", "ocr-figures"} {
+			s.Equal([]string{"openai", "vertex"}, vendorsFor(OCR, shortcut, region, true), "%s HIPAA in %s", shortcut, region)
+			s.NotContains(vendorsFor(OCR, shortcut, region, false), "vertex", "vertex stays hipaa_only for %s in %s", shortcut, region)
 		}
 	}
 }

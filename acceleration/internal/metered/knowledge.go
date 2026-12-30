@@ -439,6 +439,12 @@ func (o OwnedKnowledge) Covered(ctx context.Context, namespace string) error {
 	return o.knowledge.covered(ctx, o.owner, place)
 }
 
+// CoveredFeature refuses a feature whose work goes through vendor when the owner's work needs a
+// business associate agreement the deployment has not signed with vendor.
+func (o OwnedKnowledge) CoveredFeature(ctx context.Context, feature, vendor string) error {
+	return o.knowledge.baas.refuse(ctx, o.owner, feature, vendor, false)
+}
+
 // Admit refuses a write the owner may not pay for, and one to a vendor without the business
 // associate agreement the owner's work needs; Covered also asks whose account the base is in.
 // Writing is most of what knowledge costs, and its rows are only recorded once the provider has

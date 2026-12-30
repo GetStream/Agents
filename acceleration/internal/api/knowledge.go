@@ -341,7 +341,11 @@ func (s *Server) fillKnowledge(
 	if len(written) == 0 {
 		return read, cut, changes, nil
 	}
-	writer := s.knowledgeFor(ctx, customerID, region)
+	owner, err := s.knowledgeOwner(ctx, customerID, region, namespace)
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	writer := s.knowledge.For(owner)
 	if err := knowledgeCovered(ctx, writer, namespace); err != nil {
 		return 0, 0, nil, err
 	}
@@ -705,6 +709,21 @@ func (s *Server) forgetKnowledgeDocument(ctx context.Context, document store.Kno
 // knowledge API's name none, and go where the base is kept; a sync's are its agent's.
 func (s *Server) knowledgeFor(ctx context.Context, customerID, region string) metered.OwnedKnowledge {
 	return s.knowledge.For(routing.Owner{CustomerID: customerID, Attribution: routing.AttributionFrom(ctx), Region: region})
+}
+
+// knowledgeOwner is the owner for work on namespace, inheriting HIPAA whenever a live agent
+// bound to namespace has hipaa set so uploads, text ingests and web page crawls respect agent-
+// level HIPAA even when the app policy does not set it.
+func (s *Server) knowledgeOwner(ctx context.Context, customerID, region, namespace string) (routing.Owner, error) {
+	owner := routing.Owner{CustomerID: customerID, Attribution: routing.AttributionFrom(ctx), Region: region}
+	if !owner.HIPAA && s.store != nil && namespace != "" {
+		hipaa, err := s.store.AgentConfigs.NamespaceHIPAA(ctx, customerID, namespace)
+		if err != nil {
+			return routing.Owner{}, err
+		}
+		owner.HIPAA = hipaa
+	}
+	return owner, nil
 }
 
 // toIndexedKnowledgeDocument is the stored row as the API describes it.

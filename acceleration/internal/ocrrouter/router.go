@@ -64,6 +64,13 @@ type Options struct {
 type Request struct {
 	// CustomerID owns the request. It is what every statistic is keyed by.
 	CustomerID string
+	// AgentID is the agent the work is for. Empty outside a conversation.
+	AgentID string
+	// CallID is the call the work happens in. Empty outside a conversation.
+	CallID string
+	// Region is where the work is done: the agent's, from its config. Empty is the region
+	// DataPolicy asks for, else pricing.DefaultRegion.
+	Region string
 	// Tags are the customer's own cost labels, recorded on the row this page writes.
 	Tags routing.Tags
 	// DataPolicy is what the caller requires of what happens to the page afterwards, on
@@ -135,6 +142,9 @@ func (r *Router) Read(ctx context.Context, request Request) (Reading, error) {
 		CustomerID:  request.CustomerID,
 		Attribution: routing.AttributionFrom(ctx),
 		Spent:       routing.SpentFrom(ctx),
+		AgentID:     request.AgentID,
+		CallID:      request.CallID,
+		Region:      request.Region,
 		Tags:        request.Tags,
 		DataPolicy:  request.DataPolicy,
 		Target:      request.Target,

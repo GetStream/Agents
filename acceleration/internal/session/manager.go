@@ -1425,7 +1425,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 			// here and lands on the row whenever it comes back.
 			// A session whose row the store refused (idTaken) has no call row to land on.
 			if !spec.NoReview && !created.idTaken.Load() {
-				m.reviews.Review(row(created), spec.Attribution, spec.Region, spec.reviewTarget(), spec.LLMDataPolicy, spec.ReviewInstructions, created.conversation())
+				m.reviews.Review(row(created), spec.Attributed(), spec.Region, spec.reviewTarget(), spec.llmDataPolicy(), spec.ReviewInstructions, created.conversation())
 			}
 		})
 		m.calls.Started(row(created))

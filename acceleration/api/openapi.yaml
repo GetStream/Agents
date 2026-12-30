@@ -1550,7 +1550,7 @@ components:
           format: date-time
           type: string
         target:
-          description: The model of the analysis, as a provider/model or a shortcut. Defaults to multilingual-high-accuracy.
+          description: The model of the analysis, as a provider/model or a shortcut. Defaults to llm-smart.
           type: string
         to:
           description: The end of the period. The analysis includes only the calls that started before this time. It must be after from.

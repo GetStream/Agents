@@ -79,7 +79,12 @@ func (s *Server) addKnowledgeUrl(ctx context.Context, request *addKnowledgeUrlRe
 
 	// The page is read later, by a worker, so what it could not keep is refused here.
 	if s.knowledge != nil {
-		if err := knowledgeCovered(ctx, s.knowledgeFor(ctx, customerID, ""), strings.TrimSpace(wanted.Namespace)); err != nil {
+		namespace := strings.TrimSpace(wanted.Namespace)
+		owner, err := s.knowledgeOwner(ctx, customerID, "", namespace)
+		if err != nil {
+			return nil, err
+		}
+		if err := knowledgeRefusal(s.pages.Covered(ctx, owner, namespace)); err != nil {
 			return nil, err
 		}
 	}
@@ -187,7 +192,11 @@ func (s *Server) indexKnowledgeUrl(ctx context.Context, request *indexKnowledgeU
 		if err != nil {
 			return nil, unknownOr(err, store.ErrNoKnowledgeURL, knowledgeURLNotFound(request.Id))
 		}
-		if err := knowledgeCovered(ctx, s.knowledgeFor(ctx, customerID, ""), held.Namespace); err != nil {
+		owner, err := s.knowledgeOwner(ctx, customerID, "", held.Namespace)
+		if err != nil {
+			return nil, err
+		}
+		if err := knowledgeRefusal(s.pages.Covered(ctx, owner, held.Namespace)); err != nil {
 			return nil, err
 		}
 	}

@@ -21,6 +21,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/mock"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/memory"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
@@ -536,6 +537,25 @@ func (s Spec) Attributed() routing.Attribution {
 	attribution := s.Attribution
 	attribution.HIPAA = attribution.HIPAA || s.HIPAA
 	return attribution
+}
+
+// llmDataPolicy is the effective language data policy for this session, including HIPAA when
+// set on the spec or its attribution.
+func (s Spec) llmDataPolicy() options.DataPolicy {
+	policy := s.LLMDataPolicy
+	if s.HIPAA || s.Attribution.HIPAA {
+		hipaa := true
+		policy.HIPAA = &hipaa
+	}
+	return policy
+}
+
+// llmRequest builds a policy-aware LLM request carrying this session's region and data rules.
+func (s Spec) llmRequest(target string) llmrouter.Request {
+	return llmrouter.ForAgent(s.CustomerID, s.Region, s.llmDataPolicy(), target).
+		WithAgent(s.AgentID).
+		WithCall(s.CallID).
+		WithTags(s.Tags)
 }
 
 // FromConfig is what a stored agent config means as a spec: everything a caller would

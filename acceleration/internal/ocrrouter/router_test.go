@@ -332,3 +332,49 @@ func (s *OCRRouterSuite) TestEUOCRRoutesOpenAIToTheEUEndpoint() {
 	s.Equal("https://eu.api.openai.com/v1", seen.BaseURL)
 	s.Equal("eu-ocr-key", seen.APIKey)
 }
+
+func (s *OCRRouterSuite) TestRequestRegionRoutesToThatRegionAndNeverFallsBackToUS() {
+	s.T().Setenv("OPENAI_EU_API_KEY", "eu-ocr-key")
+	config, err := routing.DefaultConfig()
+	s.Require().NoError(err)
+
+	var seen []routing.Spec
+	registry := NewRegistry()
+	for _, provider := range config[routing.OCR].Providers {
+		name := provider.Provider
+		if registry.Has(name) {
+			continue
+		}
+		registry.Register(name, func(spec routing.Spec) (ocr.Provider, error) {
+			seen = append(seen, spec)
+			return &stubReader{name: name, read: ocr.Result{Markdown: "page"}}, nil
+		}, routing.OverrideBaseURL, routing.OverrideAPIKey)
+	}
+	router, err := New(Options{Config: config[routing.OCR], Registry: registry, Logger: slog.New(slog.DiscardHandler)})
+	s.Require().NoError(err)
+	s.T().Cleanup(router.Close)
+
+	reading, err := router.Read(s.ctx, Request{
+		CustomerID: "c1",
+		AgentID:    "agent-1",
+		CallID:     "call-1",
+		Region:     pricing.RegionEU,
+		Target:     "ocr-figures",
+	})
+	s.Require().NoError(err)
+	s.Equal("openai", reading.Provider)
+	s.Equal("gpt-6-luna", reading.Model)
+	s.Require().Len(seen, 1)
+	s.Equal(pricing.RegionEU, seen[0].Region)
+	s.Equal("https://eu.api.openai.com/v1", seen[0].BaseURL)
+	s.Equal("eu-ocr-key", seen[0].APIKey)
+
+	seen = nil
+	_, err = router.Read(s.ctx, Request{
+		CustomerID: "c1",
+		Region:     pricing.RegionEU,
+		Target:     "mistral/mistral-ocr-4-1",
+	})
+	s.Require().Error(err)
+	s.Empty(seen, "a US-only OCR model must not be called for an EU request")
+}
