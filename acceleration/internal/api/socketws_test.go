@@ -891,8 +891,8 @@ func (s *SocketSessionSuite) TestASampleRateThatIsNotAWholeNumberIsNotAStartFram
 }
 
 func (s *SocketSessionSuite) TestADeviceCannotDeclareToolsOnASocketWithoutAConfigWhenTheSwitchIsOn() {
+	s.useApp(s.data.createApp())
 	s.T().Cleanup(session.DeviceConfiglessToolsSwitch.EnableForApp(s.customerID()))
-	beforeEnforced := s.transitionalCount(session.DeviceConfiglessToolsSwitch, transitional.OutcomeEnforced)
 	connection := s.client.opens("/v1/agents/socket")
 	defer func() { _ = connection.Close() }()
 	s.Require().NoError(connection.WriteJSON(map[string]any{
@@ -906,12 +906,11 @@ func (s *SocketSessionSuite) TestADeviceCannotDeclareToolsOnASocketWithoutAConfi
 
 	s.Equal("error", refused["type"], "the socket answered %v", refused)
 	s.Equal("tool_not_configured", refused["code"], "the socket answered %v", refused)
-	s.Equal(beforeEnforced+1, s.transitionalCount(session.DeviceConfiglessToolsSwitch, transitional.OutcomeEnforced))
+	s.Equal(1.0, s.transitionalCount(session.DeviceConfiglessToolsSwitch, transitional.OutcomeEnforced))
 }
 
 func (s *SocketSessionSuite) TestWithTheSwitchOffADeviceCanDeclareToolsOnASocketWithoutAConfig() {
-	beforeWouldChange := s.transitionalCount(session.DeviceConfiglessToolsSwitch, transitional.OutcomeWouldChange)
-	beforeEnforced := s.transitionalCount(session.DeviceConfiglessToolsSwitch, transitional.OutcomeEnforced)
+	s.useApp(s.data.createApp())
 	connection := s.client.opens("/v1/agents/socket")
 	defer func() { _ = connection.Close() }()
 	s.Require().NoError(connection.WriteJSON(map[string]any{
@@ -924,6 +923,6 @@ func (s *SocketSessionSuite) TestWithTheSwitchOffADeviceCanDeclareToolsOnASocket
 	opened := s.readFrame(connection)
 
 	s.Equal("session", opened["type"], "the socket answered %v", opened)
-	s.Equal(beforeWouldChange+1, s.transitionalCount(session.DeviceConfiglessToolsSwitch, transitional.OutcomeWouldChange))
-	s.Equal(beforeEnforced, s.transitionalCount(session.DeviceConfiglessToolsSwitch, transitional.OutcomeEnforced))
+	s.Equal(1.0, s.transitionalCount(session.DeviceConfiglessToolsSwitch, transitional.OutcomeWouldChange))
+	s.Equal(0.0, s.transitionalCount(session.DeviceConfiglessToolsSwitch, transitional.OutcomeEnforced))
 }
