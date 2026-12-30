@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
@@ -55,11 +56,12 @@ func (s *Session) hedges(params llm.ResponseParams) bool {
 // params is what this session's model is sent and caller is what the caller sent. The other
 // candidate is sent caller, fitted to its own model, since the output cap in params was fitted
 // to this one.
-func (s *Session) hedged(ctx context.Context, params, caller llm.ResponseParams) (*llm.Stream, error) {
+func (s *Session) hedged(ctx context.Context, params, caller llm.ResponseParams) (*llm.Stream, *atomic.Bool, error) {
 	asked := &hedging{id: params.ID}
 	first, second := &hedgeAttempt{hedging: asked, late: true}, &hedgeAttempt{hedging: asked}
+	var firstHandover, secondHandover atomic.Bool
 	original := race(ctx, func(ctx context.Context) (*llm.Stream, func(), error) {
-		stream, err := s.attempt(ctx, params, first)
+		stream, err := s.attempt(ctx, params, first, &firstHandover)
 		return stream, nil, err
 	})
 	late := time.NewTimer(s.lateAfter(params))
@@ -72,11 +74,11 @@ func (s *Session) hedged(ctx context.Context, params, caller llm.ResponseParams)
 		case <-ctx.Done():
 			original.abandon()
 			hedge.abandon()
-			return nil, stack.Wrap(ctx.Err())
+			return nil, nil, stack.Wrap(ctx.Err())
 		case <-tick:
 			tick = nil
 			hedge = race(ctx, func(ctx context.Context) (*llm.Stream, func(), error) {
-				return s.askAnother(ctx, caller, second)
+				return s.askAnother(ctx, caller, second, &secondHandover)
 			})
 			hedgeDone = hedge.done
 		case <-originalDone:
@@ -85,7 +87,8 @@ func (s *Session) hedged(ctx context.Context, params, caller llm.ResponseParams)
 			if original.content || hedgeDone == nil {
 				asked.keep(first)
 				hedge.abandon()
-				return original.outcome()
+				stream, err := original.outcome()
+				return stream, &firstHandover, err
 			}
 		case <-hedgeDone:
 			hedgeDone = nil
@@ -97,13 +100,15 @@ func (s *Session) hedged(ctx context.Context, params, caller llm.ResponseParams)
 				if originalDone == nil && original.err != nil {
 					routing.CountHandover(routing.LLM, s.config, original.err)
 				}
-				return hedge.outcome()
+				stream, err := hedge.outcome()
+				return stream, &secondHandover, err
 			}
 			// It is out, so it is read out to its end while the original goes on alone.
 			hedge.abandon()
 			if originalDone == nil {
 				asked.keep(first)
-				return original.outcome()
+				stream, err := original.outcome()
+				return stream, &firstHandover, err
 			}
 		}
 	}
@@ -173,7 +178,7 @@ func (a *hedgeAttempt) stalled() bool {
 
 // askAnother opens the response on another candidate of the same target, which is a child of
 // this session for as long as its stream runs.
-func (s *Session) askAnother(ctx context.Context, params llm.ResponseParams, hedge *hedgeAttempt) (*llm.Stream, func(), error) {
+func (s *Session) askAnother(ctx context.Context, params llm.ResponseParams, hedge *hedgeAttempt, handedOver *atomic.Bool) (*llm.Stream, func(), error) {
 	child, err := s.hedge(ctx, params)
 	if err != nil {
 		return nil, nil, err
@@ -185,7 +190,7 @@ func (s *Session) askAnother(ctx context.Context, params llm.ResponseParams, hed
 	}
 	// Only now is the request asked twice: with no other candidate it never was.
 	hedge.hedging.again()
-	stream, err := child.attempt(ctx, fitted, hedge)
+	stream, err := child.attempt(ctx, fitted, hedge, handedOver)
 	if err != nil {
 		s.releaseChild(child)
 		return nil, nil, err
