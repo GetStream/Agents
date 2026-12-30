@@ -13,6 +13,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/danielgtaylor/huma/v2"
 )
 
@@ -48,13 +49,13 @@ func (s *Server) classify(ctx context.Context, request *classifyRequest) (*class
 		Purpose:    decisionrouter.PurposeClassify,
 	})
 	if err != nil {
-		return nil, classifyFailed(ctx, err)
+		return nil, s.classifyFailed(ctx, err)
 	}
 	defer session.Close()
 
 	result, err := session.Classify(ctx, asked)
 	if err != nil {
-		return nil, classifyFailed(ctx, err)
+		return nil, s.classifyFailed(ctx, err, "provider", session.Provider(), "model", session.Model())
 	}
 
 	answers := make(map[string]ClassifyAnswer, len(result.Answers))
@@ -77,8 +78,8 @@ func (s *Server) classify(ctx context.Context, request *classifyRequest) (*class
 
 // classifyFailed tells a caller whether waiting is worth it. A rate limit and an overloaded
 // or unreachable provider come back on their own, so they are not reported as the
-// request's fault; anything else is. What the provider said is left for the request log.
-func classifyFailed(ctx context.Context, err error) error {
+// request's fault; anything else is, and is logged with fields naming the classifier, if any.
+func (s *Server) classifyFailed(ctx context.Context, err error, fields ...any) error {
 	switch {
 	case errors.Is(err, decisionmodel.ErrRateLimited):
 		recordFailure(ctx, err, stack.Trace(err))
@@ -87,6 +88,8 @@ func classifyFailed(ctx context.Context, err error) error {
 		recordFailure(ctx, err, stack.Trace(err))
 		return unavailable("the provider of the classifier is not available now: try again later")
 	}
+	s.logger.WarnContext(ctx, "a classifier failed", append(fields, "request_id", RequestIDFrom(ctx),
+		"vendor_status", decisionmodel.StatusOf(err), "error", store.SafeLogText(err.Error()))...)
 	return refusedRequest(err)
 }
 
