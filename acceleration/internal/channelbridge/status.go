@@ -322,7 +322,7 @@ const openElsewhereText = "This conversation continues in a newer channel: the c
 // notSentText and partSentText are NoticeNotSent's notices.
 const (
 	notSentText  = "Not delivered to WhatsApp: the message could not be sent. Send it again to retry."
-	partSentText = "Only part of this message was delivered to WhatsApp: the rest could not be sent. Send only the missing part again."
+	partSentText = "Only the start of this message was delivered to WhatsApp: the rest could not be sent. Send the end of it again as a new message."
 )
 
 // Resend sends a staff message to WhatsApp again after Meta reported a temporary failure of it:

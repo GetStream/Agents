@@ -497,7 +497,7 @@ func (s *WhatsAppChannelSuite) TestALongMessageWhoseLaterPartKeepsFailingIsNotic
 	}
 
 	s.Len(s.meta.sent(), 2, "the person's answer and the first part, once")
-	s.Equal([]string{"Only part of this message was delivered to WhatsApp: the rest could not be sent. Send only the missing part again."},
+	s.Equal([]string{"Only the start of this message was delivered to WhatsApp: the rest could not be sent. Send the end of it again as a new message."},
 		s.noticeTexts(thread.ChannelID))
 	s.Nil(s.bridgeDelivery(thread, id), "the person has part of it, so it is not marked undelivered")
 }
