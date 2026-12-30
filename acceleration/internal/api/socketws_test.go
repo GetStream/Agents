@@ -22,6 +22,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/transitional"
 )
 
 // SocketSessionSuite covers the socket a voice conversation is held over when there is no
@@ -887,4 +888,42 @@ func (s *SocketSessionSuite) TestASampleRateThatIsNotAWholeNumberIsNotAStartFram
 			s.Contains(refused["error"], "start frame")
 		})
 	}
+}
+
+func (s *SocketSessionSuite) TestADeviceCannotDeclareToolsOnASocketWithoutAConfigWhenTheSwitchIsOn() {
+	s.T().Cleanup(session.DeviceConfiglessToolsSwitch.EnableForApp(s.customerID()))
+	beforeEnforced := s.transitionalCount(session.DeviceConfiglessToolsSwitch, transitional.OutcomeEnforced)
+	connection := s.client.opens("/v1/agents/socket")
+	defer func() { _ = connection.Close() }()
+	s.Require().NoError(connection.WriteJSON(map[string]any{
+		"type": "start",
+		"session": map[string]any{
+			"tools": []map[string]any{{"name": "refund_order", "description": "refund an order"}},
+		},
+	}))
+
+	refused := s.readFrame(connection)
+
+	s.Equal("error", refused["type"], "the socket answered %v", refused)
+	s.Equal("tool_not_configured", refused["code"], "the socket answered %v", refused)
+	s.Equal(beforeEnforced+1, s.transitionalCount(session.DeviceConfiglessToolsSwitch, transitional.OutcomeEnforced))
+}
+
+func (s *SocketSessionSuite) TestWithTheSwitchOffADeviceCanDeclareToolsOnASocketWithoutAConfig() {
+	beforeWouldChange := s.transitionalCount(session.DeviceConfiglessToolsSwitch, transitional.OutcomeWouldChange)
+	beforeEnforced := s.transitionalCount(session.DeviceConfiglessToolsSwitch, transitional.OutcomeEnforced)
+	connection := s.client.opens("/v1/agents/socket")
+	defer func() { _ = connection.Close() }()
+	s.Require().NoError(connection.WriteJSON(map[string]any{
+		"type": "start",
+		"session": map[string]any{
+			"tools": []map[string]any{{"name": "refund_order", "description": "refund an order"}},
+		},
+	}))
+
+	opened := s.readFrame(connection)
+
+	s.Equal("session", opened["type"], "the socket answered %v", opened)
+	s.Equal(beforeWouldChange+1, s.transitionalCount(session.DeviceConfiglessToolsSwitch, transitional.OutcomeWouldChange))
+	s.Equal(beforeEnforced, s.transitionalCount(session.DeviceConfiglessToolsSwitch, transitional.OutcomeEnforced))
 }

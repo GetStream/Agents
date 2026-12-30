@@ -17,6 +17,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/transitional"
 )
 
 // A tool a caller declares with an approval reaches the session's spec, which is what makes
@@ -505,6 +506,7 @@ func (s *SessionToolsSuite) TestADeviceGivesToolsToTheSessionItOpened() {
 }
 
 func (s *SessionToolsSuite) TestADeviceCannotDeclareToolsWhenOpeningASessionWithoutAConfig() {
+	s.T().Cleanup(session.DeviceConfiglessToolsSwitch.EnableForApp(s.customerID()))
 	request := textSession(nil)
 	request.Tools = &[]SessionTool{{Name: "refund_order", Description: "refund an order"}}
 
@@ -513,15 +515,34 @@ func (s *SessionToolsSuite) TestADeviceCannotDeclareToolsWhenOpeningASessionWith
 	s.Equal(http.StatusBadRequest, status, string(body))
 	s.Contains(string(body), `"code":"tool_not_configured"`)
 	s.Contains(string(body), `\"refund_order\"`)
+	s.Equal(1.0, s.transitionalCount(session.DeviceConfiglessToolsSwitch, transitional.OutcomeEnforced))
+}
+
+func (s *SessionToolsSuite) TestWithTheSwitchOffADeviceCanDeclareAndAddToolsWithoutAConfig() {
+	device := s.data.createUser()
+	request := textSession(nil)
+	request.Tools = &[]SessionTool{{Name: "refund_order", Description: "refund an order"}}
+	opened := device.createSession(request)
+
+	s.Equal("session", s.toolSources(opened.Id)["refund_order"])
+	s.Equal(1.0, s.transitionalCount(session.DeviceConfiglessToolsSwitch, transitional.OutcomeWouldChange))
+
+	s.Require().Equal(http.StatusNoContent, s.addTools(device, opened.Id, s.lookupOrder()))
+	s.Equal("session", s.toolSources(opened.Id)[lookupOrder])
+	s.Equal(2.0, s.transitionalCount(session.DeviceConfiglessToolsSwitch, transitional.OutcomeWouldChange))
+	s.Zero(s.transitionalCount(session.DeviceConfiglessToolsSwitch, transitional.OutcomeEnforced))
 }
 
 func (s *SessionToolsSuite) TestADeviceCanOpenASessionWithoutAConfigWhenItDeclaresNoTools() {
+	s.T().Cleanup(session.DeviceConfiglessToolsSwitch.EnableForApp(s.customerID()))
 	opened := s.client.createSession(textSession(nil))
 
 	s.NotEmpty(opened.Id)
+	s.Zero(s.transitionalCount(session.DeviceConfiglessToolsSwitch, transitional.OutcomeEnforced))
 }
 
 func (s *SessionToolsSuite) TestADeviceCannotAddToolsToASessionWithoutAConfig() {
+	s.T().Cleanup(session.DeviceConfiglessToolsSwitch.EnableForApp(s.customerID()))
 	device := s.data.createUser()
 	opened := device.createSession(textSession(nil))
 
@@ -532,9 +553,11 @@ func (s *SessionToolsSuite) TestADeviceCannotAddToolsToASessionWithoutAConfig() 
 	s.Contains(string(body), `"code":"tool_not_configured"`)
 	s.Contains(string(body), `\"refund_order\"`)
 	s.NotContains(s.toolSources(opened.Id), "refund_order")
+	s.Equal(1.0, s.transitionalCount(session.DeviceConfiglessToolsSwitch, transitional.OutcomeEnforced))
 }
 
 func (s *SessionToolsSuite) TestABackendCanDeclareAndAddToolsOnASessionWithoutAConfig() {
+	s.T().Cleanup(session.DeviceConfiglessToolsSwitch.EnableForApp(s.customerID()))
 	request := textSession(nil)
 	request.Tools = &[]SessionTool{{Name: "refund_order", Description: "refund an order"}}
 	opened := s.serverClient.createSession(request)
@@ -542,6 +565,8 @@ func (s *SessionToolsSuite) TestABackendCanDeclareAndAddToolsOnASessionWithoutAC
 	s.Equal("session", s.toolSources(opened.Id)["refund_order"])
 	s.Require().Equal(http.StatusNoContent, s.addTools(s.serverClient, opened.Id, s.lookupOrder()))
 	s.Equal("session", s.toolSources(opened.Id)[lookupOrder])
+	s.Zero(s.transitionalCount(session.DeviceConfiglessToolsSwitch, transitional.OutcomeWouldChange))
+	s.Zero(s.transitionalCount(session.DeviceConfiglessToolsSwitch, transitional.OutcomeEnforced))
 }
 
 func (s *SessionToolsSuite) TestADeviceCannotDeclareToolsOnASessionABackendOpenedForIt() {
