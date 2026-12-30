@@ -93,6 +93,25 @@ func (s *WhatsAppChannelSuite) TestAStaffMessageIsSentAsTextAndItsWAMIDIsKept() 
 	s.Equal(s.meta.sentID(2), wamid)
 }
 
+// Catches a staff send whose 2xx answer names no message releasing its claim: Meta may have
+// posted the message, so the retry of its task must not send it a second time.
+func (s *WhatsAppChannelSuite) TestAStaffMessageAnsweredWithABodyTheBridgeCannotReadKeepsItsClaim() {
+	one := s.utils.uuid()
+	thread, _ := s.staffThread()
+	before := len(s.meta.sent())
+	s.meta.mu.Lock()
+	s.meta.textRefusal = &metaRefusal{status: http.StatusOK, body: `{"messaging_product": "whatsapp"}`}
+	s.meta.mu.Unlock()
+	_ = s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: one, Text: "We ship it in blue."}))
+	s.meta.mu.Lock()
+	s.meta.textRefusal = nil
+	s.meta.mu.Unlock()
+
+	_ = s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: one, Text: "We ship it in blue."}))
+
+	s.Never(func() bool { return len(s.meta.sent()) > before }, dropped, 20*time.Millisecond, "the message went to Meta again")
+}
+
 // The WhatsApp send carries text alone, so an attachment is its link after the text.
 func (s *WhatsAppChannelSuite) TestAStaffMessagesAttachmentsAreLinksAfterItsText() {
 	one := s.utils.uuid()
