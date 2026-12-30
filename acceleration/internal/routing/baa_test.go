@@ -73,8 +73,9 @@ func (s *RoutingSuite) TestTypeSafeIsUnderABAAInTheUSOnly() {
 
 	registry := NewRegistry[*stubProvider]()
 	for _, provider := range config[DecisionModel].Providers {
-		registry.Register(provider.Provider, func(Spec) (*stubProvider, error) { return &stubProvider{}, nil })
+		registry.Register(provider.Provider, func(Spec) (*stubProvider, error) { return &stubProvider{}, nil }, OverrideBaseURL, OverrideAPIKey)
 	}
+	s.T().Setenv("OPENAI_EU_API_KEY", "eu-key")
 	router, err := New(Options[*stubProvider]{
 		Modality: DecisionModel,
 		Config:   config[DecisionModel],
@@ -82,7 +83,10 @@ func (s *RoutingSuite) TestTypeSafeIsUnderABAAInTheUSOnly() {
 	})
 	s.Require().NoError(err)
 	s.T().Cleanup(router.Close)
+
 	yes := true
+	zdrHIPAA := options.DataPolicy{HIPAA: &yes, Retention: options.RetentionNone}
+
 	inUS, err := router.InRegion(s.ctx, "typesafe/jev-latest", pricing.RegionUS, nil)
 	s.Require().NoError(err)
 	s.True(inUS)
@@ -91,13 +95,24 @@ func (s *RoutingSuite) TestTypeSafeIsUnderABAAInTheUSOnly() {
 	s.Require().NoError(err)
 	s.False(inEU, "agents restricted to EU must never route to TypeSafe's US endpoint")
 
-	metUS, err := router.Meets(s.ctx, "acme", "classify-guardrail", pricing.RegionUS, options.DataPolicy{HIPAA: &yes})
+	all, err := router.Candidates(s.ctx, Request{
+		CustomerID: "acme",
+		Target:     "classify-guardrail",
+		DataPolicy: zdrHIPAA,
+	})
 	s.Require().NoError(err)
-	s.True(metUS)
 
-	metEU, err := router.Meets(s.ctx, "acme", "classify-guardrail", pricing.RegionEU, options.DataPolicy{HIPAA: &yes})
+	hipaaAllowed, err := permitted(all, zdrHIPAA)
 	s.Require().NoError(err)
-	s.False(metEU)
+
+	usGuardrail, err := regional(hipaaAllowed, pricing.RegionUS)
+	s.Require().NoError(err)
+	s.Equal([]string{"typesafe/jev-latest", "openai/gpt-6-luna"}, names(usGuardrail))
+
+	euGuardrail, err := regional(hipaaAllowed, pricing.RegionEU)
+	s.Require().NoError(err)
+	s.Equal([]string{"openai/gpt-6-luna"}, names(euGuardrail),
+		"EU HIPAA guardrails use OpenAI EU with ZDR and never TypeSafe")
 }
 
 func (s *RoutingSuite) TestARequestNoVendorUnderABAACanServeIsRefused() {

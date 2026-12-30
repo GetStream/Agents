@@ -153,14 +153,22 @@ func (r *Router) Read(ctx context.Context, request Request) (Reading, error) {
 	var failures []error
 	// A candidate this walk moves past on a failure is a failover once the next is started.
 	moves := &routing.Failovers{}
+	// Candidates holds every regional instance of a model; Select picks the instance for
+	// this request's region, so each model name is asked once.
+	tried := make(map[string]struct{}, len(candidates))
 	for _, candidate := range candidates {
 		if err := ctx.Err(); err != nil {
 			return Reading{}, ocr.Fail(ocr.CodeOf(err), err)
 		}
+		name := candidate.Config.Name()
+		if _, seen := tried[name]; seen {
+			continue
+		}
+		tried[name] = struct{}{}
 
 		// The list would win over the target, so it is cleared to ask this one alone.
 		one := core
-		one.Target = candidate.Config.Name()
+		one.Target = name
 		one.Providers = nil
 		one.Failovers = moves
 		provider, config, err := r.Select(ctx, one)

@@ -245,6 +245,13 @@ type ModelVoice struct {
 	Default     bool   `yaml:"default"`
 }
 
+// RegionEndpoint is where one model runs in a region, and which environment variable holds
+// its key in place of the vendor's default host and variable.
+type RegionEndpoint struct {
+	Endpoint  string `yaml:"endpoint"`
+	APIKeyEnv string `yaml:"api_key_env"`
+}
+
 // ProviderConfig declares what one provider and model combination can do.
 type ProviderConfig struct {
 	Provider string `yaml:"provider"`
@@ -326,6 +333,12 @@ type ProviderConfig struct {
 	// vendor's own variable. It is read once, when the router starts, which fails when neither
 	// it nor NAME_1, NAME_2 and on holds a key. Only a factory that honors OverrideAPIKey takes one.
 	APIKeyEnv string `yaml:"api_key_env"`
+	// Regions declares multiple regional instances of one model on a single entry, keyed by
+	// region (such as "us" and "eu"). Parsing expands it into one ProviderConfig per region
+	// with that region's Endpoint and APIKeyEnv, so callers keep one model name and routing
+	// picks the instance matching the request's region. Cannot be combined with Region,
+	// Endpoint or APIKeyEnv on the same entry.
+	Regions map[string]RegionEndpoint `yaml:"regions"`
 	// BYOK is an instance built with the customer's own key, whose vendor bills the customer:
 	// its work is priced by the BYOK entries. It is never read from a file.
 	BYOK bool `yaml:"-"`
@@ -779,7 +792,11 @@ func (c ModalityConfig) validate() error {
 		}
 		if provider.Endpoint != "" {
 			endpoint, err := url.Parse(provider.Endpoint)
-			if err != nil || (endpoint.Scheme != "https" && endpoint.Scheme != "http") || endpoint.Host == "" {
+			scheme := ""
+			if err == nil {
+				scheme = endpoint.Scheme
+			}
+			if err != nil || (scheme != "https" && scheme != "http" && scheme != "wss" && scheme != "ws") || endpoint.Host == "" {
 				return fmt.Errorf("%s declares the endpoint %q: an endpoint is the base URL of the instance's API, such as https://eu.api.example.com/v1",
 					instanceOf(provider), provider.Endpoint)
 			}
@@ -910,14 +927,12 @@ func parseFile(raw []byte) (Config, BAAs, error) {
 	}
 	config := make(Config, len(file.Sections))
 	for modality, section := range file.Sections {
-		config[Modality(modality)] = section
-	}
-	for _, section := range config {
-		for i := range section.Providers {
-			if section.Providers[i].Region == "" {
-				section.Providers[i].Region = pricing.DefaultRegion
-			}
+		expanded, err := expandRegions(section.Providers)
+		if err != nil {
+			return nil, nil, fmt.Errorf("routing: %s: %w", modality, err)
 		}
+		section.Providers = expanded
+		config[Modality(modality)] = section
 	}
 	if err := config.Validate(); err != nil {
 		return nil, nil, err
@@ -929,6 +944,40 @@ func parseFile(raw []byte) (Config, BAAs, error) {
 		}
 	}
 	return config, file.BAAs, nil
+}
+
+// expandRegions turns any provider entry with a regions map into one ProviderConfig per
+// region, keeping pricing.DefaultRegion first when present so single-instance lookups stay
+// deterministic. Entries without regions default an empty Region to pricing.DefaultRegion.
+func expandRegions(providers []ProviderConfig) ([]ProviderConfig, error) {
+	expanded := make([]ProviderConfig, 0, len(providers))
+	for _, provider := range providers {
+		if len(provider.Regions) == 0 {
+			if provider.Region == "" {
+				provider.Region = pricing.DefaultRegion
+			}
+			expanded = append(expanded, provider)
+			continue
+		}
+		if provider.Region != "" || provider.Endpoint != "" || provider.APIKeyEnv != "" {
+			return nil, fmt.Errorf("%s cannot declare both regions and region, endpoint or api_key_env", provider.Name())
+		}
+		regions := slices.Sorted(maps.Keys(provider.Regions))
+		if idx := slices.Index(regions, pricing.DefaultRegion); idx > 0 {
+			copy(regions[1:idx+1], regions[:idx])
+			regions[0] = pricing.DefaultRegion
+		}
+		for _, region := range regions {
+			endpoint := provider.Regions[region]
+			instance := provider
+			instance.Regions = nil
+			instance.Region = region
+			instance.Endpoint = endpoint.Endpoint
+			instance.APIKeyEnv = endpoint.APIKeyEnv
+			expanded = append(expanded, instance)
+		}
+	}
+	return expanded, nil
 }
 
 // coverByBAA marks every model of vendor as under a business associate agreement, and reports

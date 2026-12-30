@@ -25,13 +25,17 @@ func DefaultRegistry() *Registry {
 
 	models := llmrouter.DefaultRegistry()
 	for _, name := range []string{gemini.ProviderName, openai.ProviderName, anthropic.ProviderName} {
+		var overrides []routing.Override
+		if name == openai.ProviderName {
+			overrides = []routing.Override{routing.OverrideAPIKey, routing.OverrideBaseURL}
+		}
 		registry.Register(name, func(spec routing.Spec) (ocr.Provider, error) {
 			model, err := models.Build(name, spec)
 			if err != nil {
 				return nil, err
 			}
 			return newVision(model)
-		})
+		}, overrides...)
 	}
 
 	return registry
