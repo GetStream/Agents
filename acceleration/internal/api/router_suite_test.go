@@ -612,6 +612,9 @@ type RouterSuite struct {
 	llmFactories     func(*llmrouter.Registry)
 	knowledgeRegions map[string]knowledge.Backend
 	sandboxTargets   map[string]string
+	// ttsFactories registers a suite's own live voices over the suite's stubs, for a suite
+	// about a vendor the live router builds and the recordings router cannot record.
+	ttsFactories func(*ttsrouter.Registry)
 	// sandbox is what an app with no approved use case may do, for a suite about the
 	// sandbox to set before it starts the harness. The zero value is off.
 	sandbox dlc.Sandbox
@@ -1669,6 +1672,9 @@ func (s *RouterSuite) routers(limiter *quota.Limiter, gate routing.Gate, logger 
 	speaking.Register("plain", func(routing.Spec) (tts.TTS, error) {
 		return &recordingTTS{emitter: tts.NewEmitter(64), said: s.voice, started: s.spoke}, nil
 	})
+	if s.ttsFactories != nil {
+		s.ttsFactories(speaking)
+	}
 	ttsConfig := s.ttsConfig
 	if len(ttsConfig.Providers) == 0 {
 		ttsConfig = routableConfig()

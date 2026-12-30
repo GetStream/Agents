@@ -14,6 +14,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/ttsrouter"
 )
 
 // SpeechRecordersSuite routes text to speech over live, a vendor that only streams, as
@@ -28,6 +30,13 @@ type SpeechRecordersSuite struct {
 
 func TestSpeechRecordersSuite(t *testing.T) {
 	suite := &SpeechRecordersSuite{live: "live/" + uuid.NewString()}
+	// live only streams: the live router builds it, as a deployment's do, and the recordings
+	// router, whose registry has no recorder for it, passes over it.
+	suite.ttsFactories = func(registry *ttsrouter.Registry) {
+		registry.Register("live", func(routing.Spec) (tts.TTS, error) {
+			return &recordingTTS{emitter: tts.NewEmitter(64), said: suite.voice, started: suite.spoke}, nil
+		})
+	}
 	suite.ttsConfig = routableConfig()
 	suite.ttsConfig.Providers = append(suite.ttsConfig.Providers, routing.ProviderConfig{
 		Provider: "live", Model: suite.live[len("live/"):], Languages: []string{"en"}, Realtime: true, Terms: everyTerm,
