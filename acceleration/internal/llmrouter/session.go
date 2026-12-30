@@ -290,17 +290,12 @@ func newSession(
 	}
 }
 
-// Create asks the selected provider for a response. The stream it returns records what the
-// response cost as it is drained, which is why a caller should drain it even after closing
-// it: an abandoned response still generated tokens. One closed and left undrained drains
-// itself after llm's drainGrace.
-func (s *Session) create(ctx context.Context, params llm.ResponseParams) (*llm.Stream, error) {
-	return s.attempt(ctx, params, nil, nil)
-}
-
-// attempt is create for one attempt of a hedged or failover-eligible request, which its row
-// names. When handedOver is set before settlement, this attempt leaves the daily-quota
-// reservation open for the fallback that replaces it.
+// attempt asks the selected provider for a response for one attempt of a hedged or
+// failover-eligible request. The stream it returns records what the response cost as it is
+// drained, which is why a caller should drain it even after closing it: an abandoned response
+// still generated tokens. One closed and left undrained drains itself after llm's drainGrace.
+// When handedOver is set before settlement, this attempt leaves the daily-quota reservation
+// open for the fallback that replaces it.
 func (s *Session) attempt(ctx context.Context, params llm.ResponseParams, hedge *hedgeAttempt, handedOver *atomic.Bool) (*llm.Stream, error) {
 	startedAt := time.Now().UTC()
 
