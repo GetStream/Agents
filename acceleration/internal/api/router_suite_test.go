@@ -940,7 +940,7 @@ func (s *RouterSuite) SetupSuite() {
 	knowledgeBase := s.knowledgeWriter(policies)
 	var knowledgeURLs *urls.Service
 	if s.withKnowledgeURLs {
-		knowledgeURLs = s.pages(redisAddr)
+		knowledgeURLs = s.pages(redisAddr, policies)
 	}
 	var knowledgeFiles *files.Service
 	if s.withKnowledgeFiles {
@@ -2156,7 +2156,7 @@ func (s *RouterSuite) schedulingModel(routing.Spec) (llmrouter.Provider, error) 
 // pages keeps the knowledge bases filled from pages published elsewhere. Its queue is named
 // uniquely per suite and process on Redis database 0, so neither another suite nor a router
 // running against the same Redis takes the jobs for itself.
-func (s *RouterSuite) pages(redisAddr string) *urls.Service {
+func (s *RouterSuite) pages(redisAddr string, policies *policy.Enforcer) *urls.Service {
 	n := queueSeq.Add(1)
 	redisOpt := asynq.RedisClientOpt{Addr: redisAddr}
 	queue := fmt.Sprintf("knowledge-%s-%d", queueRun, n)
@@ -2167,7 +2167,7 @@ func (s *RouterSuite) pages(redisAddr string) *urls.Service {
 		Queue:         queue,
 		Reader:        pageReader{},
 		PublicURL:     exampleOrPublic,
-		Knowledge:     metered.NewKnowledge(s.pageKnowledge, s.metering, nil),
+		Knowledge:     metered.NewKnowledge(s.pageKnowledge, s.metering, policies).WithBAAs(s.baas(policies)),
 		Limits:        s.knowledgeLimits,
 		CheckInterval: 10 * time.Millisecond,
 	})
