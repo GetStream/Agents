@@ -56,7 +56,7 @@ func (s *Session) hedges(params llm.ResponseParams) bool {
 // params is what this session's model is sent and caller is what the caller sent. The other
 // candidate is sent caller, fitted to its own model, since the output cap in params was fitted
 // to this one.
-func (s *Session) hedged(ctx context.Context, params, caller llm.ResponseParams) (*llm.Stream, *atomic.Bool, error) {
+func (s *Session) hedged(ctx context.Context, params, caller llm.ResponseParams) (*llm.Stream, *atomic.Bool, []candidateKey, error) {
 	asked := &hedging{id: params.ID}
 	first, second := &hedgeAttempt{hedging: asked, late: true}, &hedgeAttempt{hedging: asked}
 	var firstHandover, secondHandover atomic.Bool
@@ -74,7 +74,7 @@ func (s *Session) hedged(ctx context.Context, params, caller llm.ResponseParams)
 		case <-ctx.Done():
 			original.abandon()
 			hedge.abandon()
-			return nil, nil, stack.Wrap(ctx.Err())
+			return nil, nil, asked.triedKeys(), stack.Wrap(ctx.Err())
 		case <-tick:
 			tick = nil
 			hedge = race(ctx, func(ctx context.Context) (*llm.Stream, func(), error) {
@@ -88,7 +88,7 @@ func (s *Session) hedged(ctx context.Context, params, caller llm.ResponseParams)
 				asked.keep(first)
 				hedge.abandon()
 				stream, err := original.outcome()
-				return stream, &firstHandover, err
+				return stream, &firstHandover, asked.triedKeys(), err
 			}
 		case <-hedgeDone:
 			hedgeDone = nil
@@ -101,14 +101,14 @@ func (s *Session) hedged(ctx context.Context, params, caller llm.ResponseParams)
 					routing.CountHandover(routing.LLM, s.config, original.err)
 				}
 				stream, err := hedge.outcome()
-				return stream, &secondHandover, err
+				return stream, &secondHandover, asked.triedKeys(), err
 			}
 			// It is out, so it is read out to its end while the original goes on alone.
 			hedge.abandon()
 			if originalDone == nil {
 				asked.keep(first)
 				stream, err := original.outcome()
-				return stream, &firstHandover, err
+				return stream, &firstHandover, asked.triedKeys(), err
 			}
 		}
 	}
@@ -124,6 +124,9 @@ type hedging struct {
 	// request like any other. kept is the attempt whose outcome the caller was given.
 	asked bool
 	kept  *hedgeAttempt
+	// tried records each hedge candidate that was actually asked so stream failover does not
+	// re-request a provider that already failed for this turn.
+	tried []candidateKey
 }
 
 // hedgeAttempt is one of a hedged request's attempts.
@@ -139,6 +142,18 @@ func (h *hedging) again() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.asked = true
+}
+
+func (h *hedging) recordTried(key candidateKey) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.tried = append(h.tried, key)
+}
+
+func (h *hedging) triedKeys() []candidateKey {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.tried)
 }
 
 // keep says which attempt the caller is given. A loser is read out after, and an attempt
@@ -190,6 +205,7 @@ func (s *Session) askAnother(ctx context.Context, params llm.ResponseParams, hed
 	}
 	// Only now is the request asked twice: with no other candidate it never was.
 	hedge.hedging.again()
+	hedge.hedging.recordTried(candidateKey{name: child.config.Name(), byok: child.config.BYOK})
 	stream, err := child.attempt(ctx, fitted, hedge, handedOver)
 	if err != nil {
 		s.releaseChild(child)

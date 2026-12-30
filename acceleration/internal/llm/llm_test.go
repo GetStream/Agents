@@ -1104,3 +1104,119 @@ func (s *LLMSuite) TestFallbackExhaustedReportsReplacementErrorWithoutRefiringPr
 	s.Equal(StatusFailed, stream.Response().Status)
 	s.ErrorIs(stream.Err(), exhaustedErr)
 }
+
+func (s *LLMSuite) TestFallbackScreenRefusalDuringOpenReportsRefusal() {
+	creditErr := &ProviderFailure{Err: errors.New("openai: credit_balance_exhausted"), Code: "credit_balance_exhausted"}
+	refusal := errors.New("prompt injection")
+	verdict := make(chan error, 1)
+	stream := NewStream(StreamOptions{ResponseID: "r1", Provider: "openai", Model: "gpt-5"}, &scripted{err: creditErr}).
+		Fallback(s.T().Context(), FallbackOptions{
+			CanFailover: Failoverable,
+			Open: func(ctx context.Context, _ error) (*Stream, error) {
+				verdict <- refusal
+				<-ctx.Done()
+				return nil, ctx.Err()
+			},
+		}).
+		Screen(s.T().Context(), verdict)
+
+	s.drain(stream)
+
+	s.True(stream.Response().Refused)
+	s.Equal(StatusFailed, stream.Response().Status)
+	s.ErrorIs(stream.Err(), refusal)
+}
+
+func (s *LLMSuite) TestFallbackScreenRefusalWinsWhenPrimaryAndFallbackBothFail() {
+	creditErr := &ProviderFailure{Err: errors.New("openai: credit_balance_exhausted"), Code: "credit_balance_exhausted"}
+	refusal := errors.New("prompt injection")
+	verdict := make(chan error, 1)
+	openReturned := make(chan struct{})
+	stream := NewStream(StreamOptions{ResponseID: "r1", Provider: "openai", Model: "gpt-5"}, &scripted{err: creditErr}).
+		Fallback(s.T().Context(), FallbackOptions{
+			CanFailover: Failoverable,
+			Open: func(context.Context, error) (*Stream, error) {
+				close(openReturned)
+				return nil, errors.New("every backup failed")
+			},
+		}).
+		Screen(s.T().Context(), verdict)
+
+	go func() {
+		<-openReturned
+		verdict <- refusal
+	}()
+
+	s.drain(stream)
+
+	s.True(stream.Response().Refused)
+	s.Equal(StatusFailed, stream.Response().Status)
+	s.ErrorIs(stream.Err(), refusal)
+}
+
+func (s *LLMSuite) TestFallbackSkipsWhenCallerDeadlineExpiredButRunsOnProviderTimeout() {
+	s.Run("caller deadline expired", func() {
+		ctx, cancel := context.WithDeadline(s.T().Context(), time.Now().Add(-time.Second))
+		defer cancel()
+		var beforeSettled, opened bool
+		stream := NewStream(StreamOptions{ResponseID: "r1", Provider: "openai", Model: "gpt-5"}, &scripted{err: context.DeadlineExceeded}).
+			Fallback(ctx, FallbackOptions{
+				CanFailover:  Failoverable,
+				BeforeSettle: func() { beforeSettled = true },
+				Open: func(context.Context, error) (*Stream, error) {
+					opened = true
+					return nil, errors.New("should not run")
+				},
+			})
+
+		s.drain(stream)
+
+		s.False(beforeSettled, "caller deadline must not trigger handover before settling")
+		s.False(opened, "caller deadline must not open a fallback")
+		s.Equal(StatusFailed, stream.Response().Status)
+		s.ErrorIs(stream.Err(), context.DeadlineExceeded)
+	})
+
+	s.Run("provider-only timeout", func() {
+		var beforeSettled, opened bool
+		stream := NewStream(StreamOptions{ResponseID: "r1", Provider: "openai", Model: "gpt-5"}, &scripted{err: context.DeadlineExceeded}).
+			Fallback(s.T().Context(), FallbackOptions{
+				CanFailover:  Failoverable,
+				BeforeSettle: func() { beforeSettled = true },
+				Open: func(context.Context, error) (*Stream, error) {
+					opened = true
+					return NewStream(StreamOptions{ResponseID: "r1", Provider: "anthropic", Model: "claude-5"}, &scripted{
+						chunks: []chunk{func(w *ResponseWriter) { w.OutputText("Recovered after provider timeout") }},
+					}), nil
+				},
+			})
+
+		s.drain(stream)
+
+		s.True(beforeSettled)
+		s.True(opened)
+		s.NoError(stream.Err())
+		s.Equal(StatusCompleted, stream.Response().Status)
+		s.Equal("Recovered after provider timeout", stream.Response().OutputText)
+	})
+}
+
+func (s *LLMSuite) TestFallbackAndConcurrentCloseAreRaceFree() {
+	for range 50 {
+		stream := NewStream(StreamOptions{ResponseID: "r1", Provider: "openai", Model: "gpt-5"}, &scripted{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			stream.Fallback(s.T().Context(), FallbackOptions{
+				CanFailover: Failoverable,
+				Open:        func(context.Context, error) (*Stream, error) { return nil, nil },
+			})
+		}()
+		go func() {
+			defer wg.Done()
+			_ = stream.Close()
+		}()
+		wg.Wait()
+	}
+}

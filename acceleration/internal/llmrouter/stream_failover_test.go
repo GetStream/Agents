@@ -1,23 +1,29 @@
 package llmrouter
 
 import (
-	"context"
+	"bufio"
 	"crypto/rand"
 	"fmt"
+	"io"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 
+	"github.com/redis/rueidis"
 	"github.com/stretchr/testify/require"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/anthropic"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/openai"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/openaicompat"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing/failovertest"
 )
@@ -488,7 +494,7 @@ func TestStreamFailoverWorksWhenHedgingIsEnabled(t *testing.T) {
 		original := uniqueVendor("alpha")
 		backup := uniqueVendor("beta")
 		r := newRig(t, lateAfter, original, backup)
-		asked := r.ask(context.Background(), r.params())
+		asked := r.ask(t.Context(), r.params())
 
 		r.script(original).Fail(&llm.ProviderFailure{
 			Err:  fmt.Errorf("openai: credit_balance_exhausted: out of credits"),
@@ -621,4 +627,372 @@ func TestStreamFailoverNeverReachesAModelThePolicyDoesNotAllow(t *testing.T) {
 	require.ErrorContains(t, err, routing.ErrModelNotAllowed.Error())
 	require.Zero(t, backupAsked.Load())
 	require.Empty(t, failovertest.Of(t, primaryVendor))
+}
+
+func TestStreamFailoverSkipsHedgeCandidateThatAlreadyFailed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		alpha := uniqueVendor("alpha")
+		beta := uniqueVendor("beta")
+		gamma := uniqueVendor("gamma")
+		r := newRig(t, lateAfter, alpha, beta, gamma)
+		asked := r.ask(t.Context(), r.params())
+
+		// Alpha stays silent past lateAfter so the hedge asks beta.
+		pass(lateAfter)
+		require.Equal(t, 1, r.requests(alpha))
+		require.Equal(t, 1, r.requests(beta))
+		require.Zero(t, r.requests(gamma))
+
+		// Beta fails before output, leaving alpha running alone.
+		r.script(beta).Fail(&llm.ProviderFailure{
+			Err:  fmt.Errorf("beta: credit_balance_exhausted: out of credits"),
+			Code: "credit_balance_exhausted",
+		}, "stream")
+		synctest.Wait()
+		require.False(t, asked.answered())
+
+		// Alpha then fails before output too; stream failover must skip beta and go to gamma.
+		r.script(alpha).Fail(&llm.ProviderFailure{
+			Err:  fmt.Errorf("alpha: credit_balance_exhausted: out of credits"),
+			Code: "credit_balance_exhausted",
+		}, "stream")
+		synctest.Wait()
+
+		require.True(t, asked.answered())
+		require.NoError(t, asked.err)
+
+		done := make(chan llm.Response, 1)
+		go func() {
+			done <- drain(asked.stream)
+		}()
+		synctest.Wait()
+
+		require.Equal(t, 1, r.requests(alpha))
+		require.Equal(t, 1, r.requests(beta), "already-failed hedge candidate must not be asked again")
+		require.Equal(t, 1, r.requests(gamma), "stream failover moves straight to the next untried candidate")
+
+		r.say(gamma, "Gamma answer")
+		r.script(gamma).Done()
+		synctest.Wait()
+
+		response := <-done
+		require.Equal(t, llm.StatusCompleted, response.Status)
+		require.Equal(t, gamma, response.Provider)
+		require.Equal(t, "Gamma answer", response.OutputText)
+	})
+}
+
+// fakeQuotaRedis is an in-process RESP2 server implementing the subset of commands quota.Limiter
+// executes (EVALSHA for reserve.lua and adjust.lua, HGETALL, HINCRBY, EXPIRE) so daily-quota
+// reservation accounting can be tested without an external Redis instance.
+type fakeQuotaRedis struct {
+	listener net.Listener
+	mu       sync.Mutex
+	buckets  map[string][2]int64 // key -> [messages, tokens]
+	wg       sync.WaitGroup
+}
+
+func newFakeQuotaRedis(t *testing.T) (*fakeQuotaRedis, rueidis.Client) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	fake := &fakeQuotaRedis{
+		listener: listener,
+		buckets:  map[string][2]int64{},
+	}
+	fake.wg.Add(1)
+	go func() {
+		defer fake.wg.Done()
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			fake.wg.Add(1)
+			go func() {
+				defer fake.wg.Done()
+				fake.serve(conn)
+			}()
+		}
+	}()
+
+	client, err := rueidis.NewClient(rueidis.ClientOption{
+		InitAddress:       []string{listener.Addr().String()},
+		DisableCache:      true,
+		AlwaysRESP2:       true,
+		DisableRetry:      true,
+		ForceSingleClient: true,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		client.Close()
+		_ = listener.Close()
+		fake.wg.Wait()
+	})
+	return fake, client
+}
+
+func (f *fakeQuotaRedis) totals() (messages, tokens int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, counts := range f.buckets {
+		messages += counts[0]
+		tokens += counts[1]
+	}
+	return messages, tokens
+}
+
+func (f *fakeQuotaRedis) serve(conn net.Conn) {
+	defer conn.Close()
+	reader := bufio.NewReader(conn)
+	writer := bufio.NewWriter(conn)
+	for {
+		cmd, err := readRESPArray(reader)
+		if err != nil {
+			return
+		}
+		if len(cmd) == 0 {
+			continue
+		}
+		name := strings.ToUpper(cmd[0])
+		switch name {
+		case "PING":
+			_, _ = writer.WriteString("+PONG\r\n")
+		case "HELLO":
+			_, _ = writer.WriteString("*2\r\n$5\r\nproto\r\n:2\r\n")
+		case "CLIENT", "QUIT":
+			_, _ = writer.WriteString("+OK\r\n")
+		case "EVALSHA", "EVAL":
+			// EVALSHA <sha> <numkeys> <key> <args...>
+			key := cmd[3]
+			args := cmd[4:]
+			f.mu.Lock()
+			switch len(args) {
+			case 4:
+				// reserve.lua: msg_limit, tok_limit, tok_hold, ttl
+				msgLimit, _ := strconv.ParseInt(args[0], 10, 64)
+				tokLimit, _ := strconv.ParseInt(args[1], 10, 64)
+				tokHold, _ := strconv.ParseInt(args[2], 10, 64)
+				counts := f.buckets[key]
+				if (msgLimit > 0 && counts[0] >= msgLimit) || (tokLimit > 0 && counts[1] >= tokLimit) {
+					fmt.Fprintf(writer, "*3\r\n:0\r\n:%d\r\n:%d\r\n", counts[0], counts[1])
+				} else {
+					counts[0]++
+					counts[1] += tokHold
+					f.buckets[key] = counts
+					fmt.Fprintf(writer, "*3\r\n:1\r\n:%d\r\n:%d\r\n", counts[0], counts[1])
+				}
+			case 3:
+				// adjust.lua: delta_messages, delta_tokens, ttl
+				dmsg, _ := strconv.ParseInt(args[0], 10, 64)
+				dtok, _ := strconv.ParseInt(args[1], 10, 64)
+				counts, exists := f.buckets[key]
+				if dmsg <= 0 && dtok <= 0 && !exists {
+					_, _ = writer.WriteString("*2\r\n:0\r\n:0\r\n")
+				} else {
+					counts[0] = max(counts[0]+dmsg, 0)
+					counts[1] = max(counts[1]+dtok, 0)
+					f.buckets[key] = counts
+					fmt.Fprintf(writer, "*2\r\n:%d\r\n:%d\r\n", counts[0], counts[1])
+				}
+			default:
+				_, _ = writer.WriteString("-ERR unsupported script\r\n")
+			}
+			f.mu.Unlock()
+		case "HGETALL":
+			f.mu.Lock()
+			counts, exists := f.buckets[cmd[1]]
+			f.mu.Unlock()
+			if !exists {
+				_, _ = writer.WriteString("*0\r\n")
+			} else {
+				msgs := strconv.FormatInt(counts[0], 10)
+				toks := strconv.FormatInt(counts[1], 10)
+				fmt.Fprintf(writer, "*4\r\n$8\r\nmessages\r\n$%d\r\n%s\r\n$6\r\ntokens\r\n$%d\r\n%s\r\n",
+					len(msgs), msgs, len(toks), toks)
+			}
+		case "HINCRBY":
+			inc, _ := strconv.ParseInt(cmd[3], 10, 64)
+			f.mu.Lock()
+			counts := f.buckets[cmd[1]]
+			var val int64
+			if cmd[2] == "messages" {
+				counts[0] += inc
+				val = counts[0]
+			} else {
+				counts[1] += inc
+				val = counts[1]
+			}
+			f.buckets[cmd[1]] = counts
+			f.mu.Unlock()
+			fmt.Fprintf(writer, ":%d\r\n", val)
+		case "EXPIRE":
+			_, _ = writer.WriteString(":1\r\n")
+		default:
+			fmt.Fprintf(writer, "-ERR unsupported command %s\r\n", name)
+		}
+		if err := writer.Flush(); err != nil {
+			return
+		}
+	}
+}
+
+func readRESPArray(r *bufio.Reader) ([]string, error) {
+	line, err := r.ReadString('\n')
+	if err != nil {
+		return nil, err
+	}
+	line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
+	if !strings.HasPrefix(line, "*") {
+		return strings.Fields(line), nil
+	}
+	n, err := strconv.Atoi(line[1:])
+	if err != nil {
+		return nil, err
+	}
+	parts := make([]string, 0, n)
+	for range n {
+		hdr, err := r.ReadString('\n')
+		if err != nil {
+			return nil, err
+		}
+		hdr = strings.TrimSuffix(strings.TrimSuffix(hdr, "\n"), "\r")
+		length, err := strconv.Atoi(hdr[1:])
+		if err != nil {
+			return nil, err
+		}
+		buf := make([]byte, length+2)
+		if _, err := io.ReadFull(r, buf); err != nil {
+			return nil, err
+		}
+		parts = append(parts, string(buf[:length]))
+	}
+	return parts, nil
+}
+
+func startOpenAIFallbackRouterWithQuota(t *testing.T, primaryHandler, backupHandler http.HandlerFunc, limiter *quota.Limiter, caller routing.Caller) *Session {
+	t.Helper()
+	primary := httptest.NewServer(primaryHandler)
+	t.Cleanup(primary.Close)
+	backup := httptest.NewServer(backupHandler)
+	t.Cleanup(backup.Close)
+
+	primaryVendor := uniqueVendor("openai")
+	backupVendor := uniqueVendor("anthropic")
+
+	registry := NewRegistry()
+	registry.Register(primaryVendor, func(spec routing.Spec) (Provider, error) {
+		return Started(openai.New(openai.Options{APIKey: "test", BaseURL: primary.URL, Model: spec.Model}))
+	})
+	registry.Register(backupVendor, func(spec routing.Spec) (Provider, error) {
+		return Started(anthropic.New(anthropic.Options{APIKey: "test", BaseURL: backup.URL, Model: spec.Model}))
+	})
+
+	router, err := New(Options{
+		Registry: registry,
+		Quota:    limiter,
+		Config: routing.ModalityConfig{
+			Providers: []routing.ProviderConfig{
+				{Provider: primaryVendor, Model: "gpt-5.6-luna", Languages: []string{"en"}},
+				{Provider: backupVendor, Model: "claude-opus-5", Languages: []string{"en"}},
+			},
+			Aliases: map[string]routing.Alias{
+				"assistant": {
+					Prefer: primaryVendor + "/gpt-5.6-luna",
+					Only:   []string{primaryVendor + "/gpt-5.6-luna", backupVendor + "/claude-opus-5"},
+				},
+			},
+		},
+	})
+	require.NoError(t, err)
+	t.Cleanup(router.Close)
+
+	session, err := router.Start(t.Context(), Request{CustomerID: "customer", Caller: caller, Target: "assistant"})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = session.Close() })
+	return session
+}
+
+func TestStreamFailoverCommitsSingleMessageAndBackupTokensToDailyQuota(t *testing.T) {
+	fakeRedis, client := newFakeQuotaRedis(t)
+	limiter, err := quota.New(client, quota.Limits{MessagesPerDay: 2, TokensPerDay: 1_000}, nil, slog.Default())
+	require.NoError(t, err)
+	caller := routing.Caller{UserID: "user-commit", Verified: true}
+
+	session := startOpenAIFallbackRouterWithQuota(t,
+		func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, openAIStreamEvents(
+				`{"type":"response.created","response":{"id":"resp_q1","status":"in_progress"}}`,
+				`{"type":"response.failed","response":{"id":"resp_q1","status":"failed","error":{"code":"credit_balance_exhausted","message":"Out of credits"}}}`,
+			))
+		},
+		func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, claudeAnswer("Backup answer", 12, 3))
+		},
+		limiter,
+		caller,
+	)
+
+	stream, err := session.Create(t.Context(), llm.ResponseParams{
+		ID:    "turn-1",
+		Input: []llm.Message{{Role: llm.User, Content: "Hello"}},
+	})
+	require.NoError(t, err)
+
+	response, err := llm.Collect(stream)
+	require.NoError(t, err)
+	require.Equal(t, "Backup answer", response.OutputText)
+
+	status, err := limiter.Allow(t.Context(), "customer", caller)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, status.Remaining, "failover commits exactly 1 message, not 2")
+
+	limiter.Close()
+	messages, tokens := fakeRedis.totals()
+	require.EqualValues(t, 1, messages, "exactly 1 message committed to daily quota")
+	require.EqualValues(t, 15, tokens, "backup's 12 input + 3 output tokens committed to daily quota")
+}
+
+func TestStreamFailoverReleasesDailyQuotaReservationWhenAllBackupsFail(t *testing.T) {
+	fakeRedis, client := newFakeQuotaRedis(t)
+	limiter, err := quota.New(client, quota.Limits{MessagesPerDay: 1, TokensPerDay: 1_000}, nil, slog.Default())
+	require.NoError(t, err)
+	caller := routing.Caller{UserID: "user-release", Verified: true}
+
+	session := startOpenAIFallbackRouterWithQuota(t,
+		func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, openAIStreamEvents(
+				`{"type":"response.created","response":{"id":"resp_q2","status":"in_progress"}}`,
+				`{"type":"response.failed","response":{"id":"resp_q2","status":"failed","error":{"code":"credit_balance_exhausted","message":"Out of credits"}}}`,
+			))
+		},
+		func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			fmt.Fprint(w, `{"type":"error","error":{"type":"overloaded_error","message":"Backup overloaded"}}`)
+		},
+		limiter,
+		caller,
+	)
+
+	stream, err := session.Create(t.Context(), llm.ResponseParams{
+		ID:    "turn-1",
+		Input: []llm.Message{{Role: llm.User, Content: "Hello"}},
+	})
+	require.NoError(t, err)
+
+	_, err = llm.Collect(stream)
+	require.Error(t, err)
+
+	status, err := limiter.Allow(t.Context(), "customer", caller)
+	require.NoError(t, err, "reservation was released cleanly so the caller is not blocked")
+	require.EqualValues(t, 1, status.Remaining)
+
+	limiter.Close()
+	messages, tokens := fakeRedis.totals()
+	require.Zero(t, messages, "no message leaked when all backups failed")
+	require.Zero(t, tokens, "no tokens leaked when all backups failed")
 }

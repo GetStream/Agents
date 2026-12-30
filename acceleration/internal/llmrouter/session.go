@@ -783,13 +783,13 @@ func (s *Session) Create(ctx context.Context, params llm.ResponseParams) (*llm.S
 	if s.screen != nil {
 		verdict = s.screen(ctx, s.owner, params.Input)
 	}
-	open := func(ctx context.Context, fitted llm.ResponseParams) (*llm.Stream, *atomic.Bool, error) {
+	open := func(ctx context.Context, fitted llm.ResponseParams) (*llm.Stream, *atomic.Bool, []candidateKey, error) {
 		var handedOver atomic.Bool
 		stream, err := s.attempt(ctx, fitted, nil, &handedOver)
-		return stream, &handedOver, err
+		return stream, &handedOver, nil, err
 	}
 	if s.hedges(params) {
-		open = func(ctx context.Context, fitted llm.ResponseParams) (*llm.Stream, *atomic.Bool, error) {
+		open = func(ctx context.Context, fitted llm.ResponseParams) (*llm.Stream, *atomic.Bool, []candidateKey, error) {
 			return s.hedged(ctx, fitted, caller)
 		}
 	}
@@ -806,7 +806,10 @@ func (s *Session) Create(ctx context.Context, params llm.ResponseParams) (*llm.S
 			return screened(ctx, alternate, verdict), nil
 		}
 	}
-	stream, handedOver, err := open(ctx, params)
+	stream, handedOver, hedgedTried, err := open(ctx, params)
+	for _, key := range hedgedTried {
+		tried[key] = struct{}{}
+	}
 	if err == nil {
 		handed = true
 		if !passedOver && s.fallback != nil && params.PreviousResponseID == "" && params.Conversation == "" {

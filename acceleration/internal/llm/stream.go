@@ -69,6 +69,10 @@ type Stream struct {
 	// screen holds the prompt-injection verdict state when screening is active. It is shared
 	// with any replacement stream created by Fallback so a late refusal still stops it.
 	screen *screenState
+	// screenDeferred records that pull or tryFailOverOnEnd settled the upstream without waiting
+	// for screen.done because a failover was pending; if failover does not delegate to a
+	// replacement stream, the stream must finish waiting before emitting terminal events.
+	screenDeferred bool
 
 	// fallback recovers from a provider error inside the stream before any output is produced.
 	fallbackCtx    context.Context
@@ -199,10 +203,16 @@ func (s *Stream) Next() bool {
 			return true
 		}
 		if len(s.writer.pending) > 0 {
-			if failed, ok := s.writer.pending[0].(ResponseFailed); ok && s.canAttemptFailover(failed.Err) {
-				if s.failOver(failed) {
-					continue
+			if failed, ok := s.writer.pending[0].(ResponseFailed); ok {
+				if s.canAttemptFailover(failed.Err) {
+					if s.failOver(failed) {
+						continue
+					}
+				} else if s.screenDeferred {
+					s.settleDeferredScreen()
 				}
+			} else if _, completed := s.writer.pending[0].(ResponseCompleted); completed && s.screenDeferred {
+				s.settleDeferredScreen()
 			}
 			s.current = s.writer.pending[0]
 			s.writer.pending = s.writer.pending[1:]
@@ -231,10 +241,15 @@ func (s *Stream) pull() bool {
 	if s.exhausted || !s.puller.Advance(s.writer) {
 		s.ended = true
 		failoverPending := s.canAttemptFailover(s.pendingOrPullerErr())
-		if s.screen != nil && !failoverPending {
-			<-s.screen.done
+		if s.screen != nil {
+			if failoverPending {
+				s.screenDeferred = true
+			} else {
+				<-s.screen.done
+			}
 		}
 		if refused := s.screenRefused(); refused != nil {
+			s.screenDeferred = false
 			s.cancelFallback()
 			s.writer.refuse(*refused)
 			return true
@@ -260,6 +275,9 @@ func (s *Stream) drain() {
 	defer s.reading.Unlock()
 	if s.delegate != nil {
 		return
+	}
+	if s.screenDeferred {
+		s.settleDeferredScreen()
 	}
 	for {
 		for ; s.recorded < len(s.writer.pending); s.recorded++ {
@@ -441,11 +459,13 @@ func (s *Stream) Close() error {
 		cancel := s.fallbackCancel
 		s.fallbackCancel = nil
 		s.delegateMu.Unlock()
+		if delegate != nil {
+			s.closeErr = delegate.Close()
+		}
 		if cancel != nil {
 			cancel()
 		}
 		if delegate != nil {
-			s.closeErr = delegate.Close()
 			return
 		}
 		if s.puller != nil {
@@ -462,9 +482,17 @@ func (s *Stream) Close() error {
 // the stream is read, as Observe and Screen are.
 func (s *Stream) Fallback(ctx context.Context, options FallbackOptions) *Stream {
 	fallbackCtx, cancel := context.WithCancel(ctx)
+	s.delegateMu.Lock()
+	if s.closed.Load() {
+		s.fallbackCancel = nil
+		s.delegateMu.Unlock()
+		cancel()
+		return s
+	}
 	s.fallbackCtx = fallbackCtx
 	s.fallbackCancel = cancel
 	s.fallback = &options
+	s.delegateMu.Unlock()
 	return s
 }
 
@@ -483,8 +511,8 @@ func (s *Stream) Screen(ctx context.Context, verdict <-chan error) *Stream {
 	goroutine.Go(ctx, func() {
 		defer close(state.done)
 		if err := <-verdict; err != nil {
-			s.Close()
 			state.refused.Store(&err)
+			s.Close()
 		}
 	})
 	return s
@@ -524,6 +552,7 @@ func (s *Stream) canAttemptFailover(err error) bool {
 		s.fallback != nil &&
 		s.fallback.CanFailover != nil &&
 		s.fallback.Open != nil &&
+		s.fallbackCtx.Err() == nil &&
 		!s.writer.hasOutput() &&
 		!s.closed.Load() &&
 		s.screenRefused() == nil &&
@@ -536,6 +565,9 @@ func (s *Stream) tryFailOverOnEnd() bool {
 	}
 	if !s.ended {
 		s.ended = true
+		if s.screen != nil {
+			s.screenDeferred = true
+		}
 		if s.closed.Load() {
 			s.writer.Cancelled()
 		}
@@ -545,6 +577,9 @@ func (s *Stream) tryFailOverOnEnd() bool {
 		if failed, ok := event.(ResponseFailed); ok {
 			return s.failOver(failed)
 		}
+	}
+	if s.screenDeferred {
+		s.settleDeferredScreen()
 	}
 	return false
 }
@@ -557,14 +592,18 @@ func (s *Stream) failOver(failed ResponseFailed) bool {
 	for !s.ended {
 		if s.exhausted || !s.puller.Advance(s.writer) {
 			s.ended = true
+			if s.screen != nil {
+				s.screenDeferred = true
+			}
 			if s.closed.Load() {
 				s.writer.Cancelled()
 			}
 			s.writer.settle(s.puller.Err())
 		}
 	}
-	if s.writer.hasOutput() || s.closed.Load() || s.screenRefused() != nil {
+	if s.writer.hasOutput() || s.closed.Load() || s.screenRefused() != nil || s.fallbackCtx.Err() != nil {
 		s.cancelFallback()
+		s.settleDeferredScreen()
 		return false
 	}
 	if fb.BeforeSettle != nil {
@@ -604,15 +643,32 @@ func (s *Stream) failOver(failed ResponseFailed) bool {
 			_ = replacement.Close()
 			for replacement.Next() {
 			}
+			if s.screen != nil {
+				<-s.screen.done
+				s.screenDeferred = false
+			}
+			if refused := s.screenRefused(); refused != nil {
+				s.writer.pending = s.requeue(created, s.refuseEvents(settledResponse, *refused)...)
+				return false
+			}
 			settledResponse.Status = StatusCancelled
 			s.err = nil
 			s.writer.pending = s.requeue(created, ResponseCompleted{Response: settledResponse})
 			return false
 		}
+		s.screenDeferred = false
 		return true
 	}
 
 	s.cancelFallback()
+	if s.screen != nil {
+		<-s.screen.done
+		s.screenDeferred = false
+	}
+	if refused := s.screenRefused(); refused != nil {
+		s.writer.pending = s.requeue(created, s.refuseEvents(settledResponse, *refused)...)
+		return false
+	}
 	if s.closed.Load() {
 		settledResponse.Status = StatusCancelled
 		s.err = nil
@@ -624,6 +680,62 @@ func (s *Stream) failOver(failed ResponseFailed) bool {
 	}
 	s.writer.pending = s.requeue(created, failed, ResponseCompleted{Response: settledResponse})
 	return false
+}
+
+// settleDeferredScreen finishes waiting on an active screen when pull or tryFailOverOnEnd
+// skipped it for a failover that did not delegate to a replacement stream.
+func (s *Stream) settleDeferredScreen() {
+	s.cancelFallback()
+	s.fallback = nil
+	if s.screen != nil {
+		<-s.screen.done
+		s.screenDeferred = false
+	}
+	refused := s.screenRefused()
+	closed := s.closed.Load()
+	if refused == nil && !closed {
+		return
+	}
+	var prefix []Event
+	var settled Response
+	for _, event := range s.writer.pending {
+		switch typed := event.(type) {
+		case ResponseFailed:
+			continue
+		case ResponseCompleted:
+			settled = typed.Response
+		default:
+			prefix = append(prefix, event)
+		}
+	}
+	if refused != nil {
+		s.writer.pending = append(prefix, s.refuseEvents(settled, *refused)...)
+		return
+	}
+	settled.Status = StatusCancelled
+	s.err = nil
+	s.writer.pending = append(prefix, ResponseCompleted{Response: settled})
+}
+
+func (s *Stream) refuseEvents(response Response, refusal error) []Event {
+	response.Status = StatusFailed
+	response.Refused = true
+	if len(response.ToolCalls) > 0 {
+		response.DroppedToolCalls = append(response.DroppedToolCalls, response.ToolCalls...)
+		response.ToolCalls = nil
+	}
+	response.ReasoningBlocks = nil
+	s.err = nil
+	return []Event{
+		ResponseFailed{
+			ResponseID: s.writer.options.ResponseID,
+			Provider:   s.writer.options.Provider,
+			Model:      s.writer.options.Model,
+			Err:        refusal,
+			Context:    "stream",
+		},
+		ResponseCompleted{Response: response},
+	}
 }
 
 func (s *Stream) requeue(created *ResponseCreated, events ...Event) []Event {
