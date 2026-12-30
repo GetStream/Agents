@@ -317,10 +317,8 @@ func (s *WhatsAppChannelSuite) TestATemporaryFailureSendsAgainThenPostsANotice()
 	s.Len(s.meta.sent(), 4, "three sends of the message after the person's answer")
 }
 
-// Catches a resend that goes out after Chat froze or deleted the channel: the worker holds back
-// a closed thread's events, and a resend must too.
-// resendOf sends a staff message stored as request has it, lets Meta fail its send with a code
-// that is tried again, and runs the resend.
+// resendOf sends the staff message `request` through the bridge, lets Meta fail its send with a
+// code that is tried again, and runs the resend.
 func (s *WhatsAppChannelSuite) resendOf(request getstream.MessageRequest) {
 	bridge, runner := s.queuedBridge()
 	thread, _ := s.staffThread()
@@ -336,6 +334,39 @@ func (s *WhatsAppChannelSuite) resendOf(request getstream.MessageRequest) {
 	s.Require().NoError(runner.Drain(context.Background()))
 	runner.Advance(2 * time.Minute)
 	s.Require().NoError(runner.Drain(context.Background()))
+}
+
+// A resend carries the biz_opaque_callback_data the first send did, which Meta echoes on the
+// failed status. Catches a resend whose statuses come back without it, also to the customer's
+// event destinations.
+func (s *WhatsAppChannelSuite) TestAResendCarriesTheFirstSendsCallbackData() {
+	bridge, runner := s.queuedBridge()
+	thread, _ := s.staffThread()
+	id := s.utils.uuid()
+	bound, err := s.stream.ForApp(context.Background(), thread.CustomerID, thread.StreamAppPK)
+	s.Require().NoError(err)
+	_, err = bound.Client.Chat().SendMessage(context.Background(), chatlog.ChannelType, thread.ChannelID, &getstream.SendMessageRequest{
+		Message: getstream.MessageRequest{ID: &id, Text: getstream.PtrTo("We ship it in blue."), UserID: getstream.PtrTo("staff")},
+	})
+	s.Require().NoError(err)
+	s.Require().NoError(s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: id, Text: "We ship it in blue.", CallbackData: "ticket-7"})))
+	s.took(2)
+	var failed map[string]any
+	s.Require().NoError(json.Unmarshal(s.statusOf(s.meta.sentID(2), "failed", 131056), &failed))
+	entry := failed["entry"].([]any)[0].(map[string]any)
+	value := entry["changes"].([]any)[0].(map[string]any)["value"].(map[string]any)
+	value["statuses"].([]any)[0].(map[string]any)["biz_opaque_callback_data"] = "ticket-7"
+	raw, err := json.Marshal(failed)
+	s.Require().NoError(err)
+
+	s.Require().NoError(bridge.Statuses(context.Background(), s.customerID(), raw))
+	s.Require().NoError(runner.Drain(context.Background()))
+	runner.Advance(2 * time.Minute)
+	s.Require().NoError(runner.Drain(context.Background()))
+
+	var resent map[string]any
+	s.Require().NoError(json.Unmarshal([]byte(s.sentBody(2)), &resent))
+	s.Equal("ticket-7", resent["biz_opaque_callback_data"])
 }
 
 // A resend whose own sends keep failing tells staff once its last attempt fails, as the first
@@ -390,6 +421,8 @@ func (s *WhatsAppChannelSuite) TestAResendOfARestrictedMessageSendsNothing() {
 	s.Len(s.meta.sent(), 2, "only the person's answer and the first send")
 }
 
+// Catches a resend that goes out after Chat froze or deleted the channel: the worker holds back
+// the events of a closed thread, and a resend must too.
 func (s *WhatsAppChannelSuite) TestAResendAfterTheChannelClosedSendsNothing() {
 	bridge, runner := s.queuedBridge()
 	thread, _ := s.staffThread()

@@ -106,6 +106,7 @@ func whatsAppStatuses(body []byte) []bridgetasks.Status {
 						ID        string `json:"id"`
 						Status    string `json:"status"`
 						Timestamp string `json:"timestamp"`
+						Callback  string `json:"biz_opaque_callback_data"`
 						Errors    []struct {
 							Code  int    `json:"code"`
 							Title string `json:"title"`
@@ -125,7 +126,7 @@ func whatsAppStatuses(body []byte) []bridgetasks.Status {
 				if raw.ID == "" || store.BridgeStatusRank[raw.Status] == 0 {
 					continue
 				}
-				status := bridgetasks.Status{WAMID: raw.ID, Status: raw.Status}
+				status := bridgetasks.Status{WAMID: raw.ID, Status: raw.Status, CallbackData: raw.Callback}
 				status.At, _ = strconv.ParseInt(raw.Timestamp, 10, 64)
 				if len(raw.Errors) > 0 {
 					status.ErrorCode, status.ErrorTitle = raw.Errors[0].Code, raw.Errors[0].Title
@@ -242,6 +243,7 @@ func (b *Bridge) failed(ctx context.Context, thread store.ChannelThread, message
 		if sends < whatsAppSends {
 			_, err := b.tasks.Publish(ctx, bridgetasks.Resend{
 				CustomerID: thread.CustomerID, ChannelID: thread.ChannelID, ChatMessageID: message.ChatMessageID, Send: sends,
+				CallbackData: status.CallbackData,
 			}, tasks.WithProcessIn(time.Duration(sends)*resendWait),
 				tasks.WithTaskID(fmt.Sprintf("channelbridge:resend:%s:%d", message.ChatMessageID, sends)))
 			if err != nil && !errors.Is(err, tasks.ErrTaskIDConflict) {
@@ -301,7 +303,8 @@ func (b *Bridge) Resend(ctx context.Context, resend bridgetasks.Resend) error {
 		return chatOutcome(stack.Wrap(err))
 	}
 	message := got.Data.Message
-	// Chat bridges no shadowed, restricted or error message, so a resend skips one that became so.
+	// Chat does not bridge a shadowed, restricted-visibility or error message, so a resend skips
+	// a message that has become one of them.
 	if message.ID == "" || message.DeletedAt != nil || message.Type == "deleted" || message.Type == "error" ||
 		message.Shadowed || len(message.RestrictedVisibility) > 0 {
 		return nil
@@ -314,7 +317,7 @@ func (b *Bridge) Resend(ctx context.Context, resend bridgetasks.Resend) error {
 	}
 	err = b.SendStaffMessage(ctx, thread, StaffMessage{
 		ID: message.ID, Text: message.Text, Files: files, ReplyTo: firstOf(message.QuotedMessageID),
-		StreamAppPK: thread.StreamAppPK, Send: resend.Send,
+		StreamAppPK: thread.StreamAppPK, Send: resend.Send, CallbackData: resend.CallbackData,
 	})
 	// As for the first send (chatbridge.Worker): staff are told when the last attempt fails. A
 	// failure for good is not: SendStaffMessage tells staff of a send Meta refuses.

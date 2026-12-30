@@ -34,6 +34,9 @@ type Status struct {
 	// ErrorCode and ErrorTitle are the first of errors[] of a failed status.
 	ErrorCode  int    `json:"error_code,omitempty"`
 	ErrorTitle string `json:"error_title,omitempty"`
+	// CallbackData is the biz_opaque_callback_data Meta echoes from the send, for a resend to
+	// carry again.
+	CallbackData string `json:"callback_data,omitempty"`
 }
 
 func (Status) TaskType() tasks.TaskType { return TypeStatus }
@@ -49,6 +52,8 @@ type Resend struct {
 	ChannelID     string `json:"channel_id"`
 	ChatMessageID string `json:"chat_message_id"`
 	Send          int    `json:"send"`
+	// CallbackData is the first send's biz_opaque_callback_data, sent again with the resend.
+	CallbackData string `json:"callback_data,omitempty"`
 }
 
 func (Resend) TaskType() tasks.TaskType { return TypeResend }

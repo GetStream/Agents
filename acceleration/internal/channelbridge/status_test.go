@@ -27,7 +27,7 @@ func TestWhatsAppStatusesAreReadFromEveryChange(t *testing.T) {
 	require.Equal(t, []bridgetasks.Status{
 		{WAMID: "wamid.a", Status: "sent", At: 1751142880},
 		{WAMID: "wamid.a", Status: "delivered", At: 1751142881},
-		{WAMID: "wamid.b", Status: "read", At: 1751142882},
+		{WAMID: "wamid.b", Status: "read", At: 1751142882, CallbackData: "ticket-7"},
 		{WAMID: "wamid.c", Status: "failed", At: 1751142888, ErrorCode: 131049,
 			ErrorTitle: "This message was not delivered to maintain healthy ecosystem engagement."},
 	}, whatsAppStatuses(body))
