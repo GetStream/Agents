@@ -16,7 +16,7 @@ func TestAppliedComputeSuite(t *testing.T) {
 	suite.Run(t, &AppliedComputeSuite{hosttest.Unit{
 		Host:          Host,
 		New:           New,
-		Model:         "zai-org/GLM-5.3-Flash",
-		ThinkingModel: "zai-org/GLM-5.3-Flash",
+		Model:         "glm-5.3-flash",
+		ThinkingModel: "glm-5.3-flash",
 	}})
 }

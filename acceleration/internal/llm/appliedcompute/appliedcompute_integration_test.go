@@ -16,5 +16,5 @@ type AppliedComputeIntegrationSuite struct {
 }
 
 func TestAppliedComputeIntegrationSuite(t *testing.T) {
-	suite.Run(t, &AppliedComputeIntegrationSuite{hosttest.Live(t, Host, New, "zai-org/GLM-5.3-Flash")})
+	suite.Run(t, &AppliedComputeIntegrationSuite{hosttest.Live(t, Host, New, "glm-5.3-flash")})
 }

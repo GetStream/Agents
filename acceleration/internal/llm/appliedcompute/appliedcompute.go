@@ -4,8 +4,7 @@
 // behind one OpenAI-compatible chat completions endpoint. A dedicated deployment is
 // named <project>/<name> and a serverless model by its catalog slug, with no project
 // prefix, so the model id in a routing entry is Applied Compute's name rather than the
-// Hugging Face one. Serverless requests stay in the US when AC2_BASE_URL is
-// https://us.inference.appliedcompute.com/v1.
+// Hugging Face one.
 package appliedcompute
 
 import (
