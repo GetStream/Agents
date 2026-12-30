@@ -73,6 +73,17 @@ func (s *STTRouterSuite) TestAModelWithoutItsKeyIsListedUnavailableAndRefusedNam
 	s.ErrorContains(err, "microsoft: api key is required (set AZURE_MAI_API_KEY)")
 }
 
+func (s *STTRouterSuite) TestALiveRouterListsABatchOnlyProviderUnavailableWithoutItsFactory() {
+	s.configure("COHERE_API_KEY")
+	available := map[string]bool{}
+	for _, candidate := range s.newRouter().Providers(s.ctx) {
+		available[candidate.Config.Name()] = candidate.Health.Available
+	}
+	s.False(available["cohere/cohere-transcribe-2.0-nano"],
+		"the live router has no cohere factory, so listing it available would claim it can serve a call")
+	s.True(available["deepgram/flux-general-en"], "a model whose key is set stays available")
+}
+
 func (s *STTRouterSuite) TestABatchModelWithoutItsKeyIsNotReady() {
 	s.configure("DEEPGRAM_API_KEY")
 

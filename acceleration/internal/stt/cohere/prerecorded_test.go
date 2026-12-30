@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
 
@@ -257,9 +258,27 @@ func (s *CoherePrerecordedSuite) TestAURLThatCannotBeFetchedStopsBeforeCohereIsA
 	_, err := s.newPrerecorded(PrerecordedOptions{}).Transcribe(s.T().Context(),
 		stt.Recording{URL: s.server.URL + "/audio.mp3"})
 	s.ErrorContains(err, "404 Not Found")
+	s.ErrorIs(err, routing.ErrRequest, "the caller's URL failing is their request to fix")
 	s.Nil(s.lastUpload())
 	_, vendor := errors.AsType[*providerfailure.Error](err)
 	s.False(vendor, "the caller's URL failing is not Cohere's failure")
+}
+
+func (s *CoherePrerecordedSuite) TestAnUnreachableOrMalformedRecordingURLIsTheCallersToFix() {
+	closed := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	closed.Close()
+	provider := s.newPrerecorded(PrerecordedOptions{FetchClient: closed.Client()})
+
+	_, err := provider.Transcribe(s.T().Context(), stt.Recording{URL: closed.URL + "/audio.mp3"})
+	s.Require().Error(err)
+	s.ErrorIs(err, routing.ErrRequest)
+	s.ErrorContains(err, "fetch recording")
+
+	_, err = provider.Transcribe(s.T().Context(), stt.Recording{URL: "http://[::1"})
+	s.Require().Error(err)
+	s.ErrorIs(err, routing.ErrRequest)
+	s.ErrorContains(err, "recording url")
+	s.Nil(s.lastUpload())
 }
 
 func (s *CoherePrerecordedSuite) TestARecordingLargerThanTheLimitIsRefused() {
@@ -272,6 +291,7 @@ func (s *CoherePrerecordedSuite) TestARecordingLargerThanTheLimitIsRefused() {
 
 	_, err := provider.Transcribe(s.T().Context(), stt.Recording{URL: s.server.URL + "/audio.mp3"})
 	s.ErrorContains(err, "larger than")
+	s.ErrorIs(err, routing.ErrRequest)
 	s.Nil(s.lastUpload())
 }
 

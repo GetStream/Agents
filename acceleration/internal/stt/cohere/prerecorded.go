@@ -18,6 +18,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
@@ -178,7 +179,10 @@ func (p *Prerecorded) request(ctx context.Context, recording stt.Recording) (*ht
 	if len(audio) == 0 {
 		fetched, err := p.fetch(ctx, recording.URL)
 		if err != nil {
-			return nil, err
+			// The URL is the caller's, so a fetch that fails is their request to fix:
+			// mark it as a refusal so the API answers invalid_request naming the reason
+			// instead of an internal error.
+			return nil, routing.Refused(err)
 		}
 		audio = fetched
 	}

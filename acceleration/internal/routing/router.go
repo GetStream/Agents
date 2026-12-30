@@ -1489,12 +1489,18 @@ func (r *Router[P]) instanceSpec(candidate Candidate) Spec {
 }
 
 // ready is Registry.Ready for one of the deployment's instances, built as its requests are.
+// A provider this router has no factory for is unavailable too: another router may own its
+// factory (a batch-only transcriber, say), and listing it healthy here would claim a router
+// that cannot build or serve it can.
 func (r *Router[P]) ready(config ProviderConfig) error {
 	// A customer's own model carries its endpoint and key per request, and a BYOK instance
 	// carries the customer's key rather than the deployment's, so neither is probed against
 	// the deployment's environment.
 	if config.Provider == CustomProvider || config.BYOK {
 		return nil
+	}
+	if !r.registry.Has(config.Provider) {
+		return fmt.Errorf("routing: no factory registered for provider %q", config.Provider)
 	}
 	if envVar, missing := r.missingKeys[instanceOf(config)]; missing {
 		return fmt.Errorf("%s names its key in %s, which is not set", instanceOf(config), envVar)

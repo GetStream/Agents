@@ -1621,10 +1621,13 @@ stt:
 
     # The recording path. It excludes the live models rather than merely allowing the
     # batch ones, because a whole recording streamed at a socket is the expensive way to
-    # do the thing this alias exists for.
+    # do the thing this alias exists for. Gemini Transcribe 1 is pinned so English
+    # recordings stay where they went before Cohere's batch entry; health orders the rest
+    # behind it.
     en-recorded:
       languages: [en]
       require_recorded: true
+      prefer: gemini/gemini-transcribe-1
 
     multilingual-recorded:
       multilingual: true
