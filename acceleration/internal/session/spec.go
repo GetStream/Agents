@@ -230,6 +230,9 @@ type Spec struct {
 	// the grant changes it causes are audited with no request or session id. The row is the
 	// use of a credential, which its owner is owed; nothing in it names the conversation.
 	Incognito bool
+	// Ephemeral marks an unowned playground or CLI test session whose router-created Stream
+	// Chat transcript channel is hard-deleted on DeleteSession and pruned after 24h of inactivity.
+	Ephemeral bool
 	// runIncognito is true when Manager.Run made the session incognito. The router chose it, so the
 	// permission check does not count it as a feature the device asked for.
 	runIncognito bool
@@ -303,6 +306,9 @@ type Spec struct {
 	// carries it onto every request the session makes, and Create refuses the features no such
 	// vendor provides (covered).
 	HIPAA bool
+	// Moderation sends server-side user messages and final assistant replies through Stream
+	// Moderation with force_moderation enabled, from the config's moderation.
+	Moderation bool
 
 	LLMTarget string
 	// LLMFallbacks are tried in order when LLMTarget fails a turn, from the config's
@@ -568,8 +574,9 @@ func FromConfig(config store.AgentConfig) Spec {
 		Role:       config.Role,
 		AgentName:  config.Name,
 		// Never empty, so the session's knowledge is never reached in another region than its own.
-		Region: cmp.Or(config.Region, pricing.DefaultRegion),
-		HIPAA:  config.HIPAA,
+		Region:     cmp.Or(config.Region, pricing.DefaultRegion),
+		HIPAA:      config.HIPAA,
+		Moderation: config.Moderation,
 		// A text agent holds its conversation in writing, so a session created from one
 		// joins no call unless the request asks for a voice session explicitly.
 		Text:           config.Mode == store.AgentModeText,
