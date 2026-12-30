@@ -74,7 +74,7 @@ func (s *STTRouterSuite) TestAModelWithoutItsKeyIsListedUnavailableAndRefusedNam
 }
 
 func (s *STTRouterSuite) TestALiveRouterListsABatchOnlyProviderUnavailableWithoutItsFactory() {
-	s.configure("COHERE_API_KEY")
+	s.configure()
 	available := map[string]bool{}
 	for _, candidate := range s.newRouter().Providers(s.ctx) {
 		available[candidate.Config.Name()] = candidate.Health.Available
