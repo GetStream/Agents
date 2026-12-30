@@ -551,7 +551,7 @@ func (s *SessionCreateSuite) TestAnEndedTextSessionUsesDescriptionAsSummaryUntil
 	score := 5
 	var call Call
 	s.Require().Equal(http.StatusOK, s.sessionCall(opened.Id, &call))
-	s.Require().NoError(s.store.Calls.Review(context.Background(), s.customerID(), call.Id, "Explained two-day shipping.", &score, "Clear answer."))
+	s.Require().NoError(s.store.Calls.Review(s.T().Context(), s.customerID(), call.Id, "Explained two-day shipping.", &score, "Clear answer."))
 	reviewed := s.serverClient.getSession(opened.Id)
 	s.Equal("Explained two-day shipping.", value(reviewed.Summary))
 	s.Equal("The user asked about shipping times.", value(reviewed.Description))

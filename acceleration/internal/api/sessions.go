@@ -291,7 +291,7 @@ func (s *Server) getSession(ctx context.Context, request *getSessionRequest) (*g
 			return &getSessionResponse{Body: rendered}, nil
 		}
 	}
-	if summary := endedSessionSummary(rendered.State, call.Summary, cmp.Or(row.Description, value(rendered.Description))); summary != "" {
+	if summary := endedSessionSummary(rendered.State, call.Summary, cmp.Or(value(rendered.Description), row.Description)); summary != "" {
 		rendered.Summary = &summary
 	}
 	if call.ReviewNotes != "" {
@@ -305,8 +305,8 @@ func (s *Server) getSession(ctx context.Context, request *getSessionRequest) (*g
 }
 
 // endedSessionSummary picks the summary a server-side caller gets for a session, preferring the
-// review summary and falling back to the conversation description once the session has ended so a
-// summary is present before the post-session review lands.
+// review summary and falling back to the conversation description once the session has ended when
+// no review summary is present.
 func endedSessionSummary(state SessionState, callSummary, description string) string {
 	if callSummary != "" {
 		return callSummary
