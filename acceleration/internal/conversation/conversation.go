@@ -2218,7 +2218,9 @@ func (c *Conversation) beginModeratedCommand(ctx context.Context, turn Turn, id,
 	var moderatedDigest string
 	if writtenText != "" && writtenText != u.Text {
 		u.Text = writtenText
-		moderatedDigest = commandDigest(writtenText, action, nil)
+	}
+	if storedDigest := commandDigest(u.Text, action, nil); storedDigest != digest {
+		moderatedDigest = storedDigest
 	}
 	c.created[u.ID] = true
 	u.Saved = true

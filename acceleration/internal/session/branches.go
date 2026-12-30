@@ -423,7 +423,6 @@ func (s *Session) branch(ctx context.Context, id, responseID, text, clientID str
 			if delErr := s.persisted.DeleteBlockedMessage(ctx, receipt.UserMessageID); delErr != nil {
 				s.logger.Warn("could not delete blocked edit message before restoring previous branch",
 					"session", s.id, "message", receipt.UserMessageID, "error", delErr)
-				return branched, nil
 			}
 			if _, restoreErr := s.activateLocked(ctx, prevLeaf); restoreErr != nil {
 				s.logger.Warn("could not restore previous branch after moderated edit was blocked",
