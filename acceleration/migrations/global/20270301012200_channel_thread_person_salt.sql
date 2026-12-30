@@ -6,4 +6,5 @@ SET LOCAL lock_timeout = '5s';
 ALTER TABLE channel_threads ADD COLUMN IF NOT EXISTS person_salt text NOT NULL DEFAULT '';
 
 -- +goose Down
+SET LOCAL lock_timeout = '5s';
 ALTER TABLE channel_threads DROP COLUMN IF EXISTS person_salt;

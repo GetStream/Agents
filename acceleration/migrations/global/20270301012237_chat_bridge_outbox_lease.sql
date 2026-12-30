@@ -8,4 +8,5 @@ SET LOCAL lock_timeout = '5s';
 ALTER TABLE chat_bridge_outbox ADD COLUMN IF NOT EXISTS lease_until timestamptz;
 
 -- +goose Down
+SET LOCAL lock_timeout = '5s';
 ALTER TABLE chat_bridge_outbox DROP COLUMN IF EXISTS lease_until;

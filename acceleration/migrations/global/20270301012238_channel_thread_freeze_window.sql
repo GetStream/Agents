@@ -16,6 +16,7 @@ ALTER TABLE channel_threads ADD COLUMN IF NOT EXISTS prior_unfrozen_at timestamp
 ALTER TABLE channel_threads ADD COLUMN IF NOT EXISTS last_frozen_at timestamptz;
 
 -- +goose Down
+SET LOCAL lock_timeout = '5s';
 ALTER TABLE channel_threads DROP COLUMN IF EXISTS last_frozen_at;
 ALTER TABLE channel_threads DROP COLUMN IF EXISTS prior_unfrozen_at;
 ALTER TABLE channel_threads DROP COLUMN IF EXISTS unfrozen_at;

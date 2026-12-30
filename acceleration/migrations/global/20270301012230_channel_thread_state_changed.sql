@@ -8,5 +8,6 @@ ALTER TABLE channel_threads ADD COLUMN IF NOT EXISTS state_changed_at timestampt
 ALTER TABLE channel_threads ADD COLUMN IF NOT EXISTS deleted boolean NOT NULL DEFAULT false;
 
 -- +goose Down
+SET LOCAL lock_timeout = '5s';
 ALTER TABLE channel_threads DROP COLUMN IF EXISTS deleted;
 ALTER TABLE channel_threads DROP COLUMN IF EXISTS state_changed_at;
