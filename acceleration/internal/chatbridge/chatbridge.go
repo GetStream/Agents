@@ -408,10 +408,10 @@ func (s *Server) deliver(ctx context.Context, req *bridgev1.DeliverRequest) (bri
 
 // onChannel acts on what an event says about its channel before the event is queued, and answers
 // the events that need no worker. A freeze, unfreeze or delete of the channel is recorded on its
-// thread, and after that every event Chat wrote after it, or while the channel was frozen, but
-// a freeze, unfreeze or delete, is IGNORED. A deleted message is remembered
-// for 3 days, on a closed thread too, and a MessageNew for it is IGNORED. On an open thread the
-// delete is queued too. done is false when the event is still to queue.
+// thread. After that, an event Chat wrote while the channel was frozen, or after it was deleted, is
+// IGNORED, unless it is itself a freeze, unfreeze or delete. A deleted message is remembered for 3
+// days, on a closed thread too, and a MessageNew for it is IGNORED. On an open thread the delete is
+// queued too. done is false when the event is still to queue.
 func (s *Server) onChannel(ctx context.Context, appID int64, thread store.ChannelThread, req *bridgev1.DeliverRequest) (answer bridgev1.DeliverResponse_Status, done bool, err error) {
 	at := occurredAt(req)
 	switch event := req.GetEvent().(type) {

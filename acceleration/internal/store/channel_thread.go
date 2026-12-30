@@ -46,15 +46,17 @@ type ChannelThread struct {
 	// and Deleted whether that was a delete (SetState).
 	StateChangedAt time.Time `bun:"state_changed_at,nullzero"`
 	Deleted        bool      `bun:"deleted,notnull"`
-	// FrozenAt and UnfrozenAt are, in Chat, the latest freeze of the channel and the unfreeze
-	// after it, zero before (SetState). They stay once the channel is open again (Ignores).
+	// FrozenAt and UnfrozenAt are the start and end of the channel's latest freeze window, in
+	// Chat's time. Each is zero while it is not known, and both stay set once the channel is open
+	// again (SetState, Ignores).
 	FrozenAt   time.Time `bun:"frozen_at,nullzero"`
 	UnfrozenAt time.Time `bun:"unfrozen_at,nullzero"`
 	// PriorUnfrozenAt is the unfreeze before UnfrozenAt while UnfrozenAt's freeze has not arrived:
 	// a late freeze must come after it to start the window (lateState).
 	PriorUnfrozenAt time.Time `bun:"prior_unfrozen_at,nullzero"`
-	// LastFrozenAt is the latest freeze recorded, in Chat's time: a late unfreeze inside the window
-	// starts it again there when that freeze came after the unfreeze (lateState).
+	// LastFrozenAt is the newest freeze recorded, in Chat's time. A late unfreeze inside the freeze
+	// window restarts the window at this freeze when the freeze is newer than the unfreeze
+	// (lateState).
 	LastFrozenAt time.Time `bun:"last_frozen_at,nullzero"`
 	// BridgeSentAt is when, in Chat, the newest staff message sent to the external thread was
 	// written, zero before the first (SetBridgeSent).
@@ -450,13 +452,13 @@ var ErrOpenElsewhere = errors.New("store: the external thread is open in another
 // lateState fixes the freeze window for a freeze or unfreeze older than the change recorded last
 // (Chat sends each event on its own, and a retried one arrives late), never closing or opening
 // the channel. The window only ever shrinks over a stretch the channel may have been open:
-//   - a late freeze starts the window its unfreeze, recorded first, ends, when it comes after the
-//     unfreeze before that one (prior_unfrozen_at), and leaves a start it knows already;
-//   - a late unfreeze inside the window means the channel was open in it: the window starts again
-//     at the freeze recorded last, the latest freeze seen once unfrozen (last_frozen_at) when it
-//     comes after the unfreeze, or else holds nothing; an unfreeze that leaves no window, or
-//     comes before one whose freeze has not arrived, raises the bound a late freeze must come
-//     after.
+//   - a late freeze sets the start of the window when its unfreeze arrived first, no start is
+//     known yet, and the freeze is newer than prior_unfrozen_at;
+//   - a late unfreeze inside the window shows the channel was open then, so the window restarts
+//     at the newest freeze after it (state_changed_at while still frozen, else last_frozen_at),
+//     or is emptied when there is none;
+//   - when no window is known, or the late unfreeze empties it, prior_unfrozen_at is raised to
+//     that unfreeze, and a late freeze must be newer than it.
 //
 // shortcut: a message written while frozen in a window a late unfreeze cut is accepted, not
 // ignored; upgrade to a list of windows if Chat ever refreezes within the 30-minute retry window.

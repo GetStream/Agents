@@ -481,9 +481,9 @@ func (s *DeliverSuite) TestAFreezeRetriedAfterTheUnfreezeIsLeftOut() {
 	s.Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, after)
 }
 
-// An unfreeze that arrives before its freeze (the freeze was retried) still records the unfreeze, so
-// the late freeze does not close the channel for good. Catches an unfreeze of an open channel that
-// changes nothing because the channel counts as its own open one.
+// An unfreeze can arrive before its freeze when Chat retries the freeze. The unfreeze is still
+// recorded, so the late freeze leaves the channel open. Catches a store that ignores an unfreeze of
+// an open channel because it counts that same channel as the thread's open one.
 func (s *DeliverSuite) TestAFreezeThatArrivesAfterItsUnfreezeIsLeftOut() {
 	cid := s.linked(servedApp)
 	freeze := channelEvent(cid, &bridgev1.ChannelFrozen{Frozen: true})
@@ -559,9 +559,9 @@ func (s *DeliverSuite) TestTwoWindowsWhoseUnfreezesArriveFirstKeepTheOpenStretch
 	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, s.writtenAt(cid, first, 2500))
 }
 
-// The same with the later unfreeze first: a late unfreeze of a channel whose freeze has not
-// arrived is still a lower bound for that freeze. Catches it recorded nowhere, which lets the
-// first freeze start a window over the open stretch.
+// The same, but the second unfreeze arrives first. The router records it, so the first freeze
+// cannot start a window that covers the time the channel was open between the two freezes. Catches
+// an unfreeze that is recorded nowhere.
 func (s *DeliverSuite) TestTwoWindowsWhoseLaterUnfreezeArrivesFirstKeepTheOpenStretch() {
 	cid := s.linked(servedApp)
 	first := channelEvent(cid, &bridgev1.ChannelFrozen{Frozen: true})

@@ -64,8 +64,8 @@ func (b *Bridge) SendStaffMessage(ctx context.Context, thread store.ChannelThrea
 	if thread.ConnectorID != store.WhatsAppConnector {
 		return tasks.SkipRetry(stack.Wrap(ErrNotWhatsApp))
 	}
-	// Hold the message back when Chat froze or deleted the channel after it was first sent (a
-	// resend, or a message with no written time), or wrote it after a close or while frozen.
+	// Hold the message back if its channel is closed and it is a resend or has no written time.
+	// Also hold it back if Chat wrote it after the close or during a freeze.
 	if !thread.ClosedAt.IsZero() && (message.WrittenAt.IsZero() || message.Send > 0) ||
 		!message.WrittenAt.IsZero() && thread.Ignores(message.WrittenAt) {
 		b.MarkUndelivered(ctx, thread, message.ID, ReasonChannelClosed)
@@ -209,10 +209,10 @@ func (b *Bridge) sentBefore(ctx context.Context, thread store.ChannelThread, mes
 }
 
 // DeliveryField is the custom field of a staff message the bridge did not deliver: {"status":
-// "not_delivered", "reason": ...}, the reason being opted_out, window_closed, held_back (the
-// gate refused it, as past a sandbox's daily limit), unpaid, not_sent (NoticeNotSent),
-// channel_closed (ReasonChannelClosed) or Meta's error code. Chat marks the channel read as the
-// person later, which also covers a message that never left, so the message itself says it.
+// "not_delivered", "reason": ...}. The reason is opted_out, window_closed, held_back (the gate
+// refused it, as past a sandbox's daily limit), unpaid, not_sent (NoticeNotSent), channel_closed
+// (ReasonChannelClosed) or Meta's error code. Chat later marks the channel read as the person, even
+// past a message that never reached them, so the message carries this mark itself.
 const DeliveryField = "bridge_delivery"
 
 // ReasonChannelClosed is DeliveryField's reason for a staff message not sent because Chat froze
@@ -337,8 +337,9 @@ func (b *Bridge) SendStaffReaction(ctx context.Context, thread store.ChannelThre
 
 // staffReactionLeft is the emoji of the latest reaction left on a Chat message that is not the
 // person's own and that WhatsApp has an emoji for, or "" when none is.
-// shortcut: reads only the latest 25 reactions, so on a message with more, where those are all the
-// person's or have no WhatsApp emoji, WhatsApp's reaction is taken back; follow Next if staff report it.
+// shortcut: reads only the latest 25 reactions. If all of those are from the person or have no
+// WhatsApp emoji, the reaction on WhatsApp is taken back even if an older staff reaction is left;
+// read the next page if staff report it.
 func (b *Bridge) staffReactionLeft(ctx context.Context, thread store.ChannelThread, messageID string) (string, error) {
 	bound, err := b.stream.ForApp(ctx, thread.CustomerID, thread.StreamAppPK)
 	if err != nil {
