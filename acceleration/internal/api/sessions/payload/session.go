@@ -302,7 +302,7 @@ type Session struct {
 	Sts                *string                  `json:"sts,omitempty" doc:"The provider and model of a speech-to-speech conversation, after routing selects one."`
 	Stt                *string                  `json:"stt,omitempty" doc:"The provider and model of the transcriber, after the agent first hears a person."`
 	Subagent           *string                  `json:"subagent,omitempty" doc:"The provider and model of the subagent."`
-	Summary            *string                  `json:"summary,omitempty" doc:"A summary of the conversation from a model. The router writes it a few seconds after the conversation ends. A session with no speech has no summary. Only a server-side caller gets it."`
+	Summary            *string                  `json:"summary,omitempty" doc:"A summary of the conversation from a model. The router writes it a few seconds after the conversation ends. Before then, an ended session uses description. Only a server-side caller gets it."`
 	Team               *string                  `json:"team,omitempty" doc:"The team that the usage of the session counts against. It is the team of the token. If the token has no team, it is the team of the request. If the request has no team, it is the team tag of the agent config. It is absent if the session counts against no team."`
 	Text               *bool                    `json:"text,omitempty" doc:"If true, the conversation is in text, with no call."`
 	Title              *string                  `json:"title,omitempty"`
