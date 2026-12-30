@@ -236,13 +236,13 @@ func (s *MigrateSuite) TestSteppingBackOverTheThreadIndexDropRefusesAThreadWithT
 	}
 	s.True(index("channel_threads_key"), "the plain index takes the full one's place")
 
-	_, err = provider.ApplyVersion(s.ctx, 20270301011240, false)
+	_, err = provider.ApplyVersion(s.ctx, 20270301012240, false)
 	s.Require().ErrorContains(err, "deduplicate")
 	s.False(index("channel_threads_thread"), "no invalid index is left behind")
 
 	_, err = stepped.global.ExecContext(s.ctx, "DELETE FROM channel_threads WHERE channel_id = 'thread-one'")
 	s.Require().NoError(err)
-	_, err = provider.ApplyVersion(s.ctx, 20270301011240, false)
+	_, err = provider.ApplyVersion(s.ctx, 20270301012240, false)
 	s.Require().NoError(err)
 	s.True(index("channel_threads_thread"))
 	s.False(index("channel_threads_key"), "stepping back drops the plain index")
@@ -265,7 +265,7 @@ func (s *MigrateSuite) TestSteppingBackOverTheThreadIndexDropRebuildsAnInvalidOn
 	_, err = stepped.global.ExecContext(s.ctx, "UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'channel_threads_thread'::regclass")
 	s.Require().NoError(err)
 
-	_, err = provider.ApplyVersion(s.ctx, 20270301011240, false)
+	_, err = provider.ApplyVersion(s.ctx, 20270301012240, false)
 
 	s.Require().NoError(err)
 	var valid bool
