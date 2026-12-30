@@ -1520,6 +1520,10 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	case strings.Contains(r.URL.Path, "/messages/") && r.Method == http.MethodDelete:
 		id := parts[len(parts)-1]
+		if db.messages[id] == nil {
+			gone(w, "message "+id)
+			return
+		}
 		result["message"] = db.messages[id]
 		if r.URL.Query().Get("hard") == "true" {
 			delete(db.messages, id)

@@ -212,6 +212,32 @@ func (c *Conversation) PrecheckModeration(ctx context.Context, id, text, clientI
 	return receipt, true, nil
 }
 
+// DeleteBlockedMessage hard-deletes a moderation-blocked user message (such as one persisted
+// with type "error" by Stream Chat's "remove" action) so a rewound branch can be restored
+// onto a clean channel. A 404 is ignored because "bounce" does not persist the message.
+func (c *Conversation) DeleteBlockedMessage(ctx context.Context, messageID string) error {
+	if messageID == "" {
+		return nil
+	}
+	if ctx == nil {
+		ctx = c.ctx
+	}
+	client, err := c.chat(ctx)
+	if err != nil {
+		return stack.Wrap(err)
+	}
+	delCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	hard := true
+	if _, err := client.Chat().DeleteMessage(delCtx, messageID, &getstream.DeleteMessageRequest{Hard: &hard}); err != nil {
+		if refused, ok := errors.AsType[*getstream.StreamError](err); ok && refused.StatusCode == http.StatusNotFound {
+			return nil
+		}
+		return stack.Wrap(err)
+	}
+	return nil
+}
+
 func checkResponseLabels(resp getstream.CheckResponse) []string {
 	if resp.Item == nil {
 		return nil

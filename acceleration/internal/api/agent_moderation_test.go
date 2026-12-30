@@ -404,22 +404,30 @@ func (s *AgentModerationSuite) TestDispatchTextDoesNotDispatchBlockedMessageToWo
 }
 
 func (s *AgentModerationSuite) TestBlockedTurn1EditRestoresBranchWhenPrecheckFailsOpen() {
-	own := s.giveApp(s.customerID(), 4249, "own-key-7")
+	s.assertBlockedTurn1EditRestoresBranch("bounce", 4249, "own-key-7", "turn1-fallback-mod-agent")
+}
+
+func (s *AgentModerationSuite) TestRemovedTurn1EditRestoresBranchWhenPrecheckFailsOpen() {
+	s.assertBlockedTurn1EditRestoresBranch("remove", 4251, "own-key-9", "turn1-remove-fallback-mod-agent")
+}
+
+func (s *AgentModerationSuite) assertBlockedTurn1EditRestoresBranch(action string, appID int64, appKey, agentName string) {
+	own := s.giveApp(s.customerID(), appID, appKey)
 	// Force /api/v2/moderation/check to fail with HTTP 500 so PrecheckModeration fails open
-	// and exercises the post-Rewind SendMessage bounce + Turn 1 branch restoration fallback.
+	// and exercises the post-Rewind SendMessage block + Turn 1 branch restoration fallback.
 	own.SetModerationCheck(func(map[string]any) map[string]any {
 		return nil
 	})
 	own.SetModeration(func(text string, force bool) (string, []string) {
-		if force && strings.Contains(text, "bounce turn 1 edit") {
-			return "bounce", []string{"harassment"}
+		if force && strings.Contains(text, "blocked turn 1 edit") {
+			return action, []string{"harassment"}
 		}
 		return "keep", nil
 	})
 
 	var cfg AgentConfig
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", map[string]any{
-		"name": "turn1-fallback-mod-agent", "mode": "text", "moderation": true,
+		"name": agentName, "mode": "text", "moderation": true,
 	}, &cfg))
 
 	branchSession := s.client.createSession(CreateSessionRequest{ConfigId: &cfg.Id})
@@ -449,15 +457,18 @@ func (s *AgentModerationSuite) TestBlockedTurn1EditRestoresBranchWhenPrecheckFai
 	}
 
 	// Edit Turn 1 (ParentResponseID == "") with text that PrecheckModeration misses (500)
-	// and SendMessage bounces.
+	// and SendMessage blocks with the given action ("bounce" or "remove").
 	reqEdit := s.utils.uuid()
 	var edited AgentResponse
 	s.Require().Equal(http.StatusAccepted, s.client.do(http.MethodPost, "/v1/agents/sessions/"+branchSession.Id+"/responses", map[string]any{
-		"text": "bounce turn 1 edit", "request_id": reqEdit, "replaces": first.Id,
+		"text": "blocked turn 1 edit", "request_id": reqEdit, "replaces": first.Id,
 	}, &edited))
 	s.Equal(AgentResponseStatusFailed, edited.Status)
 	s.Empty(edited.Id)
 	s.Nil(edited.RewoundTo, "restored branch must not report rewound")
+
+	// A "remove"-persisted error message must be hard-deleted so no orphan placeholder remains.
+	s.Nil(own.Message(reqEdit), "blocked edit message must not remain stored in the channel")
 
 	// Turn 1's question and answer must be visible again in the channel.
 	afterIDs := own.Visible(channelID)

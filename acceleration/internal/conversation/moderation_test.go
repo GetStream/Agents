@@ -13,6 +13,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 )
 
 type ModerationSuite struct {
@@ -476,4 +477,61 @@ func (s *ModerationSuite) TestMaskedCommandRetryAcceptsBothOriginalAndMaskedText
 		_, err = reopened.BeginCommandWithTurnCtx(s.T().Context(), Turn{}, "cmd-mask-retry", "different content", "", nil)
 		s.Require().ErrorIs(err, ErrCommandConflict, "unrelated text must still conflict (moderated=%v)", moderated)
 	}
+}
+
+func (s *ModerationSuite) TestMaskedPhotoCommandRetryConsistentAcrossRestart() {
+	s.conv.Moderate(true)
+	s.chat.SetModerationMask(func(text string, force bool) (string, string, []string) {
+		if force && strings.Contains(text, "123-45-6789") {
+			return "mask", strings.ReplaceAll(text, "123-45-6789", "***"), []string{"pii"}
+		}
+		return "", "", nil
+	})
+
+	teapot := llm.ImagePart{MIME: "image/jpeg", Data: []byte("teapot")}
+	kettle := llm.ImagePart{MIME: "image/jpeg", Data: []byte("kettle")}
+	photos, err := s.conv.PublishPhotos(s.T().Context(), []llm.ImagePart{teapot})
+	s.Require().NoError(err)
+
+	receipt, err := s.conv.BeginCommandWithTurnCtx(s.T().Context(), Turn{}, "cmd-mask-photo", "my ssn is 123-45-6789", "", nil, photos...)
+	s.Require().NoError(err)
+	s.False(receipt.Blocked)
+	s.Equal("my ssn is ***", receipt.ModeratedText)
+
+	assertConsistent := func(c *Conversation, phase string) {
+		// Original text + original photo matches Digest.
+		origRetry, err := c.BeginCommandWithTurnCtx(s.T().Context(), Turn{}, "cmd-mask-photo", "my ssn is 123-45-6789", "", nil, Photo{Sent: teapot})
+		s.Require().NoError(err, "%s: original text + original photo must match", phase)
+		s.True(origRetry.Duplicate)
+		s.Equal(receipt.AssistantMessageID, origRetry.AssistantMessageID)
+
+		// Masked text without photos (e.g. dispatch worker / commandsIn) matches ModeratedDigest.
+		maskedRetry, err := c.BeginCommandWithTurnCtx(s.T().Context(), Turn{}, "cmd-mask-photo", "my ssn is ***", "", nil)
+		s.Require().NoError(err, "%s: masked text without photos must match", phase)
+		s.True(maskedRetry.Duplicate)
+		s.Equal(receipt.AssistantMessageID, maskedRetry.AssistantMessageID)
+
+		// Original text with a different photo conflicts.
+		_, err = c.BeginCommandWithTurnCtx(s.T().Context(), Turn{}, "cmd-mask-photo", "my ssn is 123-45-6789", "", nil, Photo{Sent: kettle})
+		s.Require().ErrorIs(err, ErrCommandConflict, "%s: different photo must conflict", phase)
+
+		// Masked text with photo conflicts both live and after restart (ModeratedDigest hashes text+action without photos).
+		_, err = c.BeginCommandWithTurnCtx(s.T().Context(), Turn{}, "cmd-mask-photo", "my ssn is ***", "", nil, Photo{Sent: teapot})
+		s.Require().ErrorIs(err, ErrCommandConflict, "%s: masked text with photo must conflict consistently", phase)
+	}
+
+	assertConsistent(s.conv, "live")
+
+	s.conv.Observe(agent.ResponseDelta{Text: "done"})
+	s.conv.Observe(agent.Responded{})
+	s.drained()
+	s.conv.Release()
+
+	restarted := NewForChat(s.chat.Client)
+	s.T().Cleanup(restarted.Close)
+	reopened, _, _, err := restarted.OpenInApp(s.T().Context(), 0, "customer", "agent", "agent:"+s.channel, "user-1", "", nil, "")
+	s.Require().NoError(err)
+	reopened.Moderate(true)
+
+	assertConsistent(reopened, "after-restart")
 }

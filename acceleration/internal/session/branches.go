@@ -417,6 +417,14 @@ func (s *Session) branch(ctx context.Context, id, responseID, text, clientID str
 		// Restore the previous active branch if SendMessage blocked after Rewind (fallback
 		// when PrecheckModeration could not catch the block before Rewind).
 		if outcome.Rewound && prevLeaf != "" {
+			// Stream Chat's "remove" moderation action persists a type:"error" message under
+			// receipt.UserMessageID; hard-delete it first (ignoring 404 for "bounce") so
+			// restoring prevLeaf sees a clean channel on Turn 1 and leaves no orphan placeholder.
+			if delErr := s.persisted.DeleteBlockedMessage(ctx, receipt.UserMessageID); delErr != nil {
+				s.logger.Warn("could not delete blocked edit message before restoring previous branch",
+					"session", s.id, "message", receipt.UserMessageID, "error", delErr)
+				return branched, nil
+			}
 			if _, restoreErr := s.activateLocked(ctx, prevLeaf); restoreErr != nil {
 				s.logger.Warn("could not restore previous branch after moderated edit was blocked",
 					"session", s.id, "leaf", prevLeaf, "error", restoreErr)
