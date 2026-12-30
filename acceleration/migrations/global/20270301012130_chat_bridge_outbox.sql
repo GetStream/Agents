@@ -22,4 +22,5 @@ CREATE INDEX IF NOT EXISTS chat_bridge_outbox_pending ON chat_bridge_outbox (cha
 CREATE INDEX IF NOT EXISTS chat_bridge_outbox_done ON chat_bridge_outbox (done_at) WHERE done_at IS NOT NULL;
 
 -- +goose Down
+SET LOCAL lock_timeout = '5s';
 DROP TABLE IF EXISTS chat_bridge_outbox;

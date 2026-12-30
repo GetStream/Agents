@@ -31,6 +31,7 @@ ALTER TABLE channel_threads ADD COLUMN IF NOT EXISTS closed_at timestamptz;
 ALTER TABLE channel_threads ADD COLUMN IF NOT EXISTS bridge_sent_at timestamptz;
 
 -- +goose Down
+SET LOCAL lock_timeout = '5s';
 ALTER TABLE channel_threads DROP COLUMN IF EXISTS bridge_sent_at;
 ALTER TABLE channel_threads DROP COLUMN IF EXISTS closed_at;
 DROP TABLE IF EXISTS bridge_messages;

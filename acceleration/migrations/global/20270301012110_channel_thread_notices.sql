@@ -8,5 +8,6 @@ ALTER TABLE channel_threads ADD COLUMN IF NOT EXISTS notices smallint NOT NULL D
 ALTER TABLE channel_threads ADD COLUMN IF NOT EXISTS notice_seq bigint NOT NULL DEFAULT 0;
 
 -- +goose Down
+SET LOCAL lock_timeout = '5s';
 ALTER TABLE channel_threads DROP COLUMN IF EXISTS notice_seq;
 ALTER TABLE channel_threads DROP COLUMN IF EXISTS notices;
