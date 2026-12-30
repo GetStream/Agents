@@ -526,7 +526,7 @@ components:
       description: Tools to add to the caller of a running session.
       properties:
         tools:
-          description: The tools, in the same format as in createSession. The caller must not already have a tool with the same name. A session must have 64 caller tools or fewer, and 64 KiB or less in total.
+          description: The tools, in the same format as in createSession. The caller must not already have a tool with the same name. A session can have up to 64 caller tools. The total size must be 64 KiB or less.
           items:
             $ref: '#/components/schemas/SessionTool'
           maxItems: 64
@@ -10660,7 +10660,7 @@ components:
           type: string
         parameters:
           additionalProperties: {}
-          description: The arguments, as a JSON Schema object. It must be 16 KiB or less as JSON and have 32 levels or fewer.
+          description: The arguments, as a JSON Schema object. It must be 16 KiB or less as JSON. It must have 32 levels or fewer.
           type: object
         timeout_ms:
           description: The maximum duration of one call, in milliseconds. After it, the model gets a failure and the events socket gets tool_cancel. By default, or with 0, the tool uses tool_timeout_ms of the session.

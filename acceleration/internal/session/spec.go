@@ -777,11 +777,15 @@ func (s *Spec) Normalize() error {
 		return routing.Refused(err)
 	}
 	// A project that is not the tag is as short as one: the session's row is indexed by it. One
-	// carried on already has its row, and may carry caller tools stored before the caps existed.
+	// carried on already has its row.
 	if s.Reopened.IsZero() {
 		if err := (routing.Tags{projectTag: s.Project}).Validate(); err != nil {
 			return routing.Refused(err)
 		}
+	}
+	// A carried-on or forked session inherits stored caller tools without a caller declaring new
+	// ones, so pre-cap stored conversations remain openable and forkable.
+	if s.Reopened.IsZero() && s.ForkedFrom == "" {
 		if err := CheckCallerTools(s.Tools); err != nil {
 			return routing.Refused(err)
 		}

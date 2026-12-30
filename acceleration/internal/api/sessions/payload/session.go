@@ -490,7 +490,7 @@ type SessionTool struct {
 	// Interruptible and TimeoutMs are the tool's own, beside the session's.
 	Interruptible *bool                   `json:"interruptible,omitempty" doc:"If true, the router cancels a running call when a person interrupts the agent. The events socket gets tool_cancel, and the model answers the new turn without the result."`
 	Name          string                  `json:"name"`
-	Parameters    *map[string]interface{} `json:"parameters,omitempty" doc:"The arguments, as a JSON Schema object. It must be 16 KiB or less as JSON and have 32 levels or fewer."`
+	Parameters    *map[string]interface{} `json:"parameters,omitempty" doc:"The arguments, as a JSON Schema object. It must be 16 KiB or less as JSON. It must have 32 levels or fewer."`
 	TimeoutMs     *int                    `json:"timeout_ms,omitempty" doc:"The maximum duration of one call, in milliseconds. After it, the model gets a failure and the events socket gets tool_cancel. By default, or with 0, the tool uses tool_timeout_ms of the session." minimum:"0" maximum:"1800000"`
 }
 

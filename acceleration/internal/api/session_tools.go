@@ -38,7 +38,7 @@ type addSessionToolsRequest struct {
 
 // AddSessionToolsRequest is tools to give a running session's caller.
 type AddSessionToolsRequest struct {
-	Tools []SessionTool `json:"tools" minItems:"1" maxItems:"64" doc:"The tools, in the same format as in createSession. The caller must not already have a tool with the same name. A session must have 64 caller tools or fewer, and 64 KiB or less in total."`
+	Tools []SessionTool `json:"tools" minItems:"1" maxItems:"64" doc:"The tools, in the same format as in createSession. The caller must not already have a tool with the same name. A session can have up to 64 caller tools. The total size must be 64 KiB or less."`
 }
 
 func (*AddSessionToolsRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {

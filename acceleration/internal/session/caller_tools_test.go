@@ -177,3 +177,21 @@ func (s *CallerToolsLimitSuite) TestNormalizeAllowsOversizedStoredToolsWhenReope
 
 	s.NoError(spec.Normalize())
 }
+
+func (s *CallerToolsLimitSuite) TestNormalizeAllowsOversizedStoredToolsWhenForked() {
+	spec := Spec{
+		Origin:              OriginDevice,
+		CustomerID:          "acme",
+		Text:                true,
+		PersistConversation: true,
+		ConversationID:      "conv-2",
+		ForkedFrom:          "parent-session",
+		Tools: []harness.Tool{{
+			Name:        "big",
+			Description: "ok",
+			Parameters:  paramsOfBytes(MaxCallerToolParametersBytes + 1),
+		}},
+	}
+
+	s.NoError(spec.Normalize())
+}
