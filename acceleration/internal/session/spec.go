@@ -777,14 +777,14 @@ func (s *Spec) Normalize() error {
 		return routing.Refused(err)
 	}
 	// A project that is not the tag is as short as one: the session's row is indexed by it. One
-	// carried on already has its row.
+	// carried on already has its row, and may carry caller tools stored before the caps existed.
 	if s.Reopened.IsZero() {
 		if err := (routing.Tags{projectTag: s.Project}).Validate(); err != nil {
 			return routing.Refused(err)
 		}
-	}
-	if err := CheckCallerTools(s.Tools); err != nil {
-		return routing.Refused(err)
+		if err := CheckCallerTools(s.Tools); err != nil {
+			return routing.Refused(err)
+		}
 	}
 	if err := (harness.Tools{Tools: s.Tools}).Validate(); err != nil {
 		return routing.Refused(err)

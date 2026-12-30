@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/suite"
 
@@ -157,4 +158,22 @@ func (s *CallerToolsLimitSuite) TestSpecNormalizeEnforcesCallerToolLimits() {
 	err := spec.Normalize()
 	s.Require().Error(err)
 	s.True(errors.Is(err, routing.ErrRequest), "expected routing.ErrRequest, got %v", err)
+}
+
+func (s *CallerToolsLimitSuite) TestNormalizeAllowsOversizedStoredToolsWhenReopened() {
+	spec := Spec{
+		Origin:              OriginDevice,
+		CustomerID:          "acme",
+		Text:                true,
+		PersistConversation: true,
+		ConversationID:      "conv-1",
+		Reopened:            time.Now().UTC(),
+		Tools: []harness.Tool{{
+			Name:        "big",
+			Description: "ok",
+			Parameters:  paramsOfBytes(MaxCallerToolParametersBytes + 1),
+		}},
+	}
+
+	s.NoError(spec.Normalize())
 }

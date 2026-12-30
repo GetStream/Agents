@@ -236,9 +236,9 @@ func ValidateSessionTools(tools []SessionTool) field.Errors {
 				if paramBytes > session.MaxCallerToolParametersBytes {
 					errs = append(errs, *field.Invalid(at, fmt.Sprintf("must be %d bytes or less as JSON", session.MaxCallerToolParametersBytes), nil))
 				}
-			}
-			if session.ParametersJSONDepth(*tool.Parameters) > session.MaxCallerToolParametersDepth {
-				errs = append(errs, *field.Invalid(at, fmt.Sprintf("must have %d levels or fewer", session.MaxCallerToolParametersDepth), nil))
+				if session.ParametersJSONDepth(*tool.Parameters) > session.MaxCallerToolParametersDepth {
+					errs = append(errs, *field.Invalid(at, fmt.Sprintf("must have %d levels or fewer", session.MaxCallerToolParametersDepth), nil))
+				}
 			}
 		}
 		total += len(tool.Name) + len(tool.Description) + paramBytes
