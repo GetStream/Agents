@@ -50,8 +50,8 @@ type StaffMessage struct {
 	// Send counts the sends of this message: 0 for the first, and one more for each resend after
 	// Meta reported a temporary failure (Bridge.Resend). Each send is claimed on its own.
 	Send int
-	// WrittenAt is when Chat wrote the message. One written before its thread closed is still
-	// sent; zero, as for a resend, holds it back once the thread is closed.
+	// WrittenAt is when Chat wrote the message. A message written before its thread closed is still
+	// sent. A zero WrittenAt, as on a resend, holds the message back once the thread is closed.
 	WrittenAt time.Time
 }
 
@@ -64,8 +64,8 @@ func (b *Bridge) SendStaffMessage(ctx context.Context, thread store.ChannelThrea
 	if thread.ConnectorID != store.WhatsAppConnector {
 		return tasks.SkipRetry(stack.Wrap(ErrNotWhatsApp))
 	}
-	// Chat froze or deleted the channel since the message was first sent (a resend, or a message
-	// with no written time), or wrote the message after a close or while the channel was frozen.
+	// Hold the message back when Chat froze or deleted the channel after it was first sent (a
+	// resend, or a message with no written time), or wrote it after a close or while frozen.
 	if !thread.ClosedAt.IsZero() && (message.WrittenAt.IsZero() || message.Send > 0) ||
 		!message.WrittenAt.IsZero() && thread.Ignores(message.WrittenAt) {
 		b.MarkUndelivered(ctx, thread, message.ID, ReasonChannelClosed)
@@ -149,9 +149,10 @@ func (b *Bridge) SendStaffMessage(ctx context.Context, thread store.ChannelThrea
 		}
 		sentPart = true
 	}
-	// A message the customer got part of is not marked undelivered: a later part refused, or a
-	// retry refused before its claim (outbound) after an earlier attempt sent the first part.
-	// shortcut: staff are not told a later part is missing; tell them if long messages fail so.
+	// The customer already has part of the message when a later part fails, or when this retry is
+	// refused (opt-out or closed 24-hour window) after an earlier attempt sent the first part. The
+	// message is then not marked not delivered.
+	// shortcut: staff are not told a later part is missing; add a notice if this happens.
 	if err != nil && !sentPart {
 		var lookup error
 		if sentPart, lookup = b.sentBefore(ctx, thread, message.ID); lookup != nil {
@@ -193,8 +194,8 @@ func (b *Bridge) SendStaffMessage(ctx context.Context, thread store.ChannelThrea
 	return taskOutcome(err)
 }
 
-// sentBefore says whether a send of a staff message reached WhatsApp and did not fail: its stored
-// row (BridgeMessages.WAMID prefers one not failed).
+// sentBefore says whether the customer already got a send of this staff message: it has a stored
+// WhatsApp row whose status is not failed (BridgeMessages.WAMID prefers such a row).
 func (b *Bridge) sentBefore(ctx context.Context, thread store.ChannelThread, messageID string) (bool, error) {
 	wamid, err := b.store.BridgeMessages.WAMID(ctx, thread.CustomerID, messageID)
 	if err != nil || wamid == "" {

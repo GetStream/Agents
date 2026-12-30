@@ -18,6 +18,8 @@ import (
 const chatBridgeOutboxKeep = chatBridgeDeliveryKeptFor
 
 // chatBridgeUnreadyFor is how long an event whose task has not run yet holds its channel back.
+// The tasks behind it retry after 5 minutes (chatbridgetasks.DeliverHandler's floor), so a lost
+// head is sent by the first of them that runs after this.
 // Why: a task lost from the queue (a Redis failover, a publish that failed after the event was
 // added and could not be removed) would otherwise stop its channel for good.
 const chatBridgeUnreadyFor = time.Minute
@@ -27,13 +29,12 @@ const chatBridgeUnreadyFor = time.Minute
 // that died in the middle of a send holds its channel back for no longer than this.
 const chatBridgeLease = 6 * time.Minute
 
-// ChatBridgeGiveUpAfter is how long after it arrived an event is tried for the last time, whichever
-// task tries it. Why: only an event's own task counts its tries (Attempts), and the task of an
-// event behind a failing head spends its own tries failing on that head, so after a Meta outage
-// longer than a task's retries the later events would never be dropped or announced, and stay
-// queued after Chat was told ACCEPTED. It is longer than Chat's 30 minutes of retries, and shorter
-// than a task's own 12 retries 5 minutes apart, so every event's task is still retrying when
-// the events ahead of it are given up.
+// ChatBridgeGiveUpAfter is how long after an event arrived that any task's try of it is the last.
+// The event is then dropped and announced to staff. Why: only an event's own task counts its tries,
+// so an event behind a failing head could stay queued after Chat was told ACCEPTED. 50 minutes is
+// longer than Chat's 30 minutes of retries and shorter than the 60 minutes a task retries (12
+// retries, 5 minutes apart), so the task of a later event is still retrying when the events ahead
+// of it are given up.
 const ChatBridgeGiveUpAfter = 50 * time.Minute
 
 // ChatBridgeBusyWait is how long a drain that found its channel's head leased by another drain
@@ -69,8 +70,8 @@ type ChatBridgeEvent struct {
 
 	// due is set on the head Drain reads: ready, or unready past chatBridgeUnreadyFor.
 	Due bool `bun:"due,scanonly"`
-	// Expired is set on the head Drain reads: it arrived over ChatBridgeGiveUpAfter ago, so this
-	// try is its last.
+	// Expired is set on the head Drain reads when the event arrived more than ChatBridgeGiveUpAfter
+	// ago, so this try is its last.
 	Expired bool `bun:"expired,scanonly"`
 	// Counted is set by Drain when this try counts in Attempts.
 	Counted bool `bun:"-"`
@@ -120,10 +121,12 @@ func (r *ChatBridgeOutbox) Ready(ctx context.Context, event *ChatBridgeEvent) er
 // advisory lock, checks no event of the channel is leased and leases the head. send runs with no
 // transaction and no connection held, so a drain never needs two connections at once.
 //
-// It stops at the first send that fails and returns its error, with the lease ended. It also
-// stops when another drain holds the channel, or at a head whose task has not run yet. Then again
-// is how long until the channel is worth draining again: ChatBridgeBusyWait, or until such a head
-// is taken as lost (chatBridgeUnreadyFor). again is 0 when nothing is left to send now.
+// Drain stops at the first send that fails and returns its error, with the lease ended. It also
+// stops when another drain holds the channel, or when the head's task has not run yet. In those two
+// cases again is how long to wait before draining the channel again (ChatBridgeBusyWait, or until
+// the head is taken as lost, chatBridgeUnreadyFor). again is 0 when nothing is left to send now.
+// A chatbridge:deliver task waits at least 5 minutes before its retry all the same
+// (chatbridgetasks.DeliverHandler).
 func (r *ChatBridgeOutbox) Drain(ctx context.Context, channelID, own string, send func(context.Context, ChatBridgeEvent) error) (again time.Duration, err error) {
 	if err := r.prune(ctx); err != nil {
 		return 0, err
@@ -138,8 +141,8 @@ func (r *ChatBridgeOutbox) Drain(ctx context.Context, channelID, own string, sen
 				Where("key = ? AND lease_until = ?", head.Key, head.LeaseUntil).Exec(context.WithoutCancel(ctx))
 			return 0, errors.Join(sendErr, err)
 		}
-		// Why: a send that outlived its lease (a stalled router) may have had the event leased and
-		// sent by another drain since; only the lease's own drain ends it.
+		// Why: a send that outlived its lease (a stalled router) can find the event leased and sent by
+		// another drain since. The update matches this drain's own lease only.
 		_, err = r.store.global.NewUpdate().Model((*ChatBridgeEvent)(nil)).Set("done_at = now(), request = NULL, lease_until = NULL").
 			Where("key = ? AND lease_until = ?", head.Key, head.LeaseUntil).Exec(context.WithoutCancel(ctx))
 		if err != nil {

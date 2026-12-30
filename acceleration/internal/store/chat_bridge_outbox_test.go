@@ -6,9 +6,9 @@ import (
 	"time"
 )
 
-// The prune deletes an event never done 3 days after it arrived, and keeps a done one until 3 days
-// after it was done. By then ChatBridgeGiveUpAfter has long dropped and announced an event any
-// drain reached, so only the staff text of one no drain ever reached goes unannounced.
+// The prune deletes an event that was never done 3 days after it arrived, and a done event 3 days
+// after it was done. By then ChatBridgeGiveUpAfter has dropped and announced every event a drain
+// reached. An event that no drain ever reached is deleted without a notice to staff.
 func (s *StoreSuite) TestThePruneDeletesAChatBridgeEventNeverDoneAfterThreeDaysAndKeepsOneDoneSince() {
 	channel := "prune-" + time.Now().Format("150405.000000000")
 	for _, key := range []string{"undone", "done"} {

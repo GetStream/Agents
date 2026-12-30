@@ -91,19 +91,20 @@ func (s *DeliverSuite) TestNoTransactionIsOpenWhileAnEventIsSent() {
 	s.Equal([]int{0, 0, 0}, open)
 }
 
-// Defect: a drain that stopped at a head whose task never ran ended its task with nil, so a lost
-// task (a Redis failover) stopped its channel until its next event. The later event's task is
-// tried again, and once the head is taken as lost, it sends both in order.
+// Defect: a drain that stopped at a head whose task never ran returned no error for its own task.
+// When the head's task was lost (a Redis failover), its channel then stopped until the next event.
+// Now the later event's task is retried, and once the head counts as lost, that task sends the head
+// and the later event in order.
 func (s *DeliverSuite) TestAnEventWaitingBehindAHeadWhoseTaskWasLostIsTriedAgainAndSendsBoth() {
 	cid := s.linked(servedApp)
 	reqs, want := staffMessages(cid, 2)
 	s.deliverAll(reqs)
 	later := s.taskOf(reqs[1])
 
-	err := s.worker().HandleChatBridgeDelivery(s.T().Context(), later)
+	err := (&chatbridgetasks.DeliverHandler{Handler: s.worker()}).Handle(s.T().Context(), later)
 	delay, retried := tasks.RetryDelayOf(err)
 	s.Require().True(retried, "the task is tried again, not ended: %v", err)
-	s.Positive(delay)
+	s.Equal(5*time.Minute, delay, "the queue waits the handler's floor, not the drain's minute")
 	s.Empty(s.events.of(channelOf(cid)))
 	_, err = s.Store.GlobalDB().ExecContext(s.T().Context(),
 		"UPDATE chat_bridge_outbox SET received_at = now() - interval '2 minutes' WHERE channel_id = ?", channelOf(cid))
@@ -113,9 +114,10 @@ func (s *DeliverSuite) TestAnEventWaitingBehindAHeadWhoseTaskWasLostIsTriedAgain
 	s.Equal(want, s.events.of(channelOf(cid)))
 }
 
-// Defect: every task of a channel drains from its head, and each try counted against the head,
-// so one short outage used up the head's tries in one pass of the other tasks and dropped it.
-// Only the head's own task counts, so it still goes once the outage ends.
+// Defect: every task of a channel drains from the channel's head, and each try counted against the
+// head. One short outage used up the head's tries in one pass of the other tasks, and the head was
+// dropped. Now only the head's own task counts its tries, so the head is still sent once the outage
+// ends.
 func (s *DeliverSuite) TestOtherTasksDrainingTheChannelDoNotUseUpTheHeadsTries() {
 	cid := s.linked(servedApp)
 	reqs, want := staffMessages(cid, chatbridgetasks.DeliverAttempts)
@@ -197,11 +199,12 @@ func (s *DeliverSuite) TestATaskWhoseChannelAnotherDrainHoldsIsTriedAgain() {
 	go func() { first <- s.worker().HandleChatBridgeDelivery(s.T().Context(), s.taskOf(reqs[0])) }()
 	<-inFirst
 
-	err := s.worker().HandleChatBridgeDelivery(s.T().Context(), s.taskOf(reqs[1]))
-	_, retried := tasks.RetryDelayOf(err)
+	err := (&chatbridgetasks.DeliverHandler{Handler: s.worker()}).Handle(s.T().Context(), s.taskOf(reqs[1]))
+	delay, retried := tasks.RetryDelayOf(err)
 	close(gate)
 
 	s.True(retried, "the busy task is tried again: %v", err)
+	s.Equal(5*time.Minute, delay, "the queue waits the handler's floor, not the drain's 5 seconds")
 	s.Require().NoError(<-first)
 	s.Equal(want, s.events.of(channelOf(cid)))
 }
@@ -261,9 +264,9 @@ func (s *DeliverSuite) TestAFailingHeadIsDroppedAfterFiftyMinutesNotBefore() {
 }
 
 // Defect: only an event's own task counted its tries, and the task of an event behind a failing
-// head spent its tries on that head, so after a Meta outage longer than a task's retries the later
-// events stayed queued with no notice. Past store.ChatBridgeGiveUpAfter, any task's try of an event
-// is its last: both are dropped and announced by the later event's task alone.
+// head spent its tries on that head. After a Meta outage longer than a task's retries, the later
+// events stayed queued and staff heard nothing. Now, past store.ChatBridgeGiveUpAfter, any task's
+// try of an event is its last, so the later event's task alone drops and announces both events.
 func (s *DeliverSuite) TestEventsOlderThanTheGiveUpAreDroppedAndAnnouncedByAnyTask() {
 	cid := s.linked(servedApp)
 	reqs, _ := staffMessages(cid, 2)

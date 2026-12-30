@@ -2991,9 +2991,9 @@ func (c *Conversation) sendWith(ctx context.Context, client *getstream.Stream, o
 		text = fit(custom, files)
 		custom["support_runtime"] = runtime
 		channelType, id := channelOf(c.data.CID)
-		// Why: Chat sends every message of a bridge channel without skip_bridge to the Router as a
-		// staff message, and the agent's reply already leaves through OnFinishedReply, so the person
-		// would get it twice.
+		// Why: Chat sends a bridge channel's messages without skip_bridge to the Router as staff
+		// messages. The agent's reply already goes out through OnFinishedReply, so without the mark
+		// the person gets it twice.
 		if channelType == store.BridgeChannelType {
 			custom[SkipBridgeField] = true
 		}

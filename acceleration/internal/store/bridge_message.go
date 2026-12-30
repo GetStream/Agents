@@ -86,8 +86,8 @@ func (r *BridgeMessages) Insert(ctx context.Context, message *BridgeMessage) err
 }
 
 // WAMID returns the id of the first WhatsApp message sent for a customer's Chat message that did
-// not fail, else of the first sent, or "" when none was. A resend after a failed status adds a
-// row, and a quote, reaction or change notice is of the send the customer got.
+// not fail, else of the first one sent, or "" when none was. A resend after a failed status adds
+// a row, so a quote, reaction or change notice goes to the send that did not fail.
 func (r *BridgeMessages) WAMID(ctx context.Context, customerID, chatMessageID string) (string, error) {
 	var ids []string
 	err := r.store.global.NewSelect().Model((*BridgeMessage)(nil)).

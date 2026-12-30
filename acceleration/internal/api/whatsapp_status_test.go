@@ -456,9 +456,9 @@ func (s *WhatsAppChannelSuite) TestAResendOfALongMessageSendsOnlyItsFirstPartAga
 	s.Len(s.meta.sent(), 4, "the person's answer, both parts, and the first part again")
 }
 
-// A long staff message whose second part Meta refuses reached the customer in part: it is not
-// marked not delivered and gets no failure notice. Catches the whole message marked undelivered
-// when a later part fails.
+// The customer already got the first part of a long staff message when Meta refuses a later part.
+// The message is not marked not delivered and gets no failure notice. Catches a later part's
+// failure marking the whole message not delivered.
 func (s *WhatsAppChannelSuite) TestALongMessageWhoseLaterPartIsRefusedIsNotMarkedUndelivered() {
 	thread, _ := s.staffThread()
 	text := strings.Repeat("a", 4096) + " and the rest"
@@ -496,8 +496,8 @@ func (s *WhatsAppChannelSuite) TestARetryRefusedAfterTheFirstPartWentOutIsNotMar
 	s.Nil(s.bridgeDelivery(thread, id))
 }
 
-// A staff message whose first send failed and whose resend went out is on WhatsApp, so its edit
-// is noticed. Catches the change notice looking at the failed first send alone.
+// A staff message whose first send failed and whose resend went out is on WhatsApp, so staff get
+// the notice for its edit. Catches the edit notice looking only at the failed first send.
 func (s *WhatsAppChannelSuite) TestAnEditOfAResentMessageIsNoticed() {
 	bridge, runner := s.queuedBridge()
 	thread, _ := s.staffThread()

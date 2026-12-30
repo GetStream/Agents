@@ -429,9 +429,9 @@ func (s *Server) onChannel(ctx context.Context, appID int64, thread store.Channe
 	case *bridgev1.DeliverRequest_ChannelDeleted:
 		return bridgev1.DeliverResponse_STATUS_ACCEPTED, true, s.options.Threads.SetState(ctx, thread.ChannelID, store.ChannelDeleted, at)
 	}
-	// An event Chat wrote before the freeze or delete, which arrived after it (Chat sends each
-	// event on its own, so two can swap), is acted on as on an open thread; one written while the
-	// channel was frozen is not, also after the unfreeze (store.ChannelThread.Ignores).
+	// Chat sends each event on its own, so two events can swap. An event that Chat wrote before the
+	// freeze or delete is therefore handled as on an open thread, even when it arrives after. One
+	// written while the channel was frozen is not, also after the unfreeze (store.ChannelThread.Ignores).
 	if thread.Ignores(at) {
 		// A message queued before the freeze stays queued, so its delete is still recorded: an
 		// unfreeze must not let it be sent.
@@ -598,8 +598,8 @@ func validDelivery(req *bridgev1.DeliverRequest) (int64, error) {
 		return 0, status.Error(codes.InvalidArgument, "app_id must be a positive integer")
 	}
 	if req.GetEvent() == nil {
-		// An event added after this router was built arrives as an unknown field; a request with
-		// none is broken, not newer.
+		// An event type added after this router was built arrives as an unknown field. A request
+		// with no event and no unknown field is broken, not newer.
 		if len(unknownFields(req)) == 0 {
 			return 0, status.Error(codes.InvalidArgument, "the event is required")
 		}

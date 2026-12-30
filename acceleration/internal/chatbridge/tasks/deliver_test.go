@@ -31,8 +31,9 @@ func TestAFailureIsTriedAgainFiveMinutesLater(t *testing.T) {
 	require.Equal(t, 5*time.Minute, retryOf(t, errors.New("meta is down")))
 }
 
-// Catches a short retry let through: asynq counts every retry, so a busy channel's 5 seconds would
-// spend the task's 12 in a minute, before store.ChatBridgeGiveUpAfter drops and announces its event.
+// Catches a retry that is too short: asynq counts every retry, so a busy channel's 5 seconds would
+// use up the task's 12 retries in a minute, before store.ChatBridgeGiveUpAfter drops and announces
+// its event.
 func TestAFailureThatAsksForLessIsStillTriedFiveMinutesLater(t *testing.T) {
 	require.Equal(t, 5*time.Minute, retryOf(t, tasks.RetryAfter(errors.New("channel busy"), 5*time.Second)))
 }

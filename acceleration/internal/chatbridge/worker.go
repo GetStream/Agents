@@ -30,8 +30,8 @@ type Forgetter interface {
 // task is tried (chatbridgetasks.DeliverAttempts): one that never goes would hold its channel back.
 const sendAttempts = chatbridgetasks.DeliverAttempts
 
-// errChannelBusy is a task whose channel another task is draining, or whose channel waits for an
-// earlier event whose task has not run yet.
+// errChannelBusy is returned when another task is draining the channel, or when the channel waits
+// for an earlier event whose task has not run yet. The task is retried later.
 var errChannelBusy = errors.New("chatbridge: the channel's events cannot be sent by this task now")
 
 // Worker acts on the deliveries Deliver queued: it sends each staff event to the external
@@ -72,15 +72,17 @@ func (w Worker) HandleChatBridgeDelivery(ctx context.Context, task chatbridgetas
 	}
 	if again > 0 {
 		// Why: the drain holding the channel may have read it just before this event was ready,
-		// and a head whose task was lost is sent only by a drain that runs once it is due.
+		// and a head whose task was lost is sent only by a drain that runs once it is due. The
+		// queue waits at least 5 minutes all the same (chatbridgetasks.DeliverHandler), so again
+		// only matters when it is longer.
 		return tasks.RetryAfter(errChannelBusy, again)
 	}
 	return nil
 }
 
-// send acts on one event of a channel as Drain hands it over. An event that failed for good, was
-// tried as often as its task is (counted only on its own task's tries), or arrived over
-// store.ChatBridgeGiveUpAfter ago, is dropped so the channel's next ones still go.
+// send acts on one event of a channel as Drain hands it over. It drops the event, so the channel's
+// next events still go, when the event failed for good, when it has used all sendAttempts tries
+// (see Attempts), or when it arrived more than store.ChatBridgeGiveUpAfter ago.
 func (w Worker) send(ctx context.Context, event store.ChatBridgeEvent) error {
 	req := &bridgev1.DeliverRequest{}
 	if err := proto.Unmarshal(event.Request, req); err != nil {
@@ -108,8 +110,9 @@ func (w Worker) channelEvent(ctx context.Context, appID int64, req *bridgev1.Del
 	if err != nil {
 		return err
 	}
-	// Chat froze or deleted the channel after it wrote the event, or wrote it while the channel
-	// was frozen. An event it wrote before, still in its hold when the freeze arrived, is sent.
+	// The channel is closed, and Chat wrote this event at or after the close, or while the channel
+	// was frozen, so it is not sent. An event that Chat wrote before the close is still sent, even
+	// when it was waiting in its hold when the close arrived (store.ChannelThread.Ignores).
 	if thread.Ignores(occurredAt(req)) {
 		if event, ok := req.GetEvent().(*bridgev1.DeliverRequest_MessageNew); ok {
 			w.Sender.MarkUndelivered(ctx, thread, event.MessageNew.GetMessageId(), channelbridge.ReasonChannelClosed)
