@@ -1,8 +1,11 @@
 package chatbridge
 
 import (
+	"net"
 	"net/netip"
 	"testing"
+
+	"google.golang.org/grpc/peer"
 
 	"github.com/stretchr/testify/require"
 )
@@ -20,4 +23,14 @@ func TestUnmappedIsTheIPv4RangeAMappedRangeMaps(t *testing.T) {
 	} {
 		require.Equal(t, netip.MustParsePrefix(want).Masked(), unmapped(netip.MustParsePrefix(in)).Masked(), in)
 	}
+}
+
+// Catches a zoned IPv6 peer matched once its zone is dropped: netip.Prefix.Contains refuses an
+// address with a zone, so a link-local caller is not taken as the load balancer.
+func TestALinkLocalPeerWithAZoneIsNotFromTheLoadBalancer(t *testing.T) {
+	t.Parallel()
+	server := &Server{options: Options{Peers: []netip.Prefix{netip.MustParsePrefix("fe80::/10")}}}
+	ctx := peer.NewContext(t.Context(), &peer.Peer{Addr: &net.TCPAddr{IP: net.ParseIP("fe80::1"), Port: 5, Zone: "eth0"}})
+
+	require.False(t, server.fromLoadBalancer(ctx))
 }

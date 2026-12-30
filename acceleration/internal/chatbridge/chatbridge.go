@@ -256,7 +256,10 @@ func (s *Server) fromLoadBalancer(ctx context.Context) bool {
 	ip := addr.Addr().Unmap()
 	// An IPv4 peer is also matched in its IPv4-mapped form, so a broad IPv6 range such as ::/0
 	// holds it too.
-	mapped := netip.AddrFrom16(ip.As16())
+	mapped := ip
+	if ip.Is4() {
+		mapped = netip.AddrFrom16(ip.As16())
+	}
 	return slices.ContainsFunc(s.options.Peers, func(prefix netip.Prefix) bool {
 		return unmapped(prefix).Contains(ip) || prefix.Contains(mapped)
 	})
