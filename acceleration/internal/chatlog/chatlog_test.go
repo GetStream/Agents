@@ -930,10 +930,12 @@ func (s *ChatLogSuite) TestATranscriptInABridgeChannelIsNotSentToTheBridge() {
 		log.Publish(agent.Responding{TurnID: "turn-1"})
 		log.Publish(agent.ToolRan{ID: "tool-1", TurnID: "turn-1", Tool: "save_canvas", Result: `{"schema_version":1,"status":"stored",` +
 			`"publication":"pending","attachment":{"type":"canvas","artifact_id":"canvas-1","revision":1,"title":"Rota","sha256":"saved"}}`})
+		log.Publish(agent.Said{TurnID: "say-1", Text: "Get well soon."})
+		log.Publish(agent.Spoke{TurnID: "say-1"})
 		log.Close()
 
 		stored := chat.Stored(channelType + ":thread-1")
-		s.Require().Len(stored, 2, "what was said and the artifact's card: %s", channelType)
+		s.Require().Len(stored, 3, "what was said, the agent's reply and the artifact's card: %s", channelType)
 		for _, message := range stored {
 			custom, _ := message["custom"].(map[string]any)
 			marked, has := custom[conversation.SkipBridgeField]
