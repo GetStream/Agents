@@ -9,6 +9,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -170,6 +171,28 @@ func (p logPublisher) Publish(event Event) {
 		row.Details["turn_id"] = e.TurnID
 		row.Details["probability"] = e.Probability
 		row.Details["held_ms"] = e.HeldMs
+	case persistent.ModerationBlocked:
+		row.EventType = "moderation_blocked"
+		row.Severity = "warn"
+		row.Source = "system"
+		if e.Role == "user" {
+			row.Message = "Stream Moderation blocked the user message; the turn was skipped"
+		} else {
+			row.Message = "Stream Moderation blocked the agent reply"
+		}
+		row.Details["conversation_id"] = e.CID
+		row.Details["message_id"] = e.MessageID
+		row.Details["role"] = e.Role
+		if e.CommandID != "" {
+			row.Details["request_id"] = e.CommandID
+		}
+		if e.Action != "" {
+			row.Details["action"] = e.Action
+		}
+		if len(e.Labels) > 0 {
+			// Stored as text (safeLogDetails), so joined here rather than printed as [a b].
+			row.Details["labels"] = strings.Join(e.Labels, ", ")
+		}
 	case agent.GuardrailFailed:
 		// A failed check lets the turn through, so logging it at warn surfaces an
 		// unchecked turn to a developer filtering for warnings.
@@ -347,7 +370,8 @@ func failureText(err error) string {
 	switch {
 	case errors.Is(err, ErrInvalid), errors.Is(err, persistent.ErrInvalid), errors.Is(err, agent.ErrInvalid),
 		errors.Is(err, harness.ErrInvalid), errors.Is(err, harness.ErrCorrectable),
-		errors.Is(err, routing.ErrRequest), errors.Is(err, routing.ErrModelNotAllowed):
+		errors.Is(err, routing.ErrRequest), errors.Is(err, routing.ErrModelNotAllowed),
+		errors.Is(err, quota.ErrExhausted):
 		return err.Error()
 	case errors.Is(err, policy.ErrPromptInjection):
 		return policy.ErrPromptInjection.Error()

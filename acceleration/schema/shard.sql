@@ -114,6 +114,7 @@ TABLE agent_sessions
     customer_id text NOT NULL
     description text NOT NULL DEFAULT ''::text
     end_reason text NOT NULL DEFAULT ''::text
+    ephemeral boolean NOT NULL DEFAULT false
     floor_control jsonb
     fork_point jsonb
     forked_from text
@@ -158,6 +159,7 @@ TABLE agent_sessions
     CREATE INDEX agent_sessions_pinned_idx ON public.agent_sessions USING btree (customer_id, ((pinned_at IS NOT NULL)) DESC, COALESCE(last_response_at, created_at) DESC, id DESC)
     CREATE INDEX agent_sessions_project_idx ON public.agent_sessions USING btree (customer_id, project, updated_at DESC, id DESC)
     CREATE INDEX agent_sessions_project_last_message_idx ON public.agent_sessions USING btree (customer_id, project, COALESCE(last_response_at, created_at) DESC, id DESC)
+    CREATE INDEX agent_sessions_retention_idx ON public.agent_sessions USING btree (customer_id, GREATEST(created_at, updated_at, last_response_at))
     CREATE INDEX agent_sessions_review_score_idx ON public.agent_sessions USING btree (customer_id, review_score, COALESCE(last_response_at, created_at) DESC, id DESC) WHERE (review_score IS NOT NULL)
     CREATE INDEX agent_sessions_search_idx ON public.agent_sessions USING gin (searchable)
     CREATE INDEX agent_sessions_state_idx ON public.agent_sessions USING btree (customer_id, state, updated_at DESC, id DESC)
@@ -165,6 +167,7 @@ TABLE agent_sessions
     CREATE INDEX agent_sessions_updated_idx ON public.agent_sessions USING btree (customer_id, updated_at DESC, id DESC)
     CREATE INDEX agent_sessions_user_idx ON public.agent_sessions USING btree (customer_id, user_id, updated_at DESC, id DESC)
     CREATE INDEX agent_sessions_user_last_message_idx ON public.agent_sessions USING btree (customer_id, user_id, COALESCE(last_response_at, created_at) DESC, id DESC)
+    CREATE INDEX idx_agent_sessions_unowned_playground ON public.agent_sessions USING btree (COALESCE(last_response_at, closed_at, created_at), id) WHERE ((user_id = ''::text) AND ephemeral)
     CREATE TRIGGER agent_sessions_changed BEFORE UPDATE ON public.agent_sessions FOR EACH ROW EXECUTE FUNCTION mark_changed()
 
 TABLE call_bridges
@@ -185,6 +188,7 @@ TABLE call_bridges
     CONSTRAINT call_bridges_token_hash_key UNIQUE (token_hash)
     CONSTRAINT call_bridges_token_key UNIQUE (token)
     CREATE INDEX call_bridges_expires_idx ON public.call_bridges USING btree (expires_at)
+    CREATE INDEX call_bridges_retention_idx ON public.call_bridges USING btree (customer_id, GREATEST(created_at, expires_at))
 
 TABLE call_legs
     agent_id text NOT NULL DEFAULT ''::text
@@ -233,6 +237,7 @@ TABLE call_legs
     CREATE INDEX call_legs_open_started_idx ON public.call_legs USING btree (started_at) WHERE (ended_at IS NULL)
     CREATE UNIQUE INDEX call_legs_participant_idx ON public.call_legs USING btree (call_type, call_id, COALESCE(stream_app_pk, (0)::bigint), participant_session) WHERE (participant_session <> ''::text)
     CREATE INDEX call_legs_placed_call_idx ON public.call_legs USING btree (customer_id, call_id, id DESC) WHERE (placed_at IS NOT NULL)
+    CREATE INDEX call_legs_retention_idx ON public.call_legs USING btree (customer_id, GREATEST(dialed_at, placed_at, started_at, ended_at, decided_at, outcome_ended_at))
     CREATE INDEX call_legs_ringing_idx ON public.call_legs USING btree (dialed_at) WHERE ((ended_at IS NULL) AND (started_at IS NULL))
     CREATE UNIQUE INDEX call_legs_token_hash_key ON public.call_legs USING btree (token_hash)
     CREATE INDEX call_legs_token_hash_placed_idx ON public.call_legs USING btree (placed_at) WHERE (token_hash IS NOT NULL)
@@ -308,6 +313,7 @@ TABLE calls
     CREATE INDEX calls_customer_agent_idx ON public.calls USING btree (customer_id, agent_id, started_at DESC)
     CREATE INDEX calls_customer_campaign_idx ON public.calls USING btree (customer_id, campaign_id, started_at DESC) WHERE (campaign_id IS NOT NULL)
     CREATE INDEX calls_customer_idx ON public.calls USING btree (customer_id, started_at DESC)
+    CREATE INDEX calls_retention_idx ON public.calls USING btree (customer_id, GREATEST(started_at, ended_at))
     CREATE INDEX calls_session_started_idx ON public.calls USING btree (session_id, started_at DESC) WHERE (session_id IS NOT NULL)
     CREATE INDEX calls_started_idx ON public.calls USING btree (started_at)
     CREATE INDEX calls_tags_idx ON public.calls USING gin (tags)
@@ -347,6 +353,7 @@ TABLE conversation_documents
     sha256 text NOT NULL
     CONSTRAINT conversation_documents_pkey PRIMARY KEY (id)
     CREATE INDEX conversation_documents_conversation_idx ON public.conversation_documents USING btree (customer_id, conversation_id, created_at) WHERE (conversation_id <> ''::text)
+    CREATE INDEX conversation_documents_retention_idx ON public.conversation_documents USING btree (customer_id, created_at)
     CREATE INDEX conversation_documents_session_idx ON public.conversation_documents USING btree (customer_id, session_id, created_at)
 
 TABLE data_change_capture
@@ -397,6 +404,7 @@ TABLE recordings
     updated_at timestamp with time zone NOT NULL DEFAULT now()
     CONSTRAINT recordings_pkey PRIMARY KEY (id)
     CREATE INDEX recordings_customer_idx ON public.recordings USING btree (customer_id, created_at DESC)
+    CREATE INDEX recordings_retention_idx ON public.recordings USING btree (customer_id, GREATEST(created_at, updated_at, completed_at))
 
 TABLE requests
     agent_id text

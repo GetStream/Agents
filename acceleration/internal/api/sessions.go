@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -163,6 +164,12 @@ func (s *Server) forkSession(ctx context.Context, request *forkSessionRequest) (
 	case err != nil:
 		return nil, err
 	}
+	// A parent whose Stream Chat transcript channel was deleted by retention cannot be forked,
+	// so verify the channel is still there after request validation and before creating a fork
+	// channel.
+	if err := s.requireParentChannel(ctx, customerID, parent); err != nil {
+		return nil, err
+	}
 	if recalled != nil {
 		spec.Recall = &session.Recall{Messages: recalled}
 	}
@@ -190,6 +197,9 @@ func (s *Server) forkSession(ctx context.Context, request *forkSessionRequest) (
 	}
 	if errors.Is(err, streamapp.ErrDeploymentAppUnknown) {
 		return nil, err
+	}
+	if errors.Is(err, conversation.ErrChannelGone) {
+		return nil, conversationExpired(request.Id)
 	}
 	if err != nil {
 		s.logNotConfigured(ctx, customerID, err)
@@ -229,7 +239,7 @@ func (s *Server) getSessionTokens(ctx context.Context, request *getSessionTokens
 // A user's conversation that is running is the user's to read (canReadSession). Once it has
 // ended, a backend reads it from its row whoever it names (storedOrLiveSession), so one that
 // ended and is still held here is answered too rather than as no session at all. It is rendered
-// from what is held, which says more than the row (instructions, the resolved models).
+// from what is held, which says more than the row (the resolved models).
 func (s *Server) getSession(ctx context.Context, request *getSessionRequest) (*getSessionResponse, error) {
 	found, failure := s.storedOrLiveSession(ctx, request.Id)
 	if failure == nil && found.Live != nil && !canReadSession(ctx, found.Live.Spec()) &&
@@ -240,16 +250,22 @@ func (s *Server) getSession(ctx context.Context, request *getSessionRequest) (*g
 		return nil, failure
 	}
 
-	var rendered Session
+	var (
+		rendered Session
+		call     store.Call
+		hasCall  bool
+	)
 	if found.Live != nil {
 		rendered = renderSession(ctx, found.Live)
 		rendered.PinnedAt = s.livePinnedAt(ctx, found.Live)
 	} else {
-		call, err := s.latestCall(ctx, *found.Stored)
+		var err error
+		call, err = s.latestCall(ctx, *found.Stored)
 		if err != nil {
 			return nil, err
 		}
-		rendered = renderStoredSession(*found.Stored, call)
+		hasCall = true
+		rendered = renderStoredSession(ctx, *found.Stored, call)
 	}
 	if !KindFrom(ctx).IsServer() || s.store == nil || value(rendered.Incognito) {
 		return &getSessionResponse{Body: rendered}, nil
@@ -267,13 +283,16 @@ func (s *Server) getSession(ctx context.Context, request *getSessionRequest) (*g
 	// The row's owner wins over the held spec's, as mergeStored says, and a backend has read the
 	// row by now. A device reaches a held session only as the spec's owner.
 	rendered.OwnerUserId = optional(row.UserID)
-	call, err := s.latestCall(ctx, *row)
-	if err != nil {
-		s.logger.Warn("could not read a session's latest call", "session", request.Id, "error", err)
-		return &getSessionResponse{Body: rendered}, nil
+	if !hasCall {
+		var err error
+		call, err = s.latestCall(ctx, *row)
+		if err != nil {
+			s.logger.Warn("could not read a session's latest call", "session", request.Id, "error", err)
+			return &getSessionResponse{Body: rendered}, nil
+		}
 	}
-	if call.Summary != "" {
-		rendered.Summary = &call.Summary
+	if summary := endedSessionSummary(rendered.State, call.Summary, cmp.Or(value(rendered.Description), row.Description)); summary != "" {
+		rendered.Summary = &summary
 	}
 	if call.ReviewNotes != "" {
 		rendered.ReviewNotes = &call.ReviewNotes
@@ -283,6 +302,19 @@ func (s *Server) getSession(ctx context.Context, request *getSessionRequest) (*g
 	s.attachUsage(ctx, OwnerFrom(ctx).CustomerID, sessionSpan(*row), &record)
 	rendered.Usage = record.Usage
 	return &getSessionResponse{Body: rendered}, nil
+}
+
+// endedSessionSummary picks the summary a server-side caller gets for a session, preferring the
+// review summary and falling back to the conversation description once the session has ended when
+// no review summary is present.
+func endedSessionSummary(state SessionState, callSummary, description string) string {
+	if callSummary != "" {
+		return callSummary
+	}
+	if state == Ended {
+		return description
+	}
+	return ""
 }
 
 // callOutcome is how the call placed for a session ended, nil when none was placed.
@@ -365,7 +397,7 @@ func (s *Server) respondSession(ctx context.Context, request *respondSessionRequ
 			AssistantMessageId: receipt.AssistantMessageID, State: receipt.State, Duplicate: receipt.Duplicate,
 		}}, nil
 	}
-	if _, err := found.Respond(ctx, text, images, options.LLM{}, images...); err != nil {
+	if _, err := found.Respond(ctx, text, images, options.LLM{}, images...); err != nil && !errors.Is(err, session.ErrModerationBlocked) {
 		return nil, refusedResponse(err)
 	}
 	return &respondSessionResponse{Status: http.StatusNoContent}, nil
@@ -777,11 +809,49 @@ func (s *Server) carryOn(ctx context.Context, id string, refuse func(error) erro
 	if errors.Is(err, streamapp.ErrDeploymentAppUnknown) {
 		return nil, nil, err
 	}
+	if errors.Is(err, conversation.ErrChannelGone) {
+		return nil, nil, conversationExpired(id)
+	}
 	if err != nil {
 		return nil, nil, refuse(refusalFor(ctx, err))
 	}
 	events, detach := reopened.Watch()
 	return reopened, func() { goroutine.Go(ctx, func() { holdUntilAnswered(reopened, events, detach) }) }, nil
+}
+
+// conversationExpired refuses resuming or forking a stored session whose Stream Chat transcript
+// channel was deleted by retention.
+func conversationExpired(id string) APIError {
+	return APIError{
+		Type:    ErrorTypeGone,
+		Code:    codeConversationExpired,
+		Message: fmt.Sprintf("the conversation of session %q has expired: start a new session", quote.Value(id)),
+	}
+}
+
+// requireParentChannel checks that a forked parent's persisted Stream Chat transcript channel
+// still exists, so expired conversations answer 410 conversation_expired instead of resurrecting
+// turns from Postgres agent_responses or leaving an empty fork channel behind.
+func (s *Server) requireParentChannel(ctx context.Context, customerID string, parent session.Found) error {
+	var cid, agentID string
+	switch {
+	case parent.Live != nil:
+		cid, agentID = parent.Live.Spec().ConversationID, parent.Live.Spec().AgentID
+	case parent.Stored != nil:
+		cid, agentID = parent.Stored.ConversationID, parent.Stored.AgentID
+	}
+	if cid == "" {
+		return nil
+	}
+	service, err := s.sessions.Conversations()
+	if err != nil {
+		return nil
+	}
+	_, err = service.HistoryForCaller(ctx, customerID, agentID, cid, "", CallerFrom(ctx).UserID)
+	if errors.Is(err, conversation.ErrChannelGone) {
+		return conversationExpired(parent.ID())
+	}
+	return nil
 }
 
 // errSessionElsewhere is a session carried on outside the shard it lives in, which has its
@@ -1110,7 +1180,7 @@ func renderSessions(ctx context.Context, found []session.Found, calls map[string
 			}
 			listed = append(listed, rendered)
 		case one.Stored != nil:
-			listed = append(listed, renderStoredSession(*one.Stored, calls[one.Stored.ID]))
+			listed = append(listed, renderStoredSession(ctx, *one.Stored, calls[one.Stored.ID]))
 		}
 	}
 	return listed
@@ -1139,7 +1209,7 @@ func renderSession(ctx context.Context, found *session.Session) Session {
 // The resolved models are absent rather than guessed. The row carries what the session was
 // asked to use, not what routing picked on each turn, and reporting the request as though it
 // were the answer would have a caller reading a failover that happened as a model that ran.
-func renderStoredSession(row store.AgentSession, call store.Call) Session {
+func renderStoredSession(ctx context.Context, row store.AgentSession, call store.Call) Session {
 	rendered := Session{
 		Id:        row.ID,
 		CallId:    call.CallID,
@@ -1160,6 +1230,9 @@ func renderStoredSession(row store.AgentSession, call store.Call) Session {
 	}
 	if row.ConversationID != "" {
 		rendered.ConversationId = &row.ConversationID
+	}
+	if ServerSideFrom(ctx) && call.Instructions != "" {
+		rendered.Instructions = &call.Instructions
 	}
 	mergeStored(&rendered, &row)
 	return rendered
@@ -1458,7 +1531,7 @@ func (s *Server) registerSessions(route *apirouting.Router) {
 		OperationID: "getSession",
 		Summary:     "Get a session",
 		Description: "Returns the session, also after it ends. A server-side caller also gets the summary, " +
-			"the review and the usage, and the instructions of a running session. " +
+			"the review, the usage and the instructions. " +
 			"For a session of another caller, the response is a 404. " +
 			"A client device can call it.",
 		Extensions: map[string]any{clientAccessibleExtension: true},
@@ -1492,7 +1565,7 @@ func (s *Server) registerSessions(route *apirouting.Router) {
 			"201": {Description: "The new session"},
 			"403": errorResponse("A client device set `model_overwrites`, or the caller cannot use the agent config"),
 		},
-		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone},
 	}, s.forkSession))
 	route.Post("/agents/sessions/{id}/resume", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "resumeSession",
@@ -1503,7 +1576,7 @@ func (s *Server) registerSessions(route *apirouting.Router) {
 			"tool_timeout_ms for the next tool calls. A running session ignores tools. To change its tools, " +
 			"resume it again after it ends. A client device can call it.",
 		Extensions: map[string]any{clientAccessibleExtension: true},
-		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
+		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone},
 	}, s.resumeSession))
 	route.Post("/agents/sessions/{id}/rewind", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "rewindSession",
@@ -1525,7 +1598,7 @@ func (s *Server) registerSessions(route *apirouting.Router) {
 		Responses: map[string]*huma.Response{
 			"204": {Description: "The conversation continues from the end of the response"},
 		},
-		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusGone},
 	}, s.rewindSession))
 	route.Post("/agents/sessions/{id}/say", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "saySession",
@@ -1555,7 +1628,7 @@ func (s *Server) registerSessions(route *apirouting.Router) {
 			"409": errorResponse("The request_id is already in use with different content"),
 			"204": {Description: "The model started to answer"},
 		},
-		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone},
 	}, s.respondSession))
 	route.Post("/agents/sessions/{id}/interrupt", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "interruptSession",
