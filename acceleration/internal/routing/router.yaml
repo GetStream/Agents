@@ -1174,6 +1174,27 @@ stt:
         trains_on_data: "no"
         retention: unspecified
 
+    # ByteDance's Seed ASR 2.5, a live transcriber on Volcengine's streaming protocol.
+    # TODO(verify): the supplied API id volc.seedasr.auc is unverified; confirm it in the
+    # vendor's docs before allowing this entry in any shortcut or production routing.
+    # $2.00 per 1,000 audio minutes ($0.12/hour).
+    - provider: bytedance
+      model: volc.seedasr.auc # TODO(verify): the supplied API id is unverified.
+      description: "ByteDance's Seed ASR 2.5 live transcriber."
+      # TODO(verify): language coverage was not supplied; these are placeholders until
+      # confirmed from the vendor's docs.
+      languages: [zh, en]
+      realtime: true
+      tier: low-latency
+      # Kept out of capability shortcuts until the API id and language coverage are
+      # confirmed, so only a caller naming it outright reaches it.
+      explicit_only: true
+      # ByteDance's data handling for this model was not supplied, so neither half can be
+      # concluded and a request naming a data policy does not route here.
+      data_policy:
+        trains_on_data: "unknown"
+        retention: unknown
+
     # Gemini Transcribe 1, launched 2026-12-10, on the Interactions API
     # (/v1beta/interactions). Batch/recorded path only (realtime: false); live calls use
     # gemini-transcribe-live-1 above. Reads GOOGLE_API_KEY.

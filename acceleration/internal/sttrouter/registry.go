@@ -9,6 +9,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt/assemblyai"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stt/bytedance"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt/cartesia"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt/deepgram"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt/elevenlabs"
@@ -318,6 +319,15 @@ func DefaultRegistry() *Registry {
 			Logger:    spec.Logger,
 		})
 	})
+
+	registry.Register(bytedance.ProviderName, func(spec routing.Spec) (stt.STT, error) {
+		return bytedance.New(bytedance.Options{
+			APIKey:  spec.APIKey,
+			BaseURL: spec.BaseURL,
+			Model:   spec.Model,
+			Logger:  spec.Logger,
+		})
+	}, instanced...)
 
 	return registry
 }
