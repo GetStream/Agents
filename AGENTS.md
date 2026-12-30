@@ -250,6 +250,14 @@ slots, merge order and how not to burn tokens.
 - Test a fix for one transcript with varied phrasing, not just its literal words.
 - Never weaken or delete a meaningful test to get green.
 - Wait for async state with a deadline, not a sleep.
+- A credential in a test or a fixture (token, key, password, signing secret) looks fake: low
+  entropy and saying so, like `test-tok`, `fake-signing-secret` or `xoxb-test`. Never a
+  random-looking string, even a made-up one: this public repo is scanned for leaked secrets, and
+  each high-entropy literal opens an incident that security has to triage. When a test needs a
+  length or a character such as `+`, `/` or `=`, build it in code (`strings.Repeat("x", 40)`,
+  `"test-tok/1+2=3"`). Never write a JWT as a literal (`eyJ...`): the scanner flags any
+  well-formed JWT, however fake its claims and signature look. Build it in the test from a JSON
+  header and payload with `base64.RawURLEncoding`.
 
 ## Code style
 
