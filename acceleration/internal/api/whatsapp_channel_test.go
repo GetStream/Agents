@@ -340,7 +340,7 @@ func (s *WhatsAppChannelSuite) TestAHandshakeWhereNoneIsDeclaredAnswersAsOnBase(
 }
 
 // Chat sends a bridge channel's messages to the Router as staff messages unless they carry
-// skip_bridge. The agent's reply in a bridge channel carries it, so it reaches the person once.
+// skip_bridge. The agent's reply carries skip_bridge, so the person gets the reply once.
 func (s *WhatsAppChannelSuite) TestAnAgentReplyInABridgeChannelCarriesSkipBridge() {
 	person := s.digits()
 	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "Does it come in another color?")))
@@ -2257,6 +2257,38 @@ func (s *WhatsAppChannelSuite) TestAnAppWithoutTheBridgeTypeGetsAnAgentChannel()
 	delete(without.ChannelTypes, store.BridgeChannelType)
 	s.chat.SetAppFor(key, without)
 	// A bridge of its own, whose Stream clients have not kept what the app held before.
+	options := s.channelBridgeOptions(slog.New(slog.DiscardHandler))
+	options.Stream = streamapp.NewClients(s.apps, streamapp.ClientsOptions{})
+	fresh, err := channelbridge.New(options)
+	s.Require().NoError(err)
+	fresh.Start(context.Background(), s.router.AnswerQueued)
+	s.T().Cleanup(fresh.Close)
+	kept := s.router.channelBridge
+	s.router.channelBridge = fresh
+	s.T().Cleanup(func() { s.router.channelBridge = kept })
+	person := s.digits()
+
+	s.Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "hello")))
+
+	thread, err := s.store.ChannelThreads.Get(context.Background(), s.threadChannel(person))
+	s.Require().NoError(err)
+	s.Equal(streamapp.AgentChannelType+":"+thread.ChannelID, thread.CID())
+	s.took(1) // the agent's answer, sent before the test ends
+}
+
+// Catches a bridge type a client could forge (TypeUnsafe) taken as one the app has: the thread
+// would get a bridge channel the agent refuses to keep, and the person would get no answer. An app
+// whose bridge type is unsafe keeps new WhatsApp threads in agent channels.
+func (s *WhatsAppChannelSuite) TestAnAppWhoseBridgeTypeIsUnsafeGetsAnAgentChannel() {
+	bound, err := s.stream.ForApp(context.Background(), s.customerID(), 1)
+	s.Require().NoError(err)
+	key := bound.Identity.APIKey
+	app := s.chat.AppFor(key)
+	s.T().Cleanup(func() { s.chat.SetAppFor(key, app) })
+	unsafe := app
+	unsafe.ChannelTypes = maps.Clone(app.ChannelTypes)
+	unsafe.ChannelTypes[store.BridgeChannelType] = map[string][]string{"user": {"read-channel"}}
+	s.chat.SetAppFor(key, unsafe)
 	options := s.channelBridgeOptions(slog.New(slog.DiscardHandler))
 	options.Stream = streamapp.NewClients(s.apps, streamapp.ClientsOptions{})
 	fresh, err := channelbridge.New(options)

@@ -560,9 +560,9 @@ func inboundRow(thread store.ChannelThread, config store.AgentConfig, message co
 // admit runs the steps a queued message passes before it is written into its thread channel: it
 // records the chat's person and member, answers a keyword, and asks the sandbox gate. admitted is
 // true when the message is written for an agent to answer. quiet is true when it is written for
-// staff to read and no agent answers it. On WhatsApp that is a keyword, or a message of a person
-// who opted out, since Chat staff read the thread channel and an opt-out stops what is sent to the
-// person, not what they send.
+// staff to read and no agent answers it. On WhatsApp that is a keyword, or a message from a person
+// who opted out. Chat staff read the thread channel, and an opt-out stops what the router sends to
+// the person, not what the person sends.
 //
 // admit reads only the queued row and the row's thread channel, never the chat person the thread
 // arrives with (store.ChannelThread brings the stored one), so a second attempt of the row decides
@@ -1270,7 +1270,9 @@ func (b *Bridge) bridgesApp(ctx context.Context, thread store.ChannelThread) (bo
 	if err != nil {
 		return false, err
 	}
-	return readiness.ChannelType != streamapp.TypeMissing, nil
+	// An unsafe bridge type is refused as an agent channel would be (keepable), so the thread
+	// stays in an agent channel the agent answers in; an unknown one is not taken as present.
+	return readiness.ChannelType == streamapp.TypePresent, nil
 }
 
 // writeInto writes message into its thread channel as its author under the Stream message id
