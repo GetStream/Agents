@@ -968,7 +968,8 @@ func (s *WhatsAppChannelSuite) TestEachMessageMovesTheWindowsEndOnThePersonsMemb
 	s.Require().NoError(err)
 	ends := func() time.Time {
 		member, _ := s.chat.Member(channel, person(thread))
-		bridge, _ := member["bridge"].(map[string]any)
+		custom, _ := member["custom"].(map[string]any)
+		bridge, _ := custom["bridge"].(map[string]any)
 		end, _ := bridge["window_expires_at"].(string)
 		at, _ := time.Parse(time.RFC3339Nano, end)
 		return at

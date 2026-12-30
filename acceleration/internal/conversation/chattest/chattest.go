@@ -132,6 +132,14 @@ type held struct {
 	once           sync.Once
 }
 
+// memberFields are the fields of a member that Chat sets on the member itself in a partial
+// update; any other is custom data.
+var memberFields = map[string]bool{
+	"channel_role": true, "role": true, "banned": true, "shadow_banned": true, "ban_expires": true,
+	"notifications_muted": true, "archived": true, "archived_at": true, "pinned": true, "pinned_at": true,
+	"invited": true, "invite_accepted_at": true, "invite_rejected_at": true,
+}
+
 // Request is one request the server was sent, and the api key it was made with. Text is the
 // text a message write carries, SkipEnrich whether it asked Chat not to build a URL preview
 // (skip_enrich_url), and Set the fields a partial or ephemeral update of a message sets.
@@ -1452,8 +1460,27 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		member, _ := members[index].(map[string]any)
+		// Chat keeps a field it does not know under the member's custom, and sets its own (a
+		// role, a ban, a mute, archived or pinned) on the member.
+		custom, _ := member["custom"].(map[string]any)
+		if custom == nil {
+			custom = map[string]any{}
+			member["custom"] = custom
+		}
 		set, _ := body["set"].(map[string]any)
-		maps.Copy(member, set)
+		for key, value := range set {
+			if memberFields[key] {
+				member[key] = value
+			} else {
+				custom[key] = value
+			}
+		}
+		unset, _ := body["unset"].([]any)
+		for _, key := range unset {
+			name, _ := key.(string)
+			delete(member, name)
+			delete(custom, name)
+		}
 		result["channel_member"] = member
 	case r.Method == http.MethodPatch && len(parts) >= 3 && parts[len(parts)-3] == "channels":
 		// A partial update sets the fields it names on the channel. The path is
