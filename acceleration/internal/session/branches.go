@@ -138,7 +138,7 @@ func (s *Session) activateLocked(ctx context.Context, responseID string) (Activa
 	if err := s.records.Flush(ctx); err != nil {
 		return Activated{}, stack.Wrap(err)
 	}
-	rewind := persistent.RewindTarget{TargetResponseID: target.ID}
+	rewind := persistent.RewindTarget{Kind: store.SwitchActivate, TargetResponseID: target.ID}
 	kept := false
 	earlier, err := s.unfinishedActivation(ctx, target.ID)
 	if err != nil {
@@ -165,6 +165,10 @@ func (s *Session) activateLocked(ctx context.Context, responseID string) (Activa
 			// reply never started leaves it: nothing is hidden, and the branch is sent after
 			// the end.
 			rewind.MessageID = after.Newest
+		case top.ParentResponseID == "":
+			// Nothing is shown in the channel at all (for example after an edit of the first
+			// question rewound it away and its replacement never landed): nothing to hide,
+			// and the branch is sent onto the empty channel.
 		default:
 			return Activated{}, stack.Wrap(persistent.ErrBranchConflict)
 		}
@@ -341,7 +345,11 @@ func (s *Session) branch(ctx context.Context, id, responseID, text, clientID str
 		return Branched{}, err
 	}
 	if edit {
-		if preReceipt, blocked, preErr := s.persisted.PrecheckModeration(ctx, id, text, clientID); preErr == nil && blocked {
+		preReceipt, blocked, preErr := s.persisted.PrecheckModeration(ctx, id, text, clientID)
+		if preErr != nil {
+			return Branched{}, preErr
+		}
+		if blocked {
 			s.events.Publish(preReceipt)
 			return Branched{CommandReceipt: preReceipt, ParentResponseID: turn.ParentResponseID, QuestionResponseID: turn.QuestionResponseID}, nil
 		}
@@ -412,9 +420,10 @@ func (s *Session) branch(ctx context.Context, id, responseID, text, clientID str
 			if _, restoreErr := s.activateLocked(ctx, prevLeaf); restoreErr != nil {
 				s.logger.Warn("could not restore previous branch after moderated edit was blocked",
 					"session", s.id, "leaf", prevLeaf, "error", restoreErr)
+			} else {
+				branched.Rewound = false
 			}
 		}
-		branched.Rewound = false
 		return branched, nil
 	}
 	s.current().ForgetTurns(forgetting)

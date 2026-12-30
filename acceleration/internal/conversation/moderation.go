@@ -2,12 +2,15 @@ package conversation
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
 
 	getstream "github.com/GetStream/getstream-go/v5"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
 // ModerationBlocked is emitted when Stream Moderation blocks a message written for the
@@ -187,6 +190,10 @@ func (c *Conversation) PrecheckModeration(ctx context.Context, id, text, clientI
 	}
 	receipt := CommandReceipt{CommandID: id, UserMessageID: id, State: "failed", Blocked: true}
 	c.mu.Lock()
+	if !c.active {
+		c.mu.Unlock()
+		return CommandReceipt{}, false, stack.Wrap(errors.New("conversation is not open"))
+	}
 	if c.data.Commands == nil {
 		c.data.Commands = map[string]commandRecord{}
 	}

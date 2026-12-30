@@ -45,8 +45,8 @@ type store struct {
 	order     []string
 	nextMsgID int
 	now       func() time.Time
-	app      App
-	appReads int
+	app       App
+	appReads  int
 	// knownAuthors refuses a message update by a user the server does not hold; see
 	// KnownAuthors.
 	knownAuthors bool
@@ -1030,7 +1030,13 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 		result["configs"] = matched
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/api/v2/moderation/check"):
 		if db.moderationCheck != nil {
-			_ = json.NewEncoder(w).Encode(db.moderationCheck(body))
+			resp := db.moderationCheck(body)
+			if resp == nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": 1, "message": "moderation check failed", "StatusCode": http.StatusInternalServerError})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(resp)
 			return
 		}
 		if db.moderate != nil {
@@ -1453,18 +1459,7 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 				}
 				message["user"] = map[string]any{"id": message["user_id"], "name": name}
 				if action == "remove" {
-					if db.moderateMask != nil {
-			text, _ := message["text"].(string)
-			if action, maskedText, labels := db.moderateMask(text, asked.ForceModeration); action == "mask" || action == "mask_flag" {
-				message["text"] = maskedText
-				message["moderation"] = map[string]any{
-					"action":        action,
-					"original_text": text,
-					"text_harms":    labels,
-				}
-			}
-		}
-		db.order = append(db.order, id)
+					db.order = append(db.order, id)
 					message["cid"] = parts[len(parts)-3] + ":" + parts[len(parts)-2]
 					message["created_at"] = db.afterHiddenRanges(message["cid"].(string), db.now()).UnixNano()
 					if _, ok := message["custom"].(map[string]any); !ok {

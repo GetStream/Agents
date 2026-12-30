@@ -219,3 +219,50 @@ func (s *SessionSuite) TestMaskedUserTextIsPassedToLLM() {
 		s.FailNow("LLM was not called")
 	}
 }
+
+func (s *SessionSuite) TestAwaitCommandMaskedTextAcceptedByDispatchWorkerRespondCommand() {
+	chat := chattest.NewServer(s.T())
+	chat.SetModerationMask(func(text string, force bool) (string, string, []string) {
+		if force && strings.Contains(text, "123-45-6789") {
+			return "mask", strings.ReplaceAll(text, "123-45-6789", "***"), []string{"pii"}
+		}
+		return "", "", nil
+	})
+	service := persistent.NewForChat(chat.Client)
+	s.T().Cleanup(service.Close)
+	s.conversations = service
+	s.gated = newGatedLLM()
+	s.manages()
+
+	created, err := s.manager.Create(s.ctx, Spec{
+		Origin:              OriginBackend,
+		CustomerID:          "acme",
+		Text:                true,
+		PersistConversation: true,
+		Moderation:          true,
+		DispatchText:        true,
+		LLMTarget:           "en-low-latency",
+		Caller:              routing.Caller{UserID: "employee-1"},
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = created.Close() })
+
+	accepted, err := created.AwaitCommand(s.ctx, "cmd-dispatch-mask", "my ssn is 123-45-6789", "")
+	s.Require().NoError(err)
+	s.False(accepted.Blocked)
+	s.Equal("my ssn is ***", accepted.ModeratedText)
+
+	// Dispatch worker echoes the masked text handed to it with the same request_id.
+	s.gated.answers(1)
+	receipt, _, err := created.RespondCommand(s.ctx, "cmd-dispatch-mask", accepted.ModeratedText, "", nil, options.LLM{})
+	s.Require().NoError(err, "RespondCommand with masked text must not fail with ErrCommandConflict")
+	s.True(receipt.Duplicate)
+	s.Equal(accepted.AssistantMessageID, receipt.AssistantMessageID)
+
+	select {
+	case asked := <-s.gated.entered:
+		s.Equal("my ssn is ***", asked)
+	case <-time.After(5 * time.Second):
+		s.FailNow("LLM was not called")
+	}
+}

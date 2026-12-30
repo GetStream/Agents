@@ -417,7 +417,8 @@ func (c *Conversation) hide(ids map[string]bool) {
 
 // switcherFor is what switches the conversation's branches to target, or why it cannot.
 func (c *Conversation) switcherFor(ctx context.Context, target RewindTarget) (switcher, error) {
-	if !validCommandID.MatchString(target.SwitchID) || target.MessageID == "" || len(target.MessageID) > 128 {
+	if !validCommandID.MatchString(target.SwitchID) || len(target.MessageID) > 128 ||
+		(target.MessageID == "" && target.Kind != store.SwitchActivate) {
 		return switcher{}, stack.Wrap(errors.New("conversation: invalid rewind target"))
 	}
 	return c.switcher(ctx)
@@ -731,6 +732,30 @@ type rewound struct {
 // reading the conversation up to the point with read first. A rewind Chat refuses forgets
 // the switch and its copies, which are of messages still visible.
 func (sw switcher) rewind(ctx context.Context, target RewindTarget, read func(before string, tail map[string]bool) (Page, error)) (rewound, error) {
+	if target.Kind == store.SwitchActivate && target.MessageID == "" {
+		page, err := read("", nil)
+		if err != nil {
+			return rewound{}, err
+		}
+		if len(page.Messages) > 0 {
+			return rewound{}, stack.Wrap(&rewindRefusal{sentinel: ErrBranchConflict, cause: errors.New("conversation is no longer empty")})
+		}
+		row := store.AgentBranchSwitch{
+			ID:               target.SwitchID,
+			SessionID:        sw.session,
+			CustomerID:       sw.customer,
+			Kind:             target.Kind,
+			TargetResponseID: target.TargetResponseID,
+			ForkMessageID:    "",
+			Inclusive:        false,
+			HiddenFrom:       time.Now().UTC(),
+			State:            store.SwitchRewound,
+		}
+		if err := sw.branches.Insert(ctx, &row); err != nil {
+			return rewound{}, err
+		}
+		return rewound{row: row, page: page}, nil
+	}
 	channelType, id := channelOf(sw.cid)
 	tail, hidden, err := sw.tailFrom(ctx, target)
 	if err != nil {

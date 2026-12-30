@@ -117,6 +117,10 @@ type Message struct {
 	// templateTried is a reply whose turn started a template send. Every later write of it carries
 	// templateUnconfirmedField, so a write after Meta refused the template clears the mark in Stream.
 	templateTried bool
+	// commandDigest is the original command digest kept on a moderated user message
+	// (commandDigestField), so a retry with the original text still matches after a restart
+	// even when Stream Moderation masked the stored text.
+	commandDigest string
 }
 type Page struct {
 	memoryScope memory.Scope
@@ -165,8 +169,9 @@ type CommandReceipt struct {
 }
 type commandRecord struct {
 	CommandReceipt
-	Digest    string
-	Initiator string `json:",omitempty"`
+	Digest          string
+	ModeratedDigest string `json:",omitempty"`
+	Initiator       string `json:",omitempty"`
 	// Writer is the person whose message a follow-up answers in a channel of a type an agent
 	// config answers in (BeginFollowUp), whom its reply asks to allow a call (askedFor) in place
 	// of the Initiator. The Initiator stays whose the command is.
@@ -192,6 +197,10 @@ type commandRecord struct {
 	// (FollowUpFailure). A conversation opened again reads back a refusal for money alone,
 	// which the reply's message keeps (moneyRefusalField), and none of a regenerated reply.
 	Failure error `json:"-"`
+}
+
+func (r commandRecord) matchesDigest(digest string) bool {
+	return r.Digest == digest || (r.ModeratedDigest != "" && r.ModeratedDigest == digest)
 }
 
 var ErrCommandNotFound = errors.New("the command does not exist")
@@ -757,6 +766,11 @@ const templateUnconfirmedField = "support_template_unconfirmed"
 // ownerKindField is the channel field saying what sort of caller support_owner_id was when the
 // conversation was made. A channel made before the field has none (ownedBy).
 const ownerKindField = "support_owner_kind"
+
+// commandDigestField keeps the original command digest on a moderated user message so a retry
+// with the original text still matches after a router restart when Stream Moderation masked the
+// stored text.
+const commandDigestField = "support_command_digest"
 
 // callerKindKey is the context key WithCallerKind keeps its kind under.
 type callerKindKey struct{}
@@ -1439,11 +1453,17 @@ func commandsIn(messages []Message) map[string]commandRecord {
 		if initiator == "support-operator" {
 			initiator = ""
 		}
-		commands[m.ID] = commandRecord{
+		storedDigest := commandDigest(m.Text, m.UIAction, nil)
+		rec := commandRecord{
 			CommandReceipt: CommandReceipt{CommandID: m.ID, UserMessageID: m.ID, State: "interrupted"},
-			Digest:         commandDigest(m.Text, m.UIAction, nil),
+			Digest:         storedDigest,
 			Initiator:      initiator,
 		}
+		if m.commandDigest != "" && m.commandDigest != storedDigest {
+			rec.Digest = m.commandDigest
+			rec.ModeratedDigest = storedDigest
+		}
+		commands[m.ID] = rec
 	}
 	for _, m := range messages {
 		if m.Role != "assistant" || m.CommandID == "" {
@@ -2053,7 +2073,7 @@ func (c *Conversation) beginCommandCtx(ctx context.Context, turn Turn, id, text,
 		if previous.Initiator != c.data.Owner {
 			return CommandReceipt{}, stack.Wrap(errCommandOfAnotherUser)
 		}
-		if previous.Digest != digest {
+		if !previous.matchesDigest(digest) {
 			return CommandReceipt{}, stack.Wrap(ErrCommandConflict)
 		}
 		receipt := previous.CommandReceipt
@@ -2130,7 +2150,7 @@ func (c *Conversation) beginModeratedCommand(ctx context.Context, turn Turn, id,
 		if previous.Initiator != c.data.Owner {
 			return CommandReceipt{}, stack.Wrap(errCommandOfAnotherUser)
 		}
-		if previous.Digest != digest {
+		if !previous.matchesDigest(digest) {
 			return CommandReceipt{}, stack.Wrap(ErrCommandConflict)
 		}
 		receipt := previous.CommandReceipt
@@ -2150,7 +2170,7 @@ func (c *Conversation) beginModeratedCommand(ctx context.Context, turn Turn, id,
 		clientID = ""
 	}
 	u := Message{ID: id, CommandID: id, Role: "user", Text: text, State: "completed", StartedAt: now, StateStartedAt: now, FinishedAt: &now, Tools: []Tool{}, ClientID: clientID, UIAction: action,
-		Branch: turn.mark(BranchOfQuestion, turn.Question)}
+		Branch: turn.mark(BranchOfQuestion, turn.Question), commandDigest: digest}
 	for _, photo := range photos {
 		u.Files = append(u.Files, photo.Uploaded)
 	}
@@ -2195,15 +2215,17 @@ func (c *Conversation) beginModeratedCommand(ctx context.Context, turn Turn, id,
 		return receipt, nil
 	}
 
+	var moderatedDigest string
 	if writtenText != "" && writtenText != u.Text {
 		u.Text = writtenText
+		moderatedDigest = commandDigest(writtenText, action, photos)
 	}
 	c.created[u.ID] = true
 	u.Saved = true
 	a := Message{ID: uuid.NewString(), CommandID: id, Role: "assistant", TextLayout: 1, QuestionID: u.ID, State: "thinking", StartedAt: now, StateStartedAt: now, Tools: []Tool{},
 		Branch: turn.mark(BranchOfReply, turn.Reply)}
 	receipt := CommandReceipt{CommandID: id, UserMessageID: u.ID, AssistantMessageID: a.ID, State: a.State, ModeratedText: u.Text}
-	record := commandRecord{CommandReceipt: receipt, Digest: digest, Initiator: c.data.Owner, ClientID: clientID}
+	record := commandRecord{CommandReceipt: receipt, Digest: digest, ModeratedDigest: moderatedDigest, Initiator: c.data.Owner, ClientID: clientID}
 	for _, photo := range photos {
 		if photo.Heard != "" {
 			record.Heard = photo.Heard
@@ -2947,6 +2969,9 @@ func (c *Conversation) sendWith(ctx context.Context, client *getstream.Stream, o
 		if m.Branch != nil {
 			custom[BranchField] = m.Branch
 		}
+		if m.commandDigest != "" {
+			custom[commandDigestField] = m.commandDigest
+		}
 		// ai_generated is how Stream's AI components tell a streamed reply from the rest.
 		// User messages are written as the agent too, so it goes on assistant replies only.
 		if m.Role == "assistant" {
@@ -3007,8 +3032,9 @@ func (c *Conversation) sendWith(ctx context.Context, client *getstream.Stream, o
 					return "", nil, nil
 				}
 				// A message removed by Stream Moderation may have cleared text or altered fields;
-				// still report it as blocked when it carries the same message ID.
-				if forceModeration != nil && existing.Data.Message.ID == m.ID {
+				// still report it as blocked when it carries the same message ID on this channel.
+				if forceModeration != nil && existing.Data.Message.ID == m.ID &&
+					(existing.Data.Message.Cid == "" || existing.Data.Message.Cid == c.data.CID) {
 					if blocked, action, labels := messageFieldsBlocked(existing.Data.Message.Type, existing.Data.Message.Moderation); blocked {
 						return "", &ModerationBlocked{
 							CID:       c.data.CID,

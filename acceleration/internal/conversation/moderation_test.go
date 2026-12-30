@@ -415,3 +415,65 @@ func (s *ModerationSuite) TestMaskedTextFromStreamModerationIsPropagated() {
 	s.Equal("echoing ***", finished[0].Text)
 	finishedMu.Unlock()
 }
+
+func (s *ModerationSuite) TestMaskedCommandRetryAcceptsBothOriginalAndMaskedTextAcrossRestart() {
+	s.conv.Moderate(true)
+	s.chat.SetModerationMask(func(text string, force bool) (string, string, []string) {
+		if force && strings.Contains(text, "123-45-6789") {
+			return "mask", strings.ReplaceAll(text, "123-45-6789", "***"), []string{"pii"}
+		}
+		return "", "", nil
+	})
+
+	receipt, err := s.conv.BeginCommandWithTurnCtx(s.T().Context(), Turn{}, "cmd-mask-retry", "my ssn is 123-45-6789", "", nil)
+	s.Require().NoError(err)
+	s.False(receipt.Blocked)
+	s.Equal("my ssn is ***", receipt.ModeratedText)
+
+	// 1. Live retry with masked text (e.g. dispatch worker echoing ModeratedText) succeeds as duplicate.
+	maskedRetry, err := s.conv.BeginCommandWithTurnCtx(s.T().Context(), Turn{}, "cmd-mask-retry", "my ssn is ***", "", nil)
+	s.Require().NoError(err)
+	s.True(maskedRetry.Duplicate)
+	s.Equal(receipt.AssistantMessageID, maskedRetry.AssistantMessageID)
+
+	// 2. Live retry with original unmasked text also succeeds as duplicate.
+	origRetry, err := s.conv.BeginCommandWithTurnCtx(s.T().Context(), Turn{}, "cmd-mask-retry", "my ssn is 123-45-6789", "", nil)
+	s.Require().NoError(err)
+	s.True(origRetry.Duplicate)
+	s.Equal(receipt.AssistantMessageID, origRetry.AssistantMessageID)
+
+	// 3. Unrelated text still fails with ErrCommandConflict.
+	_, err = s.conv.BeginCommandWithTurnCtx(s.T().Context(), Turn{}, "cmd-mask-retry", "something else", "", nil)
+	s.Require().ErrorIs(err, ErrCommandConflict)
+
+	s.conv.Observe(agent.ResponseDelta{Text: "done"})
+	s.conv.Observe(agent.Responded{})
+	s.drained()
+	s.conv.Release()
+
+	// 4. Simulate router restart: a new Service reopens the channel and rebuilds commandsIn
+	// from the stored masked message and its persisted original command digest.
+	restarted := NewForChat(s.chat.Client)
+	s.T().Cleanup(restarted.Close)
+	reopened, _, _, err := restarted.OpenInApp(s.T().Context(), 0, "customer", "agent", "agent:"+s.channel, "user-1", "", nil, "")
+	s.Require().NoError(err)
+
+	// Both moderated (beginModeratedCommand) and unmoderated (beginCommandCtx) paths must
+	// accept either the original unmasked text or the masked text after restart.
+	for _, moderated := range []bool{true, false} {
+		reopened.Moderate(moderated)
+
+		afterRestartOrig, err := reopened.BeginCommandWithTurnCtx(s.T().Context(), Turn{}, "cmd-mask-retry", "my ssn is 123-45-6789", "", nil)
+		s.Require().NoError(err, "original text retry after restart must succeed (moderated=%v)", moderated)
+		s.True(afterRestartOrig.Duplicate)
+		s.Equal(receipt.AssistantMessageID, afterRestartOrig.AssistantMessageID)
+
+		afterRestartMasked, err := reopened.BeginCommandWithTurnCtx(s.T().Context(), Turn{}, "cmd-mask-retry", "my ssn is ***", "", nil)
+		s.Require().NoError(err, "masked text retry after restart must succeed (moderated=%v)", moderated)
+		s.True(afterRestartMasked.Duplicate)
+		s.Equal(receipt.AssistantMessageID, afterRestartMasked.AssistantMessageID)
+
+		_, err = reopened.BeginCommandWithTurnCtx(s.T().Context(), Turn{}, "cmd-mask-retry", "different content", "", nil)
+		s.Require().ErrorIs(err, ErrCommandConflict, "unrelated text must still conflict (moderated=%v)", moderated)
+	}
+}

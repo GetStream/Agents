@@ -402,3 +402,135 @@ func (s *AgentModerationSuite) TestDispatchTextDoesNotDispatchBlockedMessageToWo
 	case <-time.After(150 * time.Millisecond):
 	}
 }
+
+func (s *AgentModerationSuite) TestBlockedTurn1EditRestoresBranchWhenPrecheckFailsOpen() {
+	own := s.giveApp(s.customerID(), 4249, "own-key-7")
+	// Force /api/v2/moderation/check to fail with HTTP 500 so PrecheckModeration fails open
+	// and exercises the post-Rewind SendMessage bounce + Turn 1 branch restoration fallback.
+	own.SetModerationCheck(func(map[string]any) map[string]any {
+		return nil
+	})
+	own.SetModeration(func(text string, force bool) (string, []string) {
+		if force && strings.Contains(text, "bounce turn 1 edit") {
+			return "bounce", []string{"harassment"}
+		}
+		return "keep", nil
+	})
+
+	var cfg AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "turn1-fallback-mod-agent", "mode": "text", "moderation": true,
+	}, &cfg))
+
+	branchSession := s.client.createSession(CreateSessionRequest{ConfigId: &cfg.Id})
+	req1 := s.utils.uuid()
+	var first AgentResponse
+	s.Require().Equal(http.StatusAccepted, s.client.do(http.MethodPost, "/v1/agents/sessions/"+branchSession.Id+"/responses", map[string]any{
+		"text": "hello original turn 1", "request_id": req1,
+	}, &first))
+	s.Require().NotEmpty(first.Id)
+
+	channelID := strings.TrimPrefix(value(branchSession.ConversationId), "agent:")
+	s.Require().Eventually(func() bool {
+		var receipt CommandReceipt
+		if s.serverClient.actingFor(s.client).do(http.MethodGet,
+			"/v1/agents/sessions/"+branchSession.Id+"/commands/"+req1, nil, &receipt) != http.StatusOK ||
+			receipt.State != "completed" {
+			return false
+		}
+		return len(own.Visible(channelID)) == 2
+	}, settleFor, 10*time.Millisecond)
+
+	beforeIDs := own.Visible(channelID)
+	s.Require().Len(beforeIDs, 2)
+	beforeTexts := []string{
+		own.Message(beforeIDs[0])["text"].(string),
+		own.Message(beforeIDs[1])["text"].(string),
+	}
+
+	// Edit Turn 1 (ParentResponseID == "") with text that PrecheckModeration misses (500)
+	// and SendMessage bounces.
+	reqEdit := s.utils.uuid()
+	var edited AgentResponse
+	s.Require().Equal(http.StatusAccepted, s.client.do(http.MethodPost, "/v1/agents/sessions/"+branchSession.Id+"/responses", map[string]any{
+		"text": "bounce turn 1 edit", "request_id": reqEdit, "replaces": first.Id,
+	}, &edited))
+	s.Equal(AgentResponseStatusFailed, edited.Status)
+	s.Empty(edited.Id)
+	s.Nil(edited.RewoundTo, "restored branch must not report rewound")
+
+	// Turn 1's question and answer must be visible again in the channel.
+	afterIDs := own.Visible(channelID)
+	s.Require().Len(afterIDs, 2, "Turn 1 question and answer must remain visible after fallback restore")
+	afterTexts := []string{
+		own.Message(afterIDs[0])["text"].(string),
+		own.Message(afterIDs[1])["text"].(string),
+	}
+	s.Equal(beforeTexts, afterTexts)
+
+	// Turn 1 must remain active in the response tree.
+	storedResp, err := s.store.Responses.Get(s.T().Context(), s.customerID(), branchSession.Id, first.Id)
+	s.Require().NoError(err)
+	s.Nil(storedResp.RewoundAt, "Turn 1 response must remain active after fallback restore")
+
+	// A subsequent Turn 2 must chain off Turn 1 (proving s.leaf was restored to first.Id).
+	req2 := s.utils.uuid()
+	var second AgentResponse
+	s.Require().Equal(http.StatusAccepted, s.client.do(http.MethodPost, "/v1/agents/sessions/"+branchSession.Id+"/responses", map[string]any{
+		"text": "follow up turn 2", "request_id": req2,
+	}, &second))
+	s.Require().NotEmpty(second.Id)
+	s.Require().Eventually(func() bool {
+		row, getErr := s.store.Responses.Get(s.T().Context(), s.customerID(), branchSession.Id, second.Id)
+		return getErr == nil && row.ParentResponseID == first.Id
+	}, settleFor, 10*time.Millisecond, "s.leaf must remain at Turn 1 after blocked Turn 1 edit fallback")
+}
+
+func (s *AgentModerationSuite) TestDispatchTextMaskedMessageAcceptedByWorkerRespond() {
+	own := s.giveApp(s.customerID(), 4250, "own-key-8")
+	own.SetModerationMask(func(text string, force bool) (string, string, []string) {
+		if force && strings.Contains(text, "123-45-6789") {
+			return "mask", strings.ReplaceAll(text, "123-45-6789", "***"), []string{"pii"}
+		}
+		return "", "", nil
+	})
+
+	worker, release := s.dispatch.Register(s.customerID(), dispatch.Registration{Capacity: 4})
+	defer release()
+
+	cfg := store.AgentConfig{
+		CustomerID: s.customerID(), Name: "dispatch-mask-" + s.utils.uuid(),
+		Mode: store.AgentModeText, Models: store.AgentModels{LLM: "en-low-latency"},
+		Dispatch: store.AgentDispatch{Text: true}, Moderation: true,
+	}
+	s.Require().NoError(s.store.AgentConfigs.Insert(s.T().Context(), &cfg))
+	opened := s.client.createSession(CreateSessionRequest{Agent: &cfg.Name})
+
+	watching := s.client.opens("/v1/agents/sessions/" + opened.Id + "/events")
+	s.T().Cleanup(func() { _ = watching.Close() })
+	cmdID := s.utils.uuid()
+	s.Require().NoError(watching.WriteJSON(frame{
+		"type": "respond", "request_id": cmdID, "text": "my ssn is 123-45-6789",
+	}))
+
+	var handed dispatch.Message
+	select {
+	case handed = <-worker.Messages():
+	case <-time.After(settleFor):
+		s.FailNow("dispatch worker did not receive masked message")
+	}
+	s.Equal(cmdID, handed.CommandID)
+	s.Equal("my ssn is ***", handed.Text)
+
+	var answering AgentResponse
+	s.Require().Equal(http.StatusAccepted, s.serverClient.actingFor(s.client).do(
+		http.MethodPost, "/v1/agents/sessions/"+handed.SessionID+"/responses",
+		CreateResponseRequest{RequestId: &handed.CommandID, Text: handed.Text}, &answering))
+	s.NotEmpty(answering.Id)
+	s.Require().Eventually(func() bool {
+		var receipt CommandReceipt
+		return s.serverClient.actingFor(s.client).do(http.MethodGet,
+			"/v1/agents/sessions/"+opened.Id+"/commands/"+cmdID, nil, &receipt) == http.StatusOK &&
+			receipt.State == "completed"
+	}, settleFor, 10*time.Millisecond)
+}

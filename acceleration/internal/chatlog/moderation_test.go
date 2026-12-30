@@ -183,19 +183,36 @@ func (s *ModerationSuite) TestBouncedVoicePatchForHeardAndAbandonSettlesPlacehol
 }
 
 func (s *ModerationSuite) TestBlockedNonStreamingVoiceSendDoesNotRecordMessageID() {
-	log, chat := s.newLog(true)
+	chat := chattest.NewServer(s.T())
 	chat.SetModeration(func(text string, force bool) (string, []string) {
 		if force && strings.Contains(text, "banned utterance") {
 			return "bounce", []string{"toxicity"}
 		}
 		return "keep", nil
 	})
+	log, err := New(Options{
+		AgentID:    "voice-agent-1",
+		Agent:      User{ID: "vision-agent", Name: "Vision Agent"},
+		Client:     chat.Client,
+		Moderation: true,
+		Logger:     slog.New(slog.DiscardHandler),
+	})
+	s.Require().NoError(err)
+
+	w := newWriter(s.T().Context(), log)
+	u := User{ID: "u1", Name: "User"}
 
 	// Non-streaming Heard bounced by SendMessage must not record line-bounced in heardLines.
-	log.Publish(agent.Heard{Participant: stt.Participant{UserID: "u1", Name: "User"}, Text: "banned utterance", LineID: "line-bounced"})
-	// A subsequent safe Heard with the same LineID must POST freshly rather than PUTting a non-existent message (404).
-	log.Publish(agent.Heard{Participant: stt.Participant{UserID: "u1", Name: "User"}, Text: "safe follow up", LineID: "line-bounced"})
-	log.Close()
+	w.handle(message{author: u, text: "banned utterance", lineID: "line-bounced", kind: heard, source: SourceSpeech})
+	s.NotContains(w.heardLines, "line-bounced", "blocked Heard must not record its message id in heardLines")
+
+	// A subsequent Hearing reads heardLines; because the blocked id was not recorded, listening
+	// starts without a messageID, so the follow-up Heard POSTs freshly rather than PUTting a
+	// non-existent message (404).
+	w.handle(message{author: u, text: "safe follow", lineID: "line-bounced", kind: hearing, source: SourceSpeech})
+	s.Require().Contains(w.listening, "line-bounced")
+	s.Empty(w.listening["line-bounced"].messageID)
+	w.handle(message{author: u, text: "safe follow up", lineID: "line-bounced", kind: heard, source: SourceSpeech})
 
 	s.Require().Len(chat.Visible(log.ChannelID()), 1)
 	stored := chat.Message(chat.Visible(log.ChannelID())[0])
@@ -208,8 +225,6 @@ func (s *ModerationSuite) TestBlockedNonStreamingVoiceSendDoesNotRecordMessageID
 	}
 
 	// Verify rewrite also treats a moderation-blocked UpdateMessagePartial as not stored.
-	w := newWriter(s.T().Context(), log)
-	u := User{ID: "u1", Name: "User"}
 	firstID, _, err := w.send(s.T().Context(), u, "initial ok", false, false, SourceSpeech, identity{id: "line-rewrite"})
 	s.Require().NoError(err)
 	s.Equal("line-rewrite", firstID)
