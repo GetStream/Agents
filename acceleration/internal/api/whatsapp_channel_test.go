@@ -2261,11 +2261,7 @@ func (s *WhatsAppChannelSuite) TestAnAppWithoutTheBridgeTypeGetsAnAgentChannel()
 	options.Stream = streamapp.NewClients(s.apps, streamapp.ClientsOptions{})
 	fresh, err := channelbridge.New(options)
 	s.Require().NoError(err)
-	fresh.Start(context.Background(), s.router.AnswerQueued)
-	s.T().Cleanup(fresh.Close)
-	kept := s.router.channelBridge
-	s.router.channelBridge = fresh
-	s.T().Cleanup(func() { s.router.channelBridge = kept })
+	s.serveWith(fresh)
 	person := s.digits()
 
 	s.Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "hello")))
@@ -2293,11 +2289,7 @@ func (s *WhatsAppChannelSuite) TestAnAppWhoseBridgeTypeIsUnsafeGetsAnAgentChanne
 	options.Stream = streamapp.NewClients(s.apps, streamapp.ClientsOptions{})
 	fresh, err := channelbridge.New(options)
 	s.Require().NoError(err)
-	fresh.Start(context.Background(), s.router.AnswerQueued)
-	s.T().Cleanup(fresh.Close)
-	kept := s.router.channelBridge
-	s.router.channelBridge = fresh
-	s.T().Cleanup(func() { s.router.channelBridge = kept })
+	s.serveWith(fresh)
 	person := s.digits()
 
 	s.Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "hello")))
@@ -2322,11 +2314,7 @@ func (s *WhatsAppChannelSuite) TestALinkedThreadsMessageIsTakenWhileStreamCannot
 	options.Stream = streamapp.NewClients(s.apps, streamapp.ClientsOptions{})
 	fresh, err := channelbridge.New(options)
 	s.Require().NoError(err)
-	fresh.Start(context.Background(), s.router.AnswerQueued)
-	s.T().Cleanup(fresh.Close)
-	kept := s.router.channelBridge
-	s.router.channelBridge = fresh
-	s.T().Cleanup(func() { s.router.channelBridge = kept })
+	s.serveWith(fresh)
 
 	s.chat.Fail(http.MethodGet, "/api/v2/app")
 	s.T().Cleanup(func() { s.chat.Heal(http.MethodGet, "/api/v2/app") })
@@ -2344,11 +2332,7 @@ func (s *WhatsAppChannelSuite) TestWithoutChatBridgeANewWhatsAppThreadIsAnAgentC
 	options.ChatBridge = false
 	without, err := channelbridge.New(options)
 	s.Require().NoError(err)
-	without.Start(context.Background(), s.router.AnswerQueued)
-	s.T().Cleanup(without.Close)
-	kept := s.router.channelBridge
-	s.router.channelBridge = without
-	s.T().Cleanup(func() { s.router.channelBridge = kept })
+	s.serveWith(without)
 	person := s.digits()
 
 	s.Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "hello")))
@@ -2356,4 +2340,21 @@ func (s *WhatsAppChannelSuite) TestWithoutChatBridgeANewWhatsAppThreadIsAnAgentC
 	thread, err := s.store.ChannelThreads.Get(context.Background(), s.threadChannel(person))
 	s.Require().NoError(err)
 	s.Equal(streamapp.AgentChannelType+":"+thread.ChannelID, thread.CID())
+}
+
+// serveWith starts bridge and serves the test's provider events with it until the test ends.
+// Why: once bridge is closed only the suite's worker can take a message still queued, and that
+// worker may be asleep for up to inboundLease (a minute), past the harness's wait at the test's
+// end (turnsEnded). So bridge closes only once the test's messages are done.
+func (s *WhatsAppChannelSuite) serveWith(bridge *channelbridge.Bridge) {
+	bridge.Start(context.Background(), s.router.AnswerQueued)
+	kept := s.router.channelBridge
+	s.router.channelBridge = bridge
+	s.T().Cleanup(func() {
+		s.Eventually(func() bool {
+			return s.inboundRows(store.ChannelInboundQueued) == 0 && bridge.Replying() == 0
+		}, settleFor, 10*time.Millisecond, "a message or reply of the test's own bridge still runs")
+		s.router.channelBridge = kept
+		bridge.Close()
+	})
 }
