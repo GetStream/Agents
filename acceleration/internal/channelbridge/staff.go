@@ -36,9 +36,8 @@ type StaffMessage struct {
 	CallbackData string
 	// StreamAppPK is the Stream app the thread channel is in, zero for the deployment's own.
 	StreamAppPK int64
-	// Send is the number of this send of the message: 0 for the first, and one more for each send
-	// again after Meta reported a temporary failure (Bridge.Resend). Each send is claimed once on
-	// its own.
+	// Send counts the sends of this message: 0 for the first, and one more for each resend after
+	// Meta reported a temporary failure (Bridge.Resend). Each send is claimed on its own.
 	Send int
 }
 

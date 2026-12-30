@@ -142,9 +142,9 @@ func (s *ServerSuite) TestAServerWithNoCallersRefusesEveryCall() {
 	s.Zero(apps.asked.Load())
 }
 
-// Catches a header believed from a caller that reached the port without the load balancer: such a
-// caller can send a listed id, so a connection from outside chat.bridge_peers is refused before
-// its call names an app.
+// Catches a server that trusts the SPIFFE id header of a caller that reached the port without the
+// load balancer. Such a caller can send a listed id, so a connection from outside
+// chat.bridge_peers is refused before the call names an app.
 func (s *ServerSuite) TestACallFromOutsideTheLoadBalancerIsRefusedEvenWithAListedID() {
 	apps := &askedApps{}
 	_, conn := served(s.T(), chatbridge.Options{Apps: apps, Peers: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}})

@@ -81,7 +81,7 @@ func TestChatBridgeFailsOnABindErrorOtherThanAHeldAddress(t *testing.T) {
 	require.NoError(t, ctx.Err(), "the bind error was retried until the test's deadline")
 }
 
-// Catches a router that shuts down while it waits for the address and keeps trying for good.
+// Catches a router that keeps trying to bind the address after it was told to shut down.
 func TestChatBridgeStopsTryingTheBindWhenTheRouterShutsDown(t *testing.T) {
 	held, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)

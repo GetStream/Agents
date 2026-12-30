@@ -39,10 +39,10 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
-// spiffeHeader names the calling Chat shard. The load balancer overwrites whatever the caller
-// sends, and sends it empty for a certificate it could not tie to an identity. A caller that
-// reaches the port some other way could send any value, a listed one included, so the header is
-// read only on a connection from Options.Peers, the load balancer's ranges; Options.Callers then
+// spiffeHeader names the calling Chat shard. Only the load balancer sets it: it overwrites what the
+// caller sends, and sends it empty for a certificate it cannot tie to an identity. A caller that
+// reaches the port some other way can send any value, so the header is trusted only on a connection
+// from Options.Peers (the load balancer's ranges). Options.Callers then says which ids may call.
 // limits which of the identities behind it are served.
 const spiffeHeader = "x-stream-client-spiffe-id"
 
@@ -161,8 +161,8 @@ func New(options Options) *Server {
 	return s
 }
 
-// Serve serves calls on listener until Stop, and returns nil then, also for a server stopped
-// before Serve was called (a router that shut down while it waited to bind).
+// Serve serves calls on listener until Stop, and then returns nil. It also returns nil when Stop
+// came first, as for a router that shut down while it waited to bind.
 func (s *Server) Serve(listener net.Listener) error {
 	if err := s.grpc.Serve(listener); !errors.Is(err, grpc.ErrServerStopped) {
 		return err
@@ -414,9 +414,9 @@ func (s *Server) onChannel(ctx context.Context, appID int64, thread store.Channe
 	return 0, false, nil
 }
 
-// deliveryKey is what a delivery is deduplicated and queued under: its app, channel, event type
-// and idempotency key. The type is the one the router reads from the request, so no value Chat
-// or a Chat user picks can make one event's key another's.
+// deliveryKey is the key a delivery is deduplicated and queued under: its app, channel, event type
+// and idempotency key. The type is the one the router reads from the request, so no value that Chat
+// or a Chat user picks can make an event of one type share a key with an event of another type.
 func deliveryKey(appID int64, req *bridgev1.DeliverRequest) string {
 	var eventType string
 	message := req.ProtoReflect()

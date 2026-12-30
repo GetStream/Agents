@@ -889,7 +889,7 @@ func (s *ConfigSuite) TestTheChatBridgeCallersAndPeersAreCommaSeparatedLists() {
 	s.Equal([]string{"35.191.0.0/16", "10.1.2.3"}, config.Chat.BridgePeers)
 }
 
-// Catches a ChatBridge that believes the SPIFFE id header from any address: a pod that reaches the
+// Catches a ChatBridge that trusts the SPIFFE id header from any address: a pod that reaches the
 // port directly could send a listed id.
 func (s *ConfigSuite) TestAChatBridgeWithoutPeersIsRefused() {
 	s.T().Setenv("ROUTER_CHAT_BRIDGE_ADDR", ":9443")

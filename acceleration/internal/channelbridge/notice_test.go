@@ -45,9 +45,9 @@ func (s *InboundSuite) TestAWrittenWhatsAppMessageSchedulesTheEndOfItsWindow() {
 	s.Equal(fmt.Sprintf("channelbridge:window_close:%s:%d", thread.ChannelID, linked.LastInboundAt.Add(whatsAppWindow).Unix()), record.ID)
 }
 
-// Catches the paths staff need running on a deployment without ChatBridge (chat.bridge_addr): with
-// no staff in Chat to read them, no window timer is set, no notice is written and no WhatsApp
-// status is queued.
+// Catches a router without ChatBridge (chat.bridge_callers) that still sets a window timer, writes a
+// notice or queues a WhatsApp status: with no staff in Chat to read them, none of the three is
+// needed.
 func (s *InboundSuite) TestABridgeWithoutChatBridgeSetsNoTimerWritesNoNoticeAndQueuesNoStatus() {
 	thread := s.thread("whatsapp")
 	s.queue(thread, "m-1", "hello", nil)
@@ -58,7 +58,7 @@ func (s *InboundSuite) TestABridgeWithoutChatBridgeSetsNoTimerWritesNoNoticeAndQ
 	})
 	s.Require().NoError(err)
 	s.T().Cleanup(bridge.Close)
-	// Registered, so a window timer the written message set would be counted as pending.
+	// Register the window task, so a window timer set by the written message would count as pending.
 	bridgetasks.Register(runner.Registry(), bridgetasks.Deps{Windows: bridge})
 	bridge.Start(s.ctx, nil)
 	s.Require().Eventually(func() bool { return s.row(thread, "m-1").State == store.ChannelInboundDone }, 5*time.Second, 10*time.Millisecond)
@@ -68,10 +68,11 @@ func (s *InboundSuite) TestABridgeWithoutChatBridgeSetsNoTimerWritesNoNoticeAndQ
 	source := episodeSources[linked.ConnectorID]
 	s.Require().NoError(s.store.OptOuts.Insert(s.ctx, &store.OptOut{CustomerID: linked.CustomerID,
 		Recipient: source.recipientOf(linked.ThreadKey), Channel: source.optOuts, Source: "keyword"}))
-	// Idle past the prune's 90 days, so a thread prune that ran would delete the thread.
+	// The thread has been idle for 100 days, more than the prune's 90, so a thread prune that ran
+	// would delete it.
 	_, err = s.store.GlobalDB().ExecContext(s.ctx, "UPDATE channel_threads SET last_inbound_at = now() - interval '100 days' WHERE channel_id = ?", linked.ChannelID)
 	s.Require().NoError(err)
-	bridge.Close() // the worker's goroutine is the only other caller of prune
+	bridge.Close() // stops the worker, the only other caller of prune, so prune cannot race it
 	bridge.pruned = time.Time{}
 	bridge.prune(s.ctx)
 	_, err = s.store.ChannelThreads.Get(s.ctx, linked.ChannelID)
@@ -85,7 +86,8 @@ func (s *InboundSuite) TestABridgeWithoutChatBridgeSetsNoTimerWritesNoNoticeAndQ
 		[]byte(`{"entry":[{"changes":[{"value":{"statuses":[{"id":"wamid.1","status":"delivered","recipient_id":"1"}]}}]}]}`))
 
 	s.Require().NoError(statusErr)
-	// Tasks queued while ChatBridge ran, run after it was turned off, are no-ops.
+	// A task queued while ChatBridge ran can run after ChatBridge was turned off. Such a task must
+	// do nothing.
 	// A later message moved the window, so a CloseWindow that ran would set its timer again.
 	_, err = s.store.GlobalDB().ExecContext(s.ctx, "UPDATE channel_threads SET last_inbound_at = now() + interval '1 hour' WHERE channel_id = ?", linked.ChannelID)
 	s.Require().NoError(err)

@@ -1982,8 +1982,8 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 
 	listening := make(chan error, 4)
 	// ChatBridge answers ACCEPTED once an event is queued, and only asynq keeps a queued event when
-	// the router restarts. In an overlap deploy the router taking over finds the address held until
-	// the one before it stops serving, so it keeps trying to bind it rather than going without.
+	// the router restarts. In an overlap deploy, where the new router starts while the old one still
+	// drains, the old router holds the address, so the new one retries the bind until it gets it.
 	var bridgeServer *chatbridge.Server
 	if settings.Chat.BridgeAddr != "" {
 		if pgStore == nil || liveClient == nil || settings.Async.Backend != config.AsyncBackendAsynq {
@@ -2235,9 +2235,9 @@ func stopServing(s stopping) error {
 // bindRetry is how often serveChatBridge tries a held address again.
 const bindRetry = 5 * time.Second
 
-// serveChatBridge serves server on listener, or on addr when listener is nil, until it stops. A
-// router taking over in an overlap deploy finds the address held until the one before it drains,
-// so it tries the bind again every retry while the address is in use, until it gets it or ctx ends.
+// serveChatBridge serves server on listener, or on addr when listener is nil, until it stops. In an
+// overlap deploy the old router still holds addr while it drains, so the new one tries to bind
+// again after each wait of retry while addr is in use, until it gets addr or ctx ends.
 func serveChatBridge(ctx context.Context, server *chatbridge.Server, addr string, listener net.Listener, retry time.Duration,
 	logger *slog.Logger,
 ) error {

@@ -549,10 +549,10 @@ type Chat struct {
 	// Chat's certificate may reach. Empty means no ChatBridge.
 	BridgeAddr string `koanf:"bridge_addr"`
 	// BridgeCallers are the SPIFFE ids of the Chat shards that may call ChatBridge. The load
-	// balancer puts the id of the caller's certificate in a header, and a call whose id is not
-	// one of these is refused. Required with BridgeAddr. Set on every process of a deployment
-	// bridged to Chat, also one that serves no ChatBridge: with none, the bridge's queued
-	// status, window and resend tasks do nothing (Bridged).
+	// balancer puts the id of the caller's certificate in a header, and a call with any other id is
+	// refused. Required with BridgeAddr. Set it on every process of a deployment bridged to Chat, also
+	// on one that serves no ChatBridge: a process without it does nothing with its queued status,
+	// window and resend tasks (see Bridged).
 	BridgeCallers []string `koanf:"bridge_callers"`
 	// BridgePeers are the CIDR ranges (or bare addresses) of the load balancer in front of
 	// ChatBridge. A call whose connection comes from anywhere else is refused, since only the
@@ -560,8 +560,8 @@ type Chat struct {
 	BridgePeers []string `koanf:"bridge_peers"`
 }
 
-// Bridged is whether this deployment is bridged to Chat, which every process of it says
-// alike, whether or not it serves ChatBridge itself.
+// Bridged is whether this deployment is bridged to Chat. Every process of it answers the same,
+// also one that serves no ChatBridge itself.
 func (c Chat) Bridged() bool {
 	return len(c.BridgeCallers) > 0
 }
