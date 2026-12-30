@@ -1143,7 +1143,19 @@ func (b *Bridge) writeInto(ctx context.Context, target streamThread, thread stor
 	}
 	sent, err := target.client.Chat().SendMessage(ctx, chatlog.ChannelType, thread.ChannelID, sendReq)
 	if conversation.AlreadyWritten(err) {
-		return Written{ID: id, Text: message.Text, Author: target.author, Attachments: attachments}, err
+		written := Written{ID: id, Text: message.Text, Author: target.author, Attachments: attachments}
+		if moderate {
+			existing, readErr := target.client.Chat().GetMessage(ctx, id, &getstream.GetMessageRequest{})
+			if readErr != nil {
+				return Written{}, stack.Wrap(readErr)
+			}
+			stored := existing.Data.Message
+			written.bounced = stored.Type == "error" || conversation.ModerationBlocks(stored.Moderation)
+			if stored.Text != "" {
+				written.Text = stored.Text
+			}
+		}
+		return written, err
 	}
 	if err != nil {
 		return Written{}, stack.Wrap(err)

@@ -876,9 +876,9 @@ func unknownAgentConfig(id string) error {
 }
 
 func agentConfigKey(customerID, id string) string {
-	return cacheKey("agent-config", customerID, id)
+	return cacheKey("agent-config", "v2", customerID, id)
 }
 
 func agentConfigNameKey(customerID, name string) string {
-	return cacheKey("agent-config-name", customerID, name)
+	return cacheKey("agent-config-name", "v2", customerID, name)
 }

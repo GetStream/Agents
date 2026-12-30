@@ -91,6 +91,8 @@ type store struct {
 	rewind rewindState
 	// moderate optionally evaluates SendMessage / UpdateMessagePartial when force_moderation is set.
 	moderate func(text string, forceModeration bool) (action string, labels []string)
+	// moderateMask optionally transforms text (action "mask" / "mask_flag") on moderated writes.
+	moderateMask func(text string, forceModeration bool) (action, maskedText string, labels []string)
 	// moderationConfigs are returned by POST /api/v2/moderation/configs.
 	moderationConfigs []getstream.ConfigResponse
 	// moderationCheck handles POST /api/v2/moderation/check when set.
@@ -856,6 +858,14 @@ func (s *Server) SetModeration(fn func(text string, forceModeration bool) (actio
 	s.db.moderate = fn
 }
 
+// SetModerationMask installs a handler that can return sanitized/masked text for "mask" or
+// "mask_flag" moderation actions on SendMessage and UpdateMessagePartial.
+func (s *Server) SetModerationMask(fn func(text string, forceModeration bool) (action, maskedText string, labels []string)) {
+	s.db.mu.Lock()
+	defer s.db.mu.Unlock()
+	s.db.moderateMask = fn
+}
+
 // SetModerationConfigs sets the policies returned by POST /api/v2/moderation/configs.
 func (s *Server) SetModerationConfigs(configs []getstream.ConfigResponse) {
 	s.db.mu.Lock()
@@ -1022,6 +1032,25 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 		if db.moderationCheck != nil {
 			_ = json.NewEncoder(w).Encode(db.moderationCheck(body))
 			return
+		}
+		if db.moderate != nil {
+			if payload, ok := body["moderation_payload"].(map[string]any); ok {
+				if texts, ok := payload["texts"].([]any); ok {
+					for _, rawText := range texts {
+						text, _ := rawText.(string)
+						if action, labels := db.moderate(text, true); action == "bounce" || action == "remove" {
+							result["recommended_action"] = action
+							result["status"] = "completed"
+							result["item"] = map[string]any{
+								"config_key": "chat:agent",
+								"flags":      []map[string]any{{"labels": labels}},
+							}
+							_ = json.NewEncoder(w).Encode(result)
+							return
+						}
+					}
+				}
+			}
 		}
 		result["recommended_action"] = "keep"
 		result["status"] = "completed"
@@ -1424,7 +1453,18 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 				}
 				message["user"] = map[string]any{"id": message["user_id"], "name": name}
 				if action == "remove" {
-					db.order = append(db.order, id)
+					if db.moderateMask != nil {
+			text, _ := message["text"].(string)
+			if action, maskedText, labels := db.moderateMask(text, asked.ForceModeration); action == "mask" || action == "mask_flag" {
+				message["text"] = maskedText
+				message["moderation"] = map[string]any{
+					"action":        action,
+					"original_text": text,
+					"text_harms":    labels,
+				}
+			}
+		}
+		db.order = append(db.order, id)
 					message["cid"] = parts[len(parts)-3] + ":" + parts[len(parts)-2]
 					message["created_at"] = db.afterHiddenRanges(message["cid"].(string), db.now()).UnixNano()
 					if _, ok := message["custom"].(map[string]any); !ok {
@@ -1434,6 +1474,17 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 				}
 				_ = json.NewEncoder(w).Encode(map[string]any{"message": message})
 				return
+			}
+		}
+		if db.moderateMask != nil {
+			text, _ := message["text"].(string)
+			if action, maskedText, labels := db.moderateMask(text, asked.ForceModeration); action == "mask" || action == "mask_flag" {
+				message["text"] = maskedText
+				message["moderation"] = map[string]any{
+					"action":        action,
+					"original_text": text,
+					"text_harms":    labels,
+				}
 			}
 		}
 		db.order = append(db.order, id)
@@ -1537,6 +1588,17 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 					stored[key] = value
 				} else {
 					custom[key] = value
+				}
+			}
+			if db.moderateMask != nil {
+				text := writtenText(body)
+				if action, maskedText, labels := db.moderateMask(text, asked.ForceModeration); action == "mask" || action == "mask_flag" {
+					stored["text"] = maskedText
+					stored["moderation"] = map[string]any{
+						"action":        action,
+						"original_text": text,
+						"text_harms":    labels,
+					}
 				}
 			}
 			stored["custom"] = custom

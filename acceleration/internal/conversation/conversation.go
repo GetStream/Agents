@@ -159,6 +159,9 @@ type CommandReceipt struct {
 	State              string `json:"state"`
 	Duplicate          bool   `json:"duplicate"`
 	Blocked            bool   `json:"blocked,omitempty"`
+	// ModeratedText holds sanitized/masked text returned by Stream Moderation when it differs
+	// from the original input; it is kept off the wire JSON and read by Session to feed the LLM.
+	ModeratedText string `json:"-"`
 }
 type commandRecord struct {
 	CommandReceipt
@@ -2160,7 +2163,7 @@ func (c *Conversation) beginModeratedCommand(ctx context.Context, turn Turn, id,
 		ctx = c.ctx
 	}
 	sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	blocked, err := c.send(sendCtx, operation{Message: u, Create: true, Author: author}, false, visible)
+	writtenText, blocked, err := c.send(sendCtx, operation{Message: u, Create: true, Author: author}, false, visible)
 	cancel()
 
 	c.mu.Lock()
@@ -2192,11 +2195,14 @@ func (c *Conversation) beginModeratedCommand(ctx context.Context, turn Turn, id,
 		return receipt, nil
 	}
 
+	if writtenText != "" && writtenText != u.Text {
+		u.Text = writtenText
+	}
 	c.created[u.ID] = true
 	u.Saved = true
 	a := Message{ID: uuid.NewString(), CommandID: id, Role: "assistant", TextLayout: 1, QuestionID: u.ID, State: "thinking", StartedAt: now, StateStartedAt: now, Tools: []Tool{},
 		Branch: turn.mark(BranchOfReply, turn.Reply)}
-	receipt := CommandReceipt{CommandID: id, UserMessageID: u.ID, AssistantMessageID: a.ID, State: a.State}
+	receipt := CommandReceipt{CommandID: id, UserMessageID: u.ID, AssistantMessageID: a.ID, State: a.State, ModeratedText: u.Text}
 	record := commandRecord{CommandReceipt: receipt, Digest: digest, Initiator: c.data.Owner, ClientID: clientID}
 	for _, photo := range photos {
 		if photo.Heard != "" {
@@ -2853,15 +2859,15 @@ func (c *Conversation) chat(ctx context.Context) (*getstream.Stream, error) {
 	return c.service.chats.ForApp(ctx, customer, app)
 }
 
-func (c *Conversation) send(ctx context.Context, op operation, ephemeral bool, visible []string) (*ModerationBlocked, error) {
+func (c *Conversation) send(ctx context.Context, op operation, ephemeral bool, visible []string) (string, *ModerationBlocked, error) {
 	client, err := c.chat(ctx)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	return c.sendWith(ctx, client, op, ephemeral, visible)
 }
 
-func (c *Conversation) sendWith(ctx context.Context, client *getstream.Stream, op operation, ephemeral bool, visible []string) (*ModerationBlocked, error) {
+func (c *Conversation) sendWith(ctx context.Context, client *getstream.Stream, op operation, ephemeral bool, visible []string) (string, *ModerationBlocked, error) {
 	m := op.Message
 	user := c.data.Agent
 	if m.Role == "user" {
@@ -2883,7 +2889,7 @@ func (c *Conversation) sendWith(ctx context.Context, client *getstream.Stream, o
 	wire.AnswerStart = min(wire.AnswerStart, utf8.RuneCountInString(text))
 	metadata, err := metadataOf(wire, visible)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	runtime := runtimeOf(wire)
 	// fit is the text cut to what Stream takes beside what else the write sets. The answer's start
@@ -2952,8 +2958,10 @@ func (c *Conversation) sendWith(ctx context.Context, client *getstream.Stream, o
 		custom["support_runtime"] = runtime
 		channelType, id := channelOf(c.data.CID)
 		var forceModeration *bool
-		// Assistant placeholders start empty in "thinking" state and are moderated only on the final durable update.
-		if moderate && m.Role == "user" {
+		// Assistant placeholders start empty in "thinking" state and are moderated only on the
+		// final durable update; finished assistant replies created directly (Service.Post) are
+		// moderated on Create.
+		if moderate && (m.Role == "user" || (m.Role == "assistant" && m.FinishedAt != nil)) {
 			forceModeration = new(true)
 		}
 		sent, err := client.Chat().SendMessage(ctx, channelType, id, &getstream.SendMessageRequest{
@@ -2965,7 +2973,7 @@ func (c *Conversation) sendWith(ctx context.Context, client *getstream.Stream, o
 		})
 		if err == nil && forceModeration != nil && sent != nil {
 			if blocked, action, labels := MessageBlocked(&sent.Data.Message); blocked {
-				return &ModerationBlocked{
+				return "", &ModerationBlocked{
 					CID:       c.data.CID,
 					MessageID: m.ID,
 					CommandID: m.CommandID,
@@ -2974,15 +2982,18 @@ func (c *Conversation) sendWith(ctx context.Context, client *getstream.Stream, o
 					Labels:    labels,
 				}, nil
 			}
+			return sent.Data.Message.Text, nil, nil
 		}
 		if err != nil && ctx.Err() == nil {
 			existing, readErr := client.Chat().GetMessage(ctx, m.ID, &getstream.GetMessageRequest{})
 			if readErr == nil {
 				stored, decodeErr := messageFromWire(existing.Data.Message.ID, existing.Data.Message.Text, existing.Data.Message.Custom)
-				if decodeErr == nil && stored.ID == m.ID && stored.Role == m.Role && stored.StartedAt.Equal(m.StartedAt) {
+				sameMessage := decodeErr == nil && stored.ID == m.ID && stored.Role == m.Role &&
+					(stored.StartedAt.Equal(m.StartedAt) || (m.CommandID != "" && stored.CommandID == m.CommandID))
+				if sameMessage {
 					if forceModeration != nil {
 						if blocked, action, labels := messageFieldsBlocked(existing.Data.Message.Type, existing.Data.Message.Moderation); blocked {
-							return &ModerationBlocked{
+							return "", &ModerationBlocked{
 								CID:       c.data.CID,
 								MessageID: m.ID,
 								CommandID: m.CommandID,
@@ -2991,17 +3002,32 @@ func (c *Conversation) sendWith(ctx context.Context, client *getstream.Stream, o
 								Labels:    labels,
 							}, nil
 						}
+						return existing.Data.Message.Text, nil, nil
 					}
-					return nil, nil
+					return "", nil, nil
+				}
+				// A message removed by Stream Moderation may have cleared text or altered fields;
+				// still report it as blocked when it carries the same message ID.
+				if forceModeration != nil && existing.Data.Message.ID == m.ID {
+					if blocked, action, labels := messageFieldsBlocked(existing.Data.Message.Type, existing.Data.Message.Moderation); blocked {
+						return "", &ModerationBlocked{
+							CID:       c.data.CID,
+							MessageID: m.ID,
+							CommandID: m.CommandID,
+							Role:      m.Role,
+							Action:    action,
+							Labels:    labels,
+						}, nil
+					}
 				}
 			}
 			// Whether the message Stream holds is this one is not known until it is read, so the
 			// read's failure decides whether the write is tried again.
 			if readErr != nil && AlreadyWritten(err) {
-				return nil, stack.Wrap(readErr)
+				return "", nil, stack.Wrap(readErr)
 			}
 		}
-		return nil, err
+		return "", nil, err
 	}
 	if ephemeral && op.reasoning != nil {
 		fields["reasoning"] = op.reasoning
@@ -3011,19 +3037,19 @@ func (c *Conversation) sendWith(ctx context.Context, client *getstream.Stream, o
 	fields["support_runtime"] = runtime
 	if ephemeral {
 		_, err := client.Chat().EphemeralMessageUpdate(ctx, m.ID, &getstream.EphemeralMessageUpdateRequest{UserID: &user, Set: fields, Unset: unset, SkipEnrichUrl: skipEnrich})
-		return nil, err
+		return "", nil, err
 	}
 	forceModeration := moderate && m.Role == "assistant" && m.FinishedAt != nil
 	resp, err := UpdateMessagePartialWithModeration(ctx, client, m.ID, &getstream.UpdateMessagePartialRequest{
 		UserID: &user, Set: fields, Unset: unset, SkipEnrichUrl: skipEnrich,
 	}, forceModeration)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	if forceModeration && resp != nil {
+	if forceModeration && resp != nil && resp.Data.Message != nil {
 		if blocked, action, labels := MessageBlocked(resp.Data.Message); blocked {
 			c.settleBlockedAssistant(ctx, client, m, user, visible)
-			return &ModerationBlocked{
+			return "", &ModerationBlocked{
 				CID:       c.data.CID,
 				MessageID: m.ID,
 				CommandID: m.CommandID,
@@ -3032,8 +3058,9 @@ func (c *Conversation) sendWith(ctx context.Context, client *getstream.Stream, o
 				Labels:    labels,
 			}, nil
 		}
+		return resp.Data.Message.Text, nil, nil
 	}
-	return nil, nil
+	return "", nil, nil
 }
 
 // settleBlockedAssistant clears generating and marks the placeholder failed/blocked without
@@ -3184,7 +3211,7 @@ func (c *Conversation) flushOne() (bool, *FinishedReply, *ModerationBlocked, err
 	visible := c.data.VisibleTools
 	c.mu.Unlock()
 	ctx, cancel := context.WithTimeout(c.ctx, 10*time.Second)
-	blocked, err := c.send(ctx, op, false, visible)
+	writtenText, blocked, err := c.send(ctx, op, false, visible)
 	cancel()
 	c.mu.Lock()
 	// A parked conversation tells only its session, which a recovered one has none of, so
@@ -3252,6 +3279,16 @@ func (c *Conversation) flushOne() (bool, *FinishedReply, *ModerationBlocked, err
 		}
 		c.mu.Unlock()
 		return true, nil, blocked, nil
+	}
+	if writtenText != "" && writtenText != op.Message.Text {
+		op.Message.Text = writtenText
+		if c.data.Current != nil && c.data.Current.ID == op.Message.ID {
+			c.data.Current.Text = writtenText
+		}
+		if record, ok := c.data.Commands[op.Message.CommandID]; ok {
+			record.Reply = writtenText
+			c.data.Commands[op.Message.CommandID] = record
+		}
 	}
 	op.Message.Saved = true
 	if c.data.Current != nil && c.data.Current.ID == op.Message.ID {
@@ -3383,7 +3420,7 @@ func (c *Conversation) run() {
 			if live {
 				c.lived = now
 				ctx, cancel := context.WithTimeout(c.ctx, 5*time.Second)
-				_, err := c.send(ctx, operation{Message: *m, reasoning: window, live: &snapshot}, true, visible)
+				_, _, err := c.send(ctx, operation{Message: *m, reasoning: window, live: &snapshot}, true, visible)
 				cancel()
 				// A refused or slow live update holds back every update after it, so the reply
 				// stops moving for people watching it: say so, rather than have it look like

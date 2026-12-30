@@ -3,8 +3,8 @@
 package api
 
 import (
-	"context"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +13,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/agentmoderation/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/moderator"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -237,7 +238,7 @@ func (s *AgentModerationSuite) TestModerationBlockedFrameAndDeveloperLogAreEmitt
 
 	var blockedLogID int64
 	s.Require().Eventually(func() bool {
-		rows, err := s.store.AgentLogs.Select(context.Background(), s.customerID(), store.AgentLogFilter{
+		rows, err := s.store.AgentLogs.Select(s.T().Context(), s.customerID(), store.AgentLogFilter{
 			SessionID: opened.Id, Limit: 50,
 		})
 		if err != nil {
@@ -252,7 +253,7 @@ func (s *AgentModerationSuite) TestModerationBlockedFrameAndDeveloperLogAreEmitt
 		return false
 	}, 5*time.Second, 20*time.Millisecond)
 
-	logged, err := s.store.AgentLogs.Get(context.Background(), s.customerID(), blockedLogID)
+	logged, err := s.store.AgentLogs.Get(s.T().Context(), s.customerID(), blockedLogID)
 	s.Require().NoError(err)
 	s.Equal("warn", logged.Severity)
 	s.Equal("system", logged.Source)
@@ -261,4 +262,143 @@ func (s *AgentModerationSuite) TestModerationBlockedFrameAndDeveloperLogAreEmitt
 	s.Equal("harassment", logged.Details["labels"])
 	s.Equal("req-bounce-log", logged.Details["message_id"])
 	s.Equal("req-bounce-log", logged.Details["request_id"])
+}
+
+func (s *AgentModerationSuite) TestModerationStatusAndTestEnforceCrossTenantIsolation() {
+	customerA := s.customerID()
+	ownA := s.giveApp(customerA, 4246, "own-key-a")
+	ownA.SetApp(chattest.App{ID: 4246, ModerationEnabled: true, AIModerationEnabled: getstream.PtrTo(true)})
+	ownA.SetModerationConfigs([]getstream.ConfigResponse{activePolicy("chat:agent", false)})
+
+	var cfgA AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "tenant-a-agent", "mode": "text", "moderation": true,
+	}, &cfgA))
+	beforeReqs := len(ownA.Requests(ownA.Key))
+
+	// Switch to a second customer B and attempt to access customer A's config ID.
+	appB := s.data.createApp()
+	s.useApp(appB)
+
+	st, detail := s.serverClient.failureDetail(http.MethodGet, "/v1/agents/configs/"+cfgA.Id+"/moderation/status", nil)
+	s.Equal(http.StatusNotFound, st)
+	s.Equal(errcode.NotFound, detail.Code)
+
+	st, detail = s.serverClient.failureDetail(http.MethodPost, "/v1/agents/configs/"+cfgA.Id+"/moderation/test", map[string]any{
+		"text": "probe",
+	})
+	s.Equal(http.StatusNotFound, st)
+	s.Equal(errcode.NotFound, detail.Code)
+
+	s.Equal(beforeReqs, len(ownA.Requests(ownA.Key)), "customer A's Stream app must never be queried by customer B")
+}
+
+func (s *AgentModerationSuite) TestBlockedUnkeyedResponseAndBlockedEditReturnFailedAndKeepPreviousBranch() {
+	own := s.giveApp(s.customerID(), 4247, "own-key-5")
+	own.SetModeration(func(text string, force bool) (string, []string) {
+		if force && (strings.Contains(text, "bounce unkeyed") || strings.Contains(text, "bounce edit")) {
+			return "bounce", []string{"harassment"}
+		}
+		return "keep", nil
+	})
+
+	var cfg AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "responses-mod-agent", "mode": "text", "moderation": true,
+	}, &cfg))
+
+	// 1. Unkeyed POST /responses (no request_id) returns status: "failed" when blocked.
+	unkeyedSession := s.serverClient.createSession(CreateSessionRequest{ConfigId: &cfg.Id})
+	var unkeyedResp AgentResponse
+	s.Require().Equal(http.StatusAccepted, s.serverClient.do(http.MethodPost, "/v1/agents/sessions/"+unkeyedSession.Id+"/responses", map[string]any{
+		"text": "bounce unkeyed",
+	}, &unkeyedResp))
+	s.Equal(AgentResponseStatusFailed, unkeyedResp.Status)
+	s.Empty(unkeyedResp.Id)
+
+	// 2. Edit (replaces) with blocked text returns status: "failed" and leaves the previous branch intact.
+	branchSession := s.client.createSession(CreateSessionRequest{ConfigId: &cfg.Id})
+	req1 := s.utils.uuid()
+	var first AgentResponse
+	s.Require().Equal(http.StatusAccepted, s.client.do(http.MethodPost, "/v1/agents/sessions/"+branchSession.Id+"/responses", map[string]any{
+		"text": "hello original", "request_id": req1,
+	}, &first))
+	s.Require().NotEmpty(first.Id)
+
+	// Wait for the first turn to complete and flush both messages to Stream Chat.
+	channelID := strings.TrimPrefix(value(branchSession.ConversationId), "agent:")
+	s.Require().Eventually(func() bool {
+		var receipt CommandReceipt
+		if s.serverClient.actingFor(s.client).do(http.MethodGet,
+			"/v1/agents/sessions/"+branchSession.Id+"/commands/"+req1, nil, &receipt) != http.StatusOK ||
+			receipt.State != "completed" {
+			return false
+		}
+		return len(own.Visible(channelID)) == 2
+	}, settleFor, 10*time.Millisecond)
+
+	visibleBefore := own.Visible(channelID)
+	s.Require().Len(visibleBefore, 2, "original question and answer should be visible before edit")
+
+	reqEdit := s.utils.uuid()
+	var edited AgentResponse
+	s.Require().Equal(http.StatusAccepted, s.client.do(http.MethodPost, "/v1/agents/sessions/"+branchSession.Id+"/responses", map[string]any{
+		"text": "bounce edit", "request_id": reqEdit, "replaces": first.Id,
+	}, &edited))
+	s.Equal(AgentResponseStatusFailed, edited.Status)
+	s.Empty(edited.Id)
+	s.Nil(edited.RewoundTo)
+
+	// The original messages and active response must remain intact (not rewound).
+	s.Equal(visibleBefore, own.Visible(channelID), "blocked edit must not rewind the channel")
+	storedResp, err := s.store.Responses.Get(s.T().Context(), s.customerID(), branchSession.Id, first.Id)
+	s.Require().NoError(err)
+	s.Nil(storedResp.RewoundAt, "original response must remain on the active path")
+}
+
+func (s *AgentModerationSuite) TestDispatchTextDoesNotDispatchBlockedMessageToWorker() {
+	own := s.giveApp(s.customerID(), 4248, "own-key-6")
+	own.SetModeration(func(text string, force bool) (string, []string) {
+		if force && strings.Contains(text, "banned dispatch") {
+			return "bounce", []string{"toxicity"}
+		}
+		return "keep", nil
+	})
+
+	worker, release := s.dispatch.Register(s.customerID(), dispatch.Registration{Capacity: 4})
+	defer release()
+
+	cfg := store.AgentConfig{
+		CustomerID: s.customerID(), Name: "dispatch-mod-" + s.utils.uuid(),
+		Mode: store.AgentModeText, Models: store.AgentModels{LLM: "en-low-latency"},
+		Dispatch: store.AgentDispatch{Text: true}, Moderation: true,
+	}
+	s.Require().NoError(s.store.AgentConfigs.Insert(s.T().Context(), &cfg))
+	opened := s.client.createSession(CreateSessionRequest{Agent: &cfg.Name})
+
+	watching := s.client.opens("/v1/agents/sessions/" + opened.Id + "/events")
+	s.T().Cleanup(func() { _ = watching.Close() })
+	cmdID := s.utils.uuid()
+	s.Require().NoError(watching.WriteJSON(frame{
+		"type": "respond", "request_id": cmdID, "text": "banned dispatch message",
+	}))
+
+	// Wait for moderation_blocked frame on the WebSocket.
+	s.Require().NoError(watching.SetReadDeadline(time.Now().Add(settleFor)))
+	for {
+		var received map[string]any
+		s.Require().NoError(watching.ReadJSON(&received))
+		if received["type"] == "moderation_blocked" {
+			s.Equal("user", received["role"])
+			s.Equal(cmdID, received["request_id"])
+			break
+		}
+	}
+
+	// Worker must NEVER receive the blocked message.
+	select {
+	case msg := <-worker.Messages():
+		s.Fail("dispatch worker must not receive a moderation-blocked message", "got: %+v", msg)
+	case <-time.After(150 * time.Millisecond):
+	}
 }

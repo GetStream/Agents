@@ -246,6 +246,10 @@ func (s *Server) createResponse(ctx context.Context, request *createResponseRequ
 			told += "\n\n" + note
 		}
 		responseID, err = found.Respond(ctx, told, parts, asked, parts[:len(images)]...)
+		if errors.Is(err, session.ErrModerationBlocked) {
+			blocked = true
+			err = nil
+		}
 	}
 	if err != nil {
 		return nil, refusedResponse(err)
@@ -306,6 +310,10 @@ func (s *Server) branchResponse(ctx context.Context, id string, body CreateRespo
 			return nil, refused
 		}
 		return nil, refusedResponse(err)
+	}
+	if branched.Blocked {
+		return &createResponseResponse{Body: AgentResponse{SessionId: found.ID(), Status: AgentResponseStatusFailed,
+			CreatedAt: time.Now().UTC()}}, nil
 	}
 	if branched.ResponseID == "" {
 		// A retry of a request already taken, or a turn with no name: answered as a duplicate

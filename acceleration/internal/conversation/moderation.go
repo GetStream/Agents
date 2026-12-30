@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	getstream "github.com/GetStream/getstream-go/v5"
 )
@@ -128,6 +129,106 @@ func moderationLabels(mod *getstream.ModerationV2Response) []string {
 	}
 	if mod.PlatformCircumvented != nil && *mod.PlatformCircumvented {
 		add("platform_circumvention")
+	}
+	slices.Sort(labels)
+	return labels
+}
+
+// PrecheckModeration checks text against Stream Moderation's chat:agent policy in test mode
+// before a destructive branch rewind. When moderation is disabled, or when the check allows
+// the text (or is unavailable, leaving SendMessage's force_moderation as the authoritative
+// check), blocked is false. When the policy blocks the text, the command is recorded as
+// blocked, ModerationBlocked is emitted, and blocked is true so the caller skips the rewind.
+func (c *Conversation) PrecheckModeration(ctx context.Context, id, text, clientID string) (CommandReceipt, bool, error) {
+	if !c.isModerated() {
+		return CommandReceipt{}, false, nil
+	}
+	c.mu.Lock()
+	if !c.active {
+		c.mu.Unlock()
+		return CommandReceipt{}, false, nil
+	}
+	author := c.userAuthor()
+	cid := c.data.CID
+	customer := c.data.Customer
+	c.mu.Unlock()
+
+	if ctx == nil {
+		ctx = c.ctx
+	}
+	client, err := c.chat(ctx)
+	if err != nil {
+		return CommandReceipt{}, false, nil
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	resp, err := client.Moderation().Check(checkCtx, &getstream.CheckRequest{
+		EntityID:        id,
+		EntityType:      "stream:chat:v1:message",
+		EntityCreatorID: author,
+		ConfigKey:       getstream.PtrTo("chat:agent"),
+		TestMode:        getstream.PtrTo(true),
+		ModerationPayload: &getstream.ModerationPayload{
+			Texts: []string{text},
+		},
+		Options: map[string]any{"force_sync": true},
+	})
+	if err != nil || resp == nil {
+		return CommandReceipt{}, false, nil
+	}
+	action := strings.ToLower(strings.TrimSpace(resp.Data.RecommendedAction))
+	if action != "bounce" && action != "remove" {
+		return CommandReceipt{}, false, nil
+	}
+	labels := checkResponseLabels(resp.Data)
+	digest := commandDigest(text, nil, nil)
+	if !validClientID.MatchString(clientID) {
+		clientID = ""
+	}
+	receipt := CommandReceipt{CommandID: id, UserMessageID: id, State: "failed", Blocked: true}
+	c.mu.Lock()
+	if c.data.Commands == nil {
+		c.data.Commands = map[string]commandRecord{}
+	}
+	c.data.Commands[id] = commandRecord{CommandReceipt: receipt, Digest: digest, Initiator: c.data.Owner, ClientID: clientID}
+	c.mu.Unlock()
+	c.service.logger.Info("an edited user message Stream Moderation blocked is not rewound",
+		"app_id", customer, "cid", cid, "message", id, "action", action)
+	c.notifyModerationBlocked(ModerationBlocked{
+		CID:       cid,
+		MessageID: id,
+		CommandID: id,
+		Role:      "user",
+		Action:    action,
+		Labels:    labels,
+	})
+	return receipt, true, nil
+}
+
+func checkResponseLabels(resp getstream.CheckResponse) []string {
+	if resp.Item == nil {
+		return nil
+	}
+	seen := map[string]struct{}{}
+	var labels []string
+	add := func(label string) {
+		label = strings.TrimSpace(label)
+		if label == "" {
+			return
+		}
+		if _, ok := seen[label]; ok {
+			return
+		}
+		seen[label] = struct{}{}
+		labels = append(labels, label)
+	}
+	for _, flag := range resp.Item.Flags {
+		for _, l := range flag.Labels {
+			add(l)
+		}
+		if len(flag.Labels) == 0 && flag.Reason != nil {
+			add(*flag.Reason)
+		}
 	}
 	slices.Sort(labels)
 	return labels

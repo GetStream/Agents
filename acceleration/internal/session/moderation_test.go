@@ -117,3 +117,105 @@ func (s *SessionSuite) TestRespondCommandWithModerationDisabledNeverSendsForceMo
 		}
 	}
 }
+
+func (s *SessionSuite) TestRespondUnkeyedReturnsErrModerationBlockedWhenBounced() {
+	chat := chattest.NewServer(s.T())
+	chat.SetModeration(func(text string, force bool) (string, []string) {
+		if force && strings.Contains(text, "blocked unkeyed") {
+			return "bounce", []string{"harassment"}
+		}
+		return "keep", nil
+	})
+	service := persistent.NewForChat(chat.Client)
+	s.T().Cleanup(service.Close)
+	s.conversations = service
+	s.gated = newGatedLLM()
+	s.manages()
+
+	created, err := s.manager.Create(s.ctx, Spec{
+		Origin:              OriginBackend,
+		CustomerID:          "acme",
+		Text:                true,
+		PersistConversation: true,
+		Moderation:          true,
+		LLMTarget:           "en-low-latency",
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = created.Close() })
+
+	responseID, err := created.Respond(s.ctx, "blocked unkeyed message", nil, options.LLM{})
+	s.Empty(responseID)
+	s.ErrorIs(err, ErrModerationBlocked)
+}
+
+func (s *SessionSuite) TestAwaitCommandDoesNotTrackBlockedCommand() {
+	chat := chattest.NewServer(s.T())
+	chat.SetModeration(func(text string, force bool) (string, []string) {
+		if force && strings.Contains(text, "blocked dispatch") {
+			return "bounce", []string{"harassment"}
+		}
+		return "keep", nil
+	})
+	service := persistent.NewForChat(chat.Client)
+	s.T().Cleanup(service.Close)
+	s.conversations = service
+	s.gated = newGatedLLM()
+	s.manages()
+
+	created, err := s.manager.Create(s.ctx, Spec{
+		Origin:              OriginBackend,
+		CustomerID:          "acme",
+		Text:                true,
+		PersistConversation: true,
+		Moderation:          true,
+		DispatchText:        true,
+		LLMTarget:           "en-low-latency",
+		Caller:              routing.Caller{UserID: "employee-1"},
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = created.Close() })
+
+	receipt, err := created.AwaitCommand(s.ctx, "cmd-dispatch-blocked", "blocked dispatch text", "")
+	s.Require().NoError(err)
+	s.True(receipt.Blocked)
+	s.NotContains(created.awaiting, "cmd-dispatch-blocked", "blocked command must not be added to awaiting")
+}
+
+func (s *SessionSuite) TestMaskedUserTextIsPassedToLLM() {
+	chat := chattest.NewServer(s.T())
+	chat.SetModerationMask(func(text string, force bool) (string, string, []string) {
+		if force && strings.Contains(text, "secret-token") {
+			return "mask", strings.ReplaceAll(text, "secret-token", "[REDACTED]"), []string{"pii"}
+		}
+		return "", "", nil
+	})
+	service := persistent.NewForChat(chat.Client)
+	s.T().Cleanup(service.Close)
+	s.conversations = service
+	s.gated = newGatedLLM()
+	s.manages()
+
+	created, err := s.manager.Create(s.ctx, Spec{
+		Origin:              OriginBackend,
+		CustomerID:          "acme",
+		Text:                true,
+		PersistConversation: true,
+		Moderation:          true,
+		LLMTarget:           "en-low-latency",
+		Caller:              routing.Caller{UserID: "employee-1"},
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = created.Close() })
+
+	s.gated.answers(1)
+	receipt, _, err := created.RespondCommand(s.ctx, "cmd-mask-llm", "please check secret-token", "", nil, options.LLM{})
+	s.Require().NoError(err)
+	s.False(receipt.Blocked)
+
+	select {
+	case asked := <-s.gated.entered:
+		s.Equal("please check [REDACTED]", asked, "LLM must receive Stream Chat's masked text")
+	case <-time.After(5 * time.Second):
+		s.FailNow("LLM was not called")
+	}
+}

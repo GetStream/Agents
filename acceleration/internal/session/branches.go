@@ -108,6 +108,10 @@ func (s *Session) Edit(ctx context.Context, id, responseID, text, clientID strin
 func (s *Session) Activate(ctx context.Context, responseID string) (Activated, error) {
 	s.commandMu.Lock()
 	defer s.commandMu.Unlock()
+	return s.activateLocked(ctx, responseID)
+}
+
+func (s *Session) activateLocked(ctx context.Context, responseID string) (Activated, error) {
 	if err := s.refuseBranches(ctx); err != nil {
 		return Activated{}, err
 	}
@@ -336,6 +340,15 @@ func (s *Session) branch(ctx context.Context, id, responseID, text, clientID str
 	if err != nil {
 		return Branched{}, err
 	}
+	if edit {
+		if preReceipt, blocked, preErr := s.persisted.PrecheckModeration(ctx, id, text, clientID); preErr == nil && blocked {
+			s.events.Publish(preReceipt)
+			return Branched{CommandReceipt: preReceipt, ParentResponseID: turn.ParentResponseID, QuestionResponseID: turn.QuestionResponseID}, nil
+		}
+	}
+	s.turnsMu.Lock()
+	prevLeaf := s.leaf
+	s.turnsMu.Unlock()
 	outcome, err := s.persisted.Rewind(reading, rewind)
 	if err != nil {
 		if outcome, err = s.settle(reading, rewind, nil, err); err != nil {
@@ -372,8 +385,6 @@ func (s *Session) branch(ctx context.Context, id, responseID, text, clientID str
 	if err := s.moveActivePath(ctx, replaced.ParentResponseID, outcome.Switch); err != nil {
 		return Branched{}, err
 	}
-	s.current().ForgetTurns(forgetting)
-	s.countRanges(ctx, rewind.Kind)
 
 	var receipt persistent.CommandReceipt
 	if edit {
@@ -395,7 +406,21 @@ func (s *Session) branch(ctx context.Context, id, responseID, text, clientID str
 	}
 	branched.Index, branched.Count = max(place.Index, 1), max(place.Count, 1)
 	if receipt.Blocked {
+		// Restore the previous active branch if SendMessage blocked after Rewind (fallback
+		// when PrecheckModeration could not catch the block before Rewind).
+		if outcome.Rewound && prevLeaf != "" {
+			if _, restoreErr := s.activateLocked(ctx, prevLeaf); restoreErr != nil {
+				s.logger.Warn("could not restore previous branch after moderated edit was blocked",
+					"session", s.id, "leaf", prevLeaf, "error", restoreErr)
+			}
+		}
+		branched.Rewound = false
 		return branched, nil
+	}
+	s.current().ForgetTurns(forgetting)
+	s.countRanges(ctx, rewind.Kind)
+	if edit && receipt.ModeratedText != "" {
+		prompt = receipt.ModeratedText
 	}
 
 	s.claim(turn)

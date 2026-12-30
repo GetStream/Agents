@@ -55,6 +55,8 @@ func (c Test) Handle(ctx context.Context, in *payload.TestInput) (*payload.TestO
 	}
 	result, err := moderator.Test(ctx, c.Deps.Stream(), identity.AppID, config.Moderation, text)
 	if err != nil {
+		c.Deps.Logger().WarnContext(ctx, "could not run Stream Moderation test check",
+			"app_id", identity.AppID, "config_id", config.ID, "error", err)
 		return nil, errModerationUnavailable
 	}
 	return &payload.TestOutput{Body: payload.FromTestResult(result)}, nil

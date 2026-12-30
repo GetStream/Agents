@@ -669,7 +669,7 @@ func (s *Server) applyCommand(
 			}
 			return true
 		}
-		if _, err := found.Respond(routing.WithClient(routing.WithCaller(ctx, sender), client), command.Text, images, options.LLM{}, images...); err != nil {
+		if _, err := found.Respond(routing.WithClient(routing.WithCaller(ctx, sender), client), command.Text, images, options.LLM{}, images...); err != nil && !errors.Is(err, session.ErrModerationBlocked) {
 			found.Report(refusedResponse(err), "llm")
 		}
 

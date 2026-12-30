@@ -1,7 +1,6 @@
 package conversation
 
 import (
-	"context"
 	"net/http"
 	"strings"
 	"sync"
@@ -35,7 +34,7 @@ func (s *ModerationSuite) SetupTest() {
 	s.service = NewForChat(s.chat.Client)
 	s.T().Cleanup(s.service.Close)
 	s.channel = "mod-" + uuid.NewString()
-	conv, _, _, err := s.service.CreateInApp(context.Background(), 0, "customer", "agent", "agent:"+s.channel, "user-1", "", nil, "")
+	conv, _, _, err := s.service.CreateInApp(s.T().Context(), 0, "customer", "agent", "agent:"+s.channel, "user-1", "", nil, "")
 	s.Require().NoError(err)
 	s.conv = conv
 	s.blocked = nil
@@ -160,7 +159,7 @@ func (s *ModerationSuite) TestBouncedUserMessageCreatesNoAssistantPlaceholderAnd
 func (s *ModerationSuite) openThreadConversation() (*Conversation, string) {
 	threadChannel := ThreadChannelPrefix + uuid.NewString()
 	threadCID := "agent:" + threadChannel
-	ctx := RouterOpensThread(context.Background(), threadCID)
+	ctx := RouterOpensThread(s.T().Context(), threadCID)
 	_, err := s.chat.Client.Chat().GetOrCreateChannel(ctx, "agent", threadChannel, &getstream.GetOrCreateChannelRequest{
 		Data: &getstream.ChannelInput{
 			CreatedByID: getstream.PtrTo("user-1"),
@@ -282,4 +281,137 @@ func (s *ModerationSuite) TestRemovedFinalAssistantReplySuppressesFinishedReplyA
 	s.Equal("remove", blocked[0].Action)
 	s.Equal([]string{"hate_speech"}, blocked[0].Labels)
 	blockedMu.Unlock()
+}
+
+func (s *ModerationSuite) TestPostModeratesFinishedAssistantReplyAndSkipsFinishedReplyWhenBlocked() {
+	_, threadCID := s.openThreadConversation()
+
+	var finished []FinishedReply
+	var finishedMu sync.Mutex
+	s.service.OnFinishedReply(func(reply FinishedReply) {
+		finishedMu.Lock()
+		defer finishedMu.Unlock()
+		finished = append(finished, reply)
+	})
+
+	s.chat.SetModeration(func(text string, force bool) (string, []string) {
+		if force && strings.Contains(text, "unsafe image caption") {
+			return "bounce", []string{"toxicity"}
+		}
+		return "keep", nil
+	})
+
+	// Moderated Post that gets bounced must send force_moderation: true and skip FinishedReply.
+	err := s.service.Post(s.T().Context(), "customer", 0, threadCID, "agent", "post-blocked", time.Now().UTC(), "unsafe image caption", nil, true)
+	s.Require().NoError(err)
+
+	finishedMu.Lock()
+	s.Empty(finished, "bounced Service.Post must not fire FinishedReply")
+	finishedMu.Unlock()
+
+	var sawForced bool
+	for _, req := range s.chat.Requests(s.chat.Key) {
+		if req.Method == http.MethodPost && strings.HasSuffix(req.Path, "/message") && req.Text == "unsafe image caption" {
+			sawForced = req.ForceModeration
+		}
+	}
+	s.True(sawForced, "moderated Service.Post must set force_moderation: true")
+
+	// Unmoderated Post bypasses force_moderation and fires FinishedReply.
+	err = s.service.Post(s.T().Context(), "customer", 0, threadCID, "agent", "post-unmod", time.Now().UTC(), "unsafe image caption", nil, false)
+	s.Require().NoError(err)
+	finishedMu.Lock()
+	s.Require().Len(finished, 1)
+	s.Equal("post-unmod", finished[0].MessageID)
+	finishedMu.Unlock()
+}
+
+func (s *ModerationSuite) TestAlreadyWrittenRetryRecoversModeratedCommandWithNewStartedAt() {
+	s.conv.Moderate(true)
+
+	// 1. Pre-store an allowed user message under cmd-retry with an earlier StartedAt (simulating a
+	// previous SendMessage that landed on Stream Chat before its HTTP response timed out).
+	earlier := time.Now().UTC().Add(-2 * time.Second)
+	u := Message{
+		ID: "cmd-retry-ok", CommandID: "cmd-retry-ok", Role: "user", Text: "hello retry",
+		State: "completed", StartedAt: earlier, StateStartedAt: earlier, FinishedAt: &earlier, Tools: []Tool{},
+	}
+	_, blocked, err := s.conv.sendWith(s.T().Context(), s.chat.Client, operation{Message: u, Create: true, Author: "user-1"}, false, nil)
+	s.Require().NoError(err)
+	s.Nil(blocked)
+
+	// Retry via BeginCommandWithTurnCtx creates a fresh StartedAt and hits AlreadyWritten;
+	// recovery must match on CommandID and succeed idempotently.
+	receipt, err := s.conv.BeginCommandWithTurnCtx(s.T().Context(), Turn{}, "cmd-retry-ok", "hello retry", "", nil)
+	s.Require().NoError(err)
+	s.False(receipt.Blocked)
+	s.NotEmpty(receipt.AssistantMessageID)
+
+	// 2. Pre-store a removed user message under cmd-retry-removed with an earlier StartedAt.
+	s.chat.SetModeration(func(text string, force bool) (string, []string) {
+		if force && text == "remove me" {
+			return "remove", []string{"hate_speech"}
+		}
+		return "keep", nil
+	})
+	removedMsg := Message{
+		ID: "cmd-retry-removed", CommandID: "cmd-retry-removed", Role: "user", Text: "remove me",
+		State: "completed", StartedAt: earlier, StateStartedAt: earlier, FinishedAt: &earlier, Tools: []Tool{},
+	}
+	_, blocked, err = s.conv.sendWith(s.T().Context(), s.chat.Client, operation{Message: removedMsg, Create: true, Author: "user-1"}, false, nil)
+	s.Require().NoError(err)
+	s.Require().NotNil(blocked)
+
+	// Finish the earlier turn so the conversation is idle for the next command.
+	s.conv.Observe(agent.Responded{})
+	s.drained()
+
+	// Retry via BeginCommandWithTurnCtx hits AlreadyWritten on the removed message and must detect Blocked.
+	removedReceipt, err := s.conv.BeginCommandWithTurnCtx(s.T().Context(), Turn{}, "cmd-retry-removed", "remove me", "", nil)
+	s.Require().NoError(err)
+	s.True(removedReceipt.Blocked)
+	s.Equal("failed", removedReceipt.State)
+	s.Empty(removedReceipt.AssistantMessageID)
+}
+
+func (s *ModerationSuite) TestMaskedTextFromStreamModerationIsPropagated() {
+	threadConv, threadCID := s.openThreadConversation()
+
+	var finished []FinishedReply
+	var finishedMu sync.Mutex
+	s.service.OnFinishedReply(func(reply FinishedReply) {
+		finishedMu.Lock()
+		defer finishedMu.Unlock()
+		finished = append(finished, reply)
+	})
+
+	s.chat.SetModerationMask(func(text string, force bool) (string, string, []string) {
+		if force && strings.Contains(text, "123-45-6789") {
+			return "mask", strings.ReplaceAll(text, "123-45-6789", "***"), []string{"pii"}
+		}
+		return "", "", nil
+	})
+
+	// User message masked on SendMessage propagates ModeratedText on CommandReceipt.
+	receipt, err := threadConv.BeginCommandWithTurnCtx(s.T().Context(), Turn{}, "cmd-mask", "my ssn is 123-45-6789", "", nil)
+	s.Require().NoError(err)
+	s.False(receipt.Blocked)
+	s.Equal("my ssn is ***", receipt.ModeratedText)
+
+	// Assistant final reply masked on UpdateMessagePartial propagates masked text to FinishedReply.
+	threadConv.Observe(agent.ResponseDelta{Text: "echoing 123-45-6789"})
+	threadConv.Observe(agent.Responded{})
+	s.Require().Eventually(func() bool {
+		return len(s.service.pending("customer", threadCID)) == 0
+	}, 5*time.Second, 10*time.Millisecond)
+
+	s.Require().Eventually(func() bool {
+		finishedMu.Lock()
+		defer finishedMu.Unlock()
+		return len(finished) == 1
+	}, 5*time.Second, 10*time.Millisecond)
+
+	finishedMu.Lock()
+	s.Equal("echoing ***", finished[0].Text)
+	finishedMu.Unlock()
 }

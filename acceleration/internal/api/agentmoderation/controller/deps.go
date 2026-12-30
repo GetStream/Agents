@@ -3,6 +3,7 @@ package controller
 
 import (
 	"context"
+	"log/slog"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
@@ -15,6 +16,7 @@ type Deps interface {
 	Identity(ctx context.Context) (reqctx.Identity, error)
 	Store() *store.Store
 	Stream() *streamapp.Clients
+	Logger() *slog.Logger
 }
 
 var errModerationUnavailable = apierr.Unavailable("the router cannot check Stream Moderation now: try again later")

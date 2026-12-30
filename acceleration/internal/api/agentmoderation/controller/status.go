@@ -51,6 +51,8 @@ func (c GetStatus) Handle(ctx context.Context, in *payload.GetStatusInput) (*pay
 	}
 	status, err := moderator.Inspect(ctx, c.Deps.Stream(), identity.AppID, config.Moderation)
 	if err != nil {
+		c.Deps.Logger().WarnContext(ctx, "could not inspect Stream Moderation status",
+			"app_id", identity.AppID, "config_id", config.ID, "error", err)
 		return nil, errModerationUnavailable
 	}
 	return &payload.GetStatusOutput{Body: payload.FromStatus(status)}, nil

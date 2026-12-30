@@ -7,6 +7,9 @@ import (
 	"strings"
 	"time"
 
+	getstream "github.com/GetStream/getstream-go/v5"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -61,4 +64,40 @@ func (s *InboundSuite) TestModerationDisabledDoesNotSendForceModerationOnInbound
 			s.False(req.ForceModeration, "inbound SendMessage must not set force_moderation when config.Moderation is false")
 		}
 	}
+}
+
+func (s *InboundSuite) TestModerationAlreadyWrittenRemovedMessageIsStillTreatedAsBounced() {
+	s.config.Moderation = true
+	s.Require().NoError(s.store.AgentConfigs.Update(s.ctx, &s.config))
+
+	s.chat.SetModeration(func(text string, force bool) (string, []string) {
+		if force && strings.Contains(text, "removed inbound") {
+			return "remove", []string{"hate_speech"}
+		}
+		return "keep", nil
+	})
+
+	thread := s.thread("fake_line")
+	// Pre-write the inbound message under its deterministic ID with action: "remove" (simulating a
+	// previous worker attempt that landed in Stream Chat before crashing prior to committing the row).
+	msgID := inboundMessageID(thread.ChannelID, "m-mod-retry")
+	text := "removed inbound message"
+	_, err := s.chat.Client.Chat().SendMessage(s.ctx, chatlog.ChannelType, thread.ChannelID, &getstream.SendMessageRequest{
+		Message: getstream.MessageRequest{
+			ID:     &msgID,
+			Text:   &text,
+			UserID: getstream.PtrTo("user-1"),
+			Custom: map[string]any{BridgedField: true},
+		},
+		ForceModeration: new(true),
+	})
+	s.Require().NoError(err)
+
+	s.queue(thread, "m-mod-retry", text, nil)
+	handed := s.handedTo(nil)
+
+	s.Require().Eventually(func() bool {
+		return s.row(thread, "m-mod-retry").State == store.ChannelInboundDone
+	}, 5*time.Second, 10*time.Millisecond)
+	s.Empty(handed, "AlreadyWritten retry of a removed message must still be treated as bounced")
 }
