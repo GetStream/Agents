@@ -127,7 +127,8 @@ type Request struct {
 	SkipEnrich           bool
 	Set                  map[string]any
 	// Query and Body are what the request carried, for a write no other field reads, such as a
-	// mark read or delivered.
+	// mark read or delivered. Body is nil for a request refused before its body is read (a rate
+	// limit, a configured failure, an upload).
 	Query url.Values
 	Body  map[string]any
 }
@@ -882,7 +883,7 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
-	db.asked = append(db.asked, Request{Method: r.Method, Path: r.URL.Path, APIKey: r.URL.Query().Get("api_key")})
+	db.asked = append(db.asked, Request{Method: r.Method, Path: r.URL.Path, APIKey: r.URL.Query().Get("api_key"), Query: r.URL.Query()})
 	for suffix := range db.limited {
 		if strings.HasSuffix(r.URL.Path, suffix) {
 			w.Header().Set("Retry-After", "60")
@@ -921,7 +922,8 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 	asked.SkipEnrich, _ = body["skip_enrich_url"].(bool)
 	asked.Text = writtenText(body)
 	asked.Set, _ = body["set"].(map[string]any)
-	asked.Query, asked.Body = r.URL.Query(), body
+	// A copy of its own: the fake keeps maps of the body (a sent message) and adds to them.
+	_ = json.Unmarshal(raw, &asked.Body)
 	parts := strings.Split(r.URL.Path, "/")
 	result := map[string]any{}
 	switch {
