@@ -1,8 +1,8 @@
 -- +goose Up
 SET LOCAL lock_timeout = '5s';
 
--- Each column is IF NOT EXISTS: earlier versions of 20270301011230 added some of them, and a
--- database that ran one of those keeps what it added.
+-- Each column is IF NOT EXISTS: earlier versions of this branch added some of them, and a database that
+-- ran one of those keeps what it added.
 -- frozen_at and unfrozen_at are the latest freeze of the channel and the unfreeze after it, kept
 -- once it is open again, so an event Chat wrote while it was frozen is ignored however late it
 -- arrives.
