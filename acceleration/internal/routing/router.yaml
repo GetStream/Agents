@@ -43,7 +43,7 @@
 # one, and require_tools keeps a shortcut free of them. A response offering tools is also
 # failed over and hedged only to models that call them, whatever its target.
 
-hipaa_providers: [openai, vertex, turbopuffer]
+hipaa_providers: [openai, vertex, turbopuffer, typesafe]
 
 stt:
   providers:
@@ -5985,11 +5985,12 @@ search:
 # German is not refused by routing for a reason that has nothing to do with the model.
 decision_model:
   providers:
-    # Zero retention and no training are what TypeSafe's terms say for API traffic. Like
-    # every other data_policy here this is config rather than fact: it is worth re-reading
-    # their terms rather than trusting this line.
+    # Zero retention and no training are what TypeSafe's terms say for API traffic under
+    # ZDR. The client calls TypeSafe's US-pinned endpoint (https://api.us.typesafe.ai,
+    # 1.1x the global rate = $0.0462/1M input tokens), so EU-only agents stay off it.
     - provider: typesafe
       model: jev-latest
+      region: us
       description: "TypeSafe's Jev, the model the protocol was written for and every guardrail threshold here was tuned against."
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
       realtime: true

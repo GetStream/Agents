@@ -53,7 +53,51 @@ func (s *RoutingSuite) TestTheBuiltInListNamesOnlyTheVendorsThatSigned() {
 	signed, err := LoadBAAs("")
 
 	s.Require().NoError(err)
-	s.Equal(BAAs{"openai", "vertex", "turbopuffer"}, signed)
+	s.Equal(BAAs{"openai", "vertex", "turbopuffer", "typesafe"}, signed)
+}
+
+func (s *RoutingSuite) TestTypeSafeIsUnderABAAInTheUSOnly() {
+	config, err := DefaultConfig()
+	s.Require().NoError(err)
+
+	var found int
+	for _, provider := range config[DecisionModel].Providers {
+		if provider.Provider != "typesafe" {
+			continue
+		}
+		found++
+		s.True(provider.BAA, provider.Name())
+		s.Equal(pricing.RegionUS, provider.Region, provider.Name())
+	}
+	s.Equal(1, found)
+
+	registry := NewRegistry[*stubProvider]()
+	for _, provider := range config[DecisionModel].Providers {
+		registry.Register(provider.Provider, func(Spec) (*stubProvider, error) { return &stubProvider{}, nil })
+	}
+	router, err := New(Options[*stubProvider]{
+		Modality: DecisionModel,
+		Config:   config[DecisionModel],
+		Registry: registry,
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(router.Close)
+	yes := true
+	inUS, err := router.InRegion(s.ctx, "typesafe/jev-latest", pricing.RegionUS, nil)
+	s.Require().NoError(err)
+	s.True(inUS)
+
+	inEU, err := router.InRegion(s.ctx, "typesafe/jev-latest", pricing.RegionEU, nil)
+	s.Require().NoError(err)
+	s.False(inEU, "agents restricted to EU must never route to TypeSafe's US endpoint")
+
+	metUS, err := router.Meets(s.ctx, "acme", "classify-guardrail", pricing.RegionUS, options.DataPolicy{HIPAA: &yes})
+	s.Require().NoError(err)
+	s.True(metUS)
+
+	metEU, err := router.Meets(s.ctx, "acme", "classify-guardrail", pricing.RegionEU, options.DataPolicy{HIPAA: &yes})
+	s.Require().NoError(err)
+	s.False(metEU)
 }
 
 func (s *RoutingSuite) TestARequestNoVendorUnderABAACanServeIsRefused() {
