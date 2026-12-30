@@ -15,6 +15,7 @@ import (
 	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/controller"
+	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation/field"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
@@ -1790,13 +1791,22 @@ func (r *ForkSessionRequest) Validate(context.Context) error {
 // ResumeSessionRequest What a caller carrying a conversation on says about its tools, over what it ran with.
 type ResumeSessionRequest struct {
 	ToolTimeoutMs *int           `json:"tool_timeout_ms,omitempty" minimum:"0" doc:"The maximum time that the model waits for the result of a tool that the caller or a worker runs, in milliseconds. The value 0 means 30000. By default, the conversation uses its current value."`
-	Tools         *[]SessionTool `json:"tools,omitempty" doc:"The tools of the caller. They replace the tools of the conversation. With an empty list, the model gets no tools of the caller. A running conversation ignores this field. To change its tools, resume it again after it ends. By default, the conversation uses its current tools."`
+	Tools         *[]SessionTool `json:"tools,omitempty" maxItems:"64" doc:"The tools of the caller. They replace the tools of the conversation. The tools must be 64 KiB or less in total. With an empty list, the model gets no tools of the caller. A running conversation ignores this field. To change its tools, resume it again after it ends. By default, the conversation uses its current tools."`
 }
 
 func (*ResumeSessionRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
 	schema.Properties["tool_timeout_ms"].Format = ""
 	schema.Description = "The tool settings for a conversation that continues."
 	return schema
+}
+
+// Validate refuses tool parameters that exceed size or nesting limits, and requests whose
+// tools exceed the total byte limit.
+func (r *ResumeSessionRequest) Validate(context.Context) error {
+	if r.Tools == nil {
+		return nil
+	}
+	return sessionpayload.ValidateSessionTools(*r.Tools).Err()
 }
 
 type (

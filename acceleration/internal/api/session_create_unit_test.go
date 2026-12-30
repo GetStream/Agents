@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 )
 
 // A device opens a session on the models, limits, greeting, cost labels and phone line its
@@ -27,32 +29,32 @@ func TestADeviceMayNotChooseASessionsPhoneModelsOrLabels(t *testing.T) {
 		sent    CreateSessionRequest
 		refusal string
 	}{
-		"phone":            {CreateSessionRequest{Phone: &SessionPhone{Number: "+15550100"}}, "field phone can only be sent using server-side authentication"},
-		"vendor call":      {CreateSessionRequest{Phone: &SessionPhone{VendorCallId: new("v3:call")}}, "field phone can only be sent using server-side authentication"},
-		"llm":              {CreateSessionRequest{Llm: new("openai/gpt-5")}, "field llm can only be sent using server-side authentication"},
-		"stt":              {CreateSessionRequest{Stt: new("deepgram/nova-3")}, "field stt can only be sent using server-side authentication"},
-		"tts":              {CreateSessionRequest{Tts: new("cartesia/sonic-3")}, "field tts can only be sent using server-side authentication"},
-		"sts":              {CreateSessionRequest{Sts: new("openai/gpt-realtime")}, "field sts can only be sent using server-side authentication"},
-		"search":           {CreateSessionRequest{Search: new("exa/search")}, "field search can only be sent using server-side authentication"},
-		"voice":            {CreateSessionRequest{Voice: new("marin")}, "field voice can only be sent using server-side authentication"},
+		"phone":                {CreateSessionRequest{Phone: &SessionPhone{Number: "+15550100"}}, "field phone can only be sent using server-side authentication"},
+		"vendor call":          {CreateSessionRequest{Phone: &SessionPhone{VendorCallId: new("v3:call")}}, "field phone can only be sent using server-side authentication"},
+		"llm":                  {CreateSessionRequest{Llm: new("openai/gpt-5")}, "field llm can only be sent using server-side authentication"},
+		"stt":                  {CreateSessionRequest{Stt: new("deepgram/nova-3")}, "field stt can only be sent using server-side authentication"},
+		"tts":                  {CreateSessionRequest{Tts: new("cartesia/sonic-3")}, "field tts can only be sent using server-side authentication"},
+		"sts":                  {CreateSessionRequest{Sts: new("openai/gpt-realtime")}, "field sts can only be sent using server-side authentication"},
+		"search":               {CreateSessionRequest{Search: new("exa/search")}, "field search can only be sent using server-side authentication"},
+		"voice":                {CreateSessionRequest{Voice: new("marin")}, "field voice can only be sent using server-side authentication"},
 		"max_tokens":           {CreateSessionRequest{MaxTokens: new(64000)}, "field max_tokens can only be sent using server-side authentication"},
 		"max_duration_seconds": {CreateSessionRequest{MaxDurationSeconds: new(600)}, "field max_duration_seconds can only be sent using server-side authentication"},
 		"max_tool_rounds":      {CreateSessionRequest{MaxToolRounds: new(-1)}, "field max_tool_rounds can only be sent using server-side authentication"},
-		"model_overwrites": {CreateSessionRequest{ModelOverwrites: &ModelOverwrites{Thinking: new(ModelOverwritesThinking("high"))}}, "field model_overwrites can only be sent using server-side authentication"},
-		"greeting":         {CreateSessionRequest{Greeting: &Greeting{Text: "Your refund is approved."}}, "field greeting can only be sent using server-side authentication"},
-		"tags":             {CreateSessionRequest{Tags: &map[string]string{"project": "another"}}, "field tags can only be sent using server-side authentication"},
-		"empty phone":      {CreateSessionRequest{Phone: &SessionPhone{}}, "field phone can only be sent using server-side authentication"},
-		"empty llm":        {CreateSessionRequest{Llm: new("")}, "field llm can only be sent using server-side authentication"},
-		"empty stt":        {CreateSessionRequest{Stt: new("")}, "field stt can only be sent using server-side authentication"},
-		"empty tts":        {CreateSessionRequest{Tts: new("")}, "field tts can only be sent using server-side authentication"},
-		"empty sts":        {CreateSessionRequest{Sts: new("")}, "field sts can only be sent using server-side authentication"},
-		"empty search":     {CreateSessionRequest{Search: new("")}, "field search can only be sent using server-side authentication"},
-		"empty voice":      {CreateSessionRequest{Voice: new("")}, "field voice can only be sent using server-side authentication"},
-		"zero max_tokens":  {CreateSessionRequest{MaxTokens: new(0)}, "field max_tokens can only be sent using server-side authentication"},
-		"zero tool rounds": {CreateSessionRequest{MaxToolRounds: new(0)}, "field max_tool_rounds can only be sent using server-side authentication"},
-		"empty overwrites": {CreateSessionRequest{ModelOverwrites: &ModelOverwrites{}}, "field model_overwrites can only be sent using server-side authentication"},
-		"empty greeting":   {CreateSessionRequest{Greeting: &Greeting{}}, "field greeting can only be sent using server-side authentication"},
-		"empty tags":       {CreateSessionRequest{Tags: &map[string]string{}}, "field tags can only be sent using server-side authentication"},
+		"model_overwrites":     {CreateSessionRequest{ModelOverwrites: &ModelOverwrites{Thinking: new(ModelOverwritesThinking("high"))}}, "field model_overwrites can only be sent using server-side authentication"},
+		"greeting":             {CreateSessionRequest{Greeting: &Greeting{Text: "Your refund is approved."}}, "field greeting can only be sent using server-side authentication"},
+		"tags":                 {CreateSessionRequest{Tags: &map[string]string{"project": "another"}}, "field tags can only be sent using server-side authentication"},
+		"empty phone":          {CreateSessionRequest{Phone: &SessionPhone{}}, "field phone can only be sent using server-side authentication"},
+		"empty llm":            {CreateSessionRequest{Llm: new("")}, "field llm can only be sent using server-side authentication"},
+		"empty stt":            {CreateSessionRequest{Stt: new("")}, "field stt can only be sent using server-side authentication"},
+		"empty tts":            {CreateSessionRequest{Tts: new("")}, "field tts can only be sent using server-side authentication"},
+		"empty sts":            {CreateSessionRequest{Sts: new("")}, "field sts can only be sent using server-side authentication"},
+		"empty search":         {CreateSessionRequest{Search: new("")}, "field search can only be sent using server-side authentication"},
+		"empty voice":          {CreateSessionRequest{Voice: new("")}, "field voice can only be sent using server-side authentication"},
+		"zero max_tokens":      {CreateSessionRequest{MaxTokens: new(0)}, "field max_tokens can only be sent using server-side authentication"},
+		"zero tool rounds":     {CreateSessionRequest{MaxToolRounds: new(0)}, "field max_tool_rounds can only be sent using server-side authentication"},
+		"empty overwrites":     {CreateSessionRequest{ModelOverwrites: &ModelOverwrites{}}, "field model_overwrites can only be sent using server-side authentication"},
+		"empty greeting":       {CreateSessionRequest{Greeting: &Greeting{}}, "field greeting can only be sent using server-side authentication"},
+		"empty tags":           {CreateSessionRequest{Tags: &map[string]string{}}, "field tags can only be sent using server-side authentication"},
 	}
 	backend := reqctx.WithServerSide(context.Background(), true)
 	for field, refused := range fields {
@@ -95,7 +97,7 @@ func TestCreateSessionRefusesItsRequestOverHTTP(t *testing.T) {
 		`{"llm":"openai/gpt-5"}`:                           {http.StatusForbidden, codeServerSideOnly},
 		`{"timezone":"Mars/Olympus"}`:                      {http.StatusBadRequest, codeInvalidTimezone},
 		`{"llm":"openai/gpt-5","timezone":"Mars/Olympus"}`: {http.StatusForbidden, codeServerSideOnly},
-		`{"team":""}`:                                      {http.StatusBadRequest, codeValidationFailed},
+		`{"team":""}`: {http.StatusBadRequest, codeValidationFailed},
 	} {
 		request := httptest.NewRequest(http.MethodPost, "/v1/agents/sessions", strings.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
@@ -291,6 +293,41 @@ func TestDecodeSocketSessionEnforcesSchemaTags(t *testing.T) {
 	_, _, refused, malformed = decodeSocketSession(ctx, json.RawMessage(`123`))
 	require.True(t, malformed, "non-object session is a malformed start frame")
 	require.False(t, refused)
+}
+
+// A device opening a session over the audio socket is held to the same tool count, description,
+// parameters and total size limits as POST /v1/agents/sessions.
+func TestDecodeSocketSessionEnforcesToolLimits(t *testing.T) {
+	device := deviceAsking(auth.KindAuthenticated, "alice")
+	marshal := func(tools []SessionTool) json.RawMessage {
+		raw, err := json.Marshal(map[string]any{"tools": tools})
+		require.NoError(t, err)
+		return raw
+	}
+
+	tooMany := make([]SessionTool, session.MaxCallerTools+1)
+	for i := range tooMany {
+		tooMany[i] = SessionTool{Name: fmt.Sprintf("tool_%d", i), Description: "ok"}
+	}
+	overParams := map[string]any{"a": strings.Repeat("x", session.MaxCallerToolParametersBytes)}
+	// Five 14 KiB tools stay below the per-tool limit but exceed the 64 KiB session total.
+	chunk := map[string]any{"a": strings.Repeat("x", 14<<10)}
+	overTotal := make([]SessionTool, 5)
+	for i := range overTotal {
+		overTotal[i] = SessionTool{Name: fmt.Sprintf("big_%d", i), Description: "ok", Parameters: &chunk}
+	}
+
+	for name, raw := range map[string]json.RawMessage{
+		"oversized description": marshal([]SessionTool{{Name: "t", Description: strings.Repeat("a", session.MaxCallerToolDescription+1)}}),
+		"oversized parameters":  marshal([]SessionTool{{Name: "t", Description: "ok", Parameters: &overParams}}),
+		"too many tools":        marshal(tooMany),
+		"total size exceeded":   marshal(overTotal),
+	} {
+		_, failure, refused, malformed := decodeSocketSession(device, raw)
+		require.False(t, malformed, name)
+		require.True(t, refused, name)
+		require.Equal(t, codeValidationFailed, failure.Code, name)
+	}
 }
 
 // Pure floor_control and retired end_of_turn rules run in Validate before Handle (and before

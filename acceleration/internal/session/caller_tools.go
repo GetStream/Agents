@@ -1,11 +1,14 @@
 package session
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
@@ -13,6 +16,115 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
+
+const (
+	// MaxCallerTools bounds how many tools a session's caller may declare across creation,
+	// resume and AddTools, so a caller cannot inflate every turn with an unbounded tool list.
+	MaxCallerTools = 64
+	// MaxCallerToolDescription bounds one caller tool's description in characters.
+	MaxCallerToolDescription = 4096
+	// MaxCallerToolParametersBytes bounds one caller tool's JSON Schema parameters in JSON bytes.
+	MaxCallerToolParametersBytes = 16 << 10
+	// MaxCallerToolParametersDepth bounds how deeply objects and arrays may nest in one caller
+	// tool's parameters.
+	MaxCallerToolParametersDepth = 32
+	// MaxCallerToolsBytes bounds the combined byte size of all caller tools on a session,
+	// counting each tool's name, description and JSON-encoded parameters, so a caller cannot
+	// inflate every model turn by splitting large definitions across tools or AddTools calls.
+	MaxCallerToolsBytes = 64 << 10
+)
+
+// CallerToolsLimitError reports that caller-declared session tools exceed a count, length,
+// size or nesting limit.
+type CallerToolsLimitError struct {
+	Field  string
+	Reason string
+}
+
+func (e *CallerToolsLimitError) Error() string {
+	return e.Field + " " + e.Reason
+}
+
+// ParametersJSONBytes returns the JSON byte length of parameters without HTML escaping, or 0
+// when parameters is nil.
+func ParametersJSONBytes(parameters map[string]any) (int, error) {
+	if parameters == nil {
+		return 0, nil
+	}
+	// The encoder's default writes <, > and & as six bytes, so a schema would count more than it holds.
+	var encoded bytes.Buffer
+	encoder := json.NewEncoder(&encoded)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(parameters); err != nil {
+		return 0, stack.Wrap(err)
+	}
+	return encoded.Len() - 1, nil
+}
+
+// ParametersJSONDepth is how many objects and arrays nest in v, the outermost one counting as 1.
+func ParametersJSONDepth(v any) int {
+	deepest := 0
+	switch v := v.(type) {
+	case map[string]any:
+		for _, child := range v {
+			deepest = max(deepest, ParametersJSONDepth(child))
+		}
+		return deepest + 1
+	case []any:
+		for _, child := range v {
+			deepest = max(deepest, ParametersJSONDepth(child))
+		}
+		return deepest + 1
+	}
+	return 0
+}
+
+// CheckCallerTools refuses caller-declared tools that exceed the per-session count, description
+// length, parameters JSON size and depth, or total session tool size limits.
+func CheckCallerTools(tools []harness.Tool) error {
+	if len(tools) > MaxCallerTools {
+		return stack.Wrap(&CallerToolsLimitError{
+			Field:  "tools",
+			Reason: fmt.Sprintf("must have %d items or fewer", MaxCallerTools),
+		})
+	}
+	total := 0
+	for i, tool := range tools {
+		if utf8.RuneCountInString(tool.Description) > MaxCallerToolDescription {
+			return stack.Wrap(&CallerToolsLimitError{
+				Field:  fmt.Sprintf("tools[%d].description", i),
+				Reason: fmt.Sprintf("must have %d characters or fewer", MaxCallerToolDescription),
+			})
+		}
+		paramBytes, err := ParametersJSONBytes(tool.Parameters)
+		if err != nil {
+			return stack.Wrap(&CallerToolsLimitError{
+				Field:  fmt.Sprintf("tools[%d].parameters", i),
+				Reason: "must be valid JSON",
+			})
+		}
+		if paramBytes > MaxCallerToolParametersBytes {
+			return stack.Wrap(&CallerToolsLimitError{
+				Field:  fmt.Sprintf("tools[%d].parameters", i),
+				Reason: fmt.Sprintf("must be %d bytes or less as JSON", MaxCallerToolParametersBytes),
+			})
+		}
+		if tool.Parameters != nil && ParametersJSONDepth(tool.Parameters) > MaxCallerToolParametersDepth {
+			return stack.Wrap(&CallerToolsLimitError{
+				Field:  fmt.Sprintf("tools[%d].parameters", i),
+				Reason: fmt.Sprintf("must have %d levels or fewer", MaxCallerToolParametersDepth),
+			})
+		}
+		total += len(tool.Name) + len(tool.Description) + paramBytes
+	}
+	if total > MaxCallerToolsBytes {
+		return stack.Wrap(&CallerToolsLimitError{
+			Field:  "tools",
+			Reason: fmt.Sprintf("must be %d bytes or less in total", MaxCallerToolsBytes),
+		})
+	}
+	return nil
+}
 
 // ErrToolTaken is a tool named as one the session offers that is not its caller's: the
 // router's own, a connector's, a worker's or another agent's.
@@ -41,6 +153,9 @@ func (s *Session) AddTools(ctx context.Context, tools []harness.Tool) error {
 				return nil, stack.Wrap(fmt.Errorf("%w %q", ErrCallerHasTool, quote.Value(tool.Name)))
 			}
 			next = append(next, tool)
+		}
+		if err := CheckCallerTools(next); err != nil {
+			return nil, err
 		}
 		return next, nil
 	}, func(added map[string]bool) {

@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -645,4 +646,224 @@ func (s *SessionToolsSuite) TestASessionTheRouterLetGoOfListsWhatItWasOffered() 
 func (s *SessionToolsSuite) TestASessionTheRouterDoesNotHoldHasNoToolsToList() {
 	s.Equal(http.StatusNotFound,
 		s.serverClient.do(http.MethodGet, "/v1/agents/sessions/"+s.utils.uuid()+"/tools", nil, nil))
+}
+
+// sessionToolParamsOfBytes returns a JSON Schema map whose unescaped JSON size is exactBytes (must be >= 8).
+func sessionToolParamsOfBytes(exactBytes int) *map[string]any {
+	params := map[string]any{"a": strings.Repeat("x", exactBytes-8)}
+	return &params
+}
+
+func (s *SessionToolsSuite) TestADeviceToolWithAnOversizedDescriptionIsRefusedOnCreate() {
+	atLimit := textSession(nil)
+	atLimit.Tools = &[]SessionTool{{
+		Name: "describe", Description: strings.Repeat("é", session.MaxCallerToolDescription),
+	}}
+	s.Equal(http.StatusCreated, s.client.do(http.MethodPost, "/v1/agents/sessions", atLimit, nil))
+
+	overLimit := textSession(nil)
+	overLimit.Tools = &[]SessionTool{{
+		Name: "describe", Description: strings.Repeat("a", session.MaxCallerToolDescription+1),
+	}}
+	status, failure := s.client.failureDetail(http.MethodPost, "/v1/agents/sessions", overLimit)
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(codeValidationFailed, failure.Code)
+	s.Contains(failure.ExceptionFields, "tools.0.description")
+}
+
+func (s *SessionToolsSuite) TestADeviceToolWithOversizedParametersIsRefusedOnCreate() {
+	atLimit := textSession(nil)
+	atLimit.Tools = &[]SessionTool{{
+		Name: "search", Description: "Search records.",
+		Parameters: sessionToolParamsOfBytes(session.MaxCallerToolParametersBytes),
+	}}
+	s.Equal(http.StatusCreated, s.client.do(http.MethodPost, "/v1/agents/sessions", atLimit, nil))
+
+	overLimit := textSession(nil)
+	overLimit.Tools = &[]SessionTool{{
+		Name: "search", Description: "Search records.",
+		Parameters: sessionToolParamsOfBytes(session.MaxCallerToolParametersBytes + 1),
+	}}
+	status, failure := s.client.failureDetail(http.MethodPost, "/v1/agents/sessions", overLimit)
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(codeValidationFailed, failure.Code)
+	s.Equal(fmt.Sprintf("must be %d bytes or less as JSON", session.MaxCallerToolParametersBytes),
+		failure.ExceptionFields["tools.0.parameters"])
+}
+
+func (s *SessionToolsSuite) TestADeviceToolWithDeeplyNestedParametersIsRefusedOnCreate() {
+	atLimit := textSession(nil)
+	atLimitParams := map[string]any{"a": nested(session.MaxCallerToolParametersDepth-1, false)}
+	atLimit.Tools = &[]SessionTool{{Name: "deep", Description: "Nested schema.", Parameters: &atLimitParams}}
+	s.Equal(http.StatusCreated, s.client.do(http.MethodPost, "/v1/agents/sessions", atLimit, nil))
+
+	overLimit := textSession(nil)
+	overLimitParams := map[string]any{"a": nested(session.MaxCallerToolParametersDepth, false)}
+	overLimit.Tools = &[]SessionTool{{Name: "deep", Description: "Nested schema.", Parameters: &overLimitParams}}
+	status, failure := s.client.failureDetail(http.MethodPost, "/v1/agents/sessions", overLimit)
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(codeValidationFailed, failure.Code)
+	s.Equal(fmt.Sprintf("must have %d levels or fewer", session.MaxCallerToolParametersDepth),
+		failure.ExceptionFields["tools.0.parameters"])
+}
+
+func (s *SessionToolsSuite) TestADeviceSendingTooManyToolsIsRefusedOnCreate() {
+	tools := make([]SessionTool, session.MaxCallerTools)
+	for i := range tools {
+		tools[i] = SessionTool{Name: fmt.Sprintf("tool_%d", i), Description: "A small tool."}
+	}
+	atLimit := textSession(nil)
+	atLimit.Tools = &tools
+	s.Equal(http.StatusCreated, s.client.do(http.MethodPost, "/v1/agents/sessions", atLimit, nil))
+
+	over := append(tools, SessionTool{Name: "tool_over", Description: "One too many."})
+	overLimit := textSession(nil)
+	overLimit.Tools = &over
+	status, failure := s.client.failureDetail(http.MethodPost, "/v1/agents/sessions", overLimit)
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(codeValidationFailed, failure.Code)
+	s.Contains(failure.ExceptionFields, "tools")
+}
+
+func (s *SessionToolsSuite) TestADeviceSendingToolsExceedingTotalSizeIsRefusedOnCreate() {
+	tools := make([]SessionTool, 5)
+	for i := range tools {
+		tools[i] = SessionTool{
+			Name:        fmt.Sprintf("big_%d", i),
+			Description: "Under the per-tool cap, over the session total.",
+			Parameters:  sessionToolParamsOfBytes(14 << 10),
+		}
+	}
+	request := textSession(nil)
+	request.Tools = &tools
+
+	status, failure := s.client.failureDetail(http.MethodPost, "/v1/agents/sessions", request)
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(codeValidationFailed, failure.Code)
+	s.Equal(fmt.Sprintf("must be %d bytes or less in total", session.MaxCallerToolsBytes),
+		failure.ExceptionFields["tools"])
+}
+
+func (s *SessionToolsSuite) TestADeviceAddingOversizedToolDescriptionOrParametersIsRefused() {
+	opened := s.client.createSession(textSession(nil))
+
+	status, failure := s.client.failureDetail(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/tools",
+		AddSessionToolsRequest{Tools: []SessionTool{{
+			Name: "big_desc", Description: strings.Repeat("a", session.MaxCallerToolDescription+1),
+		}}})
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(codeValidationFailed, failure.Code)
+	s.Contains(failure.ExceptionFields, "tools.0.description")
+
+	status, failure = s.client.failureDetail(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/tools",
+		AddSessionToolsRequest{Tools: []SessionTool{{
+			Name: "big_params", Description: "ok",
+			Parameters: sessionToolParamsOfBytes(session.MaxCallerToolParametersBytes + 1),
+		}}})
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(codeValidationFailed, failure.Code)
+	s.Equal(fmt.Sprintf("must be %d bytes or less as JSON", session.MaxCallerToolParametersBytes),
+		failure.ExceptionFields["tools.0.parameters"])
+}
+
+func (s *SessionToolsSuite) TestADeviceCannotExceedTotalToolCountAcrossAddSessionToolsCalls() {
+	initial := make([]SessionTool, 40)
+	for i := range initial {
+		initial[i] = SessionTool{Name: fmt.Sprintf("tool_%d", i), Description: "ok"}
+	}
+	request := textSession(nil)
+	request.Tools = &initial
+	opened := s.client.createSession(request)
+
+	second := make([]SessionTool, session.MaxCallerTools-len(initial))
+	for i := range second {
+		second[i] = SessionTool{Name: fmt.Sprintf("tool_%d", len(initial)+i), Description: "ok"}
+	}
+	s.Require().Equal(http.StatusNoContent, s.addTools(s.client, opened.Id, second...))
+
+	status, failure := s.client.failureDetail(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/tools",
+		AddSessionToolsRequest{Tools: []SessionTool{{Name: "tool_over", Description: "ok"}}})
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(codeValidationFailed, failure.Code)
+	s.Equal(fmt.Sprintf("must have %d items or fewer", session.MaxCallerTools), failure.ExceptionFields["tools"])
+	s.NotContains(s.toolSourcesAs(s.serverClient.actingFor(s.client), opened.Id), "tool_over")
+
+	// Removing one tool frees a slot so adding one succeeds.
+	s.Require().Equal(http.StatusNoContent, s.client.do(http.MethodDelete,
+		"/v1/agents/sessions/"+opened.Id+"/tools/tool_0", nil, nil))
+	s.Equal(http.StatusNoContent, s.addTools(s.client, opened.Id, SessionTool{Name: "tool_replacement", Description: "ok"}))
+}
+
+func (s *SessionToolsSuite) TestADeviceCannotExceedTotalToolSizeAcrossAddSessionToolsCalls() {
+	initial := make([]SessionTool, 3)
+	for i := range initial {
+		initial[i] = SessionTool{
+			Name:        fmt.Sprintf("chunk_%d", i),
+			Description: "ok",
+			Parameters:  sessionToolParamsOfBytes(15 << 10),
+		}
+	}
+	request := textSession(nil)
+	request.Tools = &initial
+	opened := s.client.createSession(request)
+
+	// A fourth 15 KiB tool fits within the 64 KiB session total (~60 KiB).
+	s.Require().Equal(http.StatusNoContent, s.addTools(s.client, opened.Id, SessionTool{
+		Name: "chunk_3", Description: "ok", Parameters: sessionToolParamsOfBytes(15 << 10),
+	}))
+
+	// A fifth 10 KiB tool pushes the session past 64 KiB and is refused without dropping prior tools.
+	status, failure := s.client.failureDetail(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/tools",
+		AddSessionToolsRequest{Tools: []SessionTool{{
+			Name: "chunk_4", Description: "ok", Parameters: sessionToolParamsOfBytes(10 << 10),
+		}}})
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(codeValidationFailed, failure.Code)
+	s.Equal(fmt.Sprintf("must be %d bytes or less in total", session.MaxCallerToolsBytes), failure.ExceptionFields["tools"])
+	sources := s.toolSourcesAs(s.serverClient.actingFor(s.client), opened.Id)
+	s.Equal("session", sources["chunk_3"])
+	s.NotContains(sources, "chunk_4")
+}
+
+func (s *SessionToolsSuite) TestADeviceSendingOversizedToolsOnResumeIsRefused() {
+	opened := s.client.createSession(textSession(nil))
+
+	status, failure := s.client.failureDetail(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume",
+		ResumeSessionRequest{Tools: &[]SessionTool{{
+			Name: "big_desc", Description: strings.Repeat("a", session.MaxCallerToolDescription+1),
+		}}})
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(codeValidationFailed, failure.Code)
+	s.Contains(failure.ExceptionFields, "tools.0.description")
+
+	status, failure = s.client.failureDetail(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume",
+		ResumeSessionRequest{Tools: &[]SessionTool{{
+			Name: "big_params", Description: "ok",
+			Parameters: sessionToolParamsOfBytes(session.MaxCallerToolParametersBytes + 1),
+		}}})
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(codeValidationFailed, failure.Code)
+	s.Equal(fmt.Sprintf("must be %d bytes or less as JSON", session.MaxCallerToolParametersBytes),
+		failure.ExceptionFields["tools.0.parameters"])
+
+	tooMany := make([]SessionTool, session.MaxCallerTools+1)
+	for i := range tooMany {
+		tooMany[i] = SessionTool{Name: fmt.Sprintf("tool_%d", i), Description: "ok"}
+	}
+	status, failure = s.client.failureDetail(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume",
+		ResumeSessionRequest{Tools: &tooMany})
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(codeValidationFailed, failure.Code)
+	s.Contains(failure.ExceptionFields, "tools")
+
+	overTotal := make([]SessionTool, 5)
+	for i := range overTotal {
+		overTotal[i] = SessionTool{Name: fmt.Sprintf("big_%d", i), Description: "ok", Parameters: sessionToolParamsOfBytes(14 << 10)}
+	}
+	status, failure = s.client.failureDetail(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume",
+		ResumeSessionRequest{Tools: &overTotal})
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(codeValidationFailed, failure.Code)
+	s.Equal(fmt.Sprintf("must be %d bytes or less in total", session.MaxCallerToolsBytes),
+		failure.ExceptionFields["tools"])
 }

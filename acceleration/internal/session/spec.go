@@ -783,6 +783,9 @@ func (s *Spec) Normalize() error {
 			return routing.Refused(err)
 		}
 	}
+	if err := CheckCallerTools(s.Tools); err != nil {
+		return routing.Refused(err)
+	}
 	if err := (harness.Tools{Tools: s.Tools}).Validate(); err != nil {
 		return routing.Refused(err)
 	}
