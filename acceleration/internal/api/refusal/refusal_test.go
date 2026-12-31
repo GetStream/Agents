@@ -309,8 +309,6 @@ func (s *RefusalSuite) TestTheSharedAnswersKeepTheirWords() {
 		"maximum concurrent sessions reached for this agent; try again later", "")
 }
 
-// Defect: RefusedRequest gets a new refusal and session.FailureCode does not. The error frame
-// then has the code of the refusal, and the stored turn has internal_error.
 func (s *RefusalSuite) TestCallerToolsLimitErrorIsAnsweredAsValidationFailed() {
 	err := routing.Refused(&session.CallerToolsLimitError{
 		Field:  "tools[0].description",
@@ -326,6 +324,8 @@ func (s *RefusalSuite) TestCallerToolsLimitErrorIsAnsweredAsValidationFailed() {
 	s.Equal(errcode.ValidationFailed, session.FailureCode(err))
 }
 
+// Defect: RefusedRequest gets a new refusal and session.FailureCode does not. The error frame
+// then has the code of the refusal, and the stored turn has internal_error.
 func (s *RefusalSuite) TestFailureCodeKnowsEachErrorThatRefusedRequestRefuses() {
 	files := token.NewFileSet()
 	parse := func(name string) *ast.File {

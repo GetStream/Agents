@@ -173,9 +173,12 @@ var ErrNoCallerTool = errors.New("session: the session's caller has no tool by t
 // in progress and every call in flight to finish (agent.SetTools), and the model is offered
 // them from the next turn.
 func (s *Session) AddTools(ctx context.Context, tools []harness.Tool) error {
-	// s.spec.Origin is immutable after creation; read the field directly instead of copying
-	// s.spec by value (whose mutable fields are guarded by s.labelMu).
-	device := s.spec.Origin == OriginDevice
+	// s.spec.Origin and s.spec.CallerKind are immutable after creation; read the fields directly
+	// instead of copying s.spec by value (whose mutable fields are guarded by s.labelMu). Check
+	// DeviceKind(CallerKind) as well as OriginDevice so a scheduled run carrying a device session
+	// on (OriginScheduledRun + KindAuthenticated) enforces the same caps when the device calls
+	// AddTools.
+	device := s.spec.Origin == OriginDevice || DeviceKind(s.spec.CallerKind)
 	// Check the incoming tools before waiting for the floor so an oversized request from a
 	// device fails at its own index instead of shifting indices behind existing tools.
 	if device {

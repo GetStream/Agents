@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 )
@@ -320,4 +321,25 @@ func (s *SessionSuite) TestAForkedPreCapDeviceSessionCanAddSmallToolsWithinTotal
 		Name:        "small_new_tool",
 		Description: "fits fine",
 	}}))
+}
+
+func (s *SessionSuite) TestAScheduledRunCarryingADeviceSessionStillCapsAddTools() {
+	s.manages()
+	running, err := s.manager.Create(s.ctx, Spec{
+		Origin:     OriginScheduledRun,
+		CallerKind: auth.KindAuthenticated,
+		CustomerID: "acme",
+		Text:       true,
+		LLMTarget:  "en-low-latency",
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = running.Close() })
+
+	err = running.AddTools(s.ctx, []harness.Tool{{
+		Name:        "oversized_after_carryon",
+		Description: strings.Repeat("x", MaxCallerToolDescription+1),
+	}})
+	limit, ok := errors.AsType[*CallerToolsLimitError](err)
+	s.Require().True(ok, "expected CallerToolsLimitError, got %v", err)
+	s.Equal("tools[0].description", limit.Field)
 }
