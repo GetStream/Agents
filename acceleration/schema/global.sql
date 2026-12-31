@@ -1597,6 +1597,13 @@ TABLE shard_stats_shipped
     shipped_through timestamp with time zone NOT NULL
     CONSTRAINT shard_stats_shipped_pkey PRIMARY KEY (shard)
 
+TABLE shard_stats_table_shipped
+    shard text NOT NULL
+    shipped_at timestamp with time zone NOT NULL DEFAULT now()
+    shipped_through timestamp with time zone NOT NULL
+    table_name text NOT NULL
+    CONSTRAINT shard_stats_table_shipped_pkey PRIMARY KEY (shard, table_name)
+
 TABLE shard_stats_tags_daily
     audio_ms_total bigint NOT NULL
     bucket timestamp with time zone NOT NULL

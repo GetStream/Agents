@@ -5,9 +5,12 @@ package store
 import (
 	"context"
 	"log/slog"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/uptrace/bun"
 )
 
 // requestIn stores a request of app's in the shard of into.
@@ -333,4 +336,351 @@ func (s *ShardedStoreSuite) TestOneRouterOfEachShardShips() {
 	}, 10*time.Second, 10*time.Millisecond, "a router of each shard ships")
 	s.Never(func() bool { return shippers[0].Holding() && shippers[1].Holding() },
 		200*time.Millisecond, 10*time.Millisecond, "two routers of one shard ship")
+}
+
+// Defect: splitting shippedTools and shippedToolSessions or replacing the lateral tool_call
+// lookup with a window match disagrees with CustomerToolUsage on parallel calls, repeated
+// tools without call_id, orphaned results, cross-hour calls, or rewound turns.
+func (s *ShardedStoreSuite) TestToolUsageShippingMatchesLocalAcrossEdgeCases() {
+	local, err := OpenShards(Options{DSN: s.emptyDatabase("store_local_tool_edges")})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { s.NoError(local.Close()) })
+	s.Require().NoError(local.Migrate(s.ctx))
+
+	seed := func(into *Store) {
+		// Session 1: parallel calls with distinct call_ids, repeated same-tool calls with empty
+		// call_id (second call lacks definition_tokens, which must not inherit from the first),
+		// an orphaned tool_result before any call, and a cross-hour tool call.
+		s.Require().NoError(into.Sessions.Upsert(s.ctx, &AgentSession{
+			ID: "s1", CustomerID: "app", AgentName: "docs", ConfigID: "cfg-a",
+			UserID: "u1", CallerKind: "user", CreatedAt: s.base,
+		}))
+		s.Require().NoError(into.Responses.Insert(s.ctx, &AgentResponse{
+			ID: "s1-r1", SessionID: "s1", CustomerID: "app", CreatedAt: s.base.Add(time.Minute),
+		}))
+		s.Require().NoError(into.Responses.Insert(s.ctx, &AgentResponse{
+			ID: "s1-r2", SessionID: "s1", CustomerID: "app", ParentResponseID: "s1-r1",
+			CreatedAt: s.base.Add(59 * time.Minute),
+		}))
+		s.Require().NoError(into.ResponseItems.InsertMany(s.ctx, []AgentResponseItem{
+			// Orphaned tool_result with no preceding tool_call.
+			{ResponseID: "s1-r1", Ordinal: 0, SessionID: "s1", Kind: ItemToolResult, ToolName: "orphan",
+				Text: "lonely", Payload: map[string]any{"call_id": "missing"}, At: s.base.Add(2 * time.Minute)},
+			// Parallel calls with out-of-order results matched by call_id.
+			{ResponseID: "s1-r1", Ordinal: 1, SessionID: "s1", Kind: ItemToolCall, ToolName: "shell",
+				Payload: map[string]any{"call_id": "c1", "loading": ToolLoadingFull, "definition_tokens": 400},
+				At:      s.base.Add(3 * time.Minute)},
+			{ResponseID: "s1-r1", Ordinal: 2, SessionID: "s1", Kind: ItemToolCall, ToolName: "shell",
+				Payload: map[string]any{"call_id": "c2", "loading": ToolLoadingSummary, "definition_tokens": 420, "summary_tokens": 80},
+				At:      s.base.Add(3*time.Minute + 2*time.Second)},
+			{ResponseID: "s1-r1", Ordinal: 3, SessionID: "s1", Kind: ItemToolResult, ToolName: "shell",
+				Text: "ok2", Payload: map[string]any{"call_id": "c2", "tokens": 50},
+				At: s.base.Add(3*time.Minute + 5*time.Second)},
+			{ResponseID: "s1-r1", Ordinal: 4, SessionID: "s1", Kind: ItemToolResult, ToolName: "shell",
+				Text: "err1", Payload: map[string]any{"call_id": "c1", "error": "boom", "arguments": "ls"},
+				At: s.base.Add(3*time.Minute + 6*time.Second)},
+			// Back-to-back calls of the same tool without call_id: result must bind to ordinal 6,
+			// whose definition_tokens is nil (must not leak ordinal 5's definition_tokens).
+			{ResponseID: "s1-r1", Ordinal: 5, SessionID: "s1", Kind: ItemToolCall, ToolName: "bare",
+				Payload: map[string]any{"loading": ToolLoadingFull, "definition_tokens": 999},
+				At:      s.base.Add(4 * time.Minute)},
+			{ResponseID: "s1-r1", Ordinal: 6, SessionID: "s1", Kind: ItemToolCall, ToolName: "bare",
+				Payload: map[string]any{},
+				At:      s.base.Add(4*time.Minute + time.Second)},
+			{ResponseID: "s1-r1", Ordinal: 7, SessionID: "s1", Kind: ItemToolResult, ToolName: "bare",
+				Text: "done", Payload: map[string]any{},
+				At: s.base.Add(4*time.Minute + 3*time.Second)},
+			// Cross-hour tool call: tool_call in hour 0, tool_result in hour 1.
+			{ResponseID: "s1-r2", Ordinal: 0, SessionID: "s1", Kind: ItemToolCall, ToolName: "slow",
+				Payload: map[string]any{"call_id": "cross", "loading": ToolLoadingFull, "definition_tokens": 300},
+				At:      s.base.Add(59*time.Minute + 50*time.Second)},
+			{ResponseID: "s1-r2", Ordinal: 1, SessionID: "s1", Kind: ItemToolResult, ToolName: "slow",
+				Text: "finished", Payload: map[string]any{"call_id": "cross"},
+				At: s.base.Add(time.Hour + 10*time.Second)},
+		}))
+
+		// Session 2: a rewound turn that used a tool, plus a later non-rewound turn in the same
+		// hour, and a rewound-only tool whose first_before must stay nil.
+		rewoundAt := s.base.Add(15 * time.Minute)
+		s.Require().NoError(into.Sessions.Upsert(s.ctx, &AgentSession{
+			ID: "s2", CustomerID: "app", AgentName: "docs", ConfigID: "cfg-a",
+			UserID: "u2", CallerKind: "user", CreatedAt: s.base,
+		}))
+		s.Require().NoError(into.Responses.Insert(s.ctx, &AgentResponse{
+			ID: "s2-r0", SessionID: "s2", CustomerID: "app", CreatedAt: s.base.Add(time.Minute),
+		}))
+		s.Require().NoError(into.Responses.Insert(s.ctx, &AgentResponse{
+			ID: "s2-r1-rewound", SessionID: "s2", CustomerID: "app",
+			CreatedAt: s.base.Add(2 * time.Minute), RewoundAt: &rewoundAt,
+		}))
+		s.Require().NoError(into.Responses.Insert(s.ctx, &AgentResponse{
+			ID: "s2-r2", SessionID: "s2", CustomerID: "app", CreatedAt: s.base.Add(5 * time.Minute),
+		}))
+		s.Require().NoError(into.ResponseItems.InsertMany(s.ctx, []AgentResponseItem{
+			{ResponseID: "s2-r1-rewound", Ordinal: 0, SessionID: "s2", Kind: ItemToolCall, ToolName: "shell",
+				Payload: map[string]any{"call_id": "rw1"}, At: s.base.Add(2 * time.Minute)},
+			{ResponseID: "s2-r1-rewound", Ordinal: 1, SessionID: "s2", Kind: ItemToolResult, ToolName: "shell",
+				Text: "rw", Payload: map[string]any{"call_id": "rw1"}, At: s.base.Add(2*time.Minute + time.Second)},
+			{ResponseID: "s2-r1-rewound", Ordinal: 2, SessionID: "s2", Kind: ItemToolCall, ToolName: "rewound_only",
+				Payload: map[string]any{"call_id": "rw2"}, At: s.base.Add(2*time.Minute + 2*time.Second)},
+			{ResponseID: "s2-r1-rewound", Ordinal: 3, SessionID: "s2", Kind: ItemToolResult, ToolName: "rewound_only",
+				Text: "rw2", Payload: map[string]any{"call_id": "rw2"}, At: s.base.Add(2*time.Minute + 3*time.Second)},
+			{ResponseID: "s2-r2", Ordinal: 0, SessionID: "s2", Kind: ItemToolCall, ToolName: "shell",
+				Payload: map[string]any{"call_id": "live1"}, At: s.base.Add(5 * time.Minute)},
+			{ResponseID: "s2-r2", Ordinal: 1, SessionID: "s2", Kind: ItemToolResult, ToolName: "shell",
+				Text: "ok", Payload: map[string]any{"call_id": "live1"}, At: s.base.Add(5*time.Minute + time.Second)},
+		}))
+	}
+
+	seed(local)
+	seed(s.store)
+	s.Require().NoError(s.store.ShipStats(s.ctx, s.base.Add(2*time.Hour)))
+
+	// Within each individual hour, shipped rollups match unsharded CustomerToolUsage exactly
+	// (including p99_ms).
+	for h := range 2 {
+		hFrom := s.base.Add(time.Duration(h) * time.Hour)
+		hTo := hFrom.Add(time.Hour)
+		wantH, wantToolsH, err := local.CustomerToolUsage(s.ctx, "app", "", hFrom, hTo)
+		s.Require().NoError(err)
+		gotH, gotToolsH, err := s.store.CustomerToolUsage(s.ctx, "app", "", hFrom, hTo)
+		s.Require().NoError(err)
+		s.Equal(wantH, gotH, "hour %d overall", h)
+		s.Equal(wantToolsH, gotToolsH, "hour %d tools", h)
+	}
+
+	// Across both hours, shipped overall p99_ms is the call-weighted average of hourly p99s,
+	// while every other aggregate and per-tool row matches unsharded CustomerToolUsage.
+	from, to := s.base, s.base.Add(2*time.Hour)
+	wantOverall, wantTools, err := local.CustomerToolUsage(s.ctx, "app", "", from, to)
+	s.Require().NoError(err)
+	gotOverall, gotTools, err := s.store.CustomerToolUsage(s.ctx, "app", "", from, to)
+	s.Require().NoError(err)
+
+	s.Require().NotNil(gotOverall.P99Ms)
+	wantOverall.P99Ms, gotOverall.P99Ms = nil, nil
+	s.Equal(wantOverall, gotOverall)
+	s.Equal(wantTools, gotTools)
+	byName := map[string]ToolUsage{}
+	for _, t := range gotTools {
+		byName[t.Tool] = t
+	}
+	s.Require().Contains(byName, "bare")
+	s.Nil(byName["bare"].DefinitionTokens, "second bare call had no definition_tokens and must not inherit the first")
+	s.Require().Contains(byName, "slow")
+	s.Require().NotNil(byName["slow"].AvgMs)
+	s.InDelta(20_000, *byName["slow"].AvgMs, 1, "cross-hour tool call matched its tool_call from the previous hour")
+	s.Require().Contains(byName, "orphan")
+	s.Nil(byName["orphan"].AvgMs, "orphaned tool_result has no latency")
+	s.Require().Contains(byName, "rewound_only")
+	s.Nil(byName["rewound_only"].AvgTurnsBeforeUse, "rewound-only tool has no turn before use")
+}
+
+// Defect: a single failing stats table stalls every other stats table behind it, and
+// recovering the failing table leaves a gap or fails to advance the shard floor.
+func (s *ShardedStoreSuite) TestShipStatsIsolatesAFailingTableAndCatchesUp() {
+	for h := range 3 {
+		at := s.base.Add(time.Duration(h)*time.Hour + 5*time.Minute)
+		s.workedIn(s.store, "sess-"+string(rune('a'+h)), "u1", "lookup", false, at, 100)
+	}
+
+	// Block shard_tool_hourly writes for hour 0 on the shared database to simulate a persistent
+	// failure on one rollup table while every other table stays healthy.
+	_, err := s.store.global.ExecContext(s.ctx, `
+CREATE OR REPLACE FUNCTION fail_tool_hourly_hour0() RETURNS trigger AS $$
+BEGIN
+    IF NEW.bucket = '`+s.base.UTC().Format(time.RFC3339)+`' THEN
+        RAISE EXCEPTION 'simulated shard_tool_hourly timeout';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+CREATE TRIGGER fail_tool_hourly_hour0_trg
+    BEFORE INSERT ON shard_tool_hourly
+    FOR EACH ROW EXECUTE FUNCTION fail_tool_hourly_hour0();`)
+	s.Require().NoError(err)
+	s.T().Cleanup(func() {
+		_, _ = s.store.global.ExecContext(s.ctx, "DROP TRIGGER IF EXISTS fail_tool_hourly_hour0_trg ON shard_tool_hourly; DROP FUNCTION IF EXISTS fail_tool_hourly_hour0();")
+	})
+
+	now := s.base.Add(2*time.Hour + 10*time.Minute)
+	err = s.store.ShipStats(s.ctx, now)
+	s.Require().Error(err)
+	s.Contains(err.Error(), "shard_tool_hourly")
+
+	// Other tables must have shipped all 3 hours despite shard_tool_hourly failing on hour 0.
+	meters, err := s.store.Spend.Meters(s.ctx, []string{"app"}, s.base)
+	s.Require().NoError(err)
+	s.Require().Len(meters, 1)
+	s.EqualValues(300, meters[0].CostMicros, "spend still shipped while shard_tool_hourly failed")
+
+	// Per-table progress advanced for healthy tables while shard_stats_shipped stayed at the floor.
+	var floorMark statsShipped
+	var toolTableMark statsTableShipped
+	s.Require().NoError(s.store.global.NewSelect().Model(&floorMark).Where("shard = ?", s.store.shardName).Scan(s.ctx))
+	s.True(floorMark.ShippedThrough.Equal(s.base), "shard floor stayed at failing hour, got %v", floorMark.ShippedThrough)
+
+	var spendTableMark statsTableShipped
+	s.Require().NoError(s.store.global.NewSelect().Model(&spendTableMark).
+		Where("shard = ? AND table_name = ?", s.store.shardName, "shard_spend_hourly").Scan(s.ctx))
+	s.True(spendTableMark.ShippedThrough.Equal(s.base.Add(2*time.Hour)), "healthy table advanced to current hour")
+
+	countToolMark, err := s.store.global.NewSelect().Model(&toolTableMark).
+		Where("shard = ? AND table_name = ?", s.store.shardName, "shard_tool_hourly").Count(s.ctx)
+	s.Require().NoError(err)
+	s.Zero(countToolMark, "failing table did not advance past hour 0")
+
+	// Advance another hour with the failure still active: healthy tables ship hour 3 too.
+	s.workedIn(s.store, "sess-d", "u1", "lookup", false, s.base.Add(3*time.Hour+5*time.Minute), 100)
+	later := s.base.Add(3*time.Hour + 10*time.Minute)
+	err = s.store.ShipStats(s.ctx, later)
+	s.Require().Error(err)
+	meters, err = s.store.Spend.Meters(s.ctx, []string{"app"}, s.base)
+	s.Require().NoError(err)
+	s.Require().Len(meters, 1)
+	s.EqualValues(400, meters[0].CostMicros, "healthy tables kept shipping hour 3 while shard_tool_hourly was wedged")
+
+	// Clear the failure: shard_tool_hourly catches up all 4 hours and the shard floor advances.
+	_, err = s.store.global.ExecContext(s.ctx, "DROP TRIGGER fail_tool_hourly_hour0_trg ON shard_tool_hourly; DROP FUNCTION fail_tool_hourly_hour0();")
+	s.Require().NoError(err)
+	s.Require().NoError(s.store.ShipStats(s.ctx, later))
+
+	s.Require().NoError(s.store.global.NewSelect().Model(&floorMark).Where("shard = ?", s.store.shardName).Scan(s.ctx))
+	s.True(floorMark.ShippedThrough.Equal(s.base.Add(3*time.Hour)), "shard floor caught up after recovery, got %v", floorMark.ShippedThrough)
+
+	overall, _, err := s.store.CustomerToolUsage(s.ctx, "app", "", s.base, s.base.Add(4*time.Hour))
+	s.Require().NoError(err)
+	s.EqualValues(4, overall.Calls, "all 4 hours of tool usage caught up")
+}
+
+// queryWindowCapture records the [from, to) timestamps of shard_tool_hourly reads.
+type queryWindowCapture struct {
+	mu      sync.Mutex
+	windows [][2]time.Time
+}
+
+var toolQueryTimestampRe = regexp.MustCompile(`'([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\+00:00)'`)
+
+func (*queryWindowCapture) BeforeQuery(ctx context.Context, _ *bun.QueryEvent) context.Context {
+	return ctx
+}
+
+func (c *queryWindowCapture) AfterQuery(_ context.Context, event *bun.QueryEvent) {
+	if !strings.Contains(event.Query, "call_grp") {
+		return
+	}
+	matches := toolQueryTimestampRe.FindAllStringSubmatch(event.Query, -1)
+	if len(matches) < 2 {
+		return
+	}
+	from, err1 := time.Parse("2006-01-02 15:04:05-07:00", matches[0][1])
+	to, err2 := time.Parse("2006-01-02 15:04:05-07:00", matches[1][1])
+	if err1 != nil || err2 != nil {
+		return
+	}
+	c.mu.Lock()
+	c.windows = append(c.windows, [2]time.Time{from, to})
+	c.mu.Unlock()
+}
+
+// Defect: catching up across multiple hours inside one UTC day runs a multi-hour (up to 24h)
+// query on hourly rollup tables instead of shipping one hour at a time; upgrading from a
+// deployment with only shard_stats_shipped re-backfills from scratch instead of resuming; or
+// deleting shard_stats_shipped fails to clear per-table marks for a full backfill.
+func (s *ShardedStoreSuite) TestShipStatsShipsOneHourAtATimeAndHonorsFloorUpgrade() {
+	router, err := OpenShards(Options{DSN: s.dsn, ShardDSN: s.shardDSN, Shard: s.store.shardName})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { s.NoError(router.Close()) })
+
+	s.requestIn(router, "app", s.base.Add(5*time.Minute), 1000, nil)
+	s.Require().NoError(router.ShipStats(s.ctx, s.base.Add(10*time.Minute)))
+
+	capture := &queryWindowCapture{}
+	router.shard.AddQueryHook(capture)
+
+	// Catch up across a 6-hour gap inside the same UTC day: every shard_tool_hourly read must
+	// span exactly 1 hour.
+	s.Require().NoError(router.ShipStats(s.ctx, s.base.Add(6*time.Hour+10*time.Minute)))
+	s.Require().Len(capture.windows, 7, "6 closed hours + 1 current hour")
+	for _, w := range capture.windows {
+		s.Equal(time.Hour, w[1].Sub(w[0]), "each hourly rollup read must span exactly 1 hour, got [%v, %v)", w[0], w[1])
+	}
+
+	// Simulate an upgrade from an older binary that populated shard_stats_shipped but has no
+	// rows in shard_stats_table_shipped: ShipStats must resume from shard_stats_shipped rather
+	// than backfilling from hour 0.
+	_, err = router.global.NewDelete().Model((*statsTableShipped)(nil)).Where("shard = ?", router.shardName).Exec(s.ctx)
+	s.Require().NoError(err)
+	capture.mu.Lock()
+	capture.windows = nil
+	capture.mu.Unlock()
+
+	s.Require().NoError(router.ShipStats(s.ctx, s.base.Add(6*time.Hour+20*time.Minute)))
+	s.Require().Len(capture.windows, 2, "upgrade resumes from shard_stats_shipped (only previous + current hour)")
+	s.True(capture.windows[0][0].Equal(s.base.Add(5 * time.Hour)))
+	s.True(capture.windows[1][0].Equal(s.base.Add(6 * time.Hour)))
+
+	// Deleting shard_stats_shipped must clear per-table marks and backfill from the shard's
+	// earliest row (hour 0 through hour 6).
+	_, err = router.global.ExecContext(s.ctx, "DELETE FROM shard_stats_shipped WHERE shard = ?", router.shardName)
+	s.Require().NoError(err)
+	capture.mu.Lock()
+	capture.windows = nil
+	capture.mu.Unlock()
+
+	s.Require().NoError(router.ShipStats(s.ctx, s.base.Add(6*time.Hour+25*time.Minute)))
+	s.Require().Len(capture.windows, 7, "deleting shard_stats_shipped triggers a full hourly backfill")
+	s.True(capture.windows[0][0].Equal(s.base))
+	s.True(capture.windows[6][0].Equal(s.base.Add(6 * time.Hour)))
+}
+
+// cancelAfterFirstHour cancels ctx once shard_tool_hourly finishes its first hourly read,
+// simulating a statsShipTimeout mid-backfill.
+type cancelAfterFirstHour struct {
+	once   sync.Once
+	cancel context.CancelFunc
+}
+
+func (*cancelAfterFirstHour) BeforeQuery(ctx context.Context, _ *bun.QueryEvent) context.Context {
+	return ctx
+}
+
+func (c *cancelAfterFirstHour) AfterQuery(_ context.Context, event *bun.QueryEvent) {
+	if strings.Contains(event.Query, "call_grp") {
+		c.once.Do(c.cancel)
+	}
+}
+
+// Defect: canceling mid-backfill loses completed hourly progress or moves shard_stats_shipped
+// backwards.
+func (s *ShardedStoreSuite) TestShipStatsPreservesProgressOnContextCancellation() {
+	router, err := OpenShards(Options{DSN: s.dsn, ShardDSN: s.shardDSN, Shard: s.store.shardName})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { s.NoError(router.Close()) })
+
+	s.requestIn(router, "app", s.base.Add(5*time.Minute), 1000, nil)
+	s.Require().NoError(router.ShipStats(s.ctx, s.base.Add(10*time.Minute)))
+
+	ctx, cancel := context.WithCancel(s.ctx)
+	defer cancel()
+	router.shard.AddQueryHook(&cancelAfterFirstHour{cancel: cancel})
+
+	err = router.ShipStats(ctx, s.base.Add(5*time.Hour+10*time.Minute))
+	s.Require().ErrorIs(err, context.Canceled)
+
+	// Tables that finished pass 1 before cancellation kept their persisted progress in
+	// shard_stats_table_shipped, while shard_stats_shipped stayed at the floor without regressing.
+	var spendMark statsTableShipped
+	s.Require().NoError(router.global.NewSelect().Model(&spendMark).
+		Where("shard = ? AND table_name = ?", router.shardName, "shard_spend_hourly").Scan(s.ctx))
+	s.True(spendMark.ShippedThrough.Equal(s.base.Add(time.Hour)), "completed pass 1 persisted progress, got %v", spendMark.ShippedThrough)
+
+	var floorMark statsShipped
+	s.Require().NoError(router.global.NewSelect().Model(&floorMark).Where("shard = ?", router.shardName).Scan(s.ctx))
+	s.True(floorMark.ShippedThrough.Equal(s.base), "floor stayed intact on mid-backfill cancel, got %v", floorMark.ShippedThrough)
+
+	// Next tick with a live context finishes catching up cleanly.
+	s.Require().NoError(s.store.ShipStats(s.ctx, s.base.Add(5*time.Hour+10*time.Minute)))
+	s.Require().NoError(router.global.NewSelect().Model(&floorMark).Where("shard = ?", router.shardName).Scan(s.ctx))
+	s.True(floorMark.ShippedThrough.Equal(s.base.Add(5 * time.Hour)))
 }

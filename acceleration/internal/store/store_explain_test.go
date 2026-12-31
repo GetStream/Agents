@@ -33,6 +33,7 @@ type ExplainSuite struct {
 	ctx       context.Context
 	base      time.Time
 	seededDSN string
+	tplName   string
 }
 
 func TestEveryHotTableIsReadByIndex(t *testing.T) {
@@ -113,6 +114,7 @@ func (s *ExplainSuite) seededDatabase() string {
 		})
 	})
 	s.Require().NoError(err)
+	s.tplName = tpl
 	dsn, err := testenv.CloneDatabase(s.ctx, baseDSN, "store_explain", tpl, true)
 	s.Require().NoError(err)
 	s.seededDSN = dsn
@@ -1188,6 +1190,101 @@ func (s *ExplainSuite) TestReads() {
 			}
 			if read.inOrder {
 				s.NotContains(strings.Join(plans, "\n"), "Sort", plans)
+			}
+		})
+	}
+}
+
+// TestShippedToolRollupsUseIndexes verifies that shippedTools and shippedToolSessions stay
+// index-backed with zero sequential scans on agent_response_items, agent_responses, or
+// agent_sessions even when individual responses record hundreds of calls of the same tool.
+func (s *ExplainSuite) TestShippedToolRollupsUseIndexes() {
+	s.seededDatabase()
+	dsn, err := testenv.CloneDatabase(s.ctx, os.Getenv(DSNEnvVar), "store_explain_tools", s.tplName, true)
+	s.Require().NoError(err)
+	parsed, err := url.Parse(dsn)
+	s.Require().NoError(err)
+	query := parsed.Query()
+	query.Set("statement_timeout", "0")
+	query.Set("read_timeout", "2m")
+	parsed.RawQuery = query.Encode()
+
+	admin, err := Open(parsed.String())
+	s.Require().NoError(err)
+	defer admin.Close()
+
+	// Seed 20,000 agent_responses across seeded sessions and ~48,000 agent_response_items,
+	// including responses in the target hour with 200 tool calls of the same tool.
+	s.Require().NoError(admin.global.RunInTx(s.ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		stmts := []string{
+			"SET LOCAL session_replication_role = replica",
+			`INSERT INTO agent_responses (id, session_id, customer_id, status, created_at)
+			SELECT 'seeded-resp-' || n, 'seeded-session-' || (n % 5000 + 1), 'customer-' || ((n % 5000 + 1) % 200),
+				'completed', ?0::timestamptz - (20000 - n) * interval '30 seconds'
+			FROM generate_series(1, 20000) AS n
+			ON CONFLICT (id) DO NOTHING`,
+			`INSERT INTO agent_response_items (response_id, ordinal, session_id, kind, tool_name, text, payload, at)
+			SELECT 'seeded-resp-' || r, ord, 'seeded-session-' || (r % 5000 + 1),
+				CASE WHEN ord % 2 = 0 THEN 'tool_call' ELSE 'tool_result' END,
+				'shell',
+				CASE WHEN ord % 2 = 1 THEN 'ok' ELSE '' END,
+				jsonb_build_object('call_id', 'c-' || (ord / 2)),
+				?0::timestamptz - (20000 - r) * interval '30 seconds' + ord * interval '10 milliseconds'
+			FROM generate_series(1, 19950) AS r, generate_series(0, 1) AS ord
+			ON CONFLICT (response_id, ordinal) DO NOTHING`,
+			`INSERT INTO agent_response_items (response_id, ordinal, session_id, kind, tool_name, text, payload, at)
+			SELECT 'seeded-resp-' || r, ord, 'seeded-session-' || (r % 5000 + 1),
+				CASE WHEN ord % 2 = 0 THEN 'tool_call' ELSE 'tool_result' END,
+				'shell',
+				CASE WHEN ord % 2 = 1 THEN 'ok' ELSE '' END,
+				jsonb_build_object('call_id', 'c-' || (ord / 2)),
+				?0::timestamptz - interval '30 minutes' + ord * interval '10 milliseconds'
+			FROM generate_series(19981, 20000) AS r, generate_series(0, 399) AS ord
+			ON CONFLICT (response_id, ordinal) DO NOTHING`,
+			"SET LOCAL default_statistics_target = 1000; ANALYZE agent_responses, agent_response_items",
+		}
+		for _, stmt := range stmts {
+			if strings.Contains(stmt, "?0") {
+				if _, err := tx.ExecContext(ctx, stmt, s.base); err != nil {
+					return err
+				}
+			} else {
+				if _, err := tx.ExecContext(ctx, stmt); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}))
+
+	from, to := s.base.Add(-time.Hour), s.base
+	noSeq := regexp.MustCompile(`Seq Scan on (agent_response_items|agent_responses|agent_sessions)\b`)
+	for _, tc := range []struct {
+		name    string
+		table   replacedTable
+		indexes []string
+	}{
+		{
+			name:    "shippedTools",
+			table:   shippedTools,
+			indexes: []string{"agent_response_items_tool_result_idx", "agent_responses_pkey", "agent_sessions_pkey", "agent_response_items_pkey"},
+		},
+		{
+			name:    "shippedToolSessions",
+			table:   shippedToolSessions,
+			indexes: []string{"agent_response_items_tool_result_idx", "agent_responses_pkey", "agent_sessions_pkey", "agent_responses_(session|parent)_idx"},
+		},
+	} {
+		s.Run(tc.name, func() {
+			var planLines []string
+			q := admin.shard.NewSelect().
+				ColumnExpr("COALESCE(json_agg(shipped), '[]')").
+				TableExpr("("+tc.table.query+") AS shipped", from, to)
+			s.Require().NoError(admin.shard.NewRaw("EXPLAIN "+q.String()).Scan(s.ctx, &planLines))
+			plan := strings.Join(planLines, "\n")
+			s.NotRegexp(noSeq, plan, plan)
+			for _, idx := range tc.indexes {
+				s.Regexp(`\b`+idx+`\b`, plan, plan)
 			}
 		})
 	}
