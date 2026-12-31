@@ -184,12 +184,11 @@ func New(options Options) (*Edge, error) {
 	if options.APISecret == "" && options.UserToken == "" {
 		return nil, stack.Wrap(errors.New("streamedge: a secret or a user token is required"))
 	}
-	switch options.Transport {
-	case "":
+	if err := ValidateTransport(options.Transport); err != nil {
+		return nil, err
+	}
+	if options.Transport == "" {
 		options.Transport = TransportWebRTC
-	case TransportWebRTC, TransportPiccolo, TransportAuto:
-	default:
-		return nil, stack.Wrap(fmt.Errorf("streamedge: unknown transport %q", options.Transport))
 	}
 	if options.Logger == nil {
 		options.Logger = slog.Default()
@@ -239,7 +238,7 @@ func (e *Edge) Join(ctx context.Context) error {
 		return e.joinPiccolo(ctx)
 	case TransportAuto:
 		err := e.joinPiccolo(ctx)
-		if err == nil || errors.Is(err, agent.ErrNoVideo) || errors.Is(err, context.Canceled) || ctx.Err() != nil {
+		if err == nil || errors.Is(err, agent.ErrNoVideo) || errors.Is(err, errEdgeLeft) || ctx.Err() != nil {
 			return err
 		}
 		e.logger.Warn("piccolo join failed, falling back to webrtc", "error", err)
@@ -456,12 +455,12 @@ func (e *Edge) leave() error {
 	for _, unregister := range unregisters {
 		unregister()
 	}
-	if pumpDone != nil {
-		<-pumpDone
-	}
 	e.inbound.Close()
 	e.attending.Close()
 	e.keys.Close()
+	if pumpDone != nil {
+		<-pumpDone
+	}
 
 	// Read before the call is left, while the outgoing connection still holds its ICE totals.
 	var publisher *webrtc.PeerConnection

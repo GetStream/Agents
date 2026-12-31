@@ -134,3 +134,22 @@ func (s *EdgeForSuite) TestAnEchoDelayOutOfItsBoundsIsRefusedAtStart() {
 
 	s.Error(err)
 }
+
+func (s *EdgeForSuite) TestAnUnknownTransportIsRefusedAtStart() {
+	_, err := edgeFor(streamapp.NewClients(nil, streamapp.ClientsOptions{}),
+		config.Phone{EchoMaxDelay: time.Second}, "carrier-pigeon")
+
+	s.Require().Error(err)
+	s.ErrorContains(err, "carrier-pigeon")
+}
+
+func (s *EdgeForSuite) TestEdgeForAcceptsConfiguredTransport() {
+	factory, err := edgeFor(streamapp.NewClients(nil, streamapp.ClientsOptions{}),
+		config.Phone{EchoMaxDelay: time.Second}, "auto")
+	s.Require().NoError(err)
+	spec := session.Spec{Origin: session.OriginBackend, CallID: "call-1", UserID: "agent"}
+	bound := streamapp.Bound{Identity: streamapp.Identity{APIKey: "key", Secret: streamapp.NewSecret("secret")}}
+	joined, err := factory(context.Background(), spec, bound, slog.New(slog.DiscardHandler))
+	s.Require().NoError(err)
+	s.NotNil(joined)
+}

@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/GetStream/PiccoloRTC/go/piccolo"
+	"github.com/GetStream/PiccoloRTC/go/piccolopb"
+	"github.com/GetStream/PiccoloRTC/go/quicmedia"
 	rtc "github.com/GetStream/getstream-go-webrtc"
 	"github.com/GetStream/getstream-go-webrtc/coordinator"
 	"github.com/GetStream/getstream-go-webrtc/coordinator/models"
@@ -24,6 +26,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
 
@@ -39,14 +42,24 @@ const (
 	TransportAuto Transport = "auto"
 )
 
+// ValidateTransport returns an error when t is not empty, webrtc, piccolo, or auto.
+func ValidateTransport(t Transport) error {
+	switch t {
+	case "", TransportWebRTC, TransportPiccolo, TransportAuto:
+		return nil
+	default:
+		return stack.Wrap(fmt.Errorf("streamedge: unknown transport %q", t))
+	}
+}
+
 const (
 	// piccoloInboundQueue bounds packets buffered between Piccolo's media goroutine and each
 	// track's Opus decoder so a slow decoder drops audio rather than stalling the transport.
 	piccoloInboundQueue = 32
 	// piccoloLeaveTimeout caps the final Leave handshake so a dead SFU cannot hang shutdown.
 	piccoloLeaveTimeout = 5 * time.Second
-	// piccoloMaxRetries caps reconnect attempts on the same SFU URL so a dead edge yields
-	// back to the caller instead of redialing forever.
+	// piccoloMaxRetries caps post-join reconnect attempts on the same SFU URL so a dead edge
+	// yields back to the caller instead of redialing forever.
 	piccoloMaxRetries = 5
 	// piccoloWatchPoll balances prompt keypad registration against idle CPU while waiting
 	// for the coordinator websocket connection id.
@@ -55,6 +68,14 @@ const (
 	// transient coordinator errors do not drop keypad events silently.
 	piccoloWatchRetries = 3
 )
+
+// piccoloCandidateTimeout bounds the single initial join attempt per FastJoin candidate so
+// an unreachable edge fails over promptly without exhausting phone.agent_join_timeout.
+var piccoloCandidateTimeout = 4 * time.Second
+
+// errEdgeLeft distinguishes a concurrent Leave during Join from an internal candidate cancel
+// so TransportAuto does not fall back to WebRTC after the caller already left.
+var errEdgeLeft = errors.New("streamedge: edge left")
 
 // piccoloDTXFrame is a 1-byte Opus DTX marker handed to WriteOpus during comfort-silence
 // gaps because PiccoloRTC only suppresses repeated DTX markers of length one or less.
@@ -68,7 +89,54 @@ type piccoloTrackKey struct {
 
 type piccoloParticipant struct {
 	participantID uint32
+	audioTracks   map[uint32]struct{}
 	model         *sfu_models.Participant
+}
+
+// piccoloJoinConnector fails fast on the initial dial of a candidate (so joinPiccolo moves
+// on to the next FastJoin candidate or WebRTC fallback without burning MaxRetries backoff),
+// while recording the host of the most recent successful dial for post-migration SFU tracking.
+type piccoloJoinConnector struct {
+	base   piccolo.Connector
+	joined *atomic.Bool
+	cancel context.CancelFunc
+
+	mu         sync.Mutex
+	firstErr   error
+	dialedHost string
+}
+
+func (c *piccoloJoinConnector) Connect(ctx context.Context, target string) (piccolo.ReliableConn, *quicmedia.Conn, error) {
+	fc, mc, err := c.base.Connect(ctx, target)
+	if err != nil {
+		if !c.joined.Load() {
+			c.mu.Lock()
+			if c.firstErr == nil {
+				c.firstErr = err
+			}
+			c.mu.Unlock()
+			c.cancel()
+		}
+		return nil, nil, err
+	}
+	if h := targetHost(target); h != "" {
+		c.mu.Lock()
+		c.dialedHost = h
+		c.mu.Unlock()
+	}
+	return fc, mc, nil
+}
+
+func (c *piccoloJoinConnector) initialErr() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.firstErr
+}
+
+func (c *piccoloJoinConnector) lastDialedHost() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.dialedHost
 }
 
 type piccoloTrack struct {
@@ -160,21 +228,7 @@ func allowSameSFUDomain(initialHost string) func(string) bool {
 	base := normalizeHost(initialHost)
 	baseDomain := registrableDomain(base)
 	return func(target string) bool {
-		var h string
-		if strings.Contains(target, "://") {
-			u, err := url.Parse(target)
-			if err != nil {
-				return false
-			}
-			h = u.Hostname()
-		} else {
-			var err error
-			h, _, err = net.SplitHostPort(target)
-			if err != nil {
-				return false
-			}
-		}
-		h = normalizeHost(h)
+		h := targetHost(target)
 		if h == "" {
 			return false
 		}
@@ -183,6 +237,24 @@ func allowSameSFUDomain(initialHost string) func(string) bool {
 		}
 		return baseDomain != "" && registrableDomain(h) == baseDomain
 	}
+}
+
+func targetHost(target string) string {
+	var h string
+	if strings.Contains(target, "://") {
+		u, err := url.Parse(target)
+		if err != nil {
+			return ""
+		}
+		h = u.Hostname()
+	} else {
+		var err error
+		h, _, err = net.SplitHostPort(target)
+		if err != nil {
+			return ""
+		}
+	}
+	return normalizeHost(h)
 }
 
 func normalizeHost(h string) string {
@@ -224,6 +296,26 @@ func (e *Edge) joinPiccolo(ctx context.Context) error {
 		return err
 	}
 
+	// Register keypad listeners before dialing so keys pressed while the call connects are heard.
+	var unhearKeys func()
+	var watchCancel context.CancelFunc
+	if e.options.Keypad {
+		unhearKeys = e.listenForKeys(client.Call(e.options.CallType, e.options.CallID))
+		var watchCtx context.Context
+		watchCtx, watchCancel = context.WithCancel(ctx)
+		goroutine.Go(ctx, func() { e.watchCoordinatorCall(watchCtx, client) })
+	}
+	cleanupClient := func() {
+		if watchCancel != nil {
+			watchCancel()
+		}
+		if unhearKeys != nil {
+			unhearKeys()
+		}
+		// Close on failure because callers are not required to call Leave after a failed Join.
+		_ = client.Close()
+	}
+
 	var lastErr error
 	for _, cand := range candidates {
 		target, host, tErr := piccoloTarget(cand.Server)
@@ -234,13 +326,12 @@ func (e *Edge) joinPiccolo(ctx context.Context) error {
 		pcall, unsub, jErr := e.tryPiccoloCandidate(ctx, client, cand, target, host)
 		if jErr != nil {
 			lastErr = jErr
-			if ctx.Err() != nil || errors.Is(jErr, piccolo.ErrUnauthorized) {
+			if ctx.Err() != nil {
 				break
 			}
 			continue
 		}
 
-		agent.StartupOf(ctx).Connected(time.Now())
 		pumpDone := make(chan struct{})
 		e.mu.Lock()
 		if e.left {
@@ -251,33 +342,34 @@ func (e *Edge) joinPiccolo(ctx context.Context) error {
 			// Best-effort cleanup because Leave already began while Join was completing.
 			_ = pcall.Leave(leaveCtx)
 			cancel()
-			// Close the coordinator client because Leave ran before it was stored on e.
-			_ = client.Close()
+			cleanupClient()
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			return context.Canceled
+			return errEdgeLeft
 		}
 		e.client = client
 		e.pcall = pcall
 		e.piccoloSFU = agent.SFU{Edge: cand.Server.EdgeName, Host: host}
 		e.piccoloPumpDone = pumpDone
 		e.unregisters = append(e.unregisters, unsub)
+		if watchCancel != nil {
+			e.unregisters = append(e.unregisters, watchCancel)
+		}
+		if unhearKeys != nil {
+			e.unregisters = append(e.unregisters, unhearKeys)
+		}
 		e.piccoloReady = true
 		e.mu.Unlock()
 
-		if e.options.Keypad {
-			unhearKeys := e.listenForKeys(client.Call(e.options.CallType, e.options.CallID))
-			e.mu.Lock()
-			e.unregisters = append(e.unregisters, unhearKeys)
-			e.mu.Unlock()
-			goroutine.Go(ctx, func() { e.watchCoordinatorCall(ctx, client) })
-		}
+		agent.StartupOf(ctx).Connected(time.Now())
+		// Launch the speaker pump before syncing participants so Leave can close attending
+		// to unblock syncPiccoloParticipants without deadlocking on pumpDone.
+		goroutine.Go(ctx, func() { e.pumpPiccoloSpeaker(ctx, pcall, pumpDone) })
 
 		// Report participants already in the call before Join returns so an agent
 		// answering a waiting caller knows they are present right away.
 		e.syncPiccoloParticipants(pcall.Participants())
-		goroutine.Go(ctx, func() { e.pumpPiccoloSpeaker(ctx, pcall, pumpDone) })
 
 		sfu := e.SFU()
 		transport := pcall.Client().Transport()
@@ -288,8 +380,7 @@ func (e *Edge) joinPiccolo(ctx context.Context) error {
 		e.logger.Info("joined an sfu", "sfu_edge", sfu.Edge, "sfu_host", sfu.Host)
 		return nil
 	}
-	// Close on failure because callers are not required to call Leave after a failed Join.
-	_ = client.Close()
+	cleanupClient()
 	if lastErr == nil {
 		lastErr = errors.New("no sfu candidates returned")
 	}
@@ -304,11 +395,19 @@ func (e *Edge) tryPiccoloCandidate(
 ) (*piccolo.Call, func(), error) {
 	create := true
 	refreshReq := models.JoinCallRequest{Create: &create, Location: rtc.LocationAuto}
+	candCtx, candCancel := context.WithTimeout(ctx, piccoloCandidateTimeout)
+	defer candCancel()
+
 	var joined atomic.Bool
+	var initialTokenUsed atomic.Bool
 	tokens := piccolo.TokenFunc(func(rCtx context.Context) ([]byte, error) {
-		// Reuse the candidate token during initial Join retries so a dead edge does not
-		// trigger extra coordinator /join calls before moving to the next candidate.
+		// Fail fast on the initial candidate join so a rejected or dead edge moves to the
+		// next candidate immediately instead of retrying with backoff.
 		if !joined.Load() {
+			if initialTokenUsed.Swap(true) {
+				candCancel()
+				return nil, errors.New("piccolo: initial attach failed")
+			}
 			return []byte(cand.Token), nil
 		}
 		resp, err := client.JoinCall(rCtx, e.options.CallType, e.options.CallID, refreshReq)
@@ -317,31 +416,79 @@ func (e *Edge) tryPiccoloCandidate(
 		}
 		return []byte(resp.Credentials.Token), nil
 	})
+	base := e.options.piccoloConnector
+	if base == nil {
+		base = piccolo.DefaultConnector{}
+	}
+	conn := &piccoloJoinConnector{
+		base:   base,
+		joined: &joined,
+		cancel: candCancel,
+	}
 	pcall := piccolo.NewCall(piccolo.CallConfig{
 		URL:             target,
 		CallCID:         e.options.CallType + ":" + e.options.CallID,
 		Tokens:          tokens,
-		Connector:       e.options.piccoloConnector,
+		Connector:       conn,
 		IncludeMetadata: true,
 		AllowMigrate:    allowSameSFUDomain(host),
 		Audio:           piccolo.CallAudioConfig{Publish: true},
 		MaxRetries:      piccoloMaxRetries,
 	})
+	var committedGen uint32
 	unsubAudio := pcall.Audio.OnAudio(e.onPiccoloAudio)
 	unsubParts := pcall.OnParticipants(e.syncPiccoloParticipants)
+	unsubState := pcall.OnState(func(st piccolo.CallState) {
+		if st.Connection != piccolo.StateAttached || st.Generation == 0 {
+			return
+		}
+		nextHost := conn.lastDialedHost()
+		if nextHost == "" {
+			return
+		}
+		e.mu.Lock()
+		if e.left || !e.piccoloReady || st.Generation <= committedGen {
+			e.mu.Unlock()
+			return
+		}
+		committedGen = st.Generation
+		was := e.piccoloSFU
+		if nextHost == was.Host {
+			e.mu.Unlock()
+			return
+		}
+		now := agent.SFU{Host: nextHost}
+		e.piccoloSFU = now
+		e.mu.Unlock()
+		e.logger.Info("moved to another sfu",
+			"was_sfu_edge", was.Edge, "sfu_edge", now.Edge, "sfu_host", now.Host)
+	})
 	unsub := func() {
 		unsubAudio()
 		unsubParts()
+		unsubState()
 	}
-	if err := pcall.Join(ctx); err != nil {
+	if err := pcall.Join(candCtx); err != nil {
 		unsub()
 		e.resetPiccoloAttempt()
 		leaveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), piccoloLeaveTimeout)
 		// Best-effort cleanup of a failed attempt whose error is already being returned.
 		_ = pcall.Leave(leaveCtx)
 		cancel()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, nil, ctxErr
+		}
+		if dialErr := conn.initialErr(); dialErr != nil {
+			return nil, nil, dialErr
+		}
+		if errors.Is(err, context.Canceled) {
+			return nil, nil, errors.New("piccolo: initial attach failed")
+		}
 		return nil, nil, err
 	}
+	e.mu.Lock()
+	committedGen = pcall.Client().Generation()
+	e.mu.Unlock()
 	joined.Store(true)
 	return pcall, unsub, nil
 }
@@ -524,8 +671,18 @@ func (e *Edge) syncPiccoloParticipants(parts []piccolo.ParticipantView) {
 			continue
 		}
 		name := p.Metadata.GetName()
+		var audioTracks map[uint32]struct{}
+		for _, tr := range p.Tracks {
+			if tr != nil && tr.TrackType == piccolopb.TrackType_TRACK_TYPE_AUDIO && tr.TrackId != 0 {
+				if audioTracks == nil {
+					audioTracks = map[uint32]struct{}{}
+				}
+				audioTracks[tr.TrackId] = struct{}{}
+			}
+		}
 		seen[p.SessionID] = piccoloParticipant{
 			participantID: p.ParticipantID,
+			audioTracks:   audioTracks,
 			model: &sfu_models.Participant{
 				UserId:    p.UserID,
 				SessionId: p.SessionID,
@@ -558,17 +715,18 @@ func (e *Edge) syncPiccoloParticipants(parts []piccolo.ParticipantView) {
 	e.piccoloParticipants = seen
 	e.piccoloByPID = byPID
 	var departed []*piccoloTrack
-	for sid := range prev {
-		if _, stays := seen[sid]; stays {
-			continue
+	for key, tr := range e.piccoloTracks {
+		cur, stays := seen[key.sessionID]
+		stale := !stays || (cur.participantID != 0 && key.participantID != cur.participantID)
+		if !stale && len(cur.audioTracks) > 0 {
+			_, stillPublished := cur.audioTracks[key.trackID]
+			stale = !stillPublished
 		}
-		for key, tr := range e.piccoloTracks {
-			if key.sessionID == sid {
-				delete(e.piccoloTracks, key)
-				delete(e.listening, tr.listenKey)
-				close(tr.stop)
-				departed = append(departed, tr)
-			}
+		if stale {
+			delete(e.piccoloTracks, key)
+			delete(e.listening, tr.listenKey)
+			close(tr.stop)
+			departed = append(departed, tr)
 		}
 	}
 	e.mu.Unlock()
@@ -641,7 +799,7 @@ func (e *Edge) watchCoordinatorCall(ctx context.Context, client *rtc.Client) {
 			break
 		}
 		if lastErr != nil {
-			e.logger.Debug("could not watch call for keypad events", "error", lastErr)
+			e.logger.Warn("could not watch call for keypad events", "error", lastErr)
 		}
 		disconnected := client.Disconnected()
 		if disconnected == nil {

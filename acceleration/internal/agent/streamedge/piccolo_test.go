@@ -5,9 +5,11 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,6 +19,7 @@ import (
 	"github.com/GetStream/PiccoloRTC/go/quicmedia"
 	rtc "github.com/GetStream/getstream-go-webrtc"
 	"github.com/GetStream/getstream-go-webrtc/coordinator"
+	"github.com/gorilla/websocket"
 	"github.com/pion/rtp"
 	"github.com/thesyncim/gopus"
 
@@ -408,11 +411,16 @@ func (s *StreamEdgeSuite) TestPiccoloJoinTriesSecondFastJoinCandidateWhenFirstFa
 	edge := s.newPiccoloEdge(coord.URL, TransportPiccolo, connector)
 	defer func() { _ = edge.Leave() }()
 
+	started := time.Now()
 	s.Require().NoError(edge.Join(s.ctx))
+	elapsed := time.Since(started)
 	s.Require().NoError(<-hsErr)
+	s.Less(elapsed, 500*time.Millisecond, "candidate failover must not stall on MaxRetries backoff")
 	mu.Lock()
-	s.Equal("sfu-1.stream-io-video.com:443", targets[0])
-	s.Equal("sfu-2.stream-io-video.com:443", targets[len(targets)-1])
+	s.Equal([]string{
+		"sfu-1.stream-io-video.com:443",
+		"sfu-2.stream-io-video.com:443",
+	}, targets)
 	mu.Unlock()
 	s.Equal(agent.SFU{Edge: "edge-2", Host: "sfu-2.stream-io-video.com"}, edge.SFU())
 }
@@ -636,4 +644,372 @@ func (s *StreamEdgeSuite) TestPiccoloAllowSameSFUDomainBlocksForeignHosts() {
 	allowIPv6 := allowSameSFUDomain("fe80::1%eth0")
 	s.True(allowIPv6("[fe80::1%eth0]:443"))
 	s.False(allowIPv6("evil.example.com:443"))
+}
+
+func (s *StreamEdgeSuite) TestPiccoloJoinWithMoreThanBufferParticipantsAndConcurrentLeaveDoesNotDeadlock() {
+	coord := s.singleCandidateCoordinator()
+	cliConn, srvConn := newPipeReliablePair()
+	hsErr := make(chan error, 1)
+	parts := make([]*piccolopb.Participant, 0, attendanceBuffer+8)
+	for i := range attendanceBuffer + 8 {
+		parts = append(parts, &piccolopb.Participant{
+			ParticipantId: uint32(i + 2),
+			UserId:        fmt.Sprintf("user-%d", i),
+			SessionId:     fmt.Sprintf("sess-%d", i),
+		})
+	}
+	connector := piccoloConnectorFunc(func(context.Context, string) (piccolo.ReliableConn, *quicmedia.Conn, error) {
+		go func() {
+			if _, err := readPiccoloAttachErr(s.ctx, srvConn); err != nil {
+				hsErr <- err
+				return
+			}
+			if err := sendPiccoloFrameErr(s.ctx, srvConn, piccolo.FrameAttached, &piccolopb.Attached{
+				SessionId: "agent-sess", ResumeToken: []byte("r1"), Epoch: 1,
+			}); err != nil {
+				hsErr <- err
+				return
+			}
+			hsErr <- sendPiccoloFrameErr(s.ctx, srvConn, piccolo.FrameCallState, &piccolopb.CallState{
+				Epoch: 1, Version: 1, IsSnapshot: true, Participants: parts,
+			})
+		}()
+		return cliConn, nil, nil
+	})
+
+	edge := s.newPiccoloEdge(coord.URL, TransportPiccolo, connector)
+	joinDone := make(chan error, 1)
+	go func() {
+		joinDone <- edge.Join(s.ctx)
+	}()
+
+	s.Require().Eventually(func() bool {
+		edge.mu.Lock()
+		ready := edge.piccoloReady
+		edge.mu.Unlock()
+		return ready && len(edge.Attendance()) == attendanceBuffer
+	}, 2*time.Second, 5*time.Millisecond)
+
+	leaveDone := make(chan error, 1)
+	go func() {
+		leaveDone <- edge.Leave()
+	}()
+
+	select {
+	case <-leaveDone:
+	case <-time.After(2 * time.Second):
+		s.FailNow("Leave deadlocked while syncPiccoloParticipants was blocked on a full attendance channel")
+	}
+	select {
+	case err := <-joinDone:
+		s.NoError(err)
+	case <-time.After(2 * time.Second):
+		s.FailNow("Join did not return after Leave closed attendance")
+	}
+	s.Require().NoError(<-hsErr)
+}
+
+func (s *StreamEdgeSuite) TestPiccoloParticipantIDChangeClosesStaleInboundTrack() {
+	coord := s.singleCandidateCoordinator()
+	cliConn, srvConn := newPipeReliablePair()
+	var clientMedia atomic.Pointer[quicmedia.Conn]
+	hsErr := make(chan error, 1)
+
+	connector := piccoloConnectorFunc(func(ctx context.Context, _ string) (piccolo.ReliableConn, *quicmedia.Conn, error) {
+		go func() {
+			if _, err := readPiccoloAttachErr(s.ctx, srvConn); err != nil {
+				hsErr <- err
+				return
+			}
+			if err := sendPiccoloFrameErr(s.ctx, srvConn, piccolo.FrameAttached, &piccolopb.Attached{
+				SessionId:         "agent-sess",
+				ResumeToken:       []byte("r1"),
+				SelfParticipantId: 1,
+				Epoch:             1,
+				SessionUpdate: &piccolopb.SessionUpdate{
+					InboundTracks: &piccolopb.InboundTracks{
+						IsSnapshot: true,
+						Tracks: []*piccolopb.InboundTrack{
+							{ReceiverId: 10, ParticipantId: 2, TrackId: 1, Ssrc: 2002},
+						},
+					},
+				},
+			}); err != nil {
+				hsErr <- err
+				return
+			}
+			hsErr <- sendPiccoloFrameErr(s.ctx, srvConn, piccolo.FrameCallState, &piccolopb.CallState{
+				Epoch: 1, Version: 1, IsSnapshot: true,
+				Participants: []*piccolopb.Participant{{
+					ParticipantId: 2, UserId: "caller", SessionId: "caller-sess",
+					Metadata: &piccolopb.ParticipantMetadata{Name: "Alice"},
+					Tracks:   &piccolopb.TrackList{Tracks: []*piccolopb.Track{{TrackId: 1, TrackType: piccolopb.TrackType_TRACK_TYPE_AUDIO}}},
+				}},
+			})
+		}()
+		mc := quicmedia.NewTunnelConn(context.WithoutCancel(ctx), func([]byte) bool { return true })
+		clientMedia.Store(mc)
+		return cliConn, mc, nil
+	})
+
+	edge := s.newPiccoloEdge(coord.URL, TransportPiccolo, connector)
+	defer func() { _ = edge.Leave() }()
+	s.Require().NoError(edge.Join(s.ctx))
+	s.Require().NoError(<-hsErr)
+	s.Require().Eventually(func() bool {
+		return edge.pcall.Client().Snapshot().Version == 1
+	}, 2*time.Second, 5*time.Millisecond)
+
+	opus := s.encodeOpusFrame(opusSampleRate, 20)
+	inject := func(ssrc uint32, seq uint16, ts uint32) {
+		frame := make([]byte, 1+12+len(opus))
+		frame[0] = quicmedia.FlowRTP
+		frame[1] = 0x80
+		frame[2] = quicmedia.DefaultPayloadType
+		binary.BigEndian.PutUint16(frame[3:5], seq)
+		binary.BigEndian.PutUint32(frame[5:9], ts)
+		binary.BigEndian.PutUint32(frame[9:13], ssrc)
+		copy(frame[13:], opus)
+		clientMedia.Load().HandleDatagram(frame)
+	}
+
+	inject(2002, 1, 960)
+	select {
+	case chunk := <-edge.Audio():
+		s.Equal("caller-sess", chunk.Participant.ID)
+	case <-time.After(2 * time.Second):
+		s.FailNow("timed out waiting for initial audio on PID 2")
+	}
+
+	// Simulate an epoch change where caller-sess keeps its session id but gets PID 5.
+	s.Require().NoError(sendPiccoloFrameErr(s.ctx, srvConn, piccolo.FrameCallState, &piccolopb.CallState{
+		Epoch: 2, Version: 1, IsSnapshot: true,
+		Participants: []*piccolopb.Participant{{
+			ParticipantId: 5, UserId: "caller", SessionId: "caller-sess",
+			Metadata: &piccolopb.ParticipantMetadata{Name: "Alice"},
+			Tracks:   &piccolopb.TrackList{Tracks: []*piccolopb.Track{{TrackId: 7, TrackType: piccolopb.TrackType_TRACK_TYPE_AUDIO}}},
+		}},
+	}))
+	s.Require().NoError(sendPiccoloFrameErr(s.ctx, srvConn, piccolo.FrameSessionUpdate, &piccolopb.SessionUpdate{
+		InboundTracks: &piccolopb.InboundTracks{
+			IsSnapshot: true,
+			Tracks: []*piccolopb.InboundTrack{
+				{ReceiverId: 10, ParticipantId: 5, TrackId: 7, Ssrc: 5005},
+			},
+		},
+	}))
+
+	oldKey := piccoloTrackKey{sessionID: "caller-sess", participantID: 2, trackID: 1}
+	s.Require().Eventually(func() bool {
+		edge.mu.Lock()
+		_, exists := edge.piccoloTracks[oldKey]
+		edge.mu.Unlock()
+		return !exists
+	}, 2*time.Second, 5*time.Millisecond, "stale PID 2 track must be closed on participantID change")
+
+	inject(5005, 1, 960)
+	select {
+	case chunk := <-edge.Audio():
+		s.Equal("caller-sess", chunk.Participant.ID)
+	case <-time.After(2 * time.Second):
+		s.FailNow("timed out waiting for audio on migrated PID 5")
+	}
+	newKey := piccoloTrackKey{sessionID: "caller-sess", participantID: 5, trackID: 7}
+	edge.mu.Lock()
+	_, hasNew := edge.piccoloTracks[newKey]
+	count := len(edge.piccoloTracks)
+	edge.mu.Unlock()
+	s.True(hasNew)
+	s.Equal(1, count)
+}
+
+func (s *StreamEdgeSuite) TestPiccoloMigrateUpdatesSFUHost() {
+	coord := s.singleCandidateCoordinator()
+	cliA, srvA := newPipeReliablePair()
+	cliB, srvB := newPipeReliablePair()
+	hsErr := make(chan error, 2)
+	var dials atomic.Int32
+
+	connector := piccoloConnectorFunc(func(_ context.Context, target string) (piccolo.ReliableConn, *quicmedia.Conn, error) {
+		n := dials.Add(1)
+		if n == 1 {
+			go func() {
+				if _, err := readPiccoloAttachErr(s.ctx, srvA); err != nil {
+					hsErr <- err
+					return
+				}
+				if err := sendPiccoloFrameErr(s.ctx, srvA, piccolo.FrameAttached, &piccolopb.Attached{
+					SessionId: "agent-sess", ResumeToken: []byte("r1"), Epoch: 1,
+				}); err != nil {
+					hsErr <- err
+					return
+				}
+				hsErr <- sendPiccoloFrameErr(s.ctx, srvA, piccolo.FrameCallState, &piccolopb.CallState{
+					Epoch: 1, Version: 1, IsSnapshot: true,
+				})
+			}()
+			return cliA, nil, nil
+		}
+		go func() {
+			if target != "sfu-b.stream-io-video.com:443" {
+				hsErr <- fmt.Errorf("unexpected migrate target %q", target)
+				return
+			}
+			if _, err := readPiccoloAttachErr(s.ctx, srvB); err != nil {
+				hsErr <- err
+				return
+			}
+			hsErr <- sendPiccoloFrameErr(s.ctx, srvB, piccolo.FrameAttached, &piccolopb.Attached{
+				SessionId: "agent-sess", ResumeToken: []byte("r2"), Epoch: 1,
+			})
+		}()
+		return cliB, nil, nil
+	})
+
+	edge := s.newPiccoloEdge(coord.URL, TransportPiccolo, connector)
+	defer func() { _ = edge.Leave() }()
+
+	s.Require().NoError(edge.Join(s.ctx))
+	s.Require().NoError(<-hsErr)
+	s.Equal(agent.SFU{Edge: "gcp-us-east4-vp1", Host: "sfu-a.stream-io-video.com"}, edge.SFU())
+
+	s.Require().NoError(sendPiccoloFrameErr(s.ctx, srvA, piccolo.FrameMigrate, &piccolopb.Migrate{
+		Url: "sfu-b.stream-io-video.com:443", ResumeToken: []byte("r2"), DeadlineMs: 1000,
+	}))
+	s.Require().NoError(<-hsErr)
+	s.Require().Eventually(func() bool {
+		return edge.SFU() == agent.SFU{Host: "sfu-b.stream-io-video.com"}
+	}, 2*time.Second, 5*time.Millisecond)
+}
+
+func (s *StreamEdgeSuite) TestPiccoloKeypadWatchesCoordinatorAndDeliversDTMF() {
+	watchConnID := make(chan string, 1)
+	dtmfEvents := make(chan string, 4)
+	upgrader := websocket.Upgrader{}
+	coord := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v2/connect":
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+			if conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"connection.ok","connection_id":"conn-piccolo-1","me":{"id":"agent"}}`)) != nil {
+				return
+			}
+			go func() {
+				for {
+					if _, _, err := conn.ReadMessage(); err != nil {
+						return
+					}
+				}
+			}()
+			for {
+				select {
+				case ev := <-dtmfEvents:
+					if conn.WriteMessage(websocket.TextMessage, []byte(ev)) != nil {
+						return
+					}
+				case <-r.Context().Done():
+					return
+				}
+			}
+		case r.URL.Path == "/api/v2/video/call/agent/call-1/fast_join":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"candidates": []map[string]any{{
+					"token": "jwt-1",
+					"server": map[string]any{
+						"edge_name": "gcp-us-east4-vp1",
+						"url":       "https://sfu-a.stream-io-video.com",
+					},
+				}},
+			})
+		case r.URL.Path == "/api/v2/video/call/agent/call-1":
+			if cid := r.URL.Query().Get("connection_id"); cid != "" {
+				select {
+				case watchConnID <- cid:
+				default:
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	s.T().Cleanup(coord.Close)
+
+	cliConn, srvConn := newPipeReliablePair()
+	hsErr := make(chan error, 1)
+	connector := piccoloConnectorFunc(func(context.Context, string) (piccolo.ReliableConn, *quicmedia.Conn, error) {
+		go func() {
+			if _, err := readPiccoloAttachErr(s.ctx, srvConn); err != nil {
+				hsErr <- err
+				return
+			}
+			if err := sendPiccoloFrameErr(s.ctx, srvConn, piccolo.FrameAttached, &piccolopb.Attached{
+				SessionId: "agent-sess", ResumeToken: []byte("r1"), Epoch: 1,
+			}); err != nil {
+				hsErr <- err
+				return
+			}
+			hsErr <- sendPiccoloFrameErr(s.ctx, srvConn, piccolo.FrameCallState, &piccolopb.CallState{
+				Epoch: 1, Version: 1, IsSnapshot: true,
+			})
+		}()
+		return cliConn, nil, nil
+	})
+
+	wsURL := "ws" + strings.TrimPrefix(coord.URL, "http") + "/api/v2/connect"
+	edge, err := New(Options{
+		CallID:    "call-1",
+		User:      User{ID: "agent"},
+		APIKey:    "key",
+		UserToken: "token",
+		Keypad:    true,
+		Transport: TransportPiccolo,
+		clientOptions: []rtc.Option{
+			rtc.WithCoordinatorOptions(coordinator.ApiURL(coord.URL), coordinator.WithWsURL(wsURL)),
+		},
+		piccoloConnector: connector,
+	})
+	s.Require().NoError(err)
+	defer func() { _ = edge.Leave() }()
+
+	s.Require().NoError(edge.Join(s.ctx))
+	s.Require().NoError(<-hsErr)
+
+	select {
+	case cid := <-watchConnID:
+		s.Equal("conn-piccolo-1", cid)
+	case <-time.After(2 * time.Second):
+		s.FailNow("timed out waiting for WatchCall registration")
+	}
+
+	ev, err := json.Marshal(map[string]any{
+		"type":        "call.dtmf",
+		"call_cid":    "agent:call-1",
+		"digit":       "7",
+		"duration_ms": 120,
+		"seq_number":  1,
+		"created_at":  time.Now().Format(time.RFC3339Nano),
+		"timestamp":   time.Now().Format(time.RFC3339Nano),
+		"user":        map[string]any{"id": "sip-+15550100", "name": "Alice"},
+	})
+	s.Require().NoError(err)
+	dtmfEvents <- string(ev)
+
+	select {
+	case key := <-edge.Keys():
+		s.Equal("7", key.Digit)
+		s.Equal("sip-+15550100", key.Participant.UserID)
+		s.Equal("Alice", key.Participant.Name)
+	case <-time.After(2 * time.Second):
+		s.FailNow("timed out waiting for DTMF key on Piccolo edge")
+	}
 }
