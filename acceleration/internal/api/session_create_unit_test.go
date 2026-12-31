@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -295,39 +294,25 @@ func TestDecodeSocketSessionEnforcesSchemaTags(t *testing.T) {
 	require.False(t, refused)
 }
 
-// A device opening a session over the audio socket is held to the same tool count, description,
-// parameters and total size limits as POST /v1/agents/sessions.
-func TestDecodeSocketSessionEnforcesToolLimits(t *testing.T) {
-	device := deviceAsking(auth.KindAuthenticated, "alice")
-	marshal := func(tools []SessionTool) json.RawMessage {
-		raw, err := json.Marshal(map[string]any{"tools": tools})
-		require.NoError(t, err)
-		return raw
-	}
-
-	tooMany := make([]SessionTool, session.MaxCallerTools+1)
-	for i := range tooMany {
-		tooMany[i] = SessionTool{Name: fmt.Sprintf("tool_%d", i), Description: "ok"}
-	}
-	overParams := map[string]any{"a": strings.Repeat("x", session.MaxCallerToolParametersBytes)}
-	// Five 14 KiB tools stay below the per-tool limit but exceed the 64 KiB session total.
+// Tool size and count limits apply only to device callers and are enforced in session.Spec.Normalize
+// rather than in the caller-agnostic Huma schema, so a backend's large tool definitions pass decoding.
+func TestDecodeSocketSessionAllowsLargeServerToolsThroughSchemaValidation(t *testing.T) {
+	backend := backendAsking()
 	chunk := map[string]any{"a": strings.Repeat("x", 14<<10)}
-	overTotal := make([]SessionTool, 5)
-	for i := range overTotal {
-		overTotal[i] = SessionTool{Name: fmt.Sprintf("big_%d", i), Description: "ok", Parameters: &chunk}
+	tools := make([]SessionTool, 5)
+	for i := range tools {
+		tools[i] = SessionTool{
+			Name:        "srv_tool",
+			Description: strings.Repeat("d", session.MaxCallerToolDescription+500),
+			Parameters:  &chunk,
+		}
 	}
+	raw, err := json.Marshal(map[string]any{"tools": tools})
+	require.NoError(t, err)
 
-	for name, raw := range map[string]json.RawMessage{
-		"oversized description": marshal([]SessionTool{{Name: "t", Description: strings.Repeat("a", session.MaxCallerToolDescription+1)}}),
-		"oversized parameters":  marshal([]SessionTool{{Name: "t", Description: "ok", Parameters: &overParams}}),
-		"too many tools":        marshal(tooMany),
-		"total size exceeded":   marshal(overTotal),
-	} {
-		_, failure, refused, malformed := decodeSocketSession(device, raw)
-		require.False(t, malformed, name)
-		require.True(t, refused, name)
-		require.Equal(t, codeValidationFailed, failure.Code, name)
-	}
+	_, _, refused, malformed := decodeSocketSession(backend, raw)
+	require.False(t, malformed)
+	require.False(t, refused)
 }
 
 // Pure floor_control and retired end_of_turn rules run in Validate before Handle (and before

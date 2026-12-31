@@ -783,9 +783,9 @@ func (s *Spec) Normalize() error {
 			return routing.Refused(err)
 		}
 	}
-	// A carried-on or forked session inherits stored caller tools without a caller declaring new
-	// ones, so pre-cap stored conversations remain openable and forkable.
-	if s.Reopened.IsZero() && s.ForkedFrom == "" {
+	// A session opened by an end user's device is held to the caller tool size and count caps,
+	// except when it carries on or forks a stored conversation without declaring new tools.
+	if s.openedByDevice() && s.Reopened.IsZero() && s.ForkedFrom == "" {
 		if err := CheckCallerTools(s.Tools); err != nil {
 			return routing.Refused(err)
 		}

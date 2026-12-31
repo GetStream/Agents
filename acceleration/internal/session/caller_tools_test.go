@@ -143,8 +143,9 @@ func (s *CallerToolsLimitSuite) TestCumulativeToolBytesExceedingLimitAreRefused(
 	s.Equal(fmt.Sprintf("must be %d bytes or less in total", MaxCallerToolsBytes), limit.Reason)
 }
 
-func (s *CallerToolsLimitSuite) TestSpecNormalizeEnforcesCallerToolLimits() {
+func (s *CallerToolsLimitSuite) TestSpecNormalizeEnforcesCallerToolLimitsForDevices() {
 	spec := Spec{
+		Origin:     OriginDevice,
 		CustomerID: "acme",
 		Text:       true,
 		Incognito:  true,
@@ -158,6 +159,29 @@ func (s *CallerToolsLimitSuite) TestSpecNormalizeEnforcesCallerToolLimits() {
 	err := spec.Normalize()
 	s.Require().Error(err)
 	s.True(errors.Is(err, routing.ErrRequest), "expected routing.ErrRequest, got %v", err)
+	limit, ok := errors.AsType[*CallerToolsLimitError](err)
+	s.Require().True(ok, "expected CallerToolsLimitError, got %v", err)
+	s.Equal("tools[0].parameters", limit.Field)
+}
+
+func (s *CallerToolsLimitSuite) TestSpecNormalizeAllowsOversizedToolsForBackend() {
+	tools := make([]harness.Tool, MaxCallerTools+1)
+	for i := range tools {
+		tools[i] = harness.Tool{
+			Name:        fmt.Sprintf("server_tool_%d", i),
+			Description: strings.Repeat("d", MaxCallerToolDescription+100),
+			Parameters:  paramsOfBytes(MaxCallerToolParametersBytes + 100),
+		}
+	}
+	spec := Spec{
+		Origin:     OriginBackend,
+		CustomerID: "acme",
+		Text:       true,
+		Incognito:  true,
+		Tools:      tools,
+	}
+
+	s.NoError(spec.Normalize())
 }
 
 func (s *CallerToolsLimitSuite) TestNormalizeAllowsOversizedStoredToolsWhenReopened() {
@@ -194,4 +218,106 @@ func (s *CallerToolsLimitSuite) TestNormalizeAllowsOversizedStoredToolsWhenForke
 	}
 
 	s.NoError(spec.Normalize())
+}
+
+func (s *SessionSuite) TestABackendSessionCanDeclareAndAddOversizedTools() {
+	s.manages()
+	largeDescription := strings.Repeat("d", MaxCallerToolDescription+500)
+	largeTools := make([]harness.Tool, 5)
+	for i := range largeTools {
+		largeTools[i] = harness.Tool{
+			Name:        fmt.Sprintf("srv_%d", i),
+			Description: largeDescription,
+			Parameters:  paramsOfBytes(14 << 10),
+		}
+	}
+	running, err := s.manager.Create(s.ctx, Spec{
+		Origin:     OriginBackend,
+		CustomerID: "acme",
+		Text:       true,
+		LLMTarget:  "en-low-latency",
+		Tools:      largeTools,
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = running.Close() })
+
+	s.NoError(running.AddTools(s.ctx, []harness.Tool{{
+		Name:        "srv_added",
+		Description: largeDescription,
+		Parameters:  paramsOfBytes(MaxCallerToolParametersBytes + 100),
+	}}))
+}
+
+func (s *SessionSuite) TestADeviceSessionRefusesOversizedToolsOnCreateAndAddTools() {
+	s.manages()
+	_, err := s.manager.Create(s.ctx, Spec{
+		Origin:     OriginDevice,
+		CustomerID: "acme",
+		Text:       true,
+		LLMTarget:  "en-low-latency",
+		Tools: []harness.Tool{{
+			Name:        "dev_big",
+			Description: strings.Repeat("a", MaxCallerToolDescription+1),
+		}},
+	})
+	limit, ok := errors.AsType[*CallerToolsLimitError](err)
+	s.Require().True(ok, "expected CallerToolsLimitError, got %v", err)
+	s.Equal("tools[0].description", limit.Field)
+
+	running, err := s.manager.Create(s.ctx, Spec{
+		Origin:     OriginDevice,
+		CustomerID: "acme",
+		Text:       true,
+		LLMTarget:  "en-low-latency",
+		Tools: []harness.Tool{
+			{Name: "existing_0", Description: "ok", Parameters: paramsOfBytes(15 << 10)},
+			{Name: "existing_1", Description: "ok", Parameters: paramsOfBytes(15 << 10)},
+		},
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = running.Close() })
+
+	// An oversized incoming tool reports its own index (tools[0]), not shifted behind existing tools.
+	err = running.AddTools(s.ctx, []harness.Tool{{
+		Name:        "incoming_big",
+		Description: strings.Repeat("b", MaxCallerToolDescription+1),
+	}})
+	limit, ok = errors.AsType[*CallerToolsLimitError](err)
+	s.Require().True(ok, "expected CallerToolsLimitError, got %v", err)
+	s.Equal("tools[0].description", limit.Field)
+
+	// Cumulative bytes across existing and added tools are still refused.
+	err = running.AddTools(s.ctx, []harness.Tool{
+		{Name: "chunk_2", Description: "ok", Parameters: paramsOfBytes(15 << 10)},
+		{Name: "chunk_3", Description: "ok", Parameters: paramsOfBytes(15 << 10)},
+		{Name: "chunk_4", Description: "ok", Parameters: paramsOfBytes(10 << 10)},
+	})
+	limit, ok = errors.AsType[*CallerToolsLimitError](err)
+	s.Require().True(ok, "expected CallerToolsLimitError, got %v", err)
+	s.Equal("tools", limit.Field)
+}
+
+func (s *SessionSuite) TestAForkedPreCapDeviceSessionCanAddSmallToolsWithinTotals() {
+	s.manages()
+	running, err := s.manager.Create(s.ctx, Spec{
+		Origin:     OriginDevice,
+		CustomerID: "acme",
+		Text:       true,
+		LLMTarget:  "en-low-latency",
+		ForkedFrom: "parent-session",
+		Tools: []harness.Tool{{
+			Name:        "legacy_big_params",
+			Description: strings.Repeat("a", MaxCallerToolDescription+500),
+			Parameters:  paramsOfBytes(MaxCallerToolParametersBytes + 500),
+		}},
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = running.Close() })
+
+	// Adding a small tool stays within cumulative count and total bytes and does not blame
+	// the pre-cap stored tool's description or parameters.
+	s.NoError(running.AddTools(s.ctx, []harness.Tool{{
+		Name:        "small_new_tool",
+		Description: "fits fine",
+	}}))
 }

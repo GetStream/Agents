@@ -9,9 +9,9 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/controller"
-	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
@@ -38,18 +38,12 @@ type addSessionToolsRequest struct {
 
 // AddSessionToolsRequest is tools to give a running session's caller.
 type AddSessionToolsRequest struct {
-	Tools []SessionTool `json:"tools" minItems:"1" maxItems:"64" doc:"The tools, in the same format as in createSession. The caller must not already have a tool with the same name. A session can have up to 64 caller tools. The total size must be 64 KiB or less."`
+	Tools []SessionTool `json:"tools" minItems:"1" doc:"The tools, in the same format as in createSession. The caller must not already have a tool with the same name. For a client device, the session must have 64 caller tools or fewer. For a client device, the total size must be 64 KiB or less."`
 }
 
 func (*AddSessionToolsRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
 	schema.Description = "Tools to add to the caller of a running session."
 	return schema
-}
-
-// Validate refuses tool parameters that exceed size or nesting limits, and requests whose
-// tools exceed the total byte limit.
-func (r *AddSessionToolsRequest) Validate(context.Context) error {
-	return sessionpayload.ValidateSessionTools(r.Tools).Err()
 }
 
 type removeSessionToolRequest struct {
@@ -182,7 +176,7 @@ func (s *Server) declaringSession(ctx context.Context, id string) (*session.Sess
 // toolsChanged answers a change to a session's tools that ended in err.
 func toolsChanged(err error) error {
 	if limit, ok := errors.AsType[*session.CallerToolsLimitError](err); ok {
-		return bodyFieldRefusal(limit.Field, limit.Reason, nil)
+		return apierr.InvalidBodyField(limit.Field, limit.Reason)
 	}
 	switch {
 	case err == nil:

@@ -18,18 +18,18 @@ import (
 )
 
 const (
-	// MaxCallerTools bounds how many tools a session's caller may declare across creation,
-	// resume and AddTools, so a caller cannot inflate every turn with an unbounded tool list.
+	// MaxCallerTools bounds how many tools an end user's device may declare across creation,
+	// resume and AddTools, so a device cannot inflate every turn with an unbounded tool list.
 	MaxCallerTools = 64
-	// MaxCallerToolDescription bounds one caller tool's description in characters.
+	// MaxCallerToolDescription bounds one device caller tool's description in characters.
 	MaxCallerToolDescription = 4096
-	// MaxCallerToolParametersBytes bounds one caller tool's JSON Schema parameters in JSON bytes.
+	// MaxCallerToolParametersBytes bounds one device caller tool's JSON Schema parameters in JSON bytes.
 	MaxCallerToolParametersBytes = 16 << 10
-	// MaxCallerToolParametersDepth bounds how deeply objects and arrays may nest in one caller
-	// tool's parameters.
+	// MaxCallerToolParametersDepth bounds how deeply objects and arrays may nest in one device
+	// caller tool's parameters.
 	MaxCallerToolParametersDepth = 32
-	// MaxCallerToolsBytes bounds the combined byte size of all caller tools on a session,
-	// counting each tool's name, description and JSON-encoded parameters, so a caller cannot
+	// MaxCallerToolsBytes bounds the combined byte size of all device caller tools on a session,
+	// counting each tool's name, description and JSON-encoded parameters, so a device cannot
 	// inflate every model turn by splitting large definitions across tools or AddTools calls.
 	MaxCallerToolsBytes = 64 << 10
 )
@@ -126,6 +126,36 @@ func CheckCallerTools(tools []harness.Tool) error {
 	return nil
 }
 
+// checkCallerToolsTotals enforces only the cumulative session-wide count and total byte caps,
+// so AddTools can validate existing plus incoming tools without re-blaming per-tool fields on
+// pre-cap stored tools that the request did not send.
+func checkCallerToolsTotals(tools []harness.Tool) error {
+	if len(tools) > MaxCallerTools {
+		return stack.Wrap(&CallerToolsLimitError{
+			Field:  "tools",
+			Reason: fmt.Sprintf("must have %d items or fewer", MaxCallerTools),
+		})
+	}
+	total := 0
+	for _, tool := range tools {
+		paramBytes, err := ParametersJSONBytes(tool.Parameters)
+		if err != nil {
+			return stack.Wrap(&CallerToolsLimitError{
+				Field:  "tools",
+				Reason: "must be valid JSON",
+			})
+		}
+		total += len(tool.Name) + len(tool.Description) + paramBytes
+	}
+	if total > MaxCallerToolsBytes {
+		return stack.Wrap(&CallerToolsLimitError{
+			Field:  "tools",
+			Reason: fmt.Sprintf("must be %d bytes or less in total", MaxCallerToolsBytes),
+		})
+	}
+	return nil
+}
+
 // ErrToolTaken is a tool named as one the session offers that is not its caller's: the
 // router's own, a connector's, a worker's or another agent's.
 var ErrToolTaken = errors.New("the session already has a tool from another source with the name")
@@ -143,6 +173,13 @@ var ErrNoCallerTool = errors.New("session: the session's caller has no tool by t
 // in progress and every call in flight to finish (agent.SetTools), and the model is offered
 // them from the next turn.
 func (s *Session) AddTools(ctx context.Context, tools []harness.Tool) error {
+	// Check the incoming tools before waiting for the floor so an oversized request from a
+	// device fails at its own index instead of shifting indices behind existing tools.
+	if s.spec.openedByDevice() {
+		if err := CheckCallerTools(tools); err != nil {
+			return err
+		}
+	}
 	if ungrouped := s.loading.ungrouped(tools, "AddSessionTools"); len(ungrouped) > 0 {
 		return stack.Wrap(fmt.Errorf("%w %q", ErrToolNotConfigured, quote.Value(strings.Join(ungrouped, ", "))))
 	}
@@ -154,8 +191,10 @@ func (s *Session) AddTools(ctx context.Context, tools []harness.Tool) error {
 			}
 			next = append(next, tool)
 		}
-		if err := CheckCallerTools(next); err != nil {
-			return nil, err
+		if s.spec.openedByDevice() {
+			if err := checkCallerToolsTotals(next); err != nil {
+				return nil, err
+			}
 		}
 		return next, nil
 	}, func(added map[string]bool) {

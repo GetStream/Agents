@@ -22,7 +22,6 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/scheduling"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
 
@@ -89,7 +88,7 @@ type CreateSessionRequest struct {
 	Timezone             *string                 `json:"timezone,omitempty" doc:"The IANA time zone of the end user, for example Europe/Amsterdam. The agent uses it for dates in this session. If the user is not anonymous and the session is not incognito, the router also stores it as the time zone of the user. It must be a valid IANA time zone."`
 	Title                *string                 `json:"title,omitempty" doc:"The title of the conversation. A person reads it in a list. The router can replace it with a title from the conversation of a persistent session. The model does not get it."`
 	ToolTimeoutMs        *int                    `json:"tool_timeout_ms,omitempty" doc:"The maximum wait of the model for the result of a tool that the caller or a worker runs, in milliseconds. The timeout_ms of a tool replaces it for that tool. Defaults to 30000. The value 0 means 30000."`
-	Tools                *[]SessionTool          `json:"tools,omitempty" maxItems:"64" doc:"The tools of the caller. The tools must be 64 KiB or less in total."`
+	Tools                *[]SessionTool          `json:"tools,omitempty" doc:"The tools of the caller. For a client device, the list must have 64 items or fewer. For a client device, the tools must be 64 KiB or less in total."`
 	Tts                  *string                 `json:"tts,omitempty" doc:"The text-to-speech model. Only a server-side caller can set it. By default, the session uses the tts of the agent config, or en-low-latency if there is no config." serverside:"true"`
 	Ui                   *bool                   `json:"ui,omitempty" doc:"If true, the model gets the ui_instructions of the agent config after the instructions. The value false does not remove UI blocks that the model writes. A continued session and a fork use the same value. Defaults to true."`
 	UserId               *string                 `json:"user_id,omitempty" doc:"The user ID that the agent uses to join the call. This user does not own the session. Only a server-side caller can set it. By default, the router uses the user ID of the agent config, or vision-agent." serverside:"true"`
@@ -212,39 +211,6 @@ func (r *CreateSessionRequest) validateFields(ctx context.Context) field.Errors 
 		if err := (routing.Tags{"project": project}).Validate(); err != nil {
 			errs = append(errs, *field.Invalid("project_id", err.Error(), nil))
 		}
-	}
-	if r.Tools != nil {
-		errs = append(errs, ValidateSessionTools(*r.Tools)...)
-	}
-	return errs
-}
-
-// ValidateSessionTools checks caller-declared tool rules that struct tags cannot express:
-// each tool's parameters JSON size and nesting depth, and the total byte size of all tools.
-func ValidateSessionTools(tools []SessionTool) field.Errors {
-	var errs field.Errors
-	total := 0
-	for i, tool := range tools {
-		paramBytes := 0
-		if tool.Parameters != nil {
-			at := fmt.Sprintf("tools[%d].parameters", i)
-			encoded, err := session.ParametersJSONBytes(*tool.Parameters)
-			if err != nil {
-				errs = append(errs, *field.Invalid(at, "must be valid JSON", nil))
-			} else {
-				paramBytes = encoded
-				if paramBytes > session.MaxCallerToolParametersBytes {
-					errs = append(errs, *field.Invalid(at, fmt.Sprintf("must be %d bytes or less as JSON", session.MaxCallerToolParametersBytes), nil))
-				}
-				if session.ParametersJSONDepth(*tool.Parameters) > session.MaxCallerToolParametersDepth {
-					errs = append(errs, *field.Invalid(at, fmt.Sprintf("must have %d levels or fewer", session.MaxCallerToolParametersDepth), nil))
-				}
-			}
-		}
-		total += len(tool.Name) + len(tool.Description) + paramBytes
-	}
-	if total > session.MaxCallerToolsBytes {
-		errs = append(errs, *field.Invalid("tools", fmt.Sprintf("must be %d bytes or less in total", session.MaxCallerToolsBytes), nil))
 	}
 	return errs
 }
@@ -479,18 +445,15 @@ func (SessionState) Schema(registry huma.Registry) *huma.Schema {
 }
 
 // SessionTool One of the caller's own functions. The model is offered it by name and description; running it is the caller's business, over the events socket.
-//
-// The 4096 here and the 64 on the session tool lists mirror session.MaxCallerToolDescription
-// and session.MaxCallerTools because struct tags cannot reference Go constants.
 type SessionTool struct {
 	Approval     *SessionToolApproval `json:"approval,omitempty"`
-	Description  string               `json:"description" maxLength:"4096" doc:"The function of the tool. The model uses it to decide when to call the tool."`
+	Description  string               `json:"description" doc:"The function of the tool. The model uses it to decide when to call the tool. For a client device, it must have 4096 characters or fewer."`
 	DisplayTitle *string              `json:"display_title,omitempty" doc:"A short text about the call for the people in the conversation, for example \"Checking your location\". The ai_tool_call attachment of the reply shows it." maxLength:"80"`
 	Executor     *SessionToolExecutor `json:"executor,omitempty" doc:"The side that runs the tool. A client tool runs on the device of a person. In a persistent conversation, the router holds the call until the device of the person whose command it answers responds. Every channel member can read the arguments of the call. The caller answers the call over the events socket. Defaults to server." enum:"server,client"`
 	// Interruptible and TimeoutMs are the tool's own, beside the session's.
 	Interruptible *bool                   `json:"interruptible,omitempty" doc:"If true, the router cancels a running call when a person interrupts the agent. The events socket gets tool_cancel, and the model answers the new turn without the result."`
 	Name          string                  `json:"name"`
-	Parameters    *map[string]interface{} `json:"parameters,omitempty" doc:"The arguments, as a JSON Schema object. It must be 16 KiB or less as JSON. It must have 32 levels or fewer."`
+	Parameters    *map[string]interface{} `json:"parameters,omitempty" doc:"The arguments, as a JSON Schema object. For a client device, it must be 16 KiB or less as JSON. For a client device, it must have 32 levels or fewer."`
 	TimeoutMs     *int                    `json:"timeout_ms,omitempty" doc:"The maximum duration of one call, in milliseconds. After it, the model gets a failure and the events socket gets tool_cancel. By default, or with 0, the tool uses tool_timeout_ms of the session." minimum:"0" maximum:"1800000"`
 }
 

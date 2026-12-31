@@ -17,6 +17,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
@@ -310,6 +311,21 @@ func (s *RefusalSuite) TestTheSharedAnswersKeepTheirWords() {
 
 // Defect: RefusedRequest gets a new refusal and session.FailureCode does not. The error frame
 // then has the code of the refusal, and the stored turn has internal_error.
+func (s *RefusalSuite) TestCallerToolsLimitErrorIsAnsweredAsValidationFailed() {
+	err := routing.Refused(&session.CallerToolsLimitError{
+		Field:  "tools[0].description",
+		Reason: "must have 4096 characters or fewer",
+	})
+
+	answer, ok := apierr.Of(RefusedRequest(err))
+	s.Require().True(ok)
+	s.Equal(http.StatusBadRequest, answer.Status())
+	s.Equal(errcode.ValidationFailed, answer.Code)
+	s.Equal("validation failed: must have 4096 characters or fewer (body.tools[0].description)", answer.Message)
+	s.Equal(map[string]string{"tools.0.description": "must have 4096 characters or fewer"}, answer.ExceptionFields())
+	s.Equal(errcode.ValidationFailed, session.FailureCode(err))
+}
+
 func (s *RefusalSuite) TestFailureCodeKnowsEachErrorThatRefusedRequestRefuses() {
 	files := token.NewFileSet()
 	parse := func(name string) *ast.File {

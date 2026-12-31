@@ -948,3 +948,94 @@ func (s *SessionToolsSuite) TestADeviceSendingOversizedToolsOnResumeIsRefused() 
 	s.Equal(fmt.Sprintf("must be %d bytes or less in total", session.MaxCallerToolsBytes),
 		failure.ExceptionFields["tools"])
 }
+
+func (s *SessionToolsSuite) TestADeviceOversizedToolsAreRefusedBeforeConfigAllowListCheck() {
+	s.T().Cleanup(session.DeviceConfiglessToolsSwitch.EnableForApp(s.customerID()))
+	overCreate := textSession(nil)
+	overCreate.Tools = &[]SessionTool{{
+		Name: "unconfigured_big", Description: strings.Repeat("a", session.MaxCallerToolDescription+1),
+	}}
+	status, failure := s.client.failureDetail(http.MethodPost, "/v1/agents/sessions", overCreate)
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(codeValidationFailed, failure.Code)
+	s.Contains(failure.ExceptionFields, "tools.0.description")
+
+	// Under an agent config that allows the tool name, valid tools pass and oversized ones are still refused.
+	configID := s.configAllowingTools("allowed_tool", "added_tool")
+	validCreate := textSession(nil)
+	validCreate.ConfigId = configID
+	validCreate.Tools = &[]SessionTool{{Name: "allowed_tool", Description: "ok"}}
+	opened := s.client.createSession(validCreate)
+
+	status, failure = s.client.failureDetail(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/tools",
+		AddSessionToolsRequest{Tools: []SessionTool{{
+			Name: "added_tool", Description: strings.Repeat("a", session.MaxCallerToolDescription+1),
+		}}})
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(codeValidationFailed, failure.Code)
+	s.Contains(failure.ExceptionFields, "tools.0.description")
+}
+
+func (s *SessionToolsSuite) TestAServerCallerIsNotCappedByDeviceToolLimits() {
+	longDesc := strings.Repeat("d", session.MaxCallerToolDescription+1000)
+	initial := make([]SessionTool, 5)
+	for i := range initial {
+		initial[i] = SessionTool{
+			Name:        fmt.Sprintf("srv_big_%d", i),
+			Description: longDesc,
+			Parameters:  sessionToolParamsOfBytes(14 << 10),
+		}
+	}
+	request := textSession(nil)
+	request.Tools = &initial
+	opened := s.serverClient.createSession(request)
+	s.Equal("session", s.toolSources(opened.Id)["srv_big_0"])
+
+	// Adding another tool past the device description, per-tool parameter and total caps succeeds for server callers.
+	s.Require().Equal(http.StatusNoContent, s.addTools(s.serverClient, opened.Id, SessionTool{
+		Name:        "srv_added_big",
+		Description: longDesc,
+		Parameters:  sessionToolParamsOfBytes(session.MaxCallerToolParametersBytes + 1024),
+	}))
+	s.Equal("session", s.toolSources(opened.Id)["srv_added_big"])
+
+	// Resuming with >64 KiB and >4096-char descriptions also succeeds for server callers.
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume",
+		ResumeSessionRequest{Tools: &initial}, nil))
+}
+
+func (s *SessionToolsSuite) TestAPreCapDeviceSessionCanStillReopenAndFork() {
+	// Seed a stored device session whose caller tools exceed the device cap as if stored before the cap.
+	user := s.data.createUser()
+	opened := user.createSession(textSession(nil))
+	s.Require().Eventually(func() bool {
+		_, err := s.store.Sessions.Get(s.T().Context(), s.customerID(), opened.Id)
+		return err == nil
+	}, settleFor, 20*time.Millisecond)
+	user.stopSession(opened.Id)
+
+	row, err := s.store.Sessions.Get(s.T().Context(), s.customerID(), opened.Id)
+	s.Require().NoError(err)
+	row.CallerTools = []store.CallerTool{{
+		Name:        "legacy_big",
+		Description: strings.Repeat("a", session.MaxCallerToolDescription+500),
+		Parameters:  *sessionToolParamsOfBytes(session.MaxCallerToolParametersBytes + 500),
+	}}
+	s.Require().NoError(s.store.Sessions.Upsert(s.T().Context(), &row))
+
+	// Reopening without sending replacement tools succeeds.
+	s.Require().Equal(http.StatusOK, user.do(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume",
+		ResumeSessionRequest{}, nil))
+
+	// Adding a small tool to the reopened pre-cap session stays within cumulative totals and
+	// does not report a per-tool field error for the stored tool.
+	s.Require().Equal(http.StatusNoContent, s.addTools(user, opened.Id, SessionTool{
+		Name: "small_new_tool", Description: "fits fine",
+	}))
+
+	// Forking the reopened live session also succeeds.
+	var forked Session
+	s.Require().Equal(http.StatusCreated, user.do(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/fork",
+		ForkSessionRequest{Messages: pointerTo(false)}, &forked))
+	s.NotEmpty(forked.Id)
+}
