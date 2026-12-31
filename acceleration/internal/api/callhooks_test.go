@@ -813,13 +813,36 @@ func (s *CallHooksSuite) TestAnArrivingCallToANumberWithAnAgentIsAnsweredByIt() 
 
 func (s *CallHooksSuite) TestTheCallRecordOfAnArrivingCallIsFromTheCallerToTheNumber() {
 	s.answerable()
+	body := strings.Replace(s.ringingNumber("default"), `"sip-+15550001111"`, `"sip-+15550002222"`, 1)
+
+	call, found := s.recordOfAnsweredCall(body)
+
+	s.Equal(store.Inbound, call.Direction)
+	s.Equal("+15550002222", call.FromNumber, "the caller rang")
+	s.Equal(s.e164, call.ToNumber, "the number was rung")
+	s.Empty(found.Spec().Caller.UserID, "a caller id is easy to fake, so it names no user")
+}
+
+func (s *CallHooksSuite) TestTheCallRecordOfAnArrivingCallWithNoPhoneOnItNamesOnlyTheNumber() {
+	s.answerable()
+	body := strings.Replace(s.arriving("default:"+s.callID), `"sip-+15550001111"`, `"person-1"`, 1)
+
+	call, _ := s.recordOfAnsweredCall(body)
+
+	s.Equal(store.Inbound, call.Direction)
+	s.Empty(call.FromNumber, "nobody is known to have rung, and never the number itself")
+	s.Equal(s.e164, call.ToNumber, "the number was rung")
+}
+
+// recordOfAnsweredCall is the call record of the agent that answers body, a call to the test's
+// number on the test's call (answerable), and that agent's session.
+func (s *CallHooksSuite) recordOfAnsweredCall(body string) (store.Call, *session.Session) {
 	s.hold("default", s.callID)
 	var created AgentConfig
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", AgentConfigRequest{
 		Name: "agent-" + s.utils.uuid(), Llm: pointerTo("echo/local-model"),
 	}, &created))
 	s.Require().NoError(s.store.PhoneNumbers.SetAgent(context.Background(), s.customerID(), s.e164, created.Id))
-	body := strings.Replace(s.ringingNumber("default"), `"sip-+15550001111"`, `"sip-+15550002222"`, 1)
 
 	s.Require().Equal(http.StatusOK, s.signedly("/v1/phone/hooks/stream", body))
 
@@ -830,10 +853,7 @@ func (s *CallHooksSuite) TestTheCallRecordOfAnArrivingCallIsFromTheCallerToTheNu
 		call = latest[found.ID()]
 		return err == nil && call.ID != ""
 	}, settleFor, 10*time.Millisecond, "the agent's call was never recorded")
-	s.Equal(store.Inbound, call.Direction)
-	s.Equal("+15550002222", call.FromNumber, "the caller rang")
-	s.Equal(s.e164, call.ToNumber, "the number was rung")
-	s.Empty(found.Spec().Caller.UserID, "a caller id is easy to fake, so it names no user")
+	return call, found
 }
 
 func (s *CallHooksSuite) TestAnArrivingCallToANumberOnTheCustomersOwnTrunkIsAnsweredByItsAgent() {

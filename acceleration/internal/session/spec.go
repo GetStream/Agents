@@ -535,8 +535,11 @@ type PhoneSpec struct {
 	VendorCallID string
 	// To is who was rung, set for a call the agent placed.
 	To string
-	// Caller is who rang Number, set for a call the agent answered. It is only a number for
-	// the call's record, never a user: a caller id is easy to fake.
+	// Answered is set for a call the router answered on Number, which the call's record then
+	// names as the number rung.
+	Answered bool
+	// Caller is who rang Number on an answered call, when the call names a phone. It is only a
+	// number for the call's record, never a user: a caller id is easy to fake.
 	Caller string
 }
 

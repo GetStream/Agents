@@ -83,7 +83,7 @@ func row(created *Session) store.Call {
 	if spec.Phone != nil {
 		call.FromNumber = spec.Phone.Number
 		call.ToNumber = spec.Phone.To
-		if spec.Phone.Caller != "" {
+		if spec.Phone.Answered {
 			call.FromNumber, call.ToNumber = spec.Phone.Caller, spec.Phone.Number
 		}
 		// A vendor call id means this process placed the call rather than answered it.
