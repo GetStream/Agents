@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/logging"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage/server"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage/usagetest"
@@ -103,6 +105,35 @@ func (s *ServerSuite) TestTheCustomerViewOfCreditsLeavesOutWhatStaffWrote() {
 	s.Empty(page.Items[2].Reference)
 	for _, hidden := range []string{"ticket 4417", "contract 7", "goodwill", "staff-1", "Ada", "actor", "note", "idempotency_key"} {
 		s.NotContains(string(answer), hidden)
+	}
+}
+
+func (s *ServerSuite) TestEachCreditEntryWrittenIsLoggedOnceWithoutItsFreeText() {
+	written := uuid.NewString()
+	status, grant := s.grant(s.organization, 10_000_000, written)
+	s.Require().Equal(http.StatusCreated, status)
+	status, _ = s.grant(s.organization, 10_000_000, written)
+	s.Require().Equal(http.StatusOK, status)
+	var revoke usage.CreditEntry
+	s.ok(http.StatusCreated, &revoke, http.MethodPost, "/v1/manage/accounts/"+s.organization+"/credits",
+		server.CreditRequest{Kind: usage.CreditAdjustment, AmountMicros: -10_000_000, ReversesID: grant.ID, Reference: "pi_1"}, key()...)
+
+	var lines []map[string]any
+	for line := range strings.SplitSeq(strings.TrimSpace(s.creditLines.String()), "\n") {
+		var fields map[string]any
+		s.Require().NoError(json.Unmarshal([]byte(line), &fields), line)
+		lines = append(lines, fields)
+	}
+	s.Require().Len(lines, 2, "the replay under the same key logs nothing")
+	s.Equal(map[string]any{
+		"time": lines[0]["time"], "level": "INFO", "msg": server.CreditLine, logging.Key: server.CreditLogger,
+		"id": float64(grant.ID), "organization_id": s.organization, "kind": "grant", "amount_micros": float64(10_000_000),
+		"actor": "staff-1", "actor_name": "Ada", "created_at": grant.CreatedAt.Format(time.RFC3339Nano),
+	}, lines[0])
+	s.Equal("adjustment", lines[1]["kind"])
+	s.Equal(float64(grant.ID), lines[1]["reverses_id"])
+	for _, hidden := range []string{"contract", "pi_1", written} {
+		s.NotContains(s.creditLines.String(), hidden)
 	}
 }
 
