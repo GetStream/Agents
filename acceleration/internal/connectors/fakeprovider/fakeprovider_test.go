@@ -856,6 +856,42 @@ func (s *FakeProviderSuite) TestMCPEventsVerifiesTheCallbackThenDeliversSignedWi
 	s.NotContains(without["result"].(map[string]any)["capabilities"], "events", "without the personality there are no events")
 }
 
+// An events request whose Mcp-Name is missing or names another event is refused before it
+// subscribes anything (ext-events «Mcp-Name on events requests»: 400 Bad Request, HeaderMismatch).
+func (s *FakeProviderSuite) TestMCPEventsRefusesAnEventsRequestWithoutItsMcpName() {
+	srv := fakeprovider.New(s.T(), fakeprovider.MCPEvents)
+	access := s.connect(srv, nil)["access_token"].(string)
+	params := map[string]any{"_meta": map[string]any{"io.modelcontextprotocol/protocolVersion": "2026-07-28"},
+		"name": "issue.created", "arguments": map[string]any{},
+		"delivery": map[string]any{"mode": "webhook", "url": "http://127.0.0.1:1/never", "secret": fakeprovider.NewWebhookSecret()}}
+	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "events/subscribe", "params": params})
+	s.Require().NoError(err)
+
+	for _, name := range []string{"", "issue.closed"} {
+		request, err := http.NewRequest(http.MethodPost, srv.URL+fakeprovider.PathMCP, strings.NewReader(string(body)))
+		s.Require().NoError(err)
+		request.Header.Set("Authorization", "Bearer "+access)
+		request.Header.Set("MCP-Protocol-Version", "2026-07-28")
+		request.Header.Set("Mcp-Method", "events/subscribe")
+		if name != "" {
+			request.Header.Set("Mcp-Name", name)
+		}
+		response, err := srv.Client().Do(request)
+		s.Require().NoError(err)
+		var answer struct {
+			Error struct {
+				Code int `json:"code"`
+			} `json:"error"`
+		}
+		s.Require().NoError(json.NewDecoder(response.Body).Decode(&answer))
+		response.Body.Close()
+
+		s.Equal(http.StatusBadRequest, response.StatusCode, "Mcp-Name %q", name)
+		s.Equal(-32020, answer.Error.Code, "Mcp-Name %q", name)
+	}
+	s.Empty(srv.EventSubscriptions())
+}
+
 func (s *FakeProviderSuite) TestTheMCPEndpointServesTheModernAndTheLegacyEra() {
 	srv := fakeprovider.New(s.T())
 	access := s.connect(srv, nil)["access_token"].(string)

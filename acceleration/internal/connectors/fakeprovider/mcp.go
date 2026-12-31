@@ -160,9 +160,10 @@ func (s *Server) mcp(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Streamable HTTP «Server Validation»: MCP-Protocol-Version, Mcp-Method and, for
-		// tools/call, Mcp-Name must be present and match the body.
+		// tools/call, events/subscribe and events/unsubscribe, Mcp-Name must be present and
+		// match the body (MCP Events «Mcp-Name on events requests»).
 		if r.Header.Get("MCP-Protocol-Version") != version || r.Header.Get("Mcp-Method") != request.Method ||
-			(request.Method == "tools/call" && headerValue(r.Header.Get("Mcp-Name")) != request.Params.Name) {
+			(namesInHeader[request.Method] && headerValue(r.Header.Get("Mcp-Name")) != request.Params.Name) {
 			writeRPCError(w, http.StatusBadRequest, request.ID, codeHeaderMismatch, "header mismatch")
 			return
 		}
@@ -312,6 +313,9 @@ func writeRPCErrorData(w http.ResponseWriter, status int, id json.RawMessage, co
 
 // headerValue undoes the Base64 sentinel (=?base64?…?=) MCP 2026-07-28 Streamable HTTP
 // «Value Encoding» uses for a name that is not header-safe.
+// namesInHeader are the methods whose params.name a 2026-07-28 request repeats in Mcp-Name.
+var namesInHeader = map[string]bool{"tools/call": true, "events/subscribe": true, "events/unsubscribe": true}
+
 func headerValue(raw string) string {
 	inner, ok := strings.CutPrefix(raw, "=?base64?")
 	if inner, ok2 := strings.CutSuffix(inner, "?="); ok && ok2 {

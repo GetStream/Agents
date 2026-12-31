@@ -3,6 +3,7 @@ package mcp
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -158,6 +159,12 @@ func (c *rpcClient) call(ctx context.Context, method string, params map[string]a
 	request.Header.Set("Accept", "application/json, text/event-stream")
 	request.Header.Set("MCP-Protocol-Version", eventsVersion)
 	request.Header.Set("Mcp-Method", method)
+	// events/subscribe and events/unsubscribe repeat params.name, the event, in Mcp-Name, and a
+	// server answers 400 HeaderMismatch without it (ext-events specification/beta/events/events.mdx,
+	// «Mcp-Name on events requests»; SEP-2243).
+	if name, ok := params["name"].(string); ok {
+		request.Header.Set("Mcp-Name", headerValue(name))
+	}
 	response, err := c.http.Do(request)
 	if err != nil {
 		return nil, stack.Wrap(fmt.Errorf("mcp: %s: %s: %w", c.connector, method, err))
@@ -189,6 +196,23 @@ func (c *rpcClient) call(ctx context.Context, method string, params map[string]a
 		return nil, stack.Wrap(fmt.Errorf("mcp: %s: %s: no result", c.connector, method))
 	}
 	return answer.Result, nil
+}
+
+// headerValue is an event name as Mcp-Name carries it: as it is, or Base64 inside =?base64?…?=
+// when it has a byte outside 0x20-0x7E, a leading or trailing space, or already looks like
+// that sentinel (ext-events «An event name that cannot be safely represented as a plain ASCII
+// header value MUST be carried in the Base64 sentinel format»; the rule of go-sdk v1.8.0's
+// requiresBase64Encoding, which is unexported).
+func headerValue(name string) string {
+	encode := strings.TrimSpace(name) != name ||
+		(strings.HasPrefix(name, "=?base64?") && strings.HasSuffix(name, "?="))
+	for i := 0; !encode && i < len(name); i++ {
+		encode = name[i] < 0x20 || name[i] > 0x7E
+	}
+	if !encode {
+		return name
+	}
+	return "=?base64?" + base64.StdEncoding.EncodeToString([]byte(name)) + "?="
 }
 
 // lastEventData is the last data line of a server-sent event stream, which is the answer a

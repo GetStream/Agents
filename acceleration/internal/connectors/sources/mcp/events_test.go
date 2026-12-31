@@ -141,6 +141,25 @@ func (s *EventsSuite) TestUnsubscribingStopsIt() {
 	s.Empty(s.fake.EventSubscriptions())
 }
 
+// TestTheEventNameGoesInMcpName: a server routes events/subscribe and events/unsubscribe by
+// Mcp-Name and refuses them without it (ext-events «Mcp-Name on events requests»). A name that is
+// not plain ASCII is sent in the Base64 sentinel and reaches the server unchanged.
+func (s *EventsSuite) TestTheEventNameGoesInMcpName() {
+	sub := s.subscription()
+	sub.Name = "tâche.créée"
+
+	_, err := s.source.Subscribe(s.ctx, s.binding(), sub)
+	s.Require().NoError(err)
+	held := s.fake.EventSubscriptions()
+	s.Require().Len(held, 1)
+	s.Equal("tâche.créée", held[0].Name)
+	s.Require().NoError(s.source.Unsubscribe(s.ctx, s.binding(), sub))
+
+	s.Empty(s.fake.EventSubscriptions())
+	s.Equal([]string{"", "=?base64?dMOiY2hlLmNyw6nDqWU=?=", "", "=?base64?dMOiY2hlLmNyw6nDqWU=?="}, s.fake.MCPHeader("Mcp-Name"),
+		"server/discover carries no name; events/subscribe and events/unsubscribe carry the event's")
+}
+
 // TestAResolverRefusalSendsNothing: a connection with no credential asks the server nothing,
 // not even server/discover.
 func (s *EventsSuite) TestAResolverRefusalSendsNothing() {
