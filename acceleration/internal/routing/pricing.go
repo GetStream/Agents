@@ -221,6 +221,48 @@ func LocalItems(config Config) []pricing.Item {
 	return items
 }
 
+// CostItemOf returns the private operator CostItem for a concrete compiled binding, or a
+// zero CostItem for BYOK or bindings that name no cost_card.
+func CostItemOf(modality Modality, config ProviderConfig, attributes map[string]string) pricing.CostItem {
+	if config.BYOK || config.Binding.CostCard == "" {
+		return pricing.CostItem{}
+	}
+	region := config.Binding.CostRegion
+	if region == "" {
+		region = regionOf(config)
+	}
+	return pricing.CostItem{
+		CostCard:   config.Binding.CostCard,
+		Modality:   string(modality),
+		Provider:   config.Provider,
+		Model:      config.Model,
+		Region:     region,
+		Attributes: attributes,
+	}
+}
+
+// CostItems returns every unique private CostItem required by explicit bindings in config.
+func CostItems(config Config) []pricing.CostItem {
+	type key struct{ costCard, modality, provider, model, region string }
+	seen := map[key]struct{}{}
+	var items []pricing.CostItem
+	for _, modality := range slices.Sorted(maps.Keys(config)) {
+		for _, provider := range config[modality].Providers {
+			item := CostItemOf(modality, provider, nil)
+			if item.CostCard == "" {
+				continue
+			}
+			k := key{item.CostCard, item.Modality, item.Provider, item.Model, item.Region}
+			if _, ok := seen[k]; ok {
+				continue
+			}
+			seen[k] = struct{}{}
+			items = append(items, item)
+		}
+	}
+	return items
+}
+
 // quote prices what one unit of work used. A customer's own model carries its price in its
 // config: its name is the customer's, so no list shared by every customer can hold it. Its
 // cost is what the customer's host bills them, so it is shown at those rates but counts toward

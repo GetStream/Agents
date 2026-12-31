@@ -672,6 +672,13 @@ func (r *Router[P]) SetRollout(policy RolloutPolicy) {
 	r.rollout = policy
 }
 
+// SetCostPricer attaches the private operator CostPricer to the router's recorder.
+func (r *Router[P]) SetCostPricer(costPricer pricing.CostPricer) {
+	if r != nil && r.recorder != nil {
+		r.recorder.SetCostPricer(costPricer)
+	}
+}
+
 // instanceKeys refuses an instance its factory cannot build as declared, and reads the key of
 // each instance that names one. An endpoint or a key the factory would not take would be
 // dropped in silence, and an instance outside the default region with neither an endpoint

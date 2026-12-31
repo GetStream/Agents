@@ -1071,6 +1071,14 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		EnforceRegions:    settings.ProviderAccounts.EnforceRegions,
 		EnforceOperations: settings.ProviderAccounts.EnforceOperations,
 	}
+	var costPricer pricing.CostPricer
+	if pgStore != nil {
+		if loaded, err := pgStore.CostCards.LoadList(ctx, time.Now().UTC(), logger); err != nil {
+			logger.Warn("could not load provider cost cards from database", "error", err)
+		} else {
+			costPricer = pricing.NewActiveCostList(loaded)
+		}
+	}
 
 	if section, ok := capabilities[routing.STT]; ok {
 		transcribers := sttrouter.DefaultRegistry()
@@ -1091,6 +1099,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 			return err
 		}
 		speech.SetRollout(rolloutPolicy)
+		speech.SetCostPricer(costPricer)
 		defer speech.Close()
 		routers[routing.STT] = speech
 		streams.STT = speech
@@ -1112,6 +1121,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 			return err
 		}
 		recorded.SetRollout(rolloutPolicy)
+		recorded.SetCostPricer(costPricer)
 		defer recorded.Close()
 		streams.Transcriptions = recorded
 	}
@@ -1136,6 +1146,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 			return err
 		}
 		voice.SetRollout(rolloutPolicy)
+		voice.SetCostPricer(costPricer)
 		defer voice.Close()
 		routers[routing.TTS] = voice
 		streams.TTS = voice
@@ -1155,6 +1166,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 			return err
 		}
 		recorded.SetRollout(rolloutPolicy)
+		recorded.SetCostPricer(costPricer)
 		defer recorded.Close()
 		streams.Speech = recorded
 	}
@@ -1179,6 +1191,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 			return err
 		}
 		judging.SetRollout(rolloutPolicy)
+		judging.SetCostPricer(costPricer)
 		defer judging.Close()
 		routers[routing.DecisionModel] = judging
 		streams.DecisionModel = judging
@@ -1218,6 +1231,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 			return err
 		}
 		chat.SetRollout(rolloutPolicy)
+		chat.SetCostPricer(costPricer)
 		defer chat.Close()
 		routers[routing.LLM] = chat
 		streams.LLM = chat
@@ -1240,6 +1254,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 			return err
 		}
 		conversing.SetRollout(rolloutPolicy)
+		conversing.SetCostPricer(costPricer)
 		defer conversing.Close()
 		routers[routing.STS] = conversing
 		streams.STS = conversing
@@ -1329,6 +1344,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 			return err
 		}
 		reading.SetRollout(rolloutPolicy)
+		reading.SetCostPricer(costPricer)
 		defer reading.Close()
 		routers[routing.OCR] = reading
 		streams.OCR = reading
