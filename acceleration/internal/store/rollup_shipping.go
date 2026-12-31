@@ -137,64 +137,100 @@ WHERE a.created_at >= ?0 AND a.created_at < ?1 AND a.rewound_at IS NULL
 GROUP BY 1, 2, 3, 4`,
 }
 
-// toolRan is every tool result of [?0, ?1), with the turn it was in, as CustomerToolUsage
-// reads them for one customer.
-var toolRan = fmt.Sprintf(`
-WITH results AS (
-    SELECT r.response_id, r.ordinal, r.tool_name, r.at, r.payload, r.text
-    FROM agent_response_items AS r
-    WHERE r.kind = '%[1]s' AND r.at >= ?0 AND r.at < ?1
-),
-turns AS (
-    SELECT
-        a.id,
-        a.created_at,
-        ROW_NUMBER() OVER (PARTITION BY a.customer_id, a.session_id ORDER BY a.created_at, a.id COLLATE "C") - 1 AS before
-    FROM agent_responses AS a
-    WHERE a.session_id IN (SELECT DISTINCT b.session_id FROM results JOIN agent_responses AS b ON b.id = results.response_id)
-        AND a.created_at < ?1 AND a.rewound_at IS NULL
-),
-ran AS (
-    SELECT
-        a.customer_id,
-        COALESCE(s.config_id, '') AS config_id,
-        date_trunc('hour', r.at, 'UTC') AS bucket,
-        r.tool_name AS tool,
-        a.session_id,
-        t.before,
-        t.created_at AS turn_at,
-        t.id AS turn_id,
-        r.at,
-        r.payload->>'error' IS NOT NULL AS failed,
-        COALESCE((r.payload->>'tokens')::double precision,
-            (octet_length(r.tool_name) + octet_length(COALESCE(r.payload->>'arguments', ''))
-                + octet_length(r.text) + %[3]d - 1) / %[3]d) AS tokens,
-        EXTRACT(EPOCH FROM (r.at - started.at)) * 1000 AS ms,
-        started.payload->>'loading' AS loading,
-        (started.payload->>'definition_tokens')::bigint AS definition_tokens,
-        (started.payload->>'summary_tokens')::bigint AS summary_tokens
-    FROM results AS r
-    JOIN agent_responses AS a ON a.id = r.response_id
-    JOIN agent_sessions AS s ON s.customer_id = a.customer_id AND s.id = a.session_id
-    LEFT JOIN turns AS t ON t.id = a.id
-    LEFT JOIN LATERAL (
-        SELECT c.at, c.payload FROM agent_response_items AS c
-        WHERE c.response_id = r.response_id AND c.kind = '%[2]s' AND c.tool_name = r.tool_name
-            AND c.ordinal < r.ordinal
-            AND COALESCE(c.payload->>'call_id', '') = COALESCE(r.payload->>'call_id', '')
-        ORDER BY c.ordinal DESC LIMIT 1
-    ) AS started ON true
-    WHERE a.created_at < ?1
-)`, ItemToolResult, ItemToolCall, charsPerToken)
-
 // shippedTools has a row with an empty tool for every tool of the hour, whose p99_ms the
 // tools' own percentiles cannot give.
+//
+// Tool results are grouped by response first so agent_responses and agent_sessions are read by
+// primary key rather than scanned in full when a response records many tool calls. Each
+// response's tool_call and in-window tool_result items are then scanned once in ordinal order
+// and matched via a running tool_call counter instead of a correlated lateral scan per result.
 var shippedTools = replacedTable{
 	name: "shard_tool_hourly",
 	at:   "bucket",
 	columns: []string{"customer_id", "bucket", "config_id", "tool", "calls", "failed", "tokens_total", "ms_total",
 		"ms_count", "p99_ms", "offered_at", "loading", "definition_tokens", "summary_tokens"},
-	query: toolRan + `,
+	query: fmt.Sprintf(`
+WITH resp_ids AS MATERIALIZED (
+    SELECT DISTINCT r.response_id
+    FROM agent_response_items AS r
+    WHERE r.kind = '%[1]s' AND r.at >= ?0 AND r.at < ?1
+),
+resp AS MATERIALIZED (
+    SELECT a.id, a.customer_id, COALESCE(s.config_id, '') AS config_id
+    FROM resp_ids AS ri
+    CROSS JOIN LATERAL (
+        SELECT a.id, a.customer_id, a.session_id
+        FROM agent_responses AS a
+        WHERE a.id = ri.response_id AND a.created_at < ?1
+        LIMIT 1
+    ) AS a
+    CROSS JOIN LATERAL (
+        SELECT s.config_id
+        FROM agent_sessions AS s
+        WHERE s.id = a.session_id AND s.customer_id = a.customer_id
+        LIMIT 1
+    ) AS s
+),
+ran AS (
+    SELECT
+        rp.customer_id,
+        rp.config_id,
+        date_trunc('hour', m.at, 'UTC') AS bucket,
+        m.tool_name AS tool,
+        m.at,
+        m.failed,
+        m.tokens,
+        EXTRACT(EPOCH FROM (m.at - m.started_at)) * 1000 AS ms,
+        m.loading,
+        m.definition_tokens,
+        m.summary_tokens
+    FROM resp AS rp
+    CROSS JOIN LATERAL (
+        SELECT
+            g.kind,
+            g.tool_name,
+            g.at,
+            g.failed,
+            g.tokens,
+            MAX(g.at) FILTER (WHERE g.kind = '%[2]s') OVER (
+                PARTITION BY g.tool_name, g.call_id, g.call_grp
+            ) AS started_at,
+            MAX(g.loading) FILTER (WHERE g.kind = '%[2]s') OVER (
+                PARTITION BY g.tool_name, g.call_id, g.call_grp
+            ) AS loading,
+            MAX(g.definition_tokens) FILTER (WHERE g.kind = '%[2]s') OVER (
+                PARTITION BY g.tool_name, g.call_id, g.call_grp
+            ) AS definition_tokens,
+            MAX(g.summary_tokens) FILTER (WHERE g.kind = '%[2]s') OVER (
+                PARTITION BY g.tool_name, g.call_id, g.call_grp
+            ) AS summary_tokens
+        FROM (
+            SELECT
+                i.kind,
+                i.tool_name,
+                i.at,
+                COALESCE(i.payload->>'call_id', '') AS call_id,
+                CASE WHEN i.kind = '%[1]s' THEN i.payload->>'error' IS NOT NULL END AS failed,
+                CASE WHEN i.kind = '%[1]s' THEN
+                    COALESCE((i.payload->>'tokens')::double precision,
+                        (octet_length(i.tool_name) + octet_length(COALESCE(i.payload->>'arguments', ''))
+                            + octet_length(i.text) + %[3]d - 1) / %[3]d)
+                END AS tokens,
+                CASE WHEN i.kind = '%[2]s' THEN i.payload->>'loading' END AS loading,
+                CASE WHEN i.kind = '%[2]s' THEN (i.payload->>'definition_tokens')::bigint END AS definition_tokens,
+                CASE WHEN i.kind = '%[2]s' THEN (i.payload->>'summary_tokens')::bigint END AS summary_tokens,
+                COUNT(*) FILTER (WHERE i.kind = '%[2]s') OVER (
+                    PARTITION BY i.tool_name, COALESCE(i.payload->>'call_id', '')
+                    ORDER BY i.ordinal
+                ) AS call_grp
+            FROM agent_response_items AS i
+            WHERE i.response_id = rp.id
+              AND (i.kind = '%[2]s'
+                   OR (i.kind = '%[1]s' AND i.at >= ?0 AND i.at < ?1))
+        ) AS g
+    ) AS m
+    WHERE m.kind = '%[1]s'
+),
 offered AS (
     SELECT DISTINCT ON (customer_id, bucket, config_id, tool) customer_id, bucket, config_id, tool,
         at, loading, definition_tokens, summary_tokens
@@ -216,19 +252,64 @@ FROM ran
 LEFT JOIN offered AS o USING (customer_id, bucket, config_id, tool)
 GROUP BY GROUPING SETS (
     (ran.customer_id, ran.bucket, ran.config_id, ran.tool, o.at, o.loading, o.definition_tokens, o.summary_tokens),
-    (ran.customer_id, ran.bucket, ran.config_id))`,
+    (ran.customer_id, ran.bucket, ran.config_id))`, ItemToolResult, ItemToolCall, charsPerToken),
 }
 
+// shippedToolSessions records the first turn each session used each tool in an hour without
+// touching item payloads, text or matching tool_call rows.
 var shippedToolSessions = replacedTable{
 	name: "shard_tool_sessions_hourly",
 	at:   "bucket",
 	columns: []string{"customer_id", "bucket", "config_id", "tool", "session_id", "first_at", "first_turn",
 		"first_before"},
-	query: toolRan + `
-SELECT DISTINCT ON (customer_id, bucket, config_id, tool, session_id)
-    customer_id, bucket, config_id, tool, session_id, turn_at AS first_at, turn_id AS first_turn, before AS first_before
-FROM ran
-ORDER BY customer_id, bucket, config_id, tool, session_id, before`,
+	query: fmt.Sprintf(`
+WITH results AS MATERIALIZED (
+    SELECT DISTINCT r.response_id, date_trunc('hour', r.at, 'UTC') AS bucket, r.tool_name AS tool
+    FROM agent_response_items AS r
+    WHERE r.kind = '%[1]s' AND r.at >= ?0 AND r.at < ?1
+),
+resp_ids AS MATERIALIZED (
+    SELECT DISTINCT response_id FROM results
+),
+resp AS MATERIALIZED (
+    SELECT a.id, a.customer_id, a.session_id, COALESCE(s.config_id, '') AS config_id
+    FROM resp_ids AS ri
+    CROSS JOIN LATERAL (
+        SELECT a.id, a.customer_id, a.session_id
+        FROM agent_responses AS a
+        WHERE a.id = ri.response_id AND a.created_at < ?1
+        LIMIT 1
+    ) AS a
+    CROSS JOIN LATERAL (
+        SELECT s.config_id
+        FROM agent_sessions AS s
+        WHERE s.id = a.session_id AND s.customer_id = a.customer_id
+        LIMIT 1
+    ) AS s
+),
+sess_ids AS MATERIALIZED (
+    SELECT DISTINCT customer_id, session_id FROM resp
+),
+turns AS (
+    SELECT t.id, t.created_at, t.before
+    FROM sess_ids AS si
+    CROSS JOIN LATERAL (
+        SELECT a.id, a.created_at,
+               ROW_NUMBER() OVER (ORDER BY a.created_at, a.id COLLATE "C") - 1 AS before
+        FROM agent_responses AS a
+        WHERE a.session_id = si.session_id
+          AND a.customer_id = si.customer_id
+          AND a.created_at < ?1
+          AND a.rewound_at IS NULL
+    ) AS t
+)
+SELECT DISTINCT ON (rp.customer_id, r.bucket, rp.config_id, r.tool, rp.session_id)
+    rp.customer_id, r.bucket, rp.config_id, r.tool, rp.session_id,
+    t.created_at AS first_at, t.id AS first_turn, t.before AS first_before
+FROM results AS r
+JOIN resp AS rp ON rp.id = r.response_id
+LEFT JOIN turns AS t ON t.id = rp.id
+ORDER BY rp.customer_id, r.bucket, rp.config_id, r.tool, rp.session_id, t.before`, ItemToolResult),
 }
 
 var shippedConcurrency = replacedTable{

@@ -181,7 +181,8 @@ var ofSession = []dataReference{{"session_id", "agent_sessions"}}
 // between two users in this deployment's mem0 project, which only this deployment can finish.
 // And session_heartbeats: which of this deployment's routers runs a session, renewed every few
 // minutes and pruned within the hour. And the shard_ copies of the rollups, with
-// shard_stats_shipped: each shard ships them from its own rows (Store.ShipStats), which move.
+// shard_stats_shipped and shard_stats_table_shipped: each shard ships them from its own rows
+// (Store.ShipStats), which move.
 var dataTables = []dataTable{
 	{name: "agent_configs", customer: "customer_id"},
 	{name: "skills", customer: "customer_id"},

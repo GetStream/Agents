@@ -74,7 +74,7 @@ var (
 		key: []string{"customer_id", "agent_id", "bucket", "leg", "bin"}, values: []string{"count"}}
 )
 
-// statsShipped is how far a shard has shipped its stats.
+// statsShipped is the shard-wide floor of how far a shard has shipped its stats.
 type statsShipped struct {
 	bun.BaseModel `bun:"table:shard_stats_shipped"`
 
@@ -82,62 +82,244 @@ type statsShipped struct {
 	ShippedThrough time.Time `bun:"shipped_through"`
 }
 
+// statsTableShipped is how far a shard has shipped one rollup table.
+type statsTableShipped struct {
+	bun.BaseModel `bun:"table:shard_stats_table_shipped"`
+
+	Shard          string    `bun:"shard,pk"`
+	TableName      string    `bun:"table_name,pk"`
+	ShippedThrough time.Time `bun:"shipped_through"`
+}
+
+type statsShipTarget struct {
+	name  string
+	daily bool
+	ship  func(ctx context.Context, shard string, from, to time.Time) error
+}
+
+func (s *Store) statsShipTargets() []statsShipTarget {
+	targets := make([]statsShipTarget, 0, 6+len(replacedRollups))
+	for _, granularity := range []Granularity{Hourly, Daily} {
+		statsTable := shippedStats(granularity)
+		statsQuery := rollupSelect(granularity)
+		tagTable := shippedTagStats(granularity)
+		tagQuery := tagRollupSelect(granularity)
+		daily := granularity == Daily
+		targets = append(targets,
+			statsShipTarget{
+				name:  statsTable.name,
+				daily: daily,
+				ship: func(ctx context.Context, shard string, from, to time.Time) error {
+					return s.shipRows(ctx, shard, statsTable, statsQuery, from, to)
+				},
+			},
+			statsShipTarget{
+				name:  tagTable.name,
+				daily: daily,
+				ship: func(ctx context.Context, shard string, from, to time.Time) error {
+					return s.shipRows(ctx, shard, tagTable, tagQuery, from, to)
+				},
+			},
+		)
+	}
+	for _, spec := range []struct {
+		source string
+		copied shippedTable
+	}{
+		{source: "turn_stats_hourly", copied: shippedTurns},
+		{source: "turn_latency_hourly", copied: shippedLatency},
+	} {
+		copied := spec.copied
+		query := fmt.Sprintf("SELECT %s FROM %s WHERE %s",
+			strings.Join(slices.Concat(copied.key, copied.values), ", "), spec.source, wholeBuckets(Hourly, "bucket"))
+		targets = append(targets, statsShipTarget{
+			name: copied.name,
+			ship: func(ctx context.Context, shard string, from, to time.Time) error {
+				return s.shipRows(ctx, shard, copied, query, from, to)
+			},
+		})
+	}
+	for _, table := range replacedRollups {
+		table := table
+		targets = append(targets, statsShipTarget{
+			name: table.name,
+			ship: func(ctx context.Context, shard string, from, to time.Time) error {
+				return s.replaceRows(ctx, shard, table, from, to)
+			},
+		})
+	}
+	return targets
+}
+
 // ShipStats writes this shard's stats into the shared database, where the stats pages read
 // every shard's: the hour now is in and the one before, and the UTC days they are in. The hour
 // before is shipped again once it has closed, for the requests and turns written after it
 // ended: a request is recorded as it finishes. A shard that has never shipped ships every hour
-// it has first, and one that stopped shipping for a while every hour since. Each UTC day is
-// written before the next and how far it got is kept, so a ship cut short carries on where it
-// stopped. A shipped bucket replaces what the shard shipped of it before, so shipping it again
-// changes nothing.
+// it has first, and one that stopped shipping for a while every hour since.
+//
+// Each hourly rollup is read and written one UTC hour at a time (and each daily request rollup
+// one UTC day at a time) with its own progress row in shard_stats_table_shipped, so a backlog
+// never balloons into a multi-hour query and a failing table cannot stall the rest.
+// shard_stats_shipped tracks the shard-wide minimum across all tables for compatibility and
+// monitoring; deleting it resets every table to backfill from the shard's earliest row.
 //
 // The request stats are aggregated from the requests rather than read from the shard's rollup
 // tables, which only an operator's rollup writes and whose keys read no window of time.
 func (s *Store) ShipStats(ctx context.Context, now time.Time) error {
 	shard := s.shardName
 	current := now.UTC().Truncate(time.Hour)
-	from := current.Add(-time.Hour)
-	var mark statsShipped
-	err := s.global.NewSelect().Model(&mark).Where("shard = ?", shard).Scan(ctx)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
+	recent := current.Add(-time.Hour)
+	end := current.Add(time.Hour)
+
+	var shardMark statsShipped
+	err := s.global.NewSelect().Model(&shardMark).Where("shard = ?", shard).Scan(ctx)
+	shardMarkMissing := errors.Is(err, sql.ErrNoRows)
+	if err != nil && !shardMarkMissing {
+		return stack.Wrap(fmt.Errorf("store: ship stats: %w", err))
+	}
+
+	var baseFrom time.Time
+	tableMarks := map[string]time.Time{}
+	if shardMarkMissing {
+		if _, err := s.global.NewDelete().Model((*statsTableShipped)(nil)).Where("shard = ?", shard).Exec(ctx); err != nil {
+			return stack.Wrap(fmt.Errorf("store: ship stats: reset table marks: %w", err))
+		}
 		earliest, err := s.earliestStats(ctx)
 		if err != nil {
 			return err
 		}
-		if earliest.Valid && earliest.Time.Before(from) {
-			from = earliest.Time.UTC().Truncate(time.Hour)
+		baseFrom = recent
+		if earliest.Valid && earliest.Time.Before(baseFrom) {
+			baseFrom = earliest.Time.UTC().Truncate(time.Hour)
 		}
-	case err != nil:
-		return stack.Wrap(fmt.Errorf("store: ship stats: %w", err))
-	case mark.ShippedThrough.Before(from):
-		from = mark.ShippedThrough
+	} else {
+		var rows []statsTableShipped
+		if err := s.global.NewSelect().Model(&rows).Where("shard = ?", shard).Scan(ctx); err != nil {
+			return stack.Wrap(fmt.Errorf("store: ship stats: table marks: %w", err))
+		}
+		for _, row := range rows {
+			tableMarks[row.TableName] = row.ShippedThrough.UTC().Truncate(time.Hour)
+		}
+		baseFrom = shardMark.ShippedThrough.UTC().Truncate(time.Hour)
 	}
 
-	end := current.Add(time.Hour)
-	for start := from; start.Before(end); {
-		until := Daily.next(start)
-		if until.After(end) {
-			until = end
-		}
-		if err := s.shipStatsOf(ctx, shard, start, until); err != nil {
-			return err
-		}
-		through := until
-		if through.After(current) {
-			through = current
-		}
-		_, err := s.global.NewInsert().Model(&statsShipped{Shard: shard, ShippedThrough: through}).
-			On("CONFLICT (shard) DO UPDATE").
-			Set("shipped_through = EXCLUDED.shipped_through").
-			Set("shipped_at = now()").
-			Exec(ctx)
-		if err != nil {
-			return stack.Wrap(fmt.Errorf("store: ship stats: mark: %w", err))
-		}
-		start = until
+	targets := s.statsShipTargets()
+	type targetState struct {
+		target   statsShipTarget
+		start    time.Time
+		progress time.Time
+		active   bool
 	}
-	return nil
+	states := make([]targetState, len(targets))
+	for i, target := range targets {
+		effectiveMark := baseFrom
+		if !shardMarkMissing {
+			if tm, ok := tableMarks[target.name]; ok && tm.After(effectiveMark) {
+				effectiveMark = tm
+			}
+		}
+		from := effectiveMark
+		if recent.Before(from) {
+			from = recent
+		}
+		states[i] = targetState{
+			target:   target,
+			start:    from,
+			progress: effectiveMark,
+			active:   from.Before(end),
+		}
+	}
+
+	var errs []error
+	seededFloor := !shardMarkMissing
+	madeProgress := false
+
+	// Ship round-robin across targets (one UTC hour per pass for hourly rollups, one UTC day for
+	// daily rollups) so a slow-but-succeeding table catching up from a backlog cannot consume
+	// the entire statsShipTimeout and starve downstream tables of current-hour updates.
+	for {
+		anyActive := false
+		for i := range states {
+			st := &states[i]
+			if !st.active {
+				continue
+			}
+			if ctx.Err() != nil {
+				if len(errs) == 0 {
+					errs = append(errs, stack.Wrap(fmt.Errorf("store: ship stats: %w", ctx.Err())))
+				}
+				anyActive = false
+				break
+			}
+			until := st.start.Add(time.Hour)
+			if st.target.daily {
+				until = Daily.next(st.start)
+			}
+			if until.After(end) {
+				until = end
+			}
+			if err := st.target.ship(ctx, shard, st.start, until); err != nil {
+				errs = append(errs, err)
+				st.active = false
+				continue
+			}
+			through := until
+			if through.After(current) {
+				through = current
+			}
+			if !seededFloor {
+				if _, err := s.global.NewInsert().Model(&statsShipped{Shard: shard, ShippedThrough: baseFrom}).
+					On("CONFLICT (shard) DO NOTHING").
+					Exec(ctx); err != nil {
+					return errors.Join(append(errs, stack.Wrap(fmt.Errorf("store: ship stats: seed mark: %w", err)))...)
+				}
+				seededFloor = true
+			}
+			if _, err := s.global.NewInsert().Model(&statsTableShipped{
+				Shard:          shard,
+				TableName:      st.target.name,
+				ShippedThrough: through,
+			}).
+				On("CONFLICT (shard, table_name) DO UPDATE").
+				Set("shipped_through = GREATEST(?TableAlias.shipped_through, EXCLUDED.shipped_through)").
+				Set("shipped_at = now()").
+				Exec(ctx); err != nil {
+				return errors.Join(append(errs, stack.Wrap(fmt.Errorf("store: ship %s: mark: %w", st.target.name, err)))...)
+			}
+			if through.After(st.progress) {
+				st.progress = through
+			}
+			madeProgress = true
+			st.start = until
+			st.active = st.start.Before(end)
+			if st.active {
+				anyActive = true
+			}
+		}
+		if !anyActive {
+			break
+		}
+	}
+
+	if ctx.Err() == nil && len(states) > 0 {
+		minThrough := states[0].progress
+		for _, st := range states[1:] {
+			if st.progress.Before(minThrough) {
+				minThrough = st.progress
+			}
+		}
+		if madeProgress || (!shardMarkMissing && minThrough.After(baseFrom)) {
+			_, err := s.global.NewInsert().Model(&statsShipped{Shard: shard, ShippedThrough: minThrough}).
+				On("CONFLICT (shard) DO UPDATE").
+				Set("shipped_through = GREATEST(?TableAlias.shipped_through, EXCLUDED.shipped_through)").
+				Set("shipped_at = now()").
+				Exec(ctx)
+			if err != nil {
+				errs = append(errs, stack.Wrap(fmt.Errorf("store: ship stats: mark: %w", err)))
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // earliestStats is the start of the first request, turn, session or call this shard counted,
@@ -155,31 +337,6 @@ func (s *Store) earliestStats(ctx context.Context) (sql.NullTime, error) {
 		return earliest, stack.Wrap(fmt.Errorf("store: ship stats: earliest: %w", err))
 	}
 	return earliest, nil
-}
-
-// shipStatsOf ships every rollup's buckets [from, to) touches, a window inside one UTC day.
-func (s *Store) shipStatsOf(ctx context.Context, shard string, from, to time.Time) error {
-	for _, granularity := range []Granularity{Hourly, Daily} {
-		if err := s.shipRows(ctx, shard, shippedStats(granularity), rollupSelect(granularity), from, to); err != nil {
-			return err
-		}
-		if err := s.shipRows(ctx, shard, shippedTagStats(granularity), tagRollupSelect(granularity), from, to); err != nil {
-			return err
-		}
-	}
-	for table, copied := range map[string]shippedTable{"turn_stats_hourly": shippedTurns, "turn_latency_hourly": shippedLatency} {
-		query := fmt.Sprintf("SELECT %s FROM %s WHERE %s",
-			strings.Join(slices.Concat(copied.key, copied.values), ", "), table, wholeBuckets(Hourly, "bucket"))
-		if err := s.shipRows(ctx, shard, copied, query, from, to); err != nil {
-			return err
-		}
-	}
-	for _, table := range replacedRollups {
-		if err := s.replaceRows(ctx, shard, table, from, to); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // shipRows writes the rows query reads from this shard, given from and to, into table of the
