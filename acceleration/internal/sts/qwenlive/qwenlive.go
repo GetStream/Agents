@@ -286,7 +286,9 @@ type STS struct {
 	conn *websocket.Conn
 	// writeMu serialises writes: a websocket connection allows only one writer.
 	writeMu sync.Mutex
-	// eventSeq numbers the client events, all of which carry an event_id.
+	// eventSeq numbers the client events that carry an event_id: session.update and
+	// session.close, which the API requires one on. The other client events take one as
+	// optional and go without.
 	eventSeq int64
 
 	// tools is what the session was last given, which a later session.update sends whole.
@@ -309,8 +311,11 @@ type STS struct {
 	quiet      *time.Timer
 	quietGen   uint64
 	// carrying is whether silence is going up to move the session along while waiting for
-	// something appended to be spoken.
+	// something appended to be spoken, and clockGen numbers the clock that sends it: a clock
+	// whose generation has moved on stops at its next tick rather than running beside the
+	// new one.
 	carrying bool
+	clockGen uint64
 	state    sessionState
 	// finished is closed once session.closed has been read or the connection has ended,
 	// which is what Close waits for.
@@ -480,6 +485,8 @@ func (s *STS) carryTheClock() {
 		return
 	}
 	s.carrying = true
+	s.clockGen++
+	gen := s.clockGen
 	call := s.call
 	s.mu.Unlock()
 
@@ -491,8 +498,9 @@ func (s *STS) carryTheClock() {
 
 		for range ticker.C {
 			s.mu.Lock()
-			if !s.carrying || s.state != sessionRunning {
-				s.carrying = false
+			// A clock that was dropped and started again under a new generation stops
+			// here rather than sending beside its replacement.
+			if !s.carrying || s.clockGen != gen || s.state != sessionRunning {
 				s.mu.Unlock()
 				return
 			}
@@ -510,8 +518,15 @@ func (s *STS) carryTheClock() {
 // do: filling in behind either would splice silence into the middle of speech.
 func (s *STS) dropTheClock() {
 	s.mu.Lock()
-	s.carrying = false
+	s.stopTheClockLocked()
 	s.mu.Unlock()
+}
+
+// stopTheClockLocked stops the silence and moves the generation on, so a tick already
+// firing under the old generation exits at its check. Caller must hold s.mu.
+func (s *STS) stopTheClockLocked() {
+	s.carrying = false
+	s.clockGen++
 }
 
 // ProcessAudio streams one chunk of the caller's speech.
@@ -628,7 +643,7 @@ func (s *STS) Close() error {
 		return nil
 	case sessionRunning:
 		s.state = sessionClosingGrace
-		s.carrying = false
+		s.stopTheClockLocked()
 		s.stopQuietLocked()
 		conn := s.conn
 		s.mu.Unlock()
@@ -643,7 +658,7 @@ func (s *STS) Close() error {
 
 		s.mu.Lock()
 		s.state = sessionClosed
-		s.carrying = false
+		s.stopTheClockLocked()
 		s.stopQuietLocked()
 		turn, _ := s.claimTurnLocked(true)
 		if s.reply == replyMutedDraining {
@@ -661,7 +676,7 @@ func (s *STS) Close() error {
 	default:
 		ended := s.state == sessionServerEnded
 		s.state = sessionClosed
-		s.carrying = false
+		s.stopTheClockLocked()
 		s.stopQuietLocked()
 		turn, _ := s.claimTurnLocked(true)
 		if s.reply == replyMutedDraining {
@@ -716,7 +731,8 @@ func (s *STS) SampleRate() int { return OutputSampleRate }
 // Capabilities implements sts.STS.
 func (s *STS) Capabilities() sts.Capabilities { return CapabilitiesFor(s.options.Model) }
 
-// newEventID names a client event; every one carries a non-empty id of at most 128 characters.
+// newEventID names a client event that carries an event_id (session.update and session.close):
+// a non-empty id of at most 128 characters, as the API requires.
 func (s *STS) newEventID() string {
 	s.mu.Lock()
 	s.eventSeq++
@@ -888,7 +904,7 @@ func (s *STS) handleReadError(err error) {
 		return
 	default:
 		s.state = sessionServerEnded
-		s.carrying = false
+		s.stopTheClockLocked()
 		s.stopQuietLocked()
 	}
 	s.mu.Unlock()
@@ -950,7 +966,7 @@ func (s *STS) handleMessage(event serverEvent) {
 		if s.state != sessionClosingGrace {
 			s.state = sessionServerEnded
 		}
-		s.carrying = false
+		s.stopTheClockLocked()
 		s.stopQuietLocked()
 		s.mu.Unlock()
 		s.settleTurn(true)

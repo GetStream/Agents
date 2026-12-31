@@ -222,6 +222,40 @@ func (s *QwenLiveSocketSuite) TestATypedTurnAndAPromptAreUserTextOnTheCommentary
 	}
 }
 
+// TestOnlyOneSilenceClockRunsAfterADropAndRecarry: a drop and a new carry inside one tick
+// used to leave the old clock sending beside the new one.
+func (s *QwenLiveSocketSuite) TestOnlyOneSilenceClockRunsAfterADropAndRecarry() {
+	fake := newFakeLive("")
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{})
+	defer s.hangUp(provider, conn)
+
+	provider.carryTheClock()
+	first := s.nextFrame(conn)
+	s.Equal("session.input_audio.append", first["type"])
+
+	// Dropped and started again right away, as a fast sequence of typed turns would.
+	provider.dropTheClock()
+	provider.carryTheClock()
+
+	count := 0
+	deadline := time.Now().Add(200 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		s.Require().NoError(conn.SetReadDeadline(deadline))
+		_, raw, err := conn.ReadMessage()
+		if err != nil {
+			break
+		}
+		var frame map[string]any
+		s.Require().NoError(json.Unmarshal(raw, &frame))
+		s.Equal("session.input_audio.append", frame["type"])
+		count++
+	}
+	// One 20 ms clock sends about 10 frames in 200 ms; two clocks would send about 20.
+	s.GreaterOrEqual(count, 5)
+	s.LessOrEqual(count, 14)
+}
+
 func (s *QwenLiveSocketSuite) TestNewToolsReplaceTheToolsOnASessionUpdate() {
 	fake := newFakeLive("")
 	defer fake.close()
