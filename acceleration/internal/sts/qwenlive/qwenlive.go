@@ -159,13 +159,11 @@ type clientEvent struct {
 // sessionConfig is the session.update configuration. A later session.update may carry only
 // what changes: the fields left out keep their current setting.
 type sessionConfig struct {
-	Modalities        []string    `json:"modalities,omitempty"`
-	Voice             string      `json:"voice,omitempty"`
-	Instructions      string      `json:"instructions,omitempty"`
-	InputAudioFormat  string      `json:"input_audio_format,omitempty"`
-	OutputAudioFormat string      `json:"output_audio_format,omitempty"`
-	Tools             *[]tool     `json:"tools,omitempty"`
-	Delegation        *delegation `json:"delegation,omitempty"`
+	Modalities   []string    `json:"modalities,omitempty"`
+	Voice        string      `json:"voice,omitempty"`
+	Instructions string      `json:"instructions,omitempty"`
+	Tools        *[]tool     `json:"tools,omitempty"`
+	Delegation   *delegation `json:"delegation,omitempty"`
 }
 
 // delegation says whose work the session hands off. qwen-audio-4-live requires it on the
@@ -292,6 +290,9 @@ type STS struct {
 
 	// tools is what the session was last given, which a later session.update sends whole.
 	tools []llm.Tool
+	// called is every call_id already forwarded. The docs ask the client to deduplicate
+	// function calls by call_id, and a call forwarded twice would run twice.
+	called map[string]struct{}
 	// participant is the speaker of the most recent audio.
 	participant sts.Participant
 	// hearing is what the model has written down of the caller since its last reply, and
@@ -793,13 +794,11 @@ func rejected(event serverEvent, raw []byte) error {
 // and delegation off so the model calls them itself.
 func (s *STS) session() *sessionConfig {
 	return &sessionConfig{
-		Modalities:        []string{"text", "audio"},
-		Voice:             s.options.Voice,
-		Instructions:      s.options.Instructions,
-		InputAudioFormat:  "pcm",
-		OutputAudioFormat: "pcm",
-		Tools:             toolsOf(s.options.Tools),
-		Delegation:        &delegation{Type: delegationNone},
+		Modalities:   []string{"text", "audio"},
+		Voice:        s.options.Voice,
+		Instructions: s.options.Instructions,
+		Tools:        toolsOf(s.options.Tools),
+		Delegation:   &delegation{Type: delegationNone},
 	}
 }
 
@@ -979,7 +978,8 @@ func (s *STS) handleMessage(event serverEvent) {
 
 // frontendCall forwards the model's own function call, which session.event carries as a
 // finished output item. The call belongs to the reply in flight, or opens one when the
-// model asked for the tool before saying anything, as Gemini does.
+// model asked for the tool before saying anything, as Gemini does. A call_id already
+// forwarded is dropped.
 func (s *STS) frontendCall(event serverEvent) {
 	var nested nestedEvent
 	if err := json.Unmarshal(event.Event, &nested); err != nil {
@@ -993,12 +993,25 @@ func (s *STS) frontendCall(event serverEvent) {
 	if arguments == "" {
 		arguments = "{}"
 	}
-	turn := s.replying()
-	if turn == nil {
+	s.mu.Lock()
+	if _, seen := s.called[nested.Item.CallID]; seen {
+		s.mu.Unlock()
 		return
 	}
+	if s.called == nil {
+		s.called = map[string]struct{}{}
+	}
+	s.called[nested.Item.CallID] = struct{}{}
+	s.mu.Unlock()
+
+	// A call made while a reply cut off from this side drains still has to run: there is no
+	// reply to attach it to, so it goes with no response id, as geminilive and openailive do.
+	var responseID string
+	if turn := s.replying(); turn != nil {
+		responseID = turn.ID
+	}
 	s.emitter.Send(sts.ToolCall{
-		ResponseID: turn.ID,
+		ResponseID: responseID,
 		Round:      nested.Item.ID,
 		CallID:     nested.Item.CallID,
 		Name:       nested.Item.Name,

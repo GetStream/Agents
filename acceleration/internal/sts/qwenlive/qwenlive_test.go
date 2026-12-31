@@ -135,8 +135,8 @@ func (s *QwenLiveSuite) TestTheSessionIsConfiguredWithDelegationOffAndFrontendTo
 	s.Equal([]any{"text", "audio"}, session["modalities"])
 	s.Equal("yunshu", session["voice"])
 	s.Equal("Be brief.", session["instructions"])
-	s.Equal("pcm", session["input_audio_format"])
-	s.Equal("pcm", session["output_audio_format"])
+	s.NotContains(session, "input_audio_format", "the documented defaults are pcm 16 kHz in and 24 kHz out")
+	s.NotContains(session, "output_audio_format")
 	s.Equal(map[string]any{"type": "none"}, session["delegation"])
 	tools := session["tools"].([]any)
 	s.Require().Len(tools, 1)
@@ -220,6 +220,44 @@ func (s *QwenLiveSuite) TestAFrontendFunctionCallIsForwardedAsAToolCall() {
 	s.Equal("get_weather", call.Name)
 	s.Equal(`{"city":"Paris"}`, call.Arguments)
 	s.Equal("item_1", call.Round)
+}
+
+// TestAFunctionCallIsForwardedOnceByCallID: the docs ask the client to deduplicate by
+// call_id, so a redelivered call does not run twice.
+func (s *QwenLiveSuite) TestAFunctionCallIsForwardedOnceByCallID() {
+	provider := s.newProvider()
+	call := `{"type":"session.event","event":{"type":"response.output_item.done","item":{"type":"function_call","name":"get_weather","call_id":"call_1","arguments":"{}","id":"item_1"}}}`
+	provider.handleMessage(s.frame(call))
+	provider.handleMessage(s.frame(call))
+
+	var calls int
+	for _, event := range s.drain(provider) {
+		if _, ok := event.(sts.ToolCall); ok {
+			calls++
+		}
+	}
+	s.Equal(1, calls)
+}
+
+// TestAFunctionCallWhileACutOffReplyDrainsIsStillForwarded: the model keeps streaming after
+// an interrupt from this side, and a tool it calls then must still run.
+func (s *QwenLiveSuite) TestAFunctionCallWhileACutOffReplyDrainsIsStillForwarded() {
+	provider := s.newProvider()
+	provider.handleMessage(s.frame(spoke(2400)))
+	_ = s.drain(provider)
+	s.Require().NoError(provider.Interrupt(0))
+
+	provider.handleMessage(s.frame(`{"type":"session.event","event":{"type":"response.output_item.done","item":{"type":"function_call","name":"get_weather","call_id":"call_2","arguments":"{}","id":"item_2"}}}`))
+
+	var calls []sts.ToolCall
+	for _, event := range s.drain(provider) {
+		if typed, ok := event.(sts.ToolCall); ok {
+			calls = append(calls, typed)
+		}
+	}
+	s.Require().Len(calls, 1)
+	s.Equal("call_2", calls[0].CallID)
+	s.Empty(calls[0].ResponseID, "no reply is in flight to attach it to")
 }
 
 func (s *QwenLiveSuite) TestSessionUsageCountsStandbyAtHalfTheActiveRate() {
