@@ -37,16 +37,24 @@ type fakeLive struct {
 	auth    chan string
 	path    chan string
 	refuse  string
+	greet   bool
 	done    chan struct{}
 }
 
 func newFakeLive(refuse string) *fakeLive {
+	return newFakeLiveGreeting(refuse, true)
+}
+
+// newFakeLiveGreeting is newFakeLive whose server sends session.created on connect only
+// when greet is set; the documented flow has the client speak first.
+func newFakeLiveGreeting(refuse string, greet bool) *fakeLive {
 	fake := &fakeLive{
 		conns:   make(chan *websocket.Conn, 1),
 		updates: make(chan map[string]any, 1),
 		auth:    make(chan string, 1),
 		path:    make(chan string, 1),
 		refuse:  refuse,
+		greet:   greet,
 		done:    make(chan struct{}),
 	}
 
@@ -58,8 +66,10 @@ func newFakeLive(refuse string) *fakeLive {
 		if err != nil {
 			return
 		}
-		if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"session.created","event_id":"evt_created","session":{"id":"sess_1","object":"realtime.session","model":"beta"}}`)); err != nil {
-			return
+		if fake.greet {
+			if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"session.created","event_id":"evt_created","session":{"id":"sess_1","object":"realtime.session","model":"beta"}}`)); err != nil {
+				return
+			}
 		}
 		_, raw, err := conn.ReadMessage()
 		if err != nil {
@@ -140,7 +150,7 @@ func (s *QwenLiveSocketSuite) hangUp(provider *STS, conn *websocket.Conn) {
 	_ = provider.Close()
 }
 
-func (s *QwenLiveSocketSuite) TestTheHandshakeReadsSessionCreatedThenUpdatesTheSession() {
+func (s *QwenLiveSocketSuite) TestTheHandshakeUpdatesTheSessionWhenTheServerGreetsFirst() {
 	fake := newFakeLive("")
 	defer fake.close()
 	provider, conn := s.connect(fake, Options{
@@ -168,6 +178,19 @@ func (s *QwenLiveSocketSuite) TestTheHandshakeReadsSessionCreatedThenUpdatesTheS
 	s.Equal("get_weather", tools[0].(map[string]any)["name"])
 	s.Equal("function", tools[0].(map[string]any)["type"])
 	s.NotContains(session, "model", "session.model is optional for qwen-audio-4-live and defaults to beta")
+}
+
+// TestTheHandshakeWorksWhenTheServerWaitsForTheClient: the documented flow is open,
+// session.update, session.updated, with no session.created first.
+func (s *QwenLiveSocketSuite) TestTheHandshakeWorksWhenTheServerWaitsForTheClient() {
+	fake := newFakeLiveGreeting("", false)
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{Voice: "yunshu"})
+	defer s.hangUp(provider, conn)
+
+	update := <-fake.updates
+	s.Equal("session.update", update["type"])
+	s.Equal("yunshu", update["session"].(map[string]any)["voice"])
 }
 
 func (s *QwenLiveSocketSuite) TestASessionUpdateRefusedByTheServerFailsStart() {
@@ -268,7 +291,7 @@ func (s *QwenLiveSocketSuite) TestNewToolsReplaceTheToolsOnASessionUpdate() {
 	s.NotEmpty(update["event_id"])
 	session := update["session"].(map[string]any)
 	s.NotContains(session, "instructions", "an update may leave the prompt as it was")
-	s.NotContains(session, "voice")
+	s.Equal("yunshu", session["voice"], "the docs do not say an omitted voice is kept")
 	s.Equal(map[string]any{"type": "none"}, session["delegation"])
 	tools := session["tools"].([]any)
 	s.Require().Len(tools, 1)

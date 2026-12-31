@@ -3,9 +3,8 @@
 // wss://ap-southeast-1.maas.qwencloudapi.com/api-ws/v1/live?model=qwen-audio-4-live.
 //
 // It shares no code with openairealtime, which speaks Qwen's older Realtime dialect on
-// dashscope and a different set of events. A Live session is answered with session.created
-// when the socket opens, configured once with session.update, and confirmed with
-// session.updated. From then on the model listens and speaks at the same time: the caller's
+// dashscope and a different set of events. A Live session is configured with session.update
+// as soon as the socket opens and confirmed with session.updated. From then on the model listens and speaks at the same time: the caller's
 // audio goes up at 16 kHz in session.input_audio.append and the model's comes back at
 // 24 kHz in session.output_audio.delta. There is no turn detector to tune and no
 // response.create for a spoken reply; the model decides when to listen, answer and
@@ -412,7 +411,7 @@ func CapabilitiesFor(string) sts.Capabilities {
 	}
 }
 
-// Start dials the Live API, reads session.created and sends session.update. It returns
+// Start dials the Live API and sends session.update. It returns
 // once the server confirms the configuration with session.updated, since audio sent before
 // that is refused.
 func (s *STS) Start(ctx context.Context) error {
@@ -575,7 +574,9 @@ func (s *STS) SetTools(tools []llm.Tool) error {
 	return s.send(clientEvent{
 		Type:    eventSessionUpdate,
 		EventID: s.newEventID(),
-		Session: &sessionConfig{Delegation: &delegation{Type: delegationNone}, Tools: toolsOf(tools)},
+		// The voice goes again: the docs promise an omitted instructions keeps its setting,
+		// but say nothing of voice, and the default they fall back to is zhixia.
+		Session: &sessionConfig{Voice: s.options.Voice, Delegation: &delegation{Type: delegationNone}, Tools: toolsOf(tools)},
 	})
 }
 
@@ -743,31 +744,15 @@ func (s *STS) newEventID() string {
 	return fmt.Sprintf("evt_%d", seq)
 }
 
-// handshake reads session.created, sends session.update and waits for session.updated.
-// Anything the server rejects arrives as an error frame instead.
+// handshake sends session.update as soon as the socket is open and waits for
+// session.updated. The documented flow is open, session.update, session.updated; a server
+// that greets with session.created first is read past, in either order. Anything the server
+// rejects arrives as an error frame instead.
 func (s *STS) handshake(conn *websocket.Conn) error {
 	if err := conn.SetReadDeadline(time.Now().Add(s.options.HandshakeTimeout)); err != nil {
-		return stack.Wrap(fmt.Errorf("qwenlive: read session.created: %w", err))
+		return stack.Wrap(fmt.Errorf("qwenlive: set handshake deadline: %w", err))
 	}
 	defer conn.SetReadDeadline(time.Time{})
-
-	created := false
-	for !created {
-		_, raw, err := conn.ReadMessage()
-		if err != nil {
-			return stack.Wrap(fmt.Errorf("qwenlive: read session.created: %w", err))
-		}
-		var event serverEvent
-		if err := json.Unmarshal(raw, &event); err != nil {
-			return stack.Wrap(fmt.Errorf("qwenlive: decode session.created: %w", err))
-		}
-		switch event.Type {
-		case eventSessionCreated:
-			created = true
-		case eventError:
-			return rejected(event, raw)
-		}
-	}
 
 	update, err := json.Marshal(clientEvent{Type: eventSessionUpdate, EventID: s.newEventID(), Session: s.session()})
 	if err != nil {
