@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -162,6 +163,97 @@ func (s *SessionSuite) TestAnApprovalIsRecordedOnlyForACallWaitingOnItsTurn() {
 	s.Require().NoError(<-resolved)
 	s.Require().NoError(<-resolved)
 	s.False(running.DecideCommandTool("call-a", "command-a", "turn-a", true, ""), "the call was answered already")
+}
+
+// Several devices can answer at the same moment. Whichever is first holds, so a call shown allowed is
+// never then shown declined while it runs.
+func (s *SessionSuite) TestOnlyOneOfTheAnswersGivenAtOnceIsRecorded() {
+	running := s.asksFirst()
+	for round := range 300 {
+		call := llm.ToolCall{ID: fmt.Sprintf("call-%d", round), TurnID: "turn-a", Name: "issue_refund"}
+		events, detach := running.Watch()
+		resolved := s.waitsForAnswer(running, context.Background(), call, events)
+
+		var answers sync.WaitGroup
+		start := make(chan struct{})
+		for device := range 32 {
+			answers.Go(func() {
+				<-start
+				running.DecideTool(call.ID, call.TurnID, device%2 == 0, "")
+			})
+		}
+		close(start)
+		answers.Wait()
+		s.True(running.ResolveTool(call.ID, "refunded", ""))
+		s.Require().NoError(<-resolved)
+		running.trackToolCall(agent.ToolRan{ID: call.ID, TurnID: call.TurnID, Tool: call.Name, Result: "refunded"})
+
+		approved, finished := s.outcomeOf(events, call.ID)
+		s.Require().Equal(approved, finished.Status == ToolCallSuccess, "round %d finished %s", round, finished.Status)
+		detach()
+	}
+}
+
+// A voice caller's yes comes before the call reaches a client, so the client's answer is a second one.
+func (s *SessionSuite) TestAClientsAnswerDoesNotReplaceTheVoiceCallersYes() {
+	running := s.asksFirst()
+	events, detach := running.Watch()
+	defer detach()
+	call := llm.ToolCall{ID: "call-a", TurnID: "turn-a", Name: "issue_refund"}
+	resolved := s.waitsForAnswer(running, agent.WithApproval(context.Background()), call, events)
+	running.trackToolCall(agent.ToolApprovalDecided{ID: call.ID, TurnID: call.TurnID, Allowed: true})
+
+	running.DecideTool(call.ID, call.TurnID, false, "Not now")
+	s.True(running.ResolveTool(call.ID, "refunded", ""))
+	s.Require().NoError(<-resolved)
+	running.trackToolCall(agent.ToolRan{ID: call.ID, TurnID: call.TurnID, Tool: call.Name, Result: "refunded"})
+
+	_, finished := s.outcomeOf(events, call.ID)
+	s.Equal(ToolCallSuccess, finished.Status)
+}
+
+// asksFirst is a session outside any durable command whose one tool asks the person first.
+func (s *SessionSuite) asksFirst() *Session {
+	s.manages()
+	created, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend,
+		CustomerID: "acme", Text: true, LLMTarget: "en-low-latency",
+		Tools: []harness.Tool{{Name: "issue_refund", Description: "refund an order", Approval: &harness.ToolApproval{Title: "Refund this order?"}}},
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = created.Close() })
+	return created
+}
+
+// waitsForAnswer runs call as the model's would, and returns once a watcher was asked to run it.
+func (s *SessionSuite) waitsForAnswer(running *Session, ctx context.Context, call llm.ToolCall, events <-chan Event) <-chan error {
+	running.trackToolCall(agent.ToolStarted{ID: call.ID, TurnID: call.TurnID, Tool: call.Name, StartedAt: time.Now()})
+	resolved := make(chan error, 1)
+	go func() {
+		_, err := running.tools.Run(ctx, call)
+		resolved <- err
+	}()
+	s.Require().NotNil(awaitToolCall(events))
+	return resolved
+}
+
+// outcomeOf is the last state of the call id, and whether it was shown running after an approval.
+func (s *SessionSuite) outcomeOf(events <-chan Event, id string) (approved bool, finished ToolCallState) {
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case event := <-events:
+			changed, ok := event.(ToolCallChanged)
+			if !ok || changed.State.ID != id {
+				continue
+			}
+			if changed.Phase == ToolCallFinished {
+				return approved, changed.State
+			}
+			approved = approved || !changed.State.ApprovedAt.IsZero()
+		case <-deadline:
+			s.Require().FailNow("the call never finished")
+		}
+	}
 }
 
 // A blank title shown as the question would leave the person nothing to answer.

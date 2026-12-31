@@ -225,14 +225,20 @@ func (b *bridge) turnOf(id string) (string, bool) {
 	return pending.turnID, waiting
 }
 
-// decide records that the person answered the question of the call id, waiting on the turn.
-func (b *bridge) decide(id, turnID string) {
+// decide records that the person answered the question of the call id, waiting on the turn, and
+// reports whether that was their first answer, a voice caller's yes included. The check and the
+// record are one step, since two of the person's devices can answer at once.
+func (b *bridge) decide(id, turnID string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if pending, waiting := b.pending[id]; waiting && pending.turnID == turnID {
-		pending.decided = true
-		b.pending[id] = pending
+	pending, waiting := b.pending[id]
+	if !waiting || pending.turnID != turnID {
+		return false
 	}
+	first := !b.closed && !pending.resolved && !pending.decided && !pending.approved && pending.ctx.Err() == nil
+	pending.decided = true
+	b.pending[id] = pending
+	return first
 }
 
 // asking reports whether the call id still waits for the person's answer to its question.

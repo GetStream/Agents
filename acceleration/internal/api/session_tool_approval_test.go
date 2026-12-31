@@ -191,6 +191,119 @@ func (s *SessionEventsSuite) TestAnApprovalOfACommandsCallWithoutTheTurnIsAnswer
 	s.Equal("it ships tomorrow", s.await(watching, "tool_ran")["result"])
 }
 
+func (s *SessionEventsSuite) TestAnAllowedClientCallIsApprovedThenSucceeds() {
+	watching, call := s.approvalAsked()
+
+	s.answers(watching, call, true)
+
+	allowed := s.await(watching, "tool_call.progress")
+	s.Equal("in_progress", allowed["status"])
+	s.NotEmpty(allowed["approved_at"])
+	s.Require().NoError(watching.WriteJSON(map[string]any{"type": "tool_result", "tool_call_id": call, "output": "it ships tomorrow"}))
+	finished := s.await(watching, "tool_call.finished")
+	s.Equal("success", finished["status"])
+	s.Equal(allowed["approved_at"], finished["approved_at"])
+	s.NotContains(finished, "rejected_at")
+}
+
+func (s *SessionEventsSuite) TestAnAllowedClientCallThatErrsFinishesFailedAndApproved() {
+	watching, call := s.approvalAsked()
+
+	s.answers(watching, call, true)
+	s.Require().NoError(watching.WriteJSON(map[string]any{"type": "tool_result", "tool_call_id": call, "error": "no such order"}))
+
+	finished := s.await(watching, "tool_call.finished")
+	s.Equal("failed", finished["status"])
+	s.NotEmpty(finished["approved_at"])
+	s.NotContains(finished, "rejected_at")
+}
+
+// The JS SDK follows a decline with a tool_result whose error tells the model.
+func (s *SessionEventsSuite) TestADeclinedClientCallFinishesCancelledAndNotFailed() {
+	watching, call := s.approvalAsked()
+
+	s.answers(watching, call, false)
+	s.Require().NoError(watching.WriteJSON(map[string]any{"type": "tool_result", "tool_call_id": call, "error": "The person declined this call."}))
+
+	finished := s.await(watching, "tool_call.finished")
+	s.Equal("cancelled", finished["status"])
+	s.Equal("Not now", finished["error"])
+	s.NotEmpty(finished["rejected_at"])
+	s.NotContains(finished, "approved_at")
+}
+
+// Two devices can show one question, so the second answer comes while the call runs.
+func (s *SessionEventsSuite) TestADeclineAfterAClientCallWasAllowedDoesNotCancelIt() {
+	watching, call := s.approvalAsked()
+
+	s.answers(watching, call, true)
+	s.answers(watching, call, false)
+	s.Require().NoError(watching.WriteJSON(map[string]any{"type": "tool_result", "tool_call_id": call, "output": "it ships tomorrow"}))
+
+	s.Equal("success", s.await(watching, "tool_call.finished")["status"])
+}
+
+// A model can give calls of two turns one id, so an answer to the first is not one to the second.
+func (s *SessionEventsSuite) TestADeclineNamingAnotherTurnDoesNotCancelAClientCall() {
+	watching, call := s.approvalAsked()
+
+	s.Require().NoError(watching.WriteJSON(map[string]any{
+		"type": "tool_approval", "tool_call_id": call, "turn_id": "turn-elsewhere", "allowed": false,
+	}))
+	s.answers(watching, call, true)
+	s.Require().NoError(watching.WriteJSON(map[string]any{"type": "tool_result", "tool_call_id": call, "output": "it ships tomorrow"}))
+
+	s.Equal("success", s.await(watching, "tool_call.finished")["status"])
+}
+
+func (s *SessionEventsSuite) TestADeclineOfAClientCallThatAsksNobodyDoesNotCancelIt() {
+	opened := s.withATool()
+	watching := s.watch(opened.Id)
+	s.respond(opened.Id)
+	call := s.await(watching, "tool_call")["id"]
+
+	s.answers(watching, call, false)
+	s.Require().NoError(watching.WriteJSON(map[string]any{"type": "tool_result", "tool_call_id": call, "output": "it ships tomorrow"}))
+
+	s.Equal("success", s.await(watching, "tool_call.finished")["status"])
+}
+
+// A command's call takes only an answer that repeats its ids, as it takes only such a result.
+func (s *SessionEventsSuite) TestADeclineOfACommandsCallWithoutItsIDsDoesNotCancelIt() {
+	watching, ids := s.commandsCallAskedOn(s.askingForApproval())
+
+	s.answers(watching, ids["tool_call_id"], false)
+	s.Require().NoError(watching.WriteJSON(merged(ids, map[string]any{"type": "tool_approval", "allowed": true})))
+	s.Require().NoError(watching.WriteJSON(merged(ids, map[string]any{"type": "tool_result", "output": "it ships tomorrow"})))
+
+	s.Equal("success", s.await(watching, "tool_call.finished")["status"])
+}
+
+// askingForApproval is askingForATool with a tool that asks the person first.
+func (s *SessionEventsSuite) askingForApproval() CreateSessionRequest {
+	request := s.askingForATool()
+	(*request.Tools)[0].Approval = &SessionToolApproval{Title: "Look up your order?"}
+	return request
+}
+
+// approvalAsked is a socket and the id of a call on it, outside a durable command, that waits
+// for the person's answer.
+func (s *SessionEventsSuite) approvalAsked() (*websocket.Conn, any) {
+	opened := s.inWriting(s.askingForApproval())
+	watching := s.watch(opened.Id)
+	s.respond(opened.Id)
+	started := s.await(watching, "tool_call.started")
+	s.Require().Equal("waiting", started["status"])
+	return watching, started["tool_call_id"]
+}
+
+// answers sends the person's answer to a call with no ids but the call's own.
+func (s *RouterSuite) answers(connection *websocket.Conn, call any, allowed bool) {
+	s.Require().NoError(connection.WriteJSON(map[string]any{
+		"type": "tool_approval", "tool_call_id": call, "allowed": allowed, "summary": "Not now",
+	}))
+}
+
 // commandsCallAsked opens a session asked by a durable command, and is the socket with the ids
 // of the client call the command's turn made.
 func (s *SessionEventsSuite) commandsCallAsked() (*websocket.Conn, map[string]any) {

@@ -113,6 +113,39 @@ func (s *ChildAgentsSuite) TestAnInlineSubagentRunsOnlyTheToolsItNamesAsCallsOfI
 	s.NotContains(answers["ask_c"], "it ships tomorrow", "it named no tools, so it has none")
 }
 
+func (s *ChildAgentsSuite) TestAnInlineSubagentsClientCallIsApprovedOrDeclinedAsItsParentsWouldBe() {
+	config := store.AgentConfig{CustomerID: s.customerID(), Name: "orders-" + s.utils.uuid(), Mode: store.AgentModeText,
+		Models:     store.AgentModels{LLM: "delegating/delegating-model"},
+		ToolGroups: []store.ToolGroup{{Name: "orders", Tools: []string{lookupOrder}}},
+		Agents:     []store.ChildAgent{{Tool: "ask", Instructions: "be brief", LLM: "calling/calling-model", Tools: []string{lookupOrder}}}}
+	s.Require().NoError(s.store.AgentConfigs.Insert(context.Background(), &config))
+	finishedOnce := func(allowed bool, result map[string]any) map[string]any {
+		opened := s.serverClient.createSession(CreateSessionRequest{ConfigId: &config.ID, Tools: &[]SessionTool{{
+			Name: lookupOrder, Description: "find an order by its number", Parameters: &map[string]any{"type": "object"},
+			Approval: &SessionToolApproval{Title: "Look up your order?"},
+		}}})
+		events := s.serverClient.opens("/v1/agents/sessions/" + opened.Id + "/events")
+		s.Require().NoError(events.WriteJSON(map[string]any{"type": "respond", "text": "where is my order"}))
+		s.Equal("ask", s.await(events, "tool_call.started")["tool"])
+		started := s.await(events, "tool_call.started")
+		s.Require().Equal("waiting", started["status"])
+
+		s.answers(events, started["tool_call_id"], allowed)
+		s.Require().NoError(events.WriteJSON(merged(result, map[string]any{"type": "tool_result", "tool_call_id": started["tool_call_id"]})))
+		finished := s.await(events, "tool_call.finished")
+		s.Require().Equal(started["tool_call_id"], finished["tool_call_id"])
+		s.NotEmpty(finished["parent_tool_call_id"])
+		return finished
+	}
+
+	allowed := finishedOnce(true, map[string]any{"output": "it ships tomorrow"})
+	s.Equal("success", allowed["status"])
+	s.NotEmpty(allowed["approved_at"])
+	declined := finishedOnce(false, map[string]any{"error": "The person declined this call."})
+	s.Equal("cancelled", declined["status"])
+	s.NotEmpty(declined["rejected_at"])
+}
+
 func (s *ChildAgentsSuite) TestAnInlineSubagentIsOfferedOnlyToolsItNamesThatItsParentHas() {
 	lead := s.textConfig("fanning/fanning-model")
 	s.hostsLookupOrder(lead.Name)
