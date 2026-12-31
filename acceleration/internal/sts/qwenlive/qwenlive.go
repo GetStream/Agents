@@ -566,8 +566,8 @@ func (s *STS) SetInstructions(string) error { return stack.Wrap(sts.ErrInstructi
 
 // SetTools replaces the tools the model may call, and an empty list withdraws them all: the
 // update carries an explicit empty array, since a tools field left out would keep the old
-// ones. A later session.update carries only the tools and the delegation mode, so the voice
-// and instructions set at the start stay.
+// ones. The update leaves out the instructions, which the docs say an omitted field keeps,
+// and resends the voice, since they promise nothing about an omitted one.
 func (s *STS) SetTools(tools []llm.Tool) error {
 	s.mu.Lock()
 	s.tools = tools
