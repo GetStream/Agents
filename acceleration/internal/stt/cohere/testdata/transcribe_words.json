@@ -1,0 +1,10 @@
+{
+  "text": "Good afternoon.",
+  "duration": 2.4,
+  "language": "en",
+  "segments": [],
+  "words": [
+    {"word": "Good", "start": 0.2, "end": 0.5},
+    {"word": "afternoon.", "start": 0.5, "end": 1.4}
+  ]
+}

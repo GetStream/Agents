@@ -142,9 +142,10 @@ func (s *STTRouterSuite) TestRegistryKnowsEveryConfiguredProvider() {
 	router := s.newRouter()
 	registry := DefaultRegistry()
 	RegisterMock(registry)
+	transcribers := DefaultTranscriberRegistry()
 
 	for _, provider := range router.Config().Providers {
-		s.Truef(registry.Has(provider.Provider),
+		s.Truef(registry.Has(provider.Provider) || transcribers.Has(provider.Provider),
 			"%s is configured but has no factory, so it can never serve a request", provider.Provider)
 	}
 }

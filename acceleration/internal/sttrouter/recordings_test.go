@@ -275,6 +275,49 @@ func (s *RecordingsSuite) TestGeminiTranscribe1ServesBatchRecordingsAndNotLiveCa
 	s.ErrorContains(err, "gemini/gemini-transcribe-live-1")
 }
 
+func (s *RecordingsSuite) TestCohereTranscribe2NanoServesBatchRecordingsAndNotLiveCalls() {
+	transcribers := NewTranscriberRegistry()
+	transcribers.Register("deepgram", func(spec routing.Spec) (stt.Transcriber, error) {
+		return &anyModelTranscriber{provider: "deepgram", model: spec.Model}, nil
+	}, routing.OverrideAPIKey, routing.OverrideBaseURL)
+	transcribers.Register("cohere", func(spec routing.Spec) (stt.Transcriber, error) {
+		return &anyModelTranscriber{provider: "cohere", model: spec.Model}, nil
+	}, routing.OverrideAPIKey, routing.OverrideBaseURL)
+	recordings, err := NewRecordings(Options{Config: s.config, Transcribers: transcribers})
+	s.Require().NoError(err)
+
+	_, served, err := recordings.Transcribe(s.ctx, Recording{
+		CustomerID: "acme",
+		Options:    options.STT{Target: "cohere/cohere-transcribe-2.0-nano"},
+	})
+	s.Require().NoError(err)
+	s.Equal("cohere/cohere-transcribe-2.0-nano", served.Name())
+
+	_, served, err = recordings.Transcribe(s.ctx, Recording{
+		CustomerID: "acme",
+		Options:    options.STT{Providers: []string{"cohere"}},
+	})
+	s.Require().NoError(err)
+	s.Equal("cohere/cohere-transcribe-2.0-nano", served.Name())
+
+	wantWords := true
+	_, _, err = recordings.Transcribe(s.ctx, Recording{
+		CustomerID: "acme",
+		Options:    options.STT{Target: "cohere/cohere-transcribe-2.0-nano", Words: &wantWords},
+	})
+	s.Require().NoError(err, "the model declares words")
+
+	wantSummary := true
+	_, _, err = recordings.Transcribe(s.ctx, Recording{
+		CustomerID: "acme",
+		Options:    options.STT{Target: "cohere/cohere-transcribe-2.0-nano", Summary: &wantSummary},
+	})
+	s.ErrorContains(err, `does not accept "summary"`, "the model does not declare summary")
+
+	err = s.config.Live("cohere/cohere-transcribe-2.0-nano")
+	s.ErrorContains(err, "batch model for recordings")
+}
+
 // servedBy transcribes an empty recording with these options and returns the
 // "provider/model" that answered.
 func (s *RecordingsSuite) servedBy(asked options.STT) string {

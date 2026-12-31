@@ -113,6 +113,28 @@ func (s *RoutingSuite) TestReadyAnswersNilForAProviderWithNoFactory() {
 	s.NoError(registry.Ready("nobody", "m"), "Select already passes over a provider with no factory, and says so")
 }
 
+func (s *RoutingSuite) TestAModelTheRouterHasNoFactoryForIsListedUnavailable() {
+	config := ModalityConfig{Providers: []ProviderConfig{
+		{Provider: "quick", Model: "en", Languages: []string{"en"}, Realtime: true, DataPolicy: discard},
+		{Provider: "batchy", Model: "offline-en", Languages: []string{"en"}, DataPolicy: silent},
+	}}
+	registry := NewRegistry[*stubProvider]()
+	registry.Probe()
+	registry.Register("quick", func(Spec) (*stubProvider, error) {
+		return &stubProvider{provider: "quick"}, nil
+	})
+	router, err := New(Options[*stubProvider]{
+		Modality: STT,
+		Config:   config,
+		Registry: registry,
+		Logger:   slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(router.Close)
+
+	s.Equal(map[string]bool{"quick/en": true, "batchy/offline-en": false}, availability(router.Providers(s.ctx)))
+}
+
 func (s *RoutingSuite) TestARegistryThatDoesNotProbeBuildsNothingToAnswer() {
 	var built int
 	registry := NewRegistry[*stubProvider]()
