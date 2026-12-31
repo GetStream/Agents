@@ -140,26 +140,6 @@ func (s *QwenLiveSocketSuite) hangUp(provider *STS, conn *websocket.Conn) {
 	_ = provider.Close()
 }
 
-// awaitEvents waits for the provider to emit an event of the wanted kind and returns it.
-func (s *QwenLiveSocketSuite) awaitEvents(provider *STS, want func(sts.Event) bool) {
-	deadline := time.After(5 * time.Second)
-	for {
-		select {
-		case event, ok := <-provider.Events():
-			if !ok {
-				s.FailNow("events closed before the wanted one arrived")
-				return
-			}
-			if want(event) {
-				return
-			}
-		case <-deadline:
-			s.FailNow("the wanted event never arrived")
-			return
-		}
-	}
-}
-
 func (s *QwenLiveSocketSuite) TestTheHandshakeReadsSessionCreatedThenUpdatesTheSession() {
 	fake := newFakeLive("")
 	defer fake.close()
