@@ -535,6 +535,9 @@ type PhoneSpec struct {
 	VendorCallID string
 	// To is who was rung, set for a call the agent placed.
 	To string
+	// Caller is who rang Number, set for a call the agent answered. It is only a number for
+	// the call's record, never a user: a caller id is easy to fake.
+	Caller string
 }
 
 // Attributed is the session's attribution as every request made for it carries it. Work done for a

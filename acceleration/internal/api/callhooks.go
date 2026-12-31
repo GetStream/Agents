@@ -422,7 +422,7 @@ func (s *Server) answerWithAgent(ctx context.Context, sessions *session.Manager,
 	spec.PersistConversation = true
 	// No user: a caller id is easy to fake, and as a user it would hand one caller the
 	// agent's memory of another.
-	spec.Phone = &session.PhoneSpec{Number: number.E164}
+	spec.Phone = &session.PhoneSpec{Number: number.E164, Caller: extractCallEventCaller(event)}
 	spec.Attribution = routing.Attribution{APIKey: routing.OriginPhoneInbound}
 	// The number's tags over the config's, as a campaign's over its config's.
 	tags := routing.Tags{}

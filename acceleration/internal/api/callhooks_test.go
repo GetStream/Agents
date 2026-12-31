@@ -811,6 +811,31 @@ func (s *CallHooksSuite) TestAnArrivingCallToANumberWithAnAgentIsAnsweredByIt() 
 	s.Equal("number", spec.Tags["team"], "the number's tag wins where both name it")
 }
 
+func (s *CallHooksSuite) TestTheCallRecordOfAnArrivingCallIsFromTheCallerToTheNumber() {
+	s.answerable()
+	s.hold("default", s.callID)
+	var created AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", AgentConfigRequest{
+		Name: "agent-" + s.utils.uuid(), Llm: pointerTo("echo/local-model"),
+	}, &created))
+	s.Require().NoError(s.store.PhoneNumbers.SetAgent(context.Background(), s.customerID(), s.e164, created.Id))
+	body := strings.Replace(s.ringingNumber("default"), `"sip-+15550001111"`, `"sip-+15550002222"`, 1)
+
+	s.Require().Equal(http.StatusOK, s.signedly("/v1/phone/hooks/stream", body))
+
+	found := s.answered()
+	var call store.Call
+	s.Require().Eventually(func() bool {
+		latest, err := s.store.Calls.Latest(context.Background(), s.customerID(), []string{found.ID()})
+		call = latest[found.ID()]
+		return err == nil && call.ID != ""
+	}, settleFor, 10*time.Millisecond, "the agent's call was never recorded")
+	s.Equal(store.Inbound, call.Direction)
+	s.Equal("+15550002222", call.FromNumber, "the caller rang")
+	s.Equal(s.e164, call.ToNumber, "the number was rung")
+	s.Empty(found.Spec().Caller.UserID, "a caller id is easy to fake, so it names no user")
+}
+
 func (s *CallHooksSuite) TestAnArrivingCallToANumberOnTheCustomersOwnTrunkIsAnsweredByItsAgent() {
 	s.answerable()
 	s.numberVendor = "sip_trunk"
