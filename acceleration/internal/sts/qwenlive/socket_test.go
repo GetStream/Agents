@@ -275,6 +275,23 @@ func (s *QwenLiveSocketSuite) TestNewToolsReplaceTheToolsOnASessionUpdate() {
 	s.Equal("get_time", tools[0].(map[string]any)["name"])
 }
 
+// TestSetToolsWithAnEmptyListWithdrawsThemAll: an omitted tools field on a later update keeps
+// the tools the session already had, so an empty list has to go out as an empty array.
+func (s *QwenLiveSocketSuite) TestSetToolsWithAnEmptyListWithdrawsThemAll() {
+	fake := newFakeLive("")
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{Tools: []llm.Tool{{Name: "get_weather"}}})
+	defer s.hangUp(provider, conn)
+
+	s.Require().NoError(provider.SetTools(nil))
+	update := s.nextFrame(conn)
+	s.Equal("session.update", update["type"])
+	session := update["session"].(map[string]any)
+	tools, present := session["tools"]
+	s.Require().True(present, "tools must be sent as an empty array, not left out")
+	s.Empty(tools.([]any))
+}
+
 func (s *QwenLiveSocketSuite) TestAToolAnswerGoesBackAsAFunctionCallOutput() {
 	fake := newFakeLive("")
 	defer fake.close()

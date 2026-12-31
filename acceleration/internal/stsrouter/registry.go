@@ -55,6 +55,12 @@ func DefaultRegistry() *Registry {
 		if !qwenlive.Serves(spec.Model) {
 			return qwenRealtime(spec)
 		}
+		// Qwen-Audio-Live takes no settings of its own, so the block is decoded into an
+		// empty struct: a request that sends one has its fields refused, as every other
+		// provider's, rather than accepted and dropped.
+		if err := spec.Settings(&struct{}{}); err != nil {
+			return nil, err
+		}
 		return qwenlive.New(qwenlive.Options{
 			Model:        spec.Model,
 			Voice:        spec.Voice,

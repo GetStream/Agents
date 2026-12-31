@@ -165,7 +165,7 @@ type sessionConfig struct {
 	Instructions      string      `json:"instructions,omitempty"`
 	InputAudioFormat  string      `json:"input_audio_format,omitempty"`
 	OutputAudioFormat string      `json:"output_audio_format,omitempty"`
-	Tools             []tool      `json:"tools,omitempty"`
+	Tools             *[]tool     `json:"tools,omitempty"`
 	Delegation        *delegation `json:"delegation,omitempty"`
 }
 
@@ -564,8 +564,10 @@ func (s *STS) SendFrame(llm.ImagePart) error { return sts.ErrNoImages }
 // appends are for delegated work's follow-up questions, not a replacement of the prompt.
 func (s *STS) SetInstructions(string) error { return stack.Wrap(sts.ErrInstructionsFixed) }
 
-// SetTools replaces the tools the model may call. A later session.update carries only the
-// tools and the delegation mode, so the voice and instructions set at the start stay.
+// SetTools replaces the tools the model may call, and an empty list withdraws them all: the
+// update carries an explicit empty array, since a tools field left out would keep the old
+// ones. A later session.update carries only the tools and the delegation mode, so the voice
+// and instructions set at the start stay.
 func (s *STS) SetTools(tools []llm.Tool) error {
 	s.mu.Lock()
 	s.tools = tools
@@ -816,11 +818,11 @@ func (s *STS) session() *sessionConfig {
 	}
 }
 
-// toolsOf spells the tools the way session.tools takes them.
-func toolsOf(offered []llm.Tool) []tool {
-	if len(offered) == 0 {
-		return nil
-	}
+// toolsOf spells the tools the way session.tools takes them. An empty list is sent as an
+// empty array, never left out: a field left out of a later session.update keeps its
+// previous setting, so an omitted tools would leave the model calling the ones the agent
+// has just withdrawn.
+func toolsOf(offered []llm.Tool) *[]tool {
 	tools := make([]tool, 0, len(offered))
 	for _, one := range offered {
 		tools = append(tools, tool{
@@ -830,7 +832,7 @@ func toolsOf(offered []llm.Tool) []tool {
 			Parameters:  one.Parameters,
 		})
 	}
-	return tools
+	return &tools
 }
 
 func (s *STS) send(frame any) error {

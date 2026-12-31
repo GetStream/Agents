@@ -13,6 +13,25 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts/openairealtime"
 )
 
+// A Qwen-Audio-Live session takes no settings of its own, so an overwrites block for it is
+// refused rather than accepted and dropped, as every other provider's is.
+func (s *STSRouterSuite) TestAQwenLiveOverwriteIsRefused() {
+	s.T().Setenv("DASHSCOPE_API_KEY", "sk-test")
+	_, err := DefaultRegistry().Build("qwen", routing.Spec{
+		Model:      "qwen-audio-4-live",
+		Overwrites: json.RawMessage(`{"bogus":1}`),
+	})
+	s.Require().Error(err)
+	s.ErrorContains(err, `the overwrites have no field "bogus"`)
+
+	provider, err := DefaultRegistry().Build("qwen", routing.Spec{
+		Model:      "qwen-audio-4-live",
+		Overwrites: json.RawMessage(`{}`),
+	})
+	s.Require().NoError(err)
+	s.Equal("qwen-audio-4-live", provider.Model())
+}
+
 // The qwen factory builds the Live provider for a Qwen-Audio-Live model and the Realtime one
 // for the models on dashscope: the same vendor on the same key, on two sockets and dialects,
 // which the model's name decides.
