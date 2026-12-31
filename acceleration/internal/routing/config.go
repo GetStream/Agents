@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -738,13 +739,20 @@ func (c ModalityConfig) liveAdvice(vendor string) string {
 
 // Meets reports whether any model here could serve a request asking for that data policy,
 // in the region it names. A policy nothing meets is worth refusing when it is written down,
-// since every request made under it afterwards would be refused anyway.
+// since every request made under it afterwards would be refused anyway. Each binding is
+// evaluated on its own guarantees — never unioning guarantees across separate bindings.
 func (c ModalityConfig) Meets(policy options.DataPolicy) bool {
 	if !policy.Asks() {
 		return true
 	}
+	now := time.Now().UTC()
 	return slices.ContainsFunc(c.Providers, func(provider ProviderConfig) bool {
-		return provider.Permits(policy) && (policy.Region == "" || regionOf(provider) == policy.Region)
+		region := policy.Region
+		if region == "" {
+			region = regionOf(provider)
+		}
+		eff := EffectivePolicyFor(region, policy, policy.NeedsBAA(), "")
+		return EvaluateBinding(provider, eff, now).Allowed
 	})
 }
 

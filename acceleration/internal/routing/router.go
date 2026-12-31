@@ -330,7 +330,11 @@ type Options[P Provider] struct {
 	// router sends no identifier, because anyone who guesses the user ids could recompute an
 	// unkeyed hash.
 	SafetyKey []byte
-	Logger    *slog.Logger
+	// Rollout controls shadow comparison and gradual enforcement for explicit account bindings.
+	Rollout RolloutPolicy
+	// Now returns the current clock time for authorization evidence expiry checks. Nil uses time.Now().UTC().
+	Now    func() time.Time
+	Logger *slog.Logger
 }
 
 // Router selects providers and records per-request statistics.
@@ -359,6 +363,8 @@ type Router[P Provider] struct {
 	// customerKeys are the keys customers keep for their own accounts. Nil is none.
 	customerKeys CustomerKeys
 	safetyKey    []byte
+	rollout      RolloutPolicy
+	now          func() time.Time
 	logger       *slog.Logger
 }
 
@@ -516,11 +522,19 @@ type Request struct {
 	// fail, so they are tried only after everything else. A voice lost part way through a
 	// call reopens with the one it lost named here, rather than with it again.
 	Failed []string
+	// FailedBindings names specific binding IDs that already failed so they are demoted
+	// behind other bindings of the same model.
+	FailedBindings []string
 	// Exclude names the candidates, as "provider/model", that must not serve at all. A
 	// transcription the vendor refused part way through reopens with every model that
 	// refused it named here: health would only sort them last, and is written after the
 	// reopen has already read it.
 	Exclude []string
+	// ExcludeBindings excludes specific opaque binding IDs from selection.
+	ExcludeBindings []string
+	// BindingID pins selection to one exact compiled binding ID (used by fallback/hedge
+	// child sessions so retries never cross account or policy boundaries).
+	BindingID string
 	// BYOK keeps only the instances built with the customer's own keys (true), or only the
 	// deployment's (false). Nil walks both, each model's on the customer's key first. A model's
 	// two instances share its name, so a caller that saw one fail asks for the other this way.
@@ -637,6 +651,8 @@ func New[P Provider](options Options[P]) (*Router[P], error) {
 
 		customerKeys: options.Keys,
 		safetyKey:    options.SafetyKey,
+		rollout:      options.Rollout,
+		now:          options.Now,
 	}
 	if router.live != nil {
 		var buildable []ProviderConfig
@@ -648,6 +664,12 @@ func New[P Provider](options Options[P]) (*Router[P], error) {
 		router.live.Track(router.liveModels(buildable)...)
 	}
 	return router, nil
+}
+
+// SetRollout configures shadow comparison and gradual enforcement for explicit account
+// bindings. It is called at startup before the router serves requests.
+func (r *Router[P]) SetRollout(policy RolloutPolicy) {
+	r.rollout = policy
 }
 
 // instanceKeys refuses an instance its factory cannot build as declared, and reads the key of
@@ -682,6 +704,10 @@ func instanceKeys[P Provider](modality Modality, config ModalityConfig, registry
 				modality, named, provider.Provider, pricing.DefaultRegion)
 		}
 		if provider.Binding.Explicit {
+			if !provider.Binding.Controls.Empty() && !registry.Honors(provider.Provider, OverrideControls) {
+				return nil, nil, nil, nil, fmt.Errorf("routing: %s: %s requires mandatory controls (%s), which the %s factory does not honor",
+					modality, named, provider.Binding.Controls.Key(), provider.Provider)
+			}
 			switch provider.Binding.Auth.EffectiveType() {
 			case AuthAPIKey:
 				if !registry.Honors(provider.Provider, OverrideAPIKey) {
@@ -699,6 +725,9 @@ func instanceKeys[P Provider](modality Modality, config ModalityConfig, registry
 				}
 			case AuthWorkloadIdentity:
 				if env := provider.Binding.Auth.ProjectEnv; env != "" {
+					if !registry.Honors(provider.Provider, OverrideProjectID) {
+						return nil, nil, nil, nil, fmt.Errorf("routing: %s: %s sets project_env, which the %s factory does not honor", modality, named, provider.Provider)
+					}
 					project := strings.TrimSpace(os.Getenv(env))
 					if project == "" {
 						missing[slot] = env
@@ -849,21 +878,32 @@ func (r *Router[P]) InRegion(ctx context.Context, target, region string, languag
 	return err == nil, nil
 }
 
+func (r *Router[P]) currentTime() time.Time {
+	if r.now != nil {
+		return r.now().UTC()
+	}
+	return time.Now().UTC()
+}
+
 // Meets reports whether a request of the customer's naming target, asking for policy, could be
 // served in region, empty being pricing.DefaultRegion: whether one of the instances it resolves
-// to both runs there and handles data as the policy asks, which are the filters Walk applies. A
-// target that resolves to nothing is the resolution's error, an ErrRequest when no model
-// answers to the name.
+// to both runs there and handles data as the policy asks on a single concrete binding, which
+// are the filters Walk applies. A target that resolves to nothing is the resolution's error,
+// an ErrRequest when no model answers to the name.
 func (r *Router[P]) Meets(ctx context.Context, customerID, target, region string, policy options.DataPolicy) (bool, error) {
 	candidates, err := r.resolveEntry(ctx, customerID, target, nil)
 	if err != nil {
 		return false, err
 	}
-	if candidates, err = regional(reached(candidates, target, policy.NeedsBAA()), region); err != nil {
-		return false, nil
+	candidates = reached(candidates, target, policy.NeedsBAA())
+	eff := EffectivePolicyFor(region, policy, policy.NeedsBAA(), "")
+	now := r.currentTime()
+	for _, candidate := range candidates {
+		if EvaluateBinding(candidate.Config, eff, now).Allowed {
+			return true, nil
+		}
 	}
-	_, err = permitted(candidates, policy)
-	return err == nil, nil
+	return false, nil
 }
 
 // Select builds and starts the best provider that will have it, falling back to the next
@@ -935,11 +975,8 @@ func (r *Router[P]) Walk(ctx context.Context, request Request, use func(P, Provi
 	if err != nil {
 		return ProviderConfig{}, err
 	}
-	candidates, err = permitted(candidates, request.DataPolicy)
-	if err != nil {
-		return ProviderConfig{}, err
-	}
-	candidates, err = regional(candidates, region)
+	eff := EffectivePolicyFor(region, request.DataPolicy, request.Attribution.HIPAA, "")
+	candidates, err = r.filterByPolicy(request, candidates, eff)
 	if err != nil {
 		return ProviderConfig{}, err
 	}
@@ -948,8 +985,22 @@ func (r *Router[P]) Walk(ctx context.Context, request Request, use func(P, Provi
 		return ProviderConfig{}, err
 	}
 	candidates = slices.DeleteFunc(candidates, func(candidate Candidate) bool {
-		return slices.Contains(request.Exclude, candidate.Config.Name())
+		if slices.Contains(request.Exclude, candidate.Config.Name()) {
+			return true
+		}
+		if candidate.Config.Binding.ID != "" && slices.Contains(request.ExcludeBindings, candidate.Config.Binding.ID) {
+			return true
+		}
+		return false
 	})
+	if request.BindingID != "" {
+		candidates = slices.DeleteFunc(candidates, func(candidate Candidate) bool {
+			return candidate.Config.Binding.ID != request.BindingID
+		})
+		if len(candidates) == 0 {
+			return ProviderConfig{}, Refused(stack.Wrap(fmt.Errorf("the pinned binding %q cannot serve the request under its effective policy", quotes.Value(request.BindingID))))
+		}
+	}
 	// Last of the filters, so a customer refused money is told so only when a paying one
 	// would have been served.
 	candidates, err = affordable(candidates, admission.Spend, r.recorder.Billable)
@@ -957,6 +1008,7 @@ func (r *Router[P]) Walk(ctx context.Context, request Request, use func(P, Provi
 		return ProviderConfig{}, err
 	}
 	untried(candidates, request.Failed)
+	untriedBindings(candidates, request.FailedBindings)
 	candidates = r.vouched(ctx, request, candidates)
 	candidates, err = r.voiced(request, candidates)
 	if err != nil {
@@ -1111,21 +1163,29 @@ func (r *Router[P]) owned(ctx context.Context, request Request, candidates []Can
 	if r.customerKeys != nil {
 		region := cmp.Or(request.Owner().Region, pricing.DefaultRegion)
 		keys := map[string]string{}
+		// Emit at most one BYOK candidate per logical (provider/model, region) regardless of
+		// how many deployment serving profiles back that model.
+		type byokSlot struct{ name, region string }
+		emittedBYOK := map[byokSlot]struct{}{}
 		withOwn := make([]Candidate, 0, len(candidates))
 		for _, candidate := range candidates {
 			config := candidate.Config
+			slot := byokSlot{name: config.Name(), region: regionOf(config)}
 			if !config.BYOK && regionOf(config) == region && r.TakesCustomerKey(config.Provider) {
-				key, looked := keys[config.Provider]
-				if !looked {
-					var err error
-					key, err = r.customerKey(ctx, request.CustomerID, config.Provider, region)
-					if err != nil {
-						return nil, err
+				if _, already := emittedBYOK[slot]; !already {
+					key, looked := keys[config.Provider]
+					if !looked {
+						var err error
+						key, err = r.customerKey(ctx, request.CustomerID, config.Provider, region)
+						if err != nil {
+							return nil, err
+						}
+						keys[config.Provider] = key
 					}
-					keys[config.Provider] = key
-				}
-				if key != "" {
-					withOwn = append(withOwn, r.ownInstance(ctx, candidate, key))
+					if key != "" {
+						emittedBYOK[slot] = struct{}{}
+						withOwn = append(withOwn, r.ownInstance(ctx, candidate, key))
+					}
 				}
 			}
 			withOwn = append(withOwn, candidate)
@@ -1152,8 +1212,10 @@ func (r *Router[P]) owned(ctx context.Context, request Request, candidates []Can
 func (r *Router[P]) ownInstance(ctx context.Context, candidate Candidate, key string) Candidate {
 	config := candidate.Config
 	config.BYOK = true
-	// The account is the customer's, so what our own agreements promise does not hold on it.
+	// The account is the customer's, so what our own agreements, bindings and managed
+	// controls promise do not hold on it.
 	config.BAA = false
+	config.Binding = Binding{}
 	config.DataPolicy = config.DataPolicy.OnOwnKey()
 	health := candidate.Health
 	// The deployment's instance reads as unavailable when it cannot be built, which the
@@ -1530,7 +1592,7 @@ func (r *Router[P]) instanceSpec(candidate Candidate) Spec {
 	if config.BYOK {
 		key = candidate.key
 	}
-	return Spec{
+	spec := Spec{
 		Model:           config.Model,
 		Thinking:        config.Thinking,
 		ReasoningEffort: config.ReasoningEffort,
@@ -1540,6 +1602,15 @@ func (r *Router[P]) instanceSpec(candidate Candidate) Spec {
 		Region:          regionOf(config),
 		Logger:          r.logger,
 	}
+	if !config.BYOK && config.Binding.Explicit {
+		spec.BindingID = config.Binding.ID
+		spec.ConfigRevision = config.Binding.Revision
+		spec.AccountID = config.Binding.AccountID
+		spec.Controls = config.Binding.Controls
+		spec.ProjectID = r.projects[slot]
+		spec.ExplicitBinding = true
+	}
+	return spec
 }
 
 // ready is Registry.Ready for one of the deployment's instances, built as its requests are.
@@ -1847,6 +1918,96 @@ func untried(candidates []Candidate, failed []string) {
 		return !slices.Contains(failed, candidates[i].Config.Name()) &&
 			slices.Contains(failed, candidates[j].Config.Name())
 	})
+}
+
+func untriedBindings(candidates []Candidate, failedBindings []string) {
+	if len(failedBindings) == 0 {
+		return
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		return !slices.Contains(failedBindings, candidates[i].Config.Binding.ID) &&
+			slices.Contains(failedBindings, candidates[j].Config.Binding.ID)
+	})
+}
+
+// filterByPolicy applies EvaluateBinding across candidates, preserving exact legacy error
+// wording for legacy declarations while enforcing per-binding purpose, geography, revocation,
+// evidence expiry and single-binding BAA/training/retention conjunction on explicit bindings.
+// When RolloutMode is shadow, it compares legacy vs policy-routed candidates on metadata alone
+// without sending a second upstream call or writing a second usage row.
+func (r *Router[P]) filterByPolicy(request Request, candidates []Candidate, eff EffectivePolicy) ([]Candidate, error) {
+	hasExplicit := slices.ContainsFunc(candidates, func(c Candidate) bool { return c.Config.Binding.Explicit })
+	if !hasExplicit {
+		filtered, err := permitted(candidates, eff.DataPolicy)
+		if err != nil {
+			return nil, err
+		}
+		return regional(filtered, eff.Region)
+	}
+
+	operation := ""
+	for _, c := range candidates {
+		if c.Config.Binding.Operation != "" {
+			operation = c.Config.Binding.Operation
+			break
+		}
+	}
+	mode := r.rollout.EffectiveMode(request.CustomerID, eff.Region, operation)
+
+	now := r.currentTime()
+	policyKept := make([]Candidate, 0, len(candidates))
+	var denyReasons []string
+	for _, candidate := range candidates {
+		verdict := EvaluateBinding(candidate.Config, eff, now)
+		if verdict.Allowed {
+			policyKept = append(policyKept, candidate)
+		} else if verdict.Detail != "" && !slices.Contains(denyReasons, verdict.Detail) {
+			denyReasons = append(denyReasons, verdict.Detail)
+		}
+	}
+
+	if mode == RolloutShadow || mode == RolloutLegacy {
+		legacyKept, legacyErr := permitted(candidates, eff.DataPolicy)
+		if legacyErr == nil {
+			legacyKept, legacyErr = regional(legacyKept, eff.Region)
+		}
+		if mode == RolloutShadow {
+			diff := CompareShadow(legacyKept, policyKept)
+			if diff.Diverged || diff.PolicyDenied {
+				r.logger.Info("policy routing shadow divergence",
+					"modality", r.modality,
+					"customer_id", request.CustomerID,
+					"region", eff.Region,
+					"purpose", eff.Purpose,
+					"legacy_top", diff.LegacyTop,
+					"policy_top", diff.PolicyTop,
+					"legacy_count", diff.LegacyCount,
+					"policy_count", diff.PolicyCount,
+					"policy_denied", diff.PolicyDenied)
+			}
+		}
+		if legacyErr != nil {
+			return nil, legacyErr
+		}
+		return legacyKept, nil
+	}
+
+	if len(policyKept) > 0 {
+		return policyKept, nil
+	}
+
+	// Preserve familiar refusal wording when region or standard data policy explains the denial,
+	// and otherwise surface the exact binding denial details.
+	if _, err := permitted(candidates, eff.DataPolicy); err != nil {
+		return nil, err
+	}
+	if _, err := regional(candidates, eff.Region); err != nil {
+		return nil, err
+	}
+	if len(denyReasons) == 0 {
+		return nil, Refused(stack.Wrap(errors.New("no provider account binding can serve the request under its effective policy")))
+	}
+	return nil, Refused(stack.Wrap(fmt.Errorf("no provider account binding can serve the request: %s", strings.Join(denyReasons, " and "))))
 }
 
 // rank orders candidates best first. The sort is stable, so equally-ranked candidates keep

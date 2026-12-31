@@ -65,6 +65,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/eventforward"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/imagejobs"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/imagerouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/embed"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/extract"
@@ -73,6 +74,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/turbopuffer"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/urls"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/live"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/openai"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/logging"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/mcpevents"
@@ -1063,6 +1065,13 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 	// or every agent that chose none where agent.floor_control_default says so.
 	floor := audiofloor.Open(settings.Agent)
 
+	rolloutPolicy := routing.RolloutPolicy{
+		Mode:              routing.RolloutMode(settings.ProviderAccounts.Mode),
+		EnforceApps:       settings.ProviderAccounts.EnforceApps,
+		EnforceRegions:    settings.ProviderAccounts.EnforceRegions,
+		EnforceOperations: settings.ProviderAccounts.EnforceOperations,
+	}
+
 	if section, ok := capabilities[routing.STT]; ok {
 		transcribers := sttrouter.DefaultRegistry()
 		if settings.MockProviders {
@@ -1081,6 +1090,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		if err != nil {
 			return err
 		}
+		speech.SetRollout(rolloutPolicy)
 		defer speech.Close()
 		routers[routing.STT] = speech
 		streams.STT = speech
@@ -1101,6 +1111,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		if err != nil {
 			return err
 		}
+		recorded.SetRollout(rolloutPolicy)
 		defer recorded.Close()
 		streams.Transcriptions = recorded
 	}
@@ -1124,6 +1135,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		if err != nil {
 			return err
 		}
+		voice.SetRollout(rolloutPolicy)
 		defer voice.Close()
 		routers[routing.TTS] = voice
 		streams.TTS = voice
@@ -1142,6 +1154,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		if err != nil {
 			return err
 		}
+		recorded.SetRollout(rolloutPolicy)
 		defer recorded.Close()
 		streams.Speech = recorded
 	}
@@ -1165,6 +1178,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		if err != nil {
 			return err
 		}
+		judging.SetRollout(rolloutPolicy)
 		defer judging.Close()
 		routers[routing.DecisionModel] = judging
 		streams.DecisionModel = judging
@@ -1203,6 +1217,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		if err != nil {
 			return err
 		}
+		chat.SetRollout(rolloutPolicy)
 		defer chat.Close()
 		routers[routing.LLM] = chat
 		streams.LLM = chat
@@ -1224,6 +1239,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		if err != nil {
 			return err
 		}
+		conversing.SetRollout(rolloutPolicy)
 		defer conversing.Close()
 		routers[routing.STS] = conversing
 		streams.STS = conversing
@@ -1312,6 +1328,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		if err != nil {
 			return err
 		}
+		reading.SetRollout(rolloutPolicy)
 		defer reading.Close()
 		routers[routing.OCR] = reading
 		streams.OCR = reading
@@ -1371,7 +1388,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 
 	// Without a turbopuffer key an agent knows only what its instructions say: the lookup
 	// tool is offered to no session, and there is nothing to fill either.
-	base := newKnowledge(settings, routing.NewRecorderOn(routing.Knowledge, usageWriter, prices, logger), gate, pgStore, customerKeys, logger)
+	base := newKnowledge(settings, providerAccounts, routing.NewRecorderOn(routing.Knowledge, usageWriter, prices, logger), gate, pgStore, customerKeys, logger)
 	if base != nil {
 		defer base.Close()
 		baas, err := vendorBAAs(settings, policies)
@@ -2747,10 +2764,10 @@ type knowledgeHybrid struct {
 // each base is kept recorded in pgStore: its region, and the customer's own account there when
 // keys holds their turbopuffer key for it as the base is first written. Nil without a
 // turbopuffer key of the deployment's.
-func newKnowledge(settings config.Config, recorder *routing.Recorder, gate routing.Gate, pgStore *store.Store,
+func newKnowledge(settings config.Config, providerAccounts *routing.ProviderAccountsConfig, recorder *routing.Recorder, gate routing.Gate, pgStore *store.Store,
 	keys routing.CustomerKeys, logger *slog.Logger) *metered.Knowledge {
 	hybrid := knowledgeHybrid{
-		embedder:   knowledgeEmbedder(logger),
+		embedder:   knowledgeEmbedder(providerAccounts, logger),
 		vectorless: turbopuffer.NewVectorlessCache(),
 		warnLogs:   &quota.Throttle{},
 	}
@@ -2771,19 +2788,76 @@ func newKnowledge(settings config.Config, recorder *routing.Recorder, gate routi
 	return base
 }
 
-// knowledgeEmbedder returns the OpenAI embedder for hybrid knowledge search, or nil when
-// OPENAI_API_KEY is not configured so deployments without OpenAI keep BM25 lookup working.
-func knowledgeEmbedder(logger *slog.Logger) knowledge.Embedder {
-	embedder, err := embed.NewOpenAI(embed.OpenAIOptions{})
-	if errors.Is(err, embed.ErrNoAPIKey) {
-		logger.Debug("knowledge search runs without semantic embeddings", "error", err)
+// knowledgeEmbedder builds the policy-aware OpenAI embedder for hybrid knowledge search.
+// Explicit embedding profiles from provider-accounts.yaml are bound per region and policy so
+// restricted or regional knowledge payloads never fall back to a shared global OPENAI_API_KEY.
+func knowledgeEmbedder(accounts *routing.ProviderAccountsConfig, logger *slog.Logger) knowledge.Embedder {
+	var routes []embed.PolicyRoute
+	if accounts != nil {
+		for _, profileName := range slices.Sorted(maps.Keys(accounts.Profiles)) {
+			profile := accounts.Profiles[profileName]
+			if profile.Operation != "knowledge.embed" && profile.Operation != "embed" {
+				continue
+			}
+			for _, region := range slices.Sorted(maps.Keys(profile.Regions)) {
+				reg := profile.Regions[region]
+				profileRoutes := reg.Routes
+				if len(profileRoutes) == 0 {
+					for _, acctID := range reg.Accounts {
+						profileRoutes = append(profileRoutes, routing.ProfileRoute{Account: acctID})
+					}
+				}
+				for _, route := range profileRoutes {
+					acct, ok := accounts.Accounts[route.Account]
+					if !ok || acct.Revoked || acct.Provider != openai.ProviderName {
+						continue
+					}
+					allowLegacy := !acct.Handling.HIPAA && !slices.Contains(acct.AllowedUses, routing.UseApprovedHIPAA) && acct.Auth.LegacyAPIKeyEnv != ""
+					res, err := keypool.ResolveAccountPool(acct.Auth.APIKeyEnv, acct.Auth.LegacyAPIKeyEnv, allowLegacy)
+					if err != nil || res.Raw == "" {
+						continue
+					}
+					client, err := embed.NewOpenAI(embed.OpenAIOptions{
+						APIKey:             res.Raw,
+						BaseURL:            cmp.Or(route.Endpoint, reg.Endpoint),
+						DisableEnvFallback: true,
+					})
+					if err != nil {
+						logger.Warn("skipping knowledge embedder binding", "account", route.Account, "region", region, "error", err)
+						continue
+					}
+					uses := make([]string, len(acct.AllowedUses))
+					for i, use := range acct.AllowedUses {
+						uses[i] = string(use)
+					}
+					routes = append(routes, embed.PolicyRoute{
+						AccountID:    route.Account,
+						Region:       region,
+						AllowedUses:  uses,
+						BAA:          acct.Handling.HIPAA,
+						DataHandling: acct.Handling.DataHandling(),
+						Embedder:     client,
+					})
+				}
+			}
+		}
+	}
+
+	var fallback knowledge.Embedder
+	if built, err := embed.NewOpenAI(embed.OpenAIOptions{}); err == nil {
+		fallback = built
+	} else if errors.Is(err, embed.ErrNoAPIKey) {
+		logger.Debug("knowledge search runs without default semantic embeddings", "error", err)
+	} else {
+		logger.Warn("knowledge search runs without default semantic embeddings", "error", err)
+	}
+	if len(routes) == 0 && fallback == nil {
 		return nil
 	}
-	if err != nil {
-		logger.Warn("knowledge search runs without semantic embeddings", "error", err)
-		return nil
+	return &embed.PolicyEmbedder{
+		Routes:   routes,
+		Fallback: fallback,
 	}
-	return embedder
 }
 
 // knowledgeAccounts builds the turbopuffer store of a customer's own account in a region the
