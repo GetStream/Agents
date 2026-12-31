@@ -748,7 +748,11 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 	// most of that handshake. A resumed session skips it.
 	defaultTransport.TLSClientConfig = &tls.Config{ClientSessionCache: tls.NewLRUClientSessionCache(1024)}
 
-	capabilities, err := routing.LoadConfig(settings.RoutingConfig)
+	providerAccounts, err := routing.LoadProviderAccounts(settings.ProviderAccounts.File, settings.ProviderAccounts.YAML)
+	if err != nil {
+		return err
+	}
+	capabilities, _, err := routing.LoadConfigWithAccounts(settings.RoutingConfig, providerAccounts)
 	if err != nil {
 		return err
 	}

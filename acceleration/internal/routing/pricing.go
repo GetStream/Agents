@@ -163,13 +163,39 @@ func regionOf(config ProviderConfig) string {
 	return config.Region
 }
 
-// Items is one item, with no attributes, per provider in every modality, in its region: what a
-// deployment checks for work it would bill with no price.
+type itemIdentity struct {
+	Modality string
+	Provider string
+	Model    string
+	Region   string
+	BYOK     bool
+}
+
+func itemIdentityOf(item pricing.Item) itemIdentity {
+	return itemIdentity{
+		Modality: item.Modality,
+		Provider: item.Provider,
+		Model:    item.Model,
+		Region:   item.Region,
+		BYOK:     item.BYOK,
+	}
+}
+
+// Items is one item, with no attributes, per logical provider model in every modality and
+// region: what a deployment checks for work it would bill with no price. Multiple serving
+// profiles of the same model in one region share one customer sell item.
 func Items(config Config) []pricing.Item {
 	var items []pricing.Item
+	seen := map[itemIdentity]struct{}{}
 	for _, modality := range slices.Sorted(maps.Keys(config)) {
 		for _, provider := range config[modality].Providers {
-			items = append(items, ItemOf(modality, provider, nil))
+			item := ItemOf(modality, provider, nil)
+			key := itemIdentityOf(item)
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			items = append(items, item)
 		}
 	}
 	return items
@@ -178,10 +204,17 @@ func Items(config Config) []pricing.Item {
 // LocalItems is the items whose provider this deployment runs itself.
 func LocalItems(config Config) []pricing.Item {
 	var items []pricing.Item
+	seen := map[itemIdentity]struct{}{}
 	for _, modality := range slices.Sorted(maps.Keys(config)) {
 		for _, provider := range config[modality].Providers {
 			if provider.Local {
-				items = append(items, ItemOf(modality, provider, nil))
+				item := ItemOf(modality, provider, nil)
+				key := itemIdentityOf(item)
+				if _, ok := seen[key]; ok {
+					continue
+				}
+				seen[key] = struct{}{}
+				items = append(items, item)
 			}
 		}
 	}

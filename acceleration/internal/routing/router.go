@@ -23,6 +23,7 @@ import (
 	"math"
 	"net/http"
 	"net/netip"
+	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -343,13 +344,18 @@ type Router[P Provider] struct {
 	voices   VoiceResolver
 	models   ModelResolver
 	gate     Gate
-	// keys are the instances' own keys, read from the variables their api_key_env names when
-	// the router was made.
-	keys map[instance]string
-	// missingKeys are the instances whose api_key_env was unset at start, mapped to that
-	// variable's name so ready marks them unavailable rather than letting their factory fall
-	// back to the vendor's default (US) key variable.
-	missingKeys map[instance]string
+	// keys are the bindings' own keys, read from their configured credential pools when the
+	// router was made.
+	keys map[string]string
+	// projects are the cloud project IDs resolved from workload-identity project_env settings.
+	projects map[string]string
+	// missingKeys are the bindings whose required credential or project variable was unset or
+	// invalid at start, mapped to that variable's name so ready marks them unavailable rather
+	// than letting their factory fall back to a vendor's default (US) key variable.
+	missingKeys map[string]string
+	// legacyAliases tracks explicit bindings currently using a permitted same-account legacy
+	// environment variable alias during migration.
+	legacyAliases map[string]string
 	// customerKeys are the keys customers keep for their own accounts. Nil is none.
 	customerKeys CustomerKeys
 	safetyKey    []byte
@@ -596,7 +602,7 @@ func New[P Provider](options Options[P]) (*Router[P], error) {
 	if options.Registry == nil {
 		return nil, errors.New("routing: registry is required")
 	}
-	keys, missingKeys, err := instanceKeys(options.Modality, options.Config, options.Registry)
+	keys, projects, missingKeys, legacyAliases, err := instanceKeys(options.Modality, options.Config, options.Registry)
 	if err != nil {
 		return nil, err
 	}
@@ -623,9 +629,11 @@ func New[P Provider](options Options[P]) (*Router[P], error) {
 		voices:      options.Voices,
 		models:      options.Models,
 		gate:        options.Gate,
-		keys:        keys,
-		missingKeys: missingKeys,
-		logger:      logger,
+		keys:          keys,
+		projects:      projects,
+		missingKeys:   missingKeys,
+		legacyAliases: legacyAliases,
+		logger:        logger,
 
 		customerKeys: options.Keys,
 		safetyKey:    options.SafetyKey,
@@ -653,9 +661,11 @@ func New[P Provider](options Options[P]) (*Router[P], error) {
 // so deployments without that region's key still boot and treat the instance as unavailable
 // (matching how unconfigured vendors behave) while never falling back to the vendor's default
 // key variable.
-func instanceKeys[P Provider](modality Modality, config ModalityConfig, registry *Registry[P]) (keys, missing map[instance]string, err error) {
-	keys = map[instance]string{}
-	missing = map[instance]string{}
+func instanceKeys[P Provider](modality Modality, config ModalityConfig, registry *Registry[P]) (keys, projects, missing, legacyAliases map[string]string, err error) {
+	keys = map[string]string{}
+	projects = map[string]string{}
+	missing = map[string]string{}
+	legacyAliases = map[string]string{}
 	for _, provider := range config.Providers {
 		// A router that has no factory for a provider never builds or calls it (for
 		// example, the batch STT router shares config.STT with realtime-only vendors).
@@ -663,29 +673,58 @@ func instanceKeys[P Provider](modality Modality, config ModalityConfig, registry
 			continue
 		}
 		named := instanceOf(provider)
+		slot := bindingKeyOf(provider)
 		if provider.Endpoint != "" && !registry.Honors(provider.Provider, OverrideBaseURL) {
-			return nil, nil, fmt.Errorf("routing: %s: %s sets an endpoint, which the %s factory does not take", modality, named, provider.Provider)
+			return nil, nil, nil, nil, fmt.Errorf("routing: %s: %s sets an endpoint, which the %s factory does not take", modality, named, provider.Provider)
 		}
 		if regionOf(provider) != pricing.DefaultRegion && provider.Endpoint == "" && !registry.Honors(provider.Provider, OverrideRegion) {
-			return nil, nil, fmt.Errorf("routing: %s: %s sets no endpoint, and %s's default host is taken to be in %s: set the instance's regional endpoint",
+			return nil, nil, nil, nil, fmt.Errorf("routing: %s: %s sets no endpoint, and %s's default host is taken to be in %s: set the instance's regional endpoint",
 				modality, named, provider.Provider, pricing.DefaultRegion)
+		}
+		if provider.Binding.Explicit {
+			switch provider.Binding.Auth.EffectiveType() {
+			case AuthAPIKey:
+				if !registry.Honors(provider.Provider, OverrideAPIKey) {
+					return nil, nil, nil, nil, fmt.Errorf("routing: %s: %s sets api_key_env, which the %s factory does not take", modality, named, provider.Provider)
+				}
+				allowLegacy := !provider.BAA && !slices.Contains(provider.Binding.AllowedUses, UseApprovedHIPAA) && provider.Binding.Auth.LegacyAPIKeyEnv != ""
+				res, resErr := keypool.ResolveAccountPool(provider.Binding.Auth.APIKeyEnv, provider.Binding.Auth.LegacyAPIKeyEnv, allowLegacy)
+				if resErr != nil || res.Raw == "" {
+					missing[slot] = provider.Binding.Auth.APIKeyEnv
+					continue
+				}
+				keys[slot] = res.Raw
+				if res.UsedLegacyAlias {
+					legacyAliases[slot] = res.SourceEnv
+				}
+			case AuthWorkloadIdentity:
+				if env := provider.Binding.Auth.ProjectEnv; env != "" {
+					project := strings.TrimSpace(os.Getenv(env))
+					if project == "" {
+						missing[slot] = env
+						continue
+					}
+					projects[slot] = project
+				}
+			}
+			continue
 		}
 		if provider.APIKeyEnv == "" {
 			continue
 		}
 		if !registry.Honors(provider.Provider, OverrideAPIKey) {
-			return nil, nil, fmt.Errorf("routing: %s: %s sets api_key_env, which the %s factory does not take", modality, named, provider.Provider)
+			return nil, nil, nil, nil, fmt.Errorf("routing: %s: %s sets api_key_env, which the %s factory does not take", modality, named, provider.Provider)
 		}
 		// Read as every key variable is, so the keys are known as the router's own: their
 		// refusals are counted as owner "ours" and their rate limits are kept (keypool.Env).
 		key := keypool.Getenv(provider.APIKeyEnv)
 		if key == "" {
-			missing[named] = provider.APIKeyEnv
+			missing[slot] = provider.APIKeyEnv
 			continue
 		}
-		keys[named] = key
+		keys[slot] = key
 	}
-	return keys, missing, nil
+	return keys, projects, missing, legacyAliases, nil
 }
 
 // Modality is what this router serves.
@@ -1200,7 +1239,7 @@ func (r *Router[P]) resolveChain(ctx context.Context, request Request) ([]Candid
 			// keeps them where the caller put them. A model's instances in other regions
 			// are other candidates.
 			if slices.ContainsFunc(chain, func(held Candidate) bool {
-				return instanceOf(held.Config) == instanceOf(candidate.Config)
+				return bindingKeyOf(held.Config) == bindingKeyOf(candidate.Config)
 			}) {
 				continue
 			}
@@ -1307,7 +1346,7 @@ func (r *Router[P]) startCandidate(ctx context.Context, request Request, candida
 	spec.SafetyIdentifier = r.safetyIdentifier(request, candidate.Config)
 
 	if !candidate.Config.BYOK {
-		if envVar, missing := r.missingKeys[instanceOf(candidate.Config)]; missing {
+		if envVar, missing := r.missingKeys[bindingKeyOf(candidate.Config)]; missing {
 			err := fmt.Errorf("%s names its key in %s, which is not set", instanceOf(candidate.Config), envVar)
 			r.recorder.Record(candidate.Config, Stat{
 				Owner:        request.Owner(),
@@ -1486,7 +1525,8 @@ func (r *Router[P]) voice(ctx context.Context, request Request, provider string)
 // an instance built with theirs.
 func (r *Router[P]) instanceSpec(candidate Candidate) Spec {
 	config := candidate.Config
-	key := r.keys[instanceOf(config)]
+	slot := bindingKeyOf(config)
+	key := r.keys[slot]
 	if config.BYOK {
 		key = candidate.key
 	}
@@ -1510,7 +1550,7 @@ func (r *Router[P]) ready(config ProviderConfig) error {
 	if config.Provider == CustomProvider || config.BYOK {
 		return nil
 	}
-	if envVar, missing := r.missingKeys[instanceOf(config)]; missing {
+	if envVar, missing := r.missingKeys[bindingKeyOf(config)]; missing {
 		return fmt.Errorf("%s names its key in %s, which is not set", instanceOf(config), envVar)
 	}
 	return r.registry.ReadyAs(config.Provider, r.instanceSpec(Candidate{Config: config}))
