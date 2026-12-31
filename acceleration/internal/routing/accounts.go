@@ -323,7 +323,7 @@ func (c *ProviderAccountsConfig) Validate() error {
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.Profiles)) {
-		if err := validateProfile(name, c.Profiles[name], c.Accounts); err != nil {
+		if err := validateProfile(c.Profiles[name], c.Accounts); err != nil {
 			return fmt.Errorf("routing: profile %q: %w", name, err)
 		}
 	}
@@ -398,7 +398,7 @@ func validateAccountAuth(acct AccountConfig) error {
 	return nil
 }
 
-func validateProfile(name string, profile ServingProfile, accounts map[string]AccountConfig) error {
+func validateProfile(profile ServingProfile, accounts map[string]AccountConfig) error {
 	if strings.TrimSpace(profile.Operation) == "" {
 		return errors.New("operation is required")
 	}
