@@ -86,6 +86,35 @@ func (s *PhoneSuite) TestTheTrunkAddressGivenToAVendorIsAlwaysDialable() {
 	s.Empty(sipURI(""))
 }
 
+// The phone of a leg is the sip- participant with the leg's user session: not another
+// participant that joined with the same session id (a client picks its own), and not another
+// phone of the call.
+func (s *PhoneSuite) TestThePhoneOfALegIsTheSIPParticipantWithItsSession() {
+	server := chattest.NewServer(s.T())
+	server.PutCallParticipants("default", "call-1",
+		chattest.Participant{UserID: "agent-1", UserSessionID: "leg-session"},
+		chattest.Participant{UserID: "sip-+15125550999", UserSessionID: "other-session"},
+		chattest.Participant{UserID: "sip-+15125550123", UserSessionID: "leg-session"})
+
+	userID, joined, err := NewStreamFromClient(server.Client).PhoneParticipant(s.ctx, "default", "call-1", "leg-session")
+
+	s.Require().NoError(err)
+	s.True(joined)
+	s.Equal("sip-+15125550123", userID)
+}
+
+func (s *PhoneSuite) TestALegWhosePhoneIsNotInTheCallHasNoPhoneParticipant() {
+	server := chattest.NewServer(s.T())
+	server.PutCallParticipants("default", "call-1",
+		chattest.Participant{UserID: "agent-1", UserSessionID: "leg-session"},
+		chattest.Participant{UserID: "sip-+15125550999", UserSessionID: "other-session"})
+
+	_, joined, err := NewStreamFromClient(server.Client).PhoneParticipant(s.ctx, "default", "call-1", "leg-session")
+
+	s.Require().NoError(err)
+	s.False(joined)
+}
+
 func (s *PhoneSuite) stream() *Stream {
 	stream, err := NewStream(StreamOptions{APIKey: "key", APISecret: "secret"})
 	s.Require().NoError(err)

@@ -46,6 +46,18 @@ var ErrNotImplemented = errors.New("phone: not implemented for this vendor")
 // ErrCallNotFound is a call the customer did not place from here.
 var ErrCallNotFound = errors.New("phone: no such call")
 
+// ErrNotJoined is a placed call whose phone has not joined the Stream call yet, so there is
+// no SIP participant to press digits on.
+var ErrNotJoined = errors.New("phone: the phone has not joined the call yet")
+
+// ErrPressBusy is a press Stream SIP cannot take right now (the phone's participant is
+// unreachable or has too many keys waiting), so the caller can send it again.
+var ErrPressBusy = errors.New("phone: the phone cannot take digits now")
+
+// ErrSIPPressOff is a press that Stream SIP refuses because pressing is off for the app or not
+// yet on the call's SFU, so the API answer does not tell the caller to use another vendor.
+var ErrSIPPressOff = errors.New("phone: stream sip cannot press digits on this call")
+
 // ErrAddressRequired is a number the vendor sells only with a verified address, which is not
 // supported: numbers outside the US and Canada.
 var ErrAddressRequired = errors.New("phone: this number needs a verified address")

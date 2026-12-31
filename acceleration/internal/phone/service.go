@@ -2749,14 +2749,10 @@ func (s *Service) Transfer(ctx context.Context, request TransferRequest) (Dialed
 	return placed, nil
 }
 
-// SendDigits presses digits on a call this service placed, which is how an agent answers a
-// menu it has reached.
-//
-// The call is named by the id its vendor gave when it was dialled. An inbound call has no
-// such id here, because it arrived at Stream rather than being made from this service, so
-// only calls placed from here can be pressed at. The vendor accounts are shared, so a call
-// customerID did not place is ErrCallNotFound, as one nobody placed is. An empty vendor means
-// the vendor of the leg.
+// SendDigits presses digits on a call this service placed, so an agent can answer a menu. A
+// call customerID did not place is ErrCallNotFound, because the vendor accounts are shared; an
+// empty vendor means the leg's vendor. A leg of a vendor in pressedBySIP is pressed by Stream
+// SIP, the others by their vendor.
 func (s *Service) SendDigits(ctx context.Context, customerID, vendor, vendorCallID, digits string) error {
 	if vendorCallID == "" {
 		return stack.Wrap(Invalid(errors.New("vendor_call_id must not be empty")))
@@ -2767,18 +2763,55 @@ func (s *Service) SendDigits(ctx context.Context, customerID, vendor, vendorCall
 	if s.store == nil {
 		return stack.Wrap(errors.New("phone: pressing digits needs a database"))
 	}
-	vendor, err := s.store.CallLegs.Placed(ctx, customerID, vendor, vendorCallID)
+	leg, err := s.store.CallLegs.PlacedLeg(ctx, customerID, vendor, vendorCallID)
+	if errors.Is(err, store.ErrNoPlacedCall) {
+		return stack.Wrap(ErrCallNotFound)
+	}
 	if err != nil {
 		return err
 	}
-	if vendor == "" {
-		return stack.Wrap(ErrCallNotFound)
+	if pressedBySIP[leg.Vendor] {
+		return s.pressSIP(ctx, leg, digits)
 	}
-	provider, err := s.provider(vendor)
+	provider, err := s.provider(leg.Vendor)
 	if err != nil {
 		return err
 	}
 	return provider.SendDigits(ctx, vendorCallID, digits)
+}
+
+// pressedBySIP are the vendors whose legs Stream SIP presses, because Twilio cannot press on a
+// bridged leg and a customer's own trunk has no vendor API.
+var pressedBySIP = map[string]bool{"twilio": true, SIPTrunkVendor: true}
+
+// mostSIPKeys is the most keys and pauses Stream SIP takes in one press.
+const mostSIPKeys = 64
+
+// pressSIP has Stream SIP press digits on the phone of leg.
+func (s *Service) pressSIP(ctx context.Context, leg store.CallLeg, digits string) error {
+	if len(digits) > mostSIPKeys {
+		return stack.Wrap(Invalid(fmt.Errorf("digits must have %d keys or fewer: press the rest in a second request", mostSIPKeys)))
+	}
+	if leg.EndedAt != nil {
+		return stack.Wrap(ErrCallNotFound)
+	}
+	if leg.ParticipantSession == "" {
+		return stack.Wrap(ErrNotJoined)
+	}
+	stream, err := s.streamForApp(ctx, leg.CustomerID, leg.StreamAppPK)
+	if err != nil {
+		return err
+	}
+	userID, joined, err := stream.PhoneParticipant(ctx, leg.CallType, leg.CallID, leg.ParticipantSession)
+	if err != nil {
+		return err
+	}
+	if !joined {
+		return stack.Wrap(ErrCallNotFound)
+	}
+	return stream.PressSIP(ctx, leg.CallType, leg.CallID, SIPPress{
+		UserID: userID, UserSessionID: leg.ParticipantSession, RequestID: uuid.NewString(), Digits: digits,
+	})
 }
 
 // Numbers returns what a customer holds.

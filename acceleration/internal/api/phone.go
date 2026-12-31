@@ -646,6 +646,15 @@ func (s *Server) pressPhoneDigits(ctx context.Context, request *pressPhoneDigits
 	if errors.Is(err, phone.ErrCallNotFound) {
 		return nil, vendorCallNotFound(request.VendorCallId)
 	}
+	if errors.Is(err, phone.ErrNotJoined) {
+		return nil, errCallNotJoined
+	}
+	if errors.Is(err, phone.ErrPressBusy) {
+		return nil, errPressBusy
+	}
+	if errors.Is(err, phone.ErrSIPPressOff) {
+		return nil, errSIPPressOff
+	}
 	if errors.Is(err, phone.ErrNotImplemented) {
 		// An empty vendor comes from the leg, so there is no vendor name for the message.
 		named := "this vendor"
@@ -691,6 +700,9 @@ var (
 	errNumberHeldElsewhere = APIError{Type: ErrorTypeConflict, Code: codePhoneNumberHeldElsewhere,
 		Message: "another app has this phone number"}
 	errNumberNotAttached  = conflict("the phone number is not attached: attach it first")
+	errCallNotJoined      = conflict("the phone has not joined the call yet: press when the person answers")
+	errSIPPressOff        = notConfigured("telephony", "the router cannot press digits on this call")
+	errPressBusy          = unavailable("the phone cannot take digits now: press them again later")
 	errNumberOnItsOwnCall = conflict("the phone number sends all its callers to one Stream call, where a session for each caller cannot start: attach the number again")
 	errTelephonySuspended = APIError{Type: ErrorTypePermission, Code: codeTelephonySuspended,
 		Message: "the telephony of this app is suspended: contact Stream support"}
@@ -1248,12 +1260,14 @@ func (s *Server) registerPhone(route *apirouting.Router) {
 		Summary:     "Press digits on a phone call",
 		Description: "Presses digits on an outbound call that the router placed, for example to get through a menu. " +
 			"Use the vendor_call_id that the router returned when it placed the call. If the router cannot press " +
-			"digits on calls of the vendor, the response is a 400. A client device cannot call it.",
+			"digits on calls of the vendor, the response is a 400. If the person has not answered a Twilio or sip_trunk " +
+			"call yet, the response is a 409. A client device cannot call it.",
 		DefaultStatus: http.StatusNoContent,
 		Responses: map[string]*huma.Response{
 			"204": {Description: "The digits are pressed"},
 		},
-		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
+			http.StatusConflict},
 	}, s.pressPhoneDigits))
 	sipTrunkErrors := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 		http.StatusNotFound, http.StatusConflict}
@@ -1689,7 +1703,7 @@ type PlacedCall struct {
 
 // PressDigitsRequest is the PressDigitsRequest schema.
 type PressDigitsRequest struct {
-	Digits string `json:"digits" doc:"The digits to press. Available keys: 0-9, A-D, *, #. w is a short pause and W is a long pause."`
+	Digits string `json:"digits" doc:"The digits to press. Available keys: 0-9, A-D, *, #. w is a short pause and W is a long pause. For a Twilio or sip_trunk call, the digits must have 64 keys or fewer."`
 	Vendor string `json:"vendor" doc:"The vendor of the call, for example \"telnyx\"."`
 }
 

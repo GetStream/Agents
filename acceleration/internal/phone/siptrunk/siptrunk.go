@@ -560,9 +560,10 @@ func (p *Provider) ConfigureInbound(context.Context, phone.Inbound) error {
 	return stack.Wrap(errors.New("phone: a customer's own sip trunk has no carrier to configure: the customer sets up their own carrier"))
 }
 
-// SendDigits cannot work: digits travel in the audio, which does not pass through here.
+// SendDigits is not how digits are pressed on a call through the customer's trunk: there is
+// no vendor API here, so phone.Service has Stream SIP press them on the call's SIP side.
 func (p *Provider) SendDigits(context.Context, string, string) error {
-	return stack.Wrap(phone.Invalid(errors.New("the router cannot press digits on a call through your own SIP trunk")))
+	return stack.Wrap(fmt.Errorf("%w: digits on a sip trunk call are pressed by stream sip", phone.ErrNotImplemented))
 }
 
 // Supports says no filter: there is nothing to search.
