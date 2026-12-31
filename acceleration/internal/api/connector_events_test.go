@@ -646,6 +646,12 @@ func (d *deliveries) Send(conversation.FinishedReply) error {
 
 func (d *deliveries) Reply(conversation.FinishedReply) {}
 
+func (d *deliveries) Statuses(context.Context, string, []byte) error {
+	return nil
+}
+
+func (d *deliveries) Reactions(context.Context, string, []byte) {}
+
 // of is the messages delivered for one provider unit.
 func (d *deliveries) of(unit string) []core.InboundMessage {
 	d.mu.Lock()
