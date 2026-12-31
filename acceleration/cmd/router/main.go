@@ -1075,10 +1075,26 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 	}
 	var costPricer pricing.CostPricer
 	if pgStore != nil {
-		if loaded, err := pgStore.CostCards.LoadList(ctx, time.Now().UTC(), logger); err != nil {
-			logger.Warn("could not load provider cost cards from database", "error", err)
+		loadCosts := func(readCtx context.Context, at time.Time) (*pricing.CostList, error) {
+			return pgStore.CostCards.LoadList(readCtx, at, logger)
+		}
+		var initialCosts *pricing.CostList
+		if loaded, err := loadCosts(ctx, time.Now().UTC()); err != nil {
+			logger.Warn("could not load provider cost cards from database; will retry periodically", "error", err)
 		} else {
-			costPricer = pricing.NewActiveCostList(loaded)
+			initialCosts = loaded
+		}
+		activeCosts := pricing.NewActiveCostList(initialCosts)
+		activeCosts.StartReloading(ctx, priceReload, loadCosts, logger)
+		costPricer = activeCosts
+		if initialCosts != nil {
+			for _, item := range routing.CostItems(capabilities) {
+				if !initialCosts.CoversCost(item) {
+					logger.Warn("binding cost card has no active entry; will fall back to reference vendor cost",
+						"cost_card", item.CostCard, "modality", item.Modality,
+						"provider", item.Provider, "model", item.Model, "region", item.Region)
+				}
+			}
 		}
 	}
 
@@ -1280,6 +1296,8 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		if err != nil {
 			return err
 		}
+		finding.SetRollout(rolloutPolicy)
+		finding.SetCostPricer(costPricer)
 		defer finding.Close()
 		routers[routing.Search] = finding
 		streams.Search = finding
@@ -1302,6 +1320,8 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		if err != nil {
 			return err
 		}
+		imaging.SetRollout(rolloutPolicy)
+		imaging.SetCostPricer(costPricer)
 		defer imaging.Close()
 		routers[routing.Image] = imaging
 		streams.Image = imaging
@@ -1323,6 +1343,8 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		if err != nil {
 			return err
 		}
+		detecting.SetRollout(rolloutPolicy)
+		detecting.SetCostPricer(costPricer)
 		defer detecting.Close()
 		routers[routing.Detection] = detecting
 		streams.Detection = detecting

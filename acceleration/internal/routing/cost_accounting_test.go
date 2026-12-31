@@ -1,6 +1,7 @@
 package routing
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -8,6 +9,7 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
+	"github.com/GetStream/Vision-Agents/acceleration/prices"
 )
 
 type CostAccountingSuite struct {
@@ -208,4 +210,194 @@ func (s *CostAccountingSuite) TestPairedUSFixtureRecordsIdenticalCustomerChargeA
 	s.Equal("llm.generate", ev.Operation)
 	s.Equal("work-2", ev.LogicalWorkID)
 	s.Equal("att-1", ev.AttemptID)
+}
+
+type fakeReserverGate struct {
+	reserved []int64
+}
+
+func (f *fakeReserverGate) Admit(context.Context, Owner) (Admission, error) {
+	return Admission{}, nil
+}
+func (f *fakeReserverGate) Reserve(_ Owner, _ uuid.UUID, micros int64, _ time.Duration) error {
+	f.reserved = append(f.reserved, micros)
+	return nil
+}
+func (f *fakeReserverGate) Release(uuid.UUID) {}
+
+func (s *CostAccountingSuite) TestPrivacyPolicyPriceAttributesPriceReserveAndDetectNegativeMargin() {
+	s.T().Setenv("TEST_OAI_GEN_US", "sk-gen")
+	s.T().Setenv("TEST_OAI_HIPAA_US", "sk-hipaa")
+
+	accounts, err := ParseProviderAccounts([]byte(`
+revision: privacy-pricing-v1
+accounts:
+  openai_general_us:
+    provider: openai
+    service: openai
+    cost_card: openai_us_general
+    auth:
+      type: api_key
+      api_key_env: TEST_OAI_GEN_US
+    allowed_uses: [general]
+    handling:
+      hipaa: false
+      trains_on_data: no
+      retention: 30d
+  openai_hipaa_us:
+    provider: openai
+    service: openai
+    cost_card: openai_us_hipaa
+    auth:
+      type: api_key
+      api_key_env: TEST_OAI_HIPAA_US
+    allowed_uses: [approved_hipaa]
+    handling:
+      hipaa: true
+      trains_on_data: no
+      retention: none
+profiles:
+  openai_llm:
+    operation: llm.generate
+    regions:
+      us:
+        endpoint: https://api.openai.com/v1
+        processing: us
+        storage: us
+        routes:
+          - account: openai_general_us
+          - account: openai_hipaa_us
+            endpoint: https://us.api.openai.com/v1
+            price_attributes:
+              data_residency: us
+            controls:
+              store: false
+              background: false
+`))
+	s.Require().NoError(err)
+
+	cfg, _, err := parseFileWithAccounts([]byte(`
+llm:
+  providers:
+    - provider: openai
+      model: gpt-6.3-astra
+      profiles: openai_llm
+      languages: ["*"]
+`), accounts)
+	s.Require().NoError(err)
+	s.Require().Len(cfg[LLM].Providers, 2)
+	generalCfg := cfg[LLM].Providers[0]
+	hipaaCfg := cfg[LLM].Providers[1]
+	s.Empty(generalCfg.Binding.PriceAttributes)
+	s.Equal(map[string]string{"data_residency": "us"}, hipaaCfg.Binding.PriceAttributes)
+
+	// Items(cfg) emits BOTH the standard US sell item and the US data-residency sell item.
+	s.Len(Items(cfg), 2)
+
+	sellList, err := pricing.NewList("vendor", prices.Vendor().Entries, nil)
+	s.Require().NoError(err)
+	costList, err := pricing.NewCostList("cc-v1", []pricing.CostCardEntry{
+		{
+			CostCard: "openai_us_general", Modality: string(LLM), Provider: "openai", Model: "gpt-6.3-astra", Region: pricing.RegionUS,
+			Rates: map[pricing.Meter]pricing.Rate{
+				pricing.InputTokens:  {USD: 8.0, Per: 1_000_000},
+				pricing.OutputTokens: {USD: 40.0, Per: 1_000_000},
+			},
+		},
+		{
+			CostCard: "openai_us_hipaa", Modality: string(LLM), Provider: "openai", Model: "gpt-6.3-astra", Region: pricing.RegionUS,
+			When: map[string]string{"data_residency": "us"},
+			Rates: map[pricing.Meter]pricing.Rate{
+				pricing.InputTokens:  {USD: 8.8, Per: 1_000_000},
+				pricing.OutputTokens: {USD: 44.0, Per: 1_000_000},
+			},
+		},
+	}, nil)
+	s.Require().NoError(err)
+
+	// With price_attributes={data_residency: us}, CheckAccountsWithPricing is completely green.
+	okReport := CheckAccountsWithPricing(cfg, accounts, sellList, costList, time.Now().UTC())
+	s.True(okReport.OK(), "unexpected issues: %v", okReport.Issues)
+
+	gate := &fakeReserverGate{}
+	writer := NewWriter(WriterOptions{Gate: gate})
+	defer writer.Close(s.T().Context())
+	recorder := newRecorder(LLM, nil, nil, gate, writer, sellList, nil)
+	recorder.SetCostPricer(costList)
+
+	// Standard US request: $8.00/1M vendor -> $8.64/1M customer (8,640 micros per 1k tokens).
+	genRow, _ := recorder.price(generalCfg, Stat{Usage: Usage{InputTokens: 1_000}, Success: true})
+	s.Equal(int64(8_640), genRow.CostMicros)
+	s.Equal(int64(8_000), genRow.BaseCostMicros)
+	s.Equal("llm-openai-gpt-6-3-astra-us", genRow.SKU)
+	s.Empty(genRow.Attributes)
+
+	// HIPAA US data-residency request: $8.80/1M vendor -> $9.504/1M customer (9,504 micros per 1k tokens).
+	hipaaRow, _ := recorder.price(hipaaCfg, Stat{Usage: Usage{InputTokens: 1_000}, Success: true})
+	s.Equal(int64(9_504), hipaaRow.CostMicros)
+	s.Equal(int64(8_800), hipaaRow.BaseCostMicros)
+	s.Greater(hipaaRow.CostMicros, hipaaRow.BaseCostMicros, "privacy binding must preserve positive margin")
+	s.Equal("llm-openai-gpt-6-3-astra-data-residency-us-us", hipaaRow.SKU)
+	s.Equal(map[string]string{"data_residency": "us"}, hipaaRow.Attributes)
+
+	// Combined privacy attribute + runtime service_tier=priority -> exact 2.2x rate ($19.008/1M = 19,008 micros).
+	priorityRow, _ := recorder.price(hipaaCfg, Stat{
+		Usage:      Usage{InputTokens: 1_000},
+		Attributes: map[string]string{"service_tier": "priority"},
+		Success:    true,
+	})
+	s.Equal(int64(19_008), priorityRow.CostMicros)
+	s.Equal("llm-openai-gpt-6-3-astra-data-residency-us-service-tier-priority-us", priorityRow.SKU)
+	s.Equal(map[string]string{"data_residency": "us", "service_tier": "priority"}, priorityRow.Attributes)
+
+	// QuoteStat and Reserve both price at the higher privacy-policy sell rate.
+	s.Equal(int64(9_504), recorder.Quote(hipaaCfg, Usage{InputTokens: 1_000}).CostMicros)
+	s.Require().NoError(recorder.Reserve(hipaaCfg, Owner{CustomerID: "app-hipaa"}, uuid.New(), pricing.Quantities{pricing.InputTokens: 1_000}, time.Minute))
+	// Writer with no store/live doesn't record, so verify QuoteStat directly too:
+	s.Equal(int64(8_640), recorder.Quote(generalCfg, Usage{InputTokens: 1_000}).CostMicros)
+
+	// Now remove price_attributes from hipaaCfg while keeping its +10% cost card:
+	// CheckAccountsWithPricing MUST flag negative margin ($8.80 vendor > $8.64 customer sell)!
+	badCfg := Config{LLM: ModalityConfig{Providers: []ProviderConfig{generalCfg, hipaaCfg}}}
+	badCfg[LLM].Providers[1].Binding.PriceAttributes = nil
+	// Cost card without `when` matches the attribute-less binding at $8.80/1M.
+	badCostList, err := pricing.NewCostList("cc-bad", []pricing.CostCardEntry{
+		{
+			CostCard: "openai_us_general", Modality: string(LLM), Provider: "openai", Model: "gpt-6.3-astra", Region: pricing.RegionUS,
+			Rates: map[pricing.Meter]pricing.Rate{pricing.InputTokens: {USD: 8.0, Per: 1_000_000}},
+		},
+		{
+			CostCard: "openai_us_hipaa", Modality: string(LLM), Provider: "openai", Model: "gpt-6.3-astra", Region: pricing.RegionUS,
+			Rates: map[pricing.Meter]pricing.Rate{pricing.InputTokens: {USD: 8.8, Per: 1_000_000}},
+		},
+	}, nil)
+	s.Require().NoError(err)
+	badReport := CheckAccountsWithPricing(badCfg, accounts, sellList, badCostList, time.Now().UTC())
+	s.False(badReport.OK())
+	s.Require().NotEmpty(badReport.Issues)
+	s.Contains(badReport.Issues[0], "negative margin")
+}
+
+func (s *CostAccountingSuite) TestPriceAttributesRejectsPrivateInternalKeys() {
+	for _, forbidden := range []string{"account_id", "binding_id", "cost_card", "invoice_account_ref", "api_key"} {
+		_, err := ParseProviderAccounts([]byte(`
+revision: bad-attr
+accounts:
+  a1:
+    provider: openai
+    auth: {type: api_key, api_key_env: SOME_KEY}
+    allowed_uses: [general]
+    handling: {trains_on_data: no, retention: none}
+profiles:
+  p1:
+    operation: llm.generate
+    price_attributes:
+      ` + forbidden + `: leaked
+    regions:
+      us:
+        accounts: [a1]
+`))
+		s.Require().Error(err, "forbidden key %q must be rejected", forbidden)
+		s.ErrorContains(err, "reserved")
+	}
 }

@@ -611,14 +611,16 @@ func row(modality Modality, config ProviderConfig, entry Stat) store.Request {
 		InputParts:        entry.InputParts,
 		Images:            entry.Images,
 		Meters:            entry.meters(),
-		Attributes:        entry.Attributes,
+		Attributes:        pricingAttributes(config, entry.Attributes),
 		Success:           entry.Success,
 		ErrorCode:         entry.ErrorCode,
 		ErrorMessage:      store.SafeLogText(entry.ErrorMessage),
 	}
 	if entry.CallerKind != "" {
 		// A copy: the stat's map may be shared with whatever recorded it.
-		request.Attributes = maps.Clone(entry.Attributes)
+		if len(config.Binding.PriceAttributes) == 0 {
+			request.Attributes = maps.Clone(entry.Attributes)
+		}
 		if request.Attributes == nil {
 			request.Attributes = map[string]string{}
 		}

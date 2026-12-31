@@ -1,7 +1,10 @@
 package pricing
 
 import (
+	"context"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/suite"
 )
@@ -129,4 +132,78 @@ func (s *CostCardSuite) TestActiveCostListPinnedSnapshotSurvivesMidStreamReload(
 	item := CostItem{CostCard: "openai_us_hipaa", Modality: "llm", Provider: "openai", Model: "gpt-5-mini", Region: RegionUS}
 	s.Equal(int64(2200), pinned.QuoteCost(item, Quantities{InputTokens: 1_000}).VendorCostMicros)
 	s.Equal(int64(3000), active.QuoteCost(item, Quantities{InputTokens: 1_000}).VendorCostMicros)
+}
+
+func (s *CostCardSuite) TestMultiDimensionalWhenDisambiguatedByUnionEntry() {
+	base := Entry{
+		Modality: "llm", Provider: "openai", Model: "gpt-6.3-astra", Region: RegionUS,
+		Rates: map[Meter]Rate{InputTokens: {USD: 8.0, Per: 1_000_000}},
+	}
+	flex := base
+	flex.When = map[string]string{"service_tier": "flex"}
+	flex.Rates = map[Meter]Rate{InputTokens: {USD: 4.0, Per: 1_000_000}}
+
+	residency := base
+	residency.When = map[string]string{"data_residency": "us"}
+	residency.Rates = map[Meter]Rate{InputTokens: {USD: 8.8, Per: 1_000_000}}
+
+	both := base
+	both.When = map[string]string{"data_residency": "us", "service_tier": "flex"}
+	both.Rates = map[Meter]Rate{InputTokens: {USD: 4.4, Per: 1_000_000}}
+
+	// Without the combined union entry, orthogonal 1-key conditions remain refused.
+	_, err := NewList("v1", []Entry{Priced(base), Priced(flex), Priced(residency)}, nil)
+	s.Require().Error(err)
+	s.ErrorContains(err, "same number of conditions")
+
+	// With the union entry present, every attribute combination resolves unambiguously.
+	list, err := NewList("v1", []Entry{Priced(base), Priced(flex), Priced(residency), Priced(both)}, nil)
+	s.Require().NoError(err)
+
+	used := Quantities{InputTokens: 1_000}
+	s.Equal(int64(8_640), list.Quote(Item{Modality: "llm", Provider: "openai", Model: "gpt-6.3-astra", Region: RegionUS}, used).CostMicros)
+	s.Equal(int64(4_320), list.Quote(Item{Modality: "llm", Provider: "openai", Model: "gpt-6.3-astra", Region: RegionUS, Attributes: map[string]string{"service_tier": "flex"}}, used).CostMicros)
+	s.Equal(int64(9_504), list.Quote(Item{Modality: "llm", Provider: "openai", Model: "gpt-6.3-astra", Region: RegionUS, Attributes: map[string]string{"data_residency": "us"}}, used).CostMicros)
+	s.Equal(int64(4_752), list.Quote(Item{Modality: "llm", Provider: "openai", Model: "gpt-6.3-astra", Region: RegionUS, Attributes: map[string]string{"data_residency": "us", "service_tier": "flex"}}, used).CostMicros)
+
+	// Same disambiguation applies to private CostLists.
+	costList, err := NewCostList("cc-v1", []CostCardEntry{
+		{CostCard: "cc", Modality: "llm", Provider: "openai", Model: "gpt-6.3-astra", Region: RegionUS, Rates: base.Rates},
+		{CostCard: "cc", Modality: "llm", Provider: "openai", Model: "gpt-6.3-astra", Region: RegionUS, When: flex.When, Rates: flex.Rates},
+		{CostCard: "cc", Modality: "llm", Provider: "openai", Model: "gpt-6.3-astra", Region: RegionUS, When: residency.When, Rates: residency.Rates},
+		{CostCard: "cc", Modality: "llm", Provider: "openai", Model: "gpt-6.3-astra", Region: RegionUS, When: both.When, Rates: both.Rates},
+	}, nil)
+	s.Require().NoError(err)
+	s.Equal(int64(4_400), costList.QuoteCost(CostItem{
+		CostCard: "cc", Modality: "llm", Provider: "openai", Model: "gpt-6.3-astra", Region: RegionUS,
+		Attributes: map[string]string{"data_residency": "us", "service_tier": "flex"},
+	}, used).VendorCostMicros)
+}
+
+func (s *CostCardSuite) TestActiveCostListReloadKeepsSnapshotOnErrorAndSwapsOnSuccess() {
+	v1, err := NewCostList("v1", []CostCardEntry{{
+		CostCard: "cc", Modality: "llm", Provider: "openai", Model: "gpt-6.3-astra", Region: RegionUS,
+		Rates: map[Meter]Rate{InputTokens: {USD: 8.0, Per: 1_000_000}},
+	}}, nil)
+	s.Require().NoError(err)
+	v2, err := NewCostList("v2", []CostCardEntry{{
+		CostCard: "cc", Modality: "llm", Provider: "openai", Model: "gpt-6.3-astra", Region: RegionUS,
+		Rates: map[Meter]Rate{InputTokens: {USD: 8.8, Per: 1_000_000}},
+	}}, nil)
+	s.Require().NoError(err)
+
+	active := NewActiveCostList(v1)
+	item := CostItem{CostCard: "cc", Modality: "llm", Provider: "openai", Model: "gpt-6.3-astra", Region: RegionUS}
+
+	err = active.Reload(context.Background(), func(context.Context, time.Time) (*CostList, error) {
+		return nil, errors.New("db unavailable")
+	}, nil)
+	s.Require().Error(err)
+	s.Equal(int64(8_000), active.QuoteCost(item, Quantities{InputTokens: 1_000}).VendorCostMicros)
+
+	err = active.Reload(context.Background(), func(context.Context, time.Time) (*CostList, error) {
+		return v2, nil
+	}, nil)
+	s.Require().NoError(err)
+	s.Equal(int64(8_800), active.QuoteCost(item, Quantities{InputTokens: 1_000}).VendorCostMicros)
 }

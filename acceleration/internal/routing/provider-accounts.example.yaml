@@ -84,6 +84,11 @@ profiles:
         routes:
           - account: openai_general_us
           - account: openai_hipaa_us
+            # OpenAI US data-residency endpoint (+10% surcharge on post-2026-03-05 models).
+            # price_attributes selects the matching customer sell SKU and vendor cost card.
+            endpoint: https://us.api.openai.com/v1
+            price_attributes:
+              data_residency: us
             controls:
               store: false
               background: false

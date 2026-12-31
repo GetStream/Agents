@@ -1,12 +1,15 @@
 package pricing
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // CostCardEntry is one private operator vendor-cost schedule entry for a cost_card + model
@@ -49,6 +52,7 @@ type CostQuote struct {
 type CostPricer interface {
 	QuoteCost(item CostItem, used Quantities) CostQuote
 	CoversCost(item CostItem) bool
+	CostEntry(item CostItem) (CostCardEntry, bool)
 }
 
 type costKey struct {
@@ -85,12 +89,6 @@ func NewCostList(version string, entries []CostCardEntry, logger *slog.Logger) (
 			return nil, err
 		}
 		k := costKeyOfEntry(entry)
-		for _, other := range list.entries[k] {
-			if ambiguous(entry.When, other.When) {
-				return nil, fmt.Errorf("cost card %q: entries for %s/%s/%s (%s) have ambiguous when conditions",
-					entry.CostCard, entry.Modality, entry.Provider, entry.Model, entry.Region)
-			}
-		}
 		cloned := entry
 		cloned.When = maps.Clone(entry.When)
 		cloned.Rates = maps.Clone(entry.Rates)
@@ -101,6 +99,16 @@ func NewCostList(version string, entries []CostCardEntry, logger *slog.Logger) (
 			}
 		}
 		list.entries[k] = append(list.entries[k], cloned)
+	}
+	for _, group := range list.entries {
+		for i := range group {
+			for j := i + 1; j < len(group); j++ {
+				if unresolvedAmbiguity(group[i].When, group[j].When, func(k int) map[string]string { return group[k].When }, len(group)) {
+					return nil, fmt.Errorf("cost card %q: entries for %s/%s/%s (%s) have ambiguous when conditions",
+						group[i].CostCard, group[i].Modality, group[i].Provider, group[i].Model, group[i].Region)
+				}
+			}
+		}
 	}
 	return list, nil
 }
@@ -164,6 +172,11 @@ func (l *CostList) CoversCost(item CostItem) bool {
 	return ok && !entry.Withdrawn
 }
 
+// CostEntry returns the matched CostCardEntry for item, if any.
+func (l *CostList) CostEntry(item CostItem) (CostCardEntry, bool) {
+	return l.match(item)
+}
+
 // QuoteCost calculates vendor cost using the exact same rate, tier, fallback and rounding
 // rules as List.Quote, without ever consulting or mutating customer sell Prices.
 func (l *CostList) QuoteCost(item CostItem, used Quantities) CostQuote {
@@ -204,6 +217,8 @@ func (l *CostList) QuoteCost(item CostItem, used Quantities) CostQuote {
 // reloads never split rates mid-stream for callers that pin Snapshot() at stream start.
 type ActiveCostList struct {
 	current atomic.Pointer[CostList]
+	mu      sync.Mutex
+	failing bool
 }
 
 // NewActiveCostList initializes an ActiveCostList with initial (or an empty list if nil).
@@ -214,6 +229,62 @@ func NewActiveCostList(initial *CostList) *ActiveCostList {
 	active := &ActiveCostList{}
 	active.current.Store(initial)
 	return active
+}
+
+// StartReloading periodically reloads the active CostList snapshot using load until ctx is
+// cancelled. On load error, the previous immutable snapshot remains in force.
+func (a *ActiveCostList) StartReloading(ctx context.Context, interval time.Duration, load func(context.Context, time.Time) (*CostList, error), logger *slog.Logger) {
+	if a == nil || load == nil || interval <= 0 {
+		return
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				_ = a.Reload(ctx, load, logger)
+			}
+		}
+	}()
+}
+
+// Reload refreshes the active snapshot once using load.
+func (a *ActiveCostList) Reload(ctx context.Context, load func(context.Context, time.Time) (*CostList, error), logger *slog.Logger) error {
+	if a == nil || load == nil {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	readCtx, cancel := context.WithTimeout(ctx, reloadTimeout)
+	defer cancel()
+	next, err := load(readCtx, time.Now().UTC())
+	if err != nil {
+		if !a.failing {
+			logger.Error("could not reload provider cost cards; keeping previous snapshot", "error", err)
+		}
+		a.failing = true
+		return err
+	}
+	if a.failing {
+		logger.Info("reloaded provider cost cards again")
+		a.failing = false
+	}
+	if next != nil {
+		a.current.Store(next)
+	}
+	return nil
 }
 
 // Snapshot returns the currently active immutable *CostList snapshot.
@@ -240,6 +311,11 @@ func (a *ActiveCostList) QuoteCost(item CostItem, used Quantities) CostQuote {
 // CoversCost implements CostPricer against the current snapshot.
 func (a *ActiveCostList) CoversCost(item CostItem) bool {
 	return a.Snapshot().CoversCost(item)
+}
+
+// CostEntry implements CostPricer against the current snapshot.
+func (a *ActiveCostList) CostEntry(item CostItem) (CostCardEntry, bool) {
+	return a.Snapshot().CostEntry(item)
 }
 
 // CostCards returns the sorted unique cost card names present in the list.

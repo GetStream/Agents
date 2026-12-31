@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -162,45 +163,49 @@ type AccountConfig struct {
 }
 
 // ProfileRoute binds one account inside a profile region with optional endpoint, geography,
-// control, or cost card overrides.
+// control, cost card, or customer-safe pricing attribute overrides.
 type ProfileRoute struct {
-	Account    string          `yaml:"account"`
-	Endpoint   string          `yaml:"endpoint"`
-	Processing string          `yaml:"processing"`
-	Storage    string          `yaml:"storage"`
-	CostCard   string          `yaml:"cost_card"`
-	Operation  string          `yaml:"operation"`
-	Controls   AdapterControls `yaml:"controls"`
+	Account         string            `yaml:"account"`
+	Endpoint        string            `yaml:"endpoint"`
+	Processing      string            `yaml:"processing"`
+	Storage         string            `yaml:"storage"`
+	CostCard        string            `yaml:"cost_card"`
+	Operation       string            `yaml:"operation"`
+	Controls        AdapterControls   `yaml:"controls"`
+	PriceAttributes map[string]string `yaml:"price_attributes,omitempty"`
 }
 
 // ProfileRegion configures the regional endpoint and ordered accounts or routes for a
 // serving profile.
 type ProfileRegion struct {
-	Endpoint   string         `yaml:"endpoint"`
-	Processing string         `yaml:"processing"`
-	Storage    string         `yaml:"storage"`
-	Accounts   []string       `yaml:"accounts"`
-	Routes     []ProfileRoute `yaml:"routes"`
+	Endpoint        string            `yaml:"endpoint"`
+	Processing      string            `yaml:"processing"`
+	Storage         string            `yaml:"storage"`
+	Accounts        []string          `yaml:"accounts"`
+	Routes          []ProfileRoute    `yaml:"routes"`
+	PriceAttributes map[string]string `yaml:"price_attributes,omitempty"`
 }
 
 // ProfileMode defines an operating mode on a serving profile that changes outbound controls
 // and effective handling on the same underlying account (for example Deepgram mip_opt_out).
 type ProfileMode struct {
-	Name               string           `yaml:"name"`
-	AllowedUses        []WorkloadUse    `yaml:"allowed_uses"`
-	Controls           AdapterControls  `yaml:"controls"`
-	Handling           *AccountHandling `yaml:"handling"`
-	RegionalProcessing bool             `yaml:"regional_processing"`
-	CostCard           string           `yaml:"cost_card"`
+	Name               string            `yaml:"name"`
+	AllowedUses        []WorkloadUse     `yaml:"allowed_uses"`
+	Controls           AdapterControls   `yaml:"controls"`
+	Handling           *AccountHandling  `yaml:"handling"`
+	RegionalProcessing bool              `yaml:"regional_processing"`
+	CostCard           string            `yaml:"cost_card"`
+	PriceAttributes    map[string]string `yaml:"price_attributes,omitempty"`
 }
 
 // ServingProfile defines a reusable operation, regional routes, controls and optional modes
 // referenced by models in router.yaml via `profiles: <name>`.
 type ServingProfile struct {
-	Operation string                   `yaml:"operation"`
-	Controls  AdapterControls          `yaml:"controls"`
-	Regions   map[string]ProfileRegion `yaml:"regions"`
-	Modes     []ProfileMode            `yaml:"modes"`
+	Operation       string                   `yaml:"operation"`
+	Controls        AdapterControls          `yaml:"controls"`
+	Regions         map[string]ProfileRegion `yaml:"regions"`
+	Modes           []ProfileMode            `yaml:"modes"`
+	PriceAttributes map[string]string        `yaml:"price_attributes,omitempty"`
 }
 
 // ProviderAccountsConfig is the private per-deployment overlay defining provider accounts
@@ -227,6 +232,11 @@ type Binding struct {
 	InvoiceAccountRef string
 	CostCard          string
 	CostRegion        string
+	// PriceAttributes are customer-safe pricing condition attributes (such as
+	// data_residency="us" or inference_geo="us") attached to every ItemOf/CostItemOf
+	// lookup and recorded on the request row so privacy-policy surcharges select the
+	// matching customer sell SKU and vendor cost card.
+	PriceAttributes   map[string]string
 	AllowedUses       []WorkloadUse
 	ProcessingRegion  string
 	StorageRegion     string
@@ -395,6 +405,9 @@ func validateProfile(name string, profile ServingProfile, accounts map[string]Ac
 	if len(profile.Regions) == 0 {
 		return errors.New("must declare at least one region")
 	}
+	if err := validatePriceAttributes(profile.PriceAttributes); err != nil {
+		return fmt.Errorf("price_attributes: %w", err)
+	}
 	seenModes := make(map[string]struct{}, len(profile.Modes))
 	for _, mode := range profile.Modes {
 		if strings.TrimSpace(mode.Name) == "" {
@@ -412,6 +425,9 @@ func validateProfile(name string, profile ServingProfile, accounts map[string]Ac
 		if mode.Handling != nil && !mode.Handling.DataHandling().Valid() {
 			return fmt.Errorf("mode %q declares invalid handling (%q, %q)", mode.Name, mode.Handling.TrainsOnData, mode.Handling.Retention)
 		}
+		if err := validatePriceAttributes(mode.PriceAttributes); err != nil {
+			return fmt.Errorf("mode %q price_attributes: %w", mode.Name, err)
+		}
 	}
 
 	for _, region := range slices.Sorted(maps.Keys(profile.Regions)) {
@@ -419,6 +435,9 @@ func validateProfile(name string, profile ServingProfile, accounts map[string]Ac
 			return fmt.Errorf("region %q is invalid", region)
 		}
 		reg := profile.Regions[region]
+		if err := validatePriceAttributes(reg.PriceAttributes); err != nil {
+			return fmt.Errorf("region %q price_attributes: %w", region, err)
+		}
 		if reg.Endpoint != "" {
 			if err := validateEndpointURL(reg.Endpoint); err != nil {
 				return fmt.Errorf("region %q endpoint: %w", region, err)
@@ -441,6 +460,9 @@ func validateProfile(name string, profile ServingProfile, accounts map[string]Ac
 				return fmt.Errorf("region %q lists account %q twice", region, route.Account)
 			}
 			seenAccount[route.Account] = struct{}{}
+			if err := validatePriceAttributes(route.PriceAttributes); err != nil {
+				return fmt.Errorf("region %q route %q price_attributes: %w", region, route.Account, err)
+			}
 			if route.Endpoint != "" {
 				if err := validateEndpointURL(route.Endpoint); err != nil {
 					return fmt.Errorf("region %q route %q endpoint: %w", region, route.Account, err)
@@ -457,6 +479,57 @@ func validateProfile(name string, profile ServingProfile, accounts map[string]Ac
 		}
 	}
 	return nil
+}
+
+var priceAttrPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+
+var forbiddenPriceAttrKeys = map[string]struct{}{
+	"account_id":           {},
+	"api_key":              {},
+	"api_key_env":          {},
+	"binding_id":           {},
+	"binding_revision":     {},
+	"caller":               {},
+	"cost_card":            {},
+	"cost_version":         {},
+	"evidence_ref":         {},
+	"free_cost_micros":     {},
+	"invoice_account_ref":  {},
+	"measured_by":          {},
+	"provider_cost_micros": {},
+	"quota_group":          {},
+	"usage_estimated":      {},
+	"vendor_cost_micros":   {},
+}
+
+func validatePriceAttributes(attrs map[string]string) error {
+	for _, k := range slices.Sorted(maps.Keys(attrs)) {
+		if !priceAttrPattern.MatchString(k) {
+			return fmt.Errorf("invalid attribute key %q (must match %s)", k, priceAttrPattern.String())
+		}
+		if _, forbidden := forbiddenPriceAttrKeys[k]; forbidden {
+			return fmt.Errorf("attribute key %q is reserved and cannot be exposed in customer pricing", k)
+		}
+		v := attrs[k]
+		if !priceAttrPattern.MatchString(v) {
+			return fmt.Errorf("invalid attribute value %q for key %q (must match %s)", v, k, priceAttrPattern.String())
+		}
+	}
+	return nil
+}
+
+func mergePriceAttributes(layers ...map[string]string) map[string]string {
+	var merged map[string]string
+	for _, layer := range layers {
+		if len(layer) == 0 {
+			continue
+		}
+		if merged == nil {
+			merged = make(map[string]string, len(layer))
+		}
+		maps.Copy(merged, layer)
+	}
+	return merged
 }
 
 func validateEndpointURL(raw string) error {
@@ -551,6 +624,7 @@ func expandProvidersWithAccounts(modality Modality, providers []ProviderConfig, 
 					storage := cmp.Or(route.Storage, reg.Storage)
 					costCard := cmp.Or(route.CostCard, mode.CostCard, acct.CostCard)
 					endpoint := cmp.Or(route.Endpoint, reg.Endpoint)
+					priceAttrs := mergePriceAttributes(profile.PriceAttributes, reg.PriceAttributes, route.PriceAttributes, mode.PriceAttributes)
 
 					compiled := provider
 					compiled.Profiles = ""
@@ -576,6 +650,7 @@ func expandProvidersWithAccounts(modality Modality, providers []ProviderConfig, 
 						InvoiceAccountRef: acct.InvoiceAccountRef,
 						CostCard:          costCard,
 						CostRegion:        region,
+						PriceAttributes:   priceAttrs,
 						AllowedUses:       slices.Clone(uses),
 						ProcessingRegion:  processing,
 						StorageRegion:     storage,
@@ -675,63 +750,71 @@ func (r AccountCheckReport) OK() bool {
 // CheckAccounts validates every account's credential pool resolution, evidence expiry and
 // revocation against the current environment without exposing any secret values.
 func CheckAccounts(cfg Config, accounts *ProviderAccountsConfig, now time.Time) AccountCheckReport {
+	return CheckAccountsWithPricing(cfg, accounts, nil, nil, now)
+}
+
+// CheckAccountsWithPricing validates account credentials, evidence expiry, revocation, and
+// (when pricer / costPricer are provided) pricing coverage and non-negative margin across
+// every compiled binding. This catches privacy-policy bindings (such as US regional data
+// residency or HIPAA accounts) whose private vendor cost exceeds the matched customer sell
+// price before rollout.
+func CheckAccountsWithPricing(cfg Config, accounts *ProviderAccountsConfig, pricer pricing.Pricer, costPricer pricing.CostPricer, now time.Time) AccountCheckReport {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
 	report := AccountCheckReport{}
-	if accounts == nil {
-		return report
-	}
-	report.Revision = accounts.Revision
-	for _, id := range slices.Sorted(maps.Keys(accounts.Accounts)) {
-		acct := accounts.Accounts[id]
-		status := AccountCheckStatus{
-			AccountID: id,
-			Provider:  acct.Provider,
-			AuthType:  acct.Auth.EffectiveType(),
-			Revoked:   acct.Revoked,
-		}
-		if acct.EvidenceExpiresAt != "" {
-			if exp, err := time.Parse(time.RFC3339, acct.EvidenceExpiresAt); err == nil && now.After(exp) {
-				status.EvidenceExpired = true
-				status.Issue = "authorization evidence expired"
+	if accounts != nil {
+		report.Revision = accounts.Revision
+		for _, id := range slices.Sorted(maps.Keys(accounts.Accounts)) {
+			acct := accounts.Accounts[id]
+			status := AccountCheckStatus{
+				AccountID: id,
+				Provider:  acct.Provider,
+				AuthType:  acct.Auth.EffectiveType(),
+				Revoked:   acct.Revoked,
 			}
-		}
-		if acct.Revoked {
-			status.Issue = "account is revoked"
-		}
-		switch status.AuthType {
-		case AuthAPIKey:
-			allowLegacy := !acct.Handling.HIPAA && !slices.Contains(acct.AllowedUses, UseApprovedHIPAA) && acct.Auth.LegacyAPIKeyEnv != ""
-			res, err := keypool.ResolveAccountPool(acct.Auth.APIKeyEnv, acct.Auth.LegacyAPIKeyEnv, allowLegacy)
-			if err != nil {
-				status.Issue = fmt.Sprintf("primary env %s is set but holds no valid keys", acct.Auth.APIKeyEnv)
-			} else if len(res.Keys) == 0 {
-				status.Issue = fmt.Sprintf("credential env %s is not set", acct.Auth.APIKeyEnv)
-			} else {
-				status.SourceEnv = res.SourceEnv
-				status.KeyCount = len(res.Keys)
-				status.UsedLegacyAlias = res.UsedLegacyAlias
-				status.Ready = !status.Revoked && !status.EvidenceExpired
+			if acct.EvidenceExpiresAt != "" {
+				if exp, err := time.Parse(time.RFC3339, acct.EvidenceExpiresAt); err == nil && now.After(exp) {
+					status.EvidenceExpired = true
+					status.Issue = "authorization evidence expired"
+				}
 			}
-		case AuthWorkloadIdentity:
-			if acct.Auth.ProjectEnv != "" {
-				if strings.TrimSpace(os.Getenv(acct.Auth.ProjectEnv)) == "" {
-					status.Issue = fmt.Sprintf("project env %s is not set", acct.Auth.ProjectEnv)
+			if acct.Revoked {
+				status.Issue = "account is revoked"
+			}
+			switch status.AuthType {
+			case AuthAPIKey:
+				allowLegacy := !acct.Handling.HIPAA && !slices.Contains(acct.AllowedUses, UseApprovedHIPAA) && acct.Auth.LegacyAPIKeyEnv != ""
+				res, err := keypool.ResolveAccountPool(acct.Auth.APIKeyEnv, acct.Auth.LegacyAPIKeyEnv, allowLegacy)
+				if err != nil {
+					status.Issue = fmt.Sprintf("primary env %s is set but holds no valid keys", acct.Auth.APIKeyEnv)
+				} else if len(res.Keys) == 0 {
+					status.Issue = fmt.Sprintf("credential env %s is not set", acct.Auth.APIKeyEnv)
 				} else {
-					status.SourceEnv = acct.Auth.ProjectEnv
+					status.SourceEnv = res.SourceEnv
+					status.KeyCount = len(res.Keys)
+					status.UsedLegacyAlias = res.UsedLegacyAlias
 					status.Ready = !status.Revoked && !status.EvidenceExpired
 				}
-			} else {
+			case AuthWorkloadIdentity:
+				if acct.Auth.ProjectEnv != "" {
+					if strings.TrimSpace(os.Getenv(acct.Auth.ProjectEnv)) == "" {
+						status.Issue = fmt.Sprintf("project env %s is not set", acct.Auth.ProjectEnv)
+					} else {
+						status.SourceEnv = acct.Auth.ProjectEnv
+						status.Ready = !status.Revoked && !status.EvidenceExpired
+					}
+				} else {
+					status.Ready = !status.Revoked && !status.EvidenceExpired
+				}
+			case AuthKeyless, AuthTenantKey:
 				status.Ready = !status.Revoked && !status.EvidenceExpired
 			}
-		case AuthKeyless, AuthTenantKey:
-			status.Ready = !status.Revoked && !status.EvidenceExpired
+			if status.Issue != "" {
+				report.Issues = append(report.Issues, fmt.Sprintf("account %s: %s", id, status.Issue))
+			}
+			report.Accounts = append(report.Accounts, status)
 		}
-		if status.Issue != "" {
-			report.Issues = append(report.Issues, fmt.Sprintf("account %s: %s", id, status.Issue))
-		}
-		report.Accounts = append(report.Accounts, status)
 	}
 	for _, modality := range slices.Sorted(maps.Keys(cfg)) {
 		for _, provider := range cfg[modality].Providers {
@@ -739,7 +822,107 @@ func CheckAccounts(cfg Config, accounts *ProviderAccountsConfig, now time.Time) 
 				report.Issues = append(report.Issues, fmt.Sprintf("%s %s (%s): binding %s references revoked account %s",
 					modality, provider.Name(), provider.Region, provider.Binding.ID, provider.Binding.AccountID))
 			}
+			if pricer != nil {
+				report.Issues = append(report.Issues, checkBindingPricing(modality, provider, pricer, costPricer)...)
+			}
 		}
 	}
 	return report
+}
+
+func checkBindingPricing(modality Modality, provider ProviderConfig, pricer pricing.Pricer, costPricer pricing.CostPricer) []string {
+	if provider.Provider == CustomProvider || provider.BYOK {
+		return nil
+	}
+	sellItem := ItemOf(modality, provider, nil)
+	label := fmt.Sprintf("%s %s (%s)", modality, provider.Name(), sellItem.Region)
+	if provider.Binding.ID != "" {
+		label += fmt.Sprintf(" binding %s", provider.Binding.ID)
+	}
+	if len(sellItem.Attributes) > 0 {
+		label += fmt.Sprintf(" [%s]", whenKey(sellItem.Attributes))
+	}
+
+	if !pricer.Covers(sellItem) {
+		return []string{fmt.Sprintf("%s: unpriced in customer price list", label)}
+	}
+	sellEntry, ok := pricer.Entry(sellItem)
+	if !ok || sellEntry.Free || sellEntry.Local {
+		return nil
+	}
+
+	var issues []string
+	// Verify the customer sell entry itself is never below its own reference vendor rates.
+	issues = append(issues, compareVendorVsSell(label, "reference", sellEntry.Rates, sellEntry.Tiers, sellEntry.Prices, sellEntry.PriceTiers)...)
+
+	if costPricer != nil && provider.Binding.CostCard != "" {
+		costItem := CostItemOf(modality, provider, nil)
+		if !costPricer.CoversCost(costItem) {
+			issues = append(issues, fmt.Sprintf("%s: missing or withdrawn private cost card entry for cost_card=%q", label, costItem.CostCard))
+			return issues
+		}
+		if costEntry, found := costPricer.CostEntry(costItem); found {
+			issues = append(issues, compareVendorVsSell(label, "cost_card="+costItem.CostCard, costEntry.Rates, costEntry.Tiers, sellEntry.Prices, sellEntry.PriceTiers)...)
+		}
+	}
+	return issues
+}
+
+func compareVendorVsSell(label, source string, vendorRates map[pricing.Meter]pricing.Rate, vendorTiers []pricing.Tier, sellPrices map[pricing.Meter]pricing.Rate, sellTiers []pricing.Tier) []string {
+	var issues []string
+	checkMap := func(scope string, vendor map[pricing.Meter]pricing.Rate, sell map[pricing.Meter]pricing.Rate) {
+		for _, meter := range slices.Sorted(maps.Keys(vendor)) {
+			vr := vendor[meter]
+			if vr.USD <= 0 || vr.Per <= 0 {
+				continue
+			}
+			sr, ok := resolveSellRate(sell, meter)
+			if !ok {
+				issues = append(issues, fmt.Sprintf("%s (%s%s): vendor meter %s ($%g/%d) has no customer sell price",
+					label, source, scope, meter, vr.USD, vr.Per))
+				continue
+			}
+			vendorPerUnit := vr.USD / float64(vr.Per)
+			sellPerUnit := sr.USD / float64(sr.Per)
+			if vendorPerUnit > sellPerUnit*(1+1e-9) {
+				issues = append(issues, fmt.Sprintf("%s (%s%s): negative margin on %s: vendor cost $%g/%d exceeds customer sell price $%g/%d (configure price_attributes and a matching customer when price entry)",
+					label, source, scope, meter, vr.USD, vr.Per, sr.USD, sr.Per))
+			}
+		}
+	}
+	checkMap("", vendorRates, sellPrices)
+	for _, vt := range vendorTiers {
+		matchedSell := sellPrices
+		for _, st := range sellTiers {
+			if st.AboveInputTokens <= vt.AboveInputTokens {
+				matchedSell = st.Rates
+			}
+		}
+		checkMap(fmt.Sprintf(" >%d input tokens", vt.AboveInputTokens), vt.Rates, matchedSell)
+	}
+	return issues
+}
+
+// resolveSellRate looks up meter in sellPrices, falling back along the same coarse meter
+// hierarchy as pricing.List.
+func resolveSellRate(sell map[pricing.Meter]pricing.Rate, meter pricing.Meter) (pricing.Rate, bool) {
+	if r, ok := sell[meter]; ok {
+		return r, true
+	}
+	switch meter {
+	case pricing.CachedInputTokens, pricing.CacheWriteInputTokens, pricing.CacheWrite1hInputTokens,
+		pricing.InputTextTokens, pricing.InputAudioTokens, pricing.InputImageTokens:
+		r, ok := sell[pricing.InputTokens]
+		return r, ok
+	case pricing.CachedInputTextTokens, pricing.CachedInputAudioTokens, pricing.CachedInputImageTokens:
+		if r, ok := sell[pricing.CachedInputTokens]; ok {
+			return r, true
+		}
+		r, ok := sell[pricing.InputTokens]
+		return r, ok
+	case pricing.OutputTextTokens, pricing.OutputAudioTokens:
+		r, ok := sell[pricing.OutputTokens]
+		return r, ok
+	}
+	return pricing.Rate{}, false
 }

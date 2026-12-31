@@ -8,6 +8,7 @@ This runbook documents how to configure, validate, roll out, reconcile, and roll
 - **Private deployment overlay (`provider-accounts.yaml`)**: declares non-secret provider account metadata (credential env var references, workload-identity `project_env`, `allowed_uses`, `handling`, `evidence_expires_at`, `revoked`, `invoice_account_ref`, `cost_card`) and reusable `profiles`. Supplied via `ROUTER_PROVIDER_ACCOUNTS_FILE` or `ROUTER_PROVIDER_ACCOUNTS_YAML` (mutually exclusive).
 - **Compiled bindings (`bnd_<hash12>`)**: opaque per-route targets compiled at startup. Every outbound attempt, retry, hedge, and fallback pins its exact `BindingID` and enforces single-binding policy conjunction (`EvaluateBinding`).
 - **Private Cost Cards (`provider_cost_card_entries`)**: separate from customer sell prices (`price_list_entries`). Changing vendor cost rates never regenerates customer sell prices or SKUs.
+- **Privacy-policy pricing (`price_attributes`)**: when a vendor charges more for a privacy or regional-residency tier on the same `(modality, provider, model, region)` (for example OpenAI US regional data residency on `us.api.openai.com` at +10%, or Anthropic US-only inference `inference_geo=us` at +10%), declare customer-safe `price_attributes` on the profile, region, route, or mode (e.g., `price_attributes: {data_residency: us}`). Those attributes flow into `Quote`, `Reserve`, customer `SKU`, `requests.attributes`, and private `CostItem` lookups. Private keys (`account_id`, `binding_id`, `cost_card`, `invoice_account_ref`, etc.) are rejected at load time.
 
 ## Safe Rollout Sequence
 
@@ -17,10 +18,10 @@ This runbook documents how to configure, validate, roll out, reconcile, and roll
 
 2. **Lint and validate before deploying**
    ```bash
-   router accounts check --file /path/to/provider-accounts.yaml --routing /path/to/router.yaml
+   router accounts check --file /path/to/provider-accounts.yaml --routing /path/to/router.yaml [--prices /path/to/prices.json] [--cost-cards /path/to/cost-cards.yaml]
    ```
    - Prints redacted status (`ACCOUNT`, `PROVIDER`, `AUTH`, `SOURCE_ENV`, `KEYS`, `LEGACY_ALIAS`, `READY`, `ISSUE`). Never prints secret values.
-   - Exits non-zero on missing credentials, expired authorization evidence, or revoked accounts referenced by active routes.
+   - Exits non-zero on missing credentials, expired authorization evidence, revoked accounts referenced by active routes, unpriced bindings, missing private cost cards, or **negative margin** where a binding's vendor cost exceeds its matched customer sell price.
 
 3. **Run in `shadow` mode**
    - Set `ROUTER_PROVIDER_ACCOUNTS_MODE=shadow`.
