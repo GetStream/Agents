@@ -494,15 +494,18 @@ func (r *Recorder) price(config ProviderConfig, entry Stat) (store.Request, pric
 		case costQuote.Matched:
 			request.BaseCostMicros = costQuote.VendorCostMicros
 			request.CostVersion = costQuote.Version
+			countCostCardEvent(r.modality, "matched")
 		case costQuote.Withdrawn:
 			request.BaseCostMicros = 0
 			request.CostVersion = costQuote.Version
+			countCostCardEvent(r.modality, "withdrawn")
 			if r.logger != nil {
 				r.logger.Warn("cost card entry is withdrawn; vendor cost recorded as 0",
 					"modality", r.modality, "provider", config.Provider, "model", config.Model,
 					"cost_card", costItem.CostCard, "region", costItem.Region)
 			}
 		default:
+			countCostCardEvent(r.modality, "missing")
 			if r.logger != nil {
 				r.logger.Warn("cost card entry missing; falling back to reference vendor cost",
 					"modality", r.modality, "provider", config.Provider, "model", config.Model,

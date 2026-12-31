@@ -663,6 +663,7 @@ func New[P Provider](options Options[P]) (*Router[P], error) {
 		}
 		router.live.Track(router.liveModels(buildable)...)
 	}
+	setLegacyAliasBindings(options.Modality, options.Config, legacyAliases)
 	return router, nil
 }
 
@@ -1964,12 +1965,18 @@ func (r *Router[P]) filterByPolicy(request Request, candidates []Candidate, eff 
 	now := r.currentTime()
 	policyKept := make([]Candidate, 0, len(candidates))
 	var denyReasons []string
+	firstReason := ""
 	for _, candidate := range candidates {
 		verdict := EvaluateBinding(candidate.Config, eff, now)
 		if verdict.Allowed {
 			policyKept = append(policyKept, candidate)
-		} else if verdict.Detail != "" && !slices.Contains(denyReasons, verdict.Detail) {
-			denyReasons = append(denyReasons, verdict.Detail)
+		} else {
+			if firstReason == "" {
+				firstReason = verdict.Reason
+			}
+			if verdict.Detail != "" && !slices.Contains(denyReasons, verdict.Detail) {
+				denyReasons = append(denyReasons, verdict.Detail)
+			}
 		}
 	}
 
@@ -1980,6 +1987,16 @@ func (r *Router[P]) filterByPolicy(request Request, candidates []Candidate, eff 
 		}
 		if mode == RolloutShadow {
 			diff := CompareShadow(legacyKept, policyKept)
+			switch {
+			case diff.PolicyDenied:
+				countPolicyDecision(r.modality, mode, "shadow_denied", firstReason)
+				countShadowDivergence(r.modality, eff.Purpose)
+			case diff.Diverged:
+				countPolicyDecision(r.modality, mode, "shadow_diverged", "candidate_order")
+				countShadowDivergence(r.modality, eff.Purpose)
+			default:
+				countPolicyDecision(r.modality, mode, "shadow_match", "ok")
+			}
 			if diff.Diverged || diff.PolicyDenied {
 				r.logger.Info("policy routing shadow divergence",
 					"modality", r.modality,
@@ -2000,8 +2017,10 @@ func (r *Router[P]) filterByPolicy(request Request, candidates []Candidate, eff 
 	}
 
 	if len(policyKept) > 0 {
+		countPolicyDecision(r.modality, mode, "allowed", "ok")
 		return policyKept, nil
 	}
+	countPolicyDecision(r.modality, mode, "denied", firstReason)
 
 	// Preserve familiar refusal wording when region or standard data policy explains the denial,
 	// and otherwise surface the exact binding denial details.

@@ -345,6 +345,8 @@ func dispatchCommand(command string, args []string, settings config.Config, logg
 		return runUsage(args, settings, os.Stdout)
 	case "phone":
 		return runPhone(args, settings, logger)
+	case "accounts":
+		return runAccounts(args, settings, os.Stdout)
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 		return nil
