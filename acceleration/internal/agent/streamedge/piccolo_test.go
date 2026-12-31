@@ -1,6 +1,7 @@
 package streamedge
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -271,13 +272,21 @@ func (s *StreamEdgeSuite) TestPiccoloJoinFetchesFastJoinCandidatesAndPublishesAu
 	s.Greater(timedAfter, timedBefore, "join must record startup media connected")
 
 	s.Require().NoError(edge.PublishAudio(speech(opusSampleRate, 40)))
-	select {
-	case pktBytes := <-uplinkRTP:
-		var pkt rtp.Packet
-		s.Require().NoError(pkt.Unmarshal(pktBytes))
-		s.NotEmpty(pkt.Payload)
-	case <-time.After(2 * time.Second):
-		s.FailNow("timed out waiting for outbound Piccolo RTP packet")
+	deadline := time.NewTimer(2 * time.Second)
+	defer deadline.Stop()
+	for {
+		select {
+		case pktBytes := <-uplinkRTP:
+			var pkt rtp.Packet
+			s.Require().NoError(pkt.Unmarshal(pktBytes))
+			if len(pkt.Payload) <= dtxFrameBytes || bytes.Equal(pkt.Payload, silenceFrame) || bytes.Equal(pkt.Payload, piccoloDTXFrame) {
+				continue
+			}
+			s.Greater(len(pkt.Payload), len(silenceFrame), "expected encoded speech frame rather than silence")
+			return
+		case <-deadline.C:
+			s.FailNow("timed out waiting for outbound Piccolo speech RTP packet")
+		}
 	}
 }
 
@@ -520,9 +529,13 @@ func (s *StreamEdgeSuite) TestPiccoloInboundOpusAudioDecodesTo16kHzPCMAndIgnores
 
 	s.Require().NoError(edge.Join(s.ctx))
 	s.Require().NoError(<-hsErr)
-	s.Require().Eventually(func() bool {
-		return edge.pcall.Client().Snapshot().Version == 1
-	}, 2*time.Second, 5*time.Millisecond)
+	select {
+	case ev := <-edge.Attendance():
+		s.True(ev.Joined)
+		s.Equal("caller-sess", ev.Participant.ID)
+	case <-time.After(2 * time.Second):
+		s.FailNow("timed out waiting for caller arrival")
+	}
 
 	opus := s.encodeOpusFrame(opusSampleRate, 20)
 	inject := func(ssrc uint32, seq uint16, ts uint32) {
@@ -537,8 +550,14 @@ func (s *StreamEdgeSuite) TestPiccoloInboundOpusAudioDecodesTo16kHzPCMAndIgnores
 		clientMedia.Load().HandleDatagram(frame)
 	}
 
-	// Self-user packet must be ignored; caller packet must decode to 16 kHz mono PCM.
+	// HandleDatagram calls onPiccoloAudio synchronously, so asserting no track was created
+	// deterministically fails if the self-user guard is removed.
 	inject(3003, 1, 960)
+	edge.mu.Lock()
+	selfTracks := len(edge.piccoloTracks)
+	edge.mu.Unlock()
+	s.Zero(selfTracks, "self-user audio must not open a track")
+
 	inject(2002, 1, 960)
 	select {
 	case chunk := <-edge.Audio():
@@ -549,6 +568,10 @@ func (s *StreamEdgeSuite) TestPiccoloInboundOpusAudioDecodesTo16kHzPCMAndIgnores
 	case <-time.After(2 * time.Second):
 		s.FailNow("timed out waiting for decoded inbound Piccolo audio")
 	}
+	edge.mu.Lock()
+	callerTracks := len(edge.piccoloTracks)
+	edge.mu.Unlock()
+	s.Equal(1, callerTracks)
 }
 
 func (s *StreamEdgeSuite) TestPiccoloRosterReportsInitialArrivalsAndDepartures() {
@@ -756,9 +779,13 @@ func (s *StreamEdgeSuite) TestPiccoloParticipantIDChangeClosesStaleInboundTrack(
 	defer func() { _ = edge.Leave() }()
 	s.Require().NoError(edge.Join(s.ctx))
 	s.Require().NoError(<-hsErr)
-	s.Require().Eventually(func() bool {
-		return edge.pcall.Client().Snapshot().Version == 1
-	}, 2*time.Second, 5*time.Millisecond)
+	select {
+	case ev := <-edge.Attendance():
+		s.True(ev.Joined)
+		s.Equal("caller-sess", ev.Participant.ID)
+	case <-time.After(2 * time.Second):
+		s.FailNow("timed out waiting for caller arrival")
+	}
 
 	opus := s.encodeOpusFrame(opusSampleRate, 20)
 	inject := func(ssrc uint32, seq uint16, ts uint32) {
@@ -821,6 +848,22 @@ func (s *StreamEdgeSuite) TestPiccoloParticipantIDChangeClosesStaleInboundTrack(
 	edge.mu.Unlock()
 	s.True(hasNew)
 	s.Equal(1, count)
+
+	// Late audio arriving after departure must not open a zombie track.
+	s.Require().NoError(sendPiccoloFrameErr(s.ctx, srvConn, piccolo.FrameCallState, &piccolopb.CallState{
+		Epoch: 2, Version: 2, RemovedParticipantIds: []uint32{5},
+	}))
+	s.Require().Eventually(func() bool {
+		edge.mu.Lock()
+		n := len(edge.piccoloTracks)
+		edge.mu.Unlock()
+		return n == 0
+	}, 2*time.Second, 5*time.Millisecond, "departed participant track must close")
+	inject(5005, 2, 1920)
+	edge.mu.Lock()
+	afterDepart := len(edge.piccoloTracks)
+	edge.mu.Unlock()
+	s.Zero(afterDepart, "late audio after departure must not reopen a track")
 }
 
 func (s *StreamEdgeSuite) TestPiccoloMigrateUpdatesSFUHost() {

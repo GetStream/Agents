@@ -590,7 +590,8 @@ func (e *Edge) onPiccoloAudio(pkt piccolo.InboundAudioPacket) {
 		trackID:       pkt.Route.TrackID,
 	}
 	e.mu.Lock()
-	if e.left || !e.piccoloReady {
+	cur, present := e.piccoloParticipants[key.sessionID]
+	if e.left || !e.piccoloReady || !present || (cur.participantID != 0 && cur.participantID != key.participantID) {
 		e.mu.Unlock()
 		return
 	}
@@ -614,7 +615,8 @@ func (e *Edge) onPiccoloAudio(pkt piccolo.InboundAudioPacket) {
 	stop := make(chan struct{})
 	listenKey := fmt.Sprintf("piccolo:%s:%d:%d", key.sessionID, key.participantID, key.trackID)
 	e.mu.Lock()
-	if e.left || !e.piccoloReady {
+	cur, present = e.piccoloParticipants[key.sessionID]
+	if e.left || !e.piccoloReady || !present || (cur.participantID != 0 && cur.participantID != key.participantID) {
 		e.mu.Unlock()
 		// Close the unused decoder created off-lock because the edge is leaving or uncommitted.
 		_ = reader.Close()
@@ -781,6 +783,10 @@ func (e *Edge) watchCoordinatorCall(ctx context.Context, client *rtc.Client) {
 
 		var lastErr error
 		for attempt := 0; attempt < piccoloWatchRetries; attempt++ {
+			if client.ConnectionID.Load() != connID {
+				lastErr = nil
+				break
+			}
 			if err := client.WatchCall(watchCtx, e.options.CallType, e.options.CallID, connID); err != nil {
 				lastErr = err
 				timer := time.NewTimer(time.Duration(attempt+1) * 100 * time.Millisecond)
@@ -801,9 +807,23 @@ func (e *Edge) watchCoordinatorCall(ctx context.Context, client *rtc.Client) {
 		if lastErr != nil {
 			e.logger.Warn("could not watch call for keypad events", "error", lastErr)
 		}
+		// Re-check before waiting on Disconnected so a reconnect during WatchCall is watched immediately.
+		if client.ConnectionID.Load() != connID {
+			continue
+		}
 		disconnected := client.Disconnected()
 		if disconnected == nil {
-			return
+			timer := time.NewTimer(piccoloWatchPoll)
+			select {
+			case <-watchCtx.Done():
+				timer.Stop()
+				return
+			case <-e.leftDone:
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			continue
 		}
 		select {
 		case <-watchCtx.Done():
