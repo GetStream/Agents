@@ -93,7 +93,7 @@ func (s *EdgeForSuite) edgeOf(spec session.Spec) *streamedge.Edge {
 }
 
 func (s *EdgeForSuite) edgeWith(phoneSettings config.Phone, spec session.Spec) *streamedge.Edge {
-	factory, err := edgeFor(streamapp.NewClients(nil, streamapp.ClientsOptions{}), phoneSettings)
+	factory, err := edgeFor(streamapp.NewClients(nil, streamapp.ClientsOptions{}), phoneSettings, "")
 	s.Require().NoError(err)
 	spec.Origin, spec.CallID, spec.UserID = session.OriginBackend, "call-1", "agent"
 	bound := streamapp.Bound{Identity: streamapp.Identity{APIKey: "key", Secret: streamapp.NewSecret("secret")}}
@@ -130,7 +130,7 @@ func (s *EdgeForSuite) TestWithEchoCancellationOffNobodysAudioIsCleaned() {
 // refuses.
 func (s *EdgeForSuite) TestAnEchoDelayOutOfItsBoundsIsRefusedAtStart() {
 	_, err := edgeFor(streamapp.NewClients(nil, streamapp.ClientsOptions{}),
-		config.Phone{EchoCancellation: true, EchoMaxDelay: 5 * time.Second})
+		config.Phone{EchoCancellation: true, EchoMaxDelay: 5 * time.Second}, "")
 
 	s.Error(err)
 }
