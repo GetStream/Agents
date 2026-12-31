@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -127,19 +126,9 @@ func (b *Bridge) refusesReply(ctx context.Context, thread store.ChannelThread) e
 	if source.optOuts == "" {
 		return nil
 	}
-	to, err := b.replyTo(ctx, thread)
+	to, optedOut, err := b.optedOut(ctx, thread)
 	if err != nil {
 		return err
-	}
-	optedOut, err := b.store.OptOuts.OptedOut(ctx, thread.CustomerID, to, source.optOuts)
-	if err != nil {
-		return err
-	}
-	if !optedOut {
-		optedOut, err = b.silenced(ctx, thread)
-		if err != nil {
-			return err
-		}
 	}
 	if optedOut {
 		return stack.Wrap(ErrOptedOut)
@@ -149,6 +138,22 @@ func (b *Bridge) refusesReply(ctx context.Context, thread store.ChannelThread) e
 		return err
 	}
 	return refused
+}
+
+// optedOut is whether the person a thread's replies reach (to) opted out of the connector's
+// opt-out channel, or, in a chat, anyone it reaches did (silenced). The connector must have an
+// opt-out channel.
+func (b *Bridge) optedOut(ctx context.Context, thread store.ChannelThread) (to string, optedOut bool, err error) {
+	to, err = b.replyTo(ctx, thread)
+	if err != nil {
+		return "", false, err
+	}
+	optedOut, err = b.store.OptOuts.OptedOut(ctx, thread.CustomerID, to, episodeSources[thread.ConnectorID].optOuts)
+	if err != nil || optedOut {
+		return to, optedOut, err
+	}
+	optedOut, err = b.silenced(ctx, thread)
+	return to, optedOut, err
 }
 
 // silenced is whether a chat thread reaches a person, one of the authors seen in it
@@ -183,7 +188,7 @@ func (b *Bridge) replyTo(ctx context.Context, thread store.ChannelThread) (strin
 	if err != nil || len(configs) == 0 {
 		return "", err
 	}
-	contact, err := b.store.ContactMapEntries.GetByThread(ctx, thread.CustomerID, configs[0].ID, chatlog.ChannelType+":"+thread.ChannelID)
+	contact, err := b.store.ContactMapEntries.GetByThread(ctx, thread.CustomerID, configs[0].ID, thread.CID())
 	if errors.Is(err, store.ErrNoContact) {
 		return b.store.ChannelThreads.Starter(ctx, thread.ChannelID)
 	}

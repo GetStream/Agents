@@ -544,6 +544,30 @@ type Chat struct {
 	// Stream holds the private key, and no app's secret is one. None leaves the inbound
 	// endpoint off.
 	InboundKeys []string `koanf:"inbound_keys"`
+	// BridgeAddr serves ChatBridge, the gRPC service Chat shards deliver bridged channels'
+	// events to, as h2c on a listener of its own, which only the load balancer that checks
+	// Chat's certificate may reach. Empty means no ChatBridge.
+	BridgeAddr string `koanf:"bridge_addr"`
+	// BridgeCallers are the SPIFFE ids of the Chat shards that may call ChatBridge. The load
+	// balancer puts the id of the caller's certificate in a header, and a call with any other id is
+	// refused. Required with BridgeAddr. Set it on every process of a deployment bridged to Chat, also
+	// on one that serves no ChatBridge: a process without it does nothing with its queued status,
+	// window and resend tasks (see Bridged).
+	BridgeCallers []string `koanf:"bridge_callers"`
+	// BridgePeers are the CIDR ranges (or bare addresses) of the load balancer in front of
+	// ChatBridge. A call whose connection comes from anywhere else is refused, since only the
+	// load balancer sets the SPIFFE id header. Required with BridgeAddr.
+	BridgePeers []string `koanf:"bridge_peers"`
+	// BridgeHold is how long a bridged channel's event waits before it is sent, so an event Chat
+	// wrote earlier but handed over later is still sent first: Chat hands each event over on its
+	// own, which can swap two a few hundred milliseconds apart. 2s by default; 0 sends at once.
+	BridgeHold time.Duration `koanf:"bridge_hold"`
+}
+
+// Bridged is whether this deployment is bridged to Chat. Every process of it answers the same,
+// also one that serves no ChatBridge itself.
+func (c Chat) Bridged() bool {
+	return len(c.BridgeCallers) > 0
 }
 
 // Agent is how an agent holds a conversation, where that is the deployment's choice.
@@ -809,7 +833,11 @@ var variables = map[string]string{
 	"stream.mint_url":   "ROUTER_STREAM_MINT_URL",
 	"stream.mint_token": "ROUTER_STREAM_MINT_TOKEN",
 
-	"chat.inbound_keys": "ROUTER_CHAT_INBOUND_KEYS",
+	"chat.inbound_keys":   "ROUTER_CHAT_INBOUND_KEYS",
+	"chat.bridge_addr":    "ROUTER_CHAT_BRIDGE_ADDR",
+	"chat.bridge_callers": "ROUTER_CHAT_BRIDGE_CALLERS",
+	"chat.bridge_peers":   "ROUTER_CHAT_BRIDGE_PEERS",
+	"chat.bridge_hold":    "ROUTER_CHAT_BRIDGE_HOLD",
 
 	"rate_limit.messages_per_day": "ROUTER_RATE_LIMIT_MESSAGES_PER_DAY",
 	"rate_limit.tokens_per_day":   "ROUTER_RATE_LIMIT_TOKENS_PER_DAY",
@@ -902,6 +930,8 @@ var variables = map[string]string{
 var lists = map[string]bool{
 	"trusted_proxies":          true,
 	"chat.inbound_keys":        true,
+	"chat.bridge_callers":      true,
+	"chat.bridge_peers":        true,
 	"shards":                   true,
 	"async.worker.queues":      true,
 	"permissions.enforce_apps": true,
@@ -940,6 +970,7 @@ func Defaults() Config {
 		// can come to millions of tokens.
 		RateLimit: RateLimit{MessagesPerDay: 200, TokensPerDay: 5_000_000},
 		DataMove:  DataMove{Retention: 7 * 24 * time.Hour},
+		Chat:      Chat{BridgeHold: 2 * time.Second},
 		// Ten minutes and an hour are product decisions, not measurements. The Cloud KMS client
 		// retries a Decrypt that failed with Unavailable after 100 ms, then waits 1.3 times longer
 		// each try (defaultKeyManagementCallOptions, cloud.google.com/go/kms v1.26.0), so 3 s
@@ -1223,6 +1254,25 @@ func (c Config) validate() error {
 				"(ROUTER_PUBLIC_URL) is not: set public_url as well")
 		}
 	}
+	// Why: the load balancer's header is the only thing that names the caller, and app_id is
+	// trusted, so a ChatBridge that took any caller would act for every app the router serves.
+	if c.Chat.BridgeAddr != "" && len(c.Chat.BridgeCallers) == 0 {
+		return errors.New("config: chat.bridge_addr (ROUTER_CHAT_BRIDGE_ADDR) is set but chat.bridge_callers " +
+			"(ROUTER_CHAT_BRIDGE_CALLERS) is not: list the SPIFFE ids of the Chat shards that may call it, or leave chat.bridge_addr empty")
+	}
+	// Why: the header is only the load balancer's word when the connection comes from it; a pod
+	// that reaches the port directly could send a listed id and act for any app.
+	if c.Chat.BridgeAddr != "" && len(c.Chat.BridgePeers) == 0 {
+		return errors.New("config: chat.bridge_addr (ROUTER_CHAT_BRIDGE_ADDR) is set but chat.bridge_peers " +
+			"(ROUTER_CHAT_BRIDGE_PEERS) is not: list the CIDR ranges of the load balancer in front of it, or leave chat.bridge_addr empty")
+	}
+	for _, peer := range c.Chat.BridgePeers {
+		if _, err := netip.ParsePrefix(peer); err != nil {
+			if _, err := netip.ParseAddr(peer); err != nil {
+				return fmt.Errorf("config: chat.bridge_peers (ROUTER_CHAT_BRIDGE_PEERS) holds %q, which is not a CIDR range or an address", peer)
+			}
+		}
+	}
 	switch c.Agent.AudioFloorAudio {
 	case "", "opus", "pcm":
 	default:
@@ -1290,6 +1340,9 @@ func (c Config) validate() error {
 	}
 	if err := echodelay.Check(c.Phone.EchoMaxDelay); err != nil {
 		return fmt.Errorf("config: phone.echo_max_delay %s: %w", c.Phone.EchoMaxDelay, err)
+	}
+	if c.Chat.BridgeHold < 0 {
+		return fmt.Errorf("config: chat.bridge_hold cannot be negative, got %s", c.Chat.BridgeHold)
 	}
 	if c.Agent.ReplyHedge < 0 {
 		return fmt.Errorf("config: agent.reply_hedge cannot be negative, got %s", c.Agent.ReplyHedge)
@@ -1817,6 +1870,10 @@ func (c Config) export() error {
 		"stream.mint_url":               c.Stream.MintURL,
 		"stream.mint_token":             c.Stream.MintToken,
 		"chat.inbound_keys":             strings.Join(c.Chat.InboundKeys, ","),
+		"chat.bridge_addr":              c.Chat.BridgeAddr,
+		"chat.bridge_callers":           strings.Join(c.Chat.BridgeCallers, ","),
+		"chat.bridge_peers":             strings.Join(c.Chat.BridgePeers, ","),
+		"chat.bridge_hold":              c.Chat.BridgeHold.String(),
 		"data_move.retention":           c.DataMove.Retention.String(),
 		"rate_limit.messages_per_day":   fmt.Sprint(c.RateLimit.MessagesPerDay),
 		"rate_limit.tokens_per_day":     fmt.Sprint(c.RateLimit.TokensPerDay),

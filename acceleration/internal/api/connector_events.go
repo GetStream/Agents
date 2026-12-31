@@ -117,6 +117,10 @@ type ChannelBridge interface {
 	Hold(commandID string) (<-chan conversation.FinishedReply, func())
 	Send(reply conversation.FinishedReply) error
 	Reply(reply conversation.FinishedReply)
+	// Statuses writes the statuses of a WhatsApp delivery onto the Chat messages they name.
+	Statuses(ctx context.Context, customerID string, body []byte) error
+	// Reactions writes the reactions of a WhatsApp delivery onto the Chat messages they name.
+	Reactions(ctx context.Context, customerID string, body []byte)
 }
 
 // droppingBridge is the bridge of a deployment without one: it logs that messages came and
@@ -146,6 +150,12 @@ func (b droppingBridge) Send(conversation.FinishedReply) error {
 }
 
 func (b droppingBridge) Reply(conversation.FinishedReply) {}
+
+func (b droppingBridge) Statuses(context.Context, string, []byte) error {
+	return nil
+}
+
+func (b droppingBridge) Reactions(context.Context, string, []byte) {}
 
 // receiveConnectorEvent is the inbound handler for a built-in connector's provider events,
 // verified with the operator's secret. It is unauthenticated: the provider is no customer, and
@@ -336,6 +346,7 @@ func readConnectorEvent(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 //	the messages, and the ones the manifest does not read -> ChannelBridge.Deliver, with app: it queues
 //	  the messages, then records that their people wrote (the unread ones and the ones it drops)
 //	  none, none skipped and no signal -> an info line
+//	a WhatsApp provider app's statuses -> ChannelBridge.Statuses, queued per wamid and status
 //	a provider app's delivery -> eventforward.Forwarder.Enqueue, queued for the customer's event
 //	  destinations, handled when a signal or an answered message was in it
 //	                                                200, or 500 so the provider retries
@@ -414,6 +425,17 @@ func (s *Server) receiveEvent(w http.ResponseWriter, r *http.Request, body []byt
 			return
 		}
 		handled = handled || answered
+	}
+	// The manifest reads no WhatsApp delivery report (value.statuses) or reaction, so they are read
+	// here, on a provider app's route, whose customer the statuses' and reactions' messages are.
+	// They are read after the messages, so a status that cannot be queued never holds a message
+	// back. Statuses reads nothing on a deployment without ChatBridge.
+	if manifest.ID == store.WhatsAppConnector && app.CustomerID != "" {
+		if err := s.channelBridge.Statuses(r.Context(), app.CustomerID, body); err != nil {
+			writeFailure(w, r, err)
+			return
+		}
+		s.channelBridge.Reactions(r.Context(), app.CustomerID, body)
 	}
 	if forwarding {
 		forward.Handled = handled

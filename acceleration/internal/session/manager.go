@@ -491,7 +491,7 @@ func (m *Manager) resolveThreadChannel(ctx context.Context, spec *Spec) (_ conte
 	if !spec.Text || !spec.PersistConversation || keyed != thread.ChannelID {
 		return ctx, ""
 	}
-	spec.ConversationID = cid
+	spec.ConversationID = thread.CID()
 	spec.Thread = true
 	// A resumed conversation names its own agent (Spec.Normalize).
 	spec.AgentID = ""
@@ -646,13 +646,24 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		spec.ToolOutputRetention = floor.Shorter(spec.ToolOutputRetention)
 	}
 	loading := newToolLoading(spec)
-	if ungrouped := loading.ungrouped(spec.Tools); len(ungrouped) > 0 {
+	endpoint := "CreateSession"
+	switch {
+	case !spec.Reopened.IsZero():
+		endpoint = "ResumeSession"
+	case spec.ForkedFrom != "":
+		endpoint = "ForkSession"
+	}
+	if ungrouped := loading.ungrouped(spec.Tools, endpoint); len(ungrouped) > 0 {
 		// A conversation carried on from its row was opened with the tools its config named
 		// then. One the config no longer names is left out rather than ending the conversation.
 		if spec.Reopened.IsZero() {
 			return nil, stack.Wrap(fmt.Errorf("%w %q", ErrToolNotConfigured, quote.Value(strings.Join(ungrouped, ", "))))
 		}
-		spec.Tools = slices.DeleteFunc(slices.Clone(spec.Tools), func(tool harness.Tool) bool { return !loading.grouped(tool.Name) })
+		if !loading.configured {
+			spec.Tools = nil
+		} else {
+			spec.Tools = slices.DeleteFunc(slices.Clone(spec.Tools), func(tool harness.Tool) bool { return !loading.grouped(tool.Name) })
+		}
 	}
 
 	// Enforce max_concurrent before opening Stream channels or taking call holds so refused
@@ -797,6 +808,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		}
 		spec.ConversationID, spec.MembersShared = conv.CID(), conv.Shared()
 		conv.ShowTools(spec.VisibleTools)
+		conv.Moderate(spec.Moderation)
 		// A resume was deliberately not given an agent id, because only the conversation
 		// knows the one its transcript was written under.
 		spec.AgentID = conv.Agent()
@@ -1318,6 +1330,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 	}
 	if conv != nil {
 		conv.Attach(func(update persistent.Updated) { created.events.Publish(update) })
+		conv.AttachModeration(func(blocked persistent.ModerationBlocked) { created.events.Publish(blocked) })
 		created.closers = append(created.closers, releaseConv)
 		// A title the conversation opened with is a placeholder: what was said names it,
 		// until somebody renames it.
