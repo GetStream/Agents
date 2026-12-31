@@ -173,9 +173,12 @@ var ErrNoCallerTool = errors.New("session: the session's caller has no tool by t
 // in progress and every call in flight to finish (agent.SetTools), and the model is offered
 // them from the next turn.
 func (s *Session) AddTools(ctx context.Context, tools []harness.Tool) error {
+	// s.spec.Origin is immutable after creation; read the field directly instead of copying
+	// s.spec by value (whose mutable fields are guarded by s.labelMu).
+	device := s.spec.Origin == OriginDevice
 	// Check the incoming tools before waiting for the floor so an oversized request from a
 	// device fails at its own index instead of shifting indices behind existing tools.
-	if s.spec.openedByDevice() {
+	if device {
 		if err := CheckCallerTools(tools); err != nil {
 			return err
 		}
@@ -191,7 +194,7 @@ func (s *Session) AddTools(ctx context.Context, tools []harness.Tool) error {
 			}
 			next = append(next, tool)
 		}
-		if s.spec.openedByDevice() {
+		if device {
 			if err := checkCallerToolsTotals(next); err != nil {
 				return nil, err
 			}
