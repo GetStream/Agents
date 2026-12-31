@@ -261,22 +261,19 @@ func (s *QwenLiveSocketSuite) TestOnlyOneSilenceClockRunsAfterADropAndRecarry() 
 	provider.dropTheClock()
 	provider.carryTheClock()
 
-	count := 0
-	deadline := time.Now().Add(200 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		s.Require().NoError(conn.SetReadDeadline(deadline))
-		_, raw, err := conn.ReadMessage()
-		if err != nil {
-			break
-		}
-		var frame map[string]any
-		s.Require().NoError(json.Unmarshal(raw, &frame))
+	// Ten frames from one 20 ms clock take about 180 ms after the first; two clocks would
+	// send them in about half that. A slow runner only stretches the time, so it cannot
+	// fail this.
+	const frames = 10
+	start := time.Time{}
+	for i := 0; i < frames; i++ {
+		frame := s.nextFrame(conn)
 		s.Equal("session.input_audio.append", frame["type"])
-		count++
+		if i == 0 {
+			start = time.Now()
+		}
 	}
-	// One 20 ms clock sends about 10 frames in 200 ms; two clocks would send about 20.
-	s.GreaterOrEqual(count, 5)
-	s.LessOrEqual(count, 14)
+	s.GreaterOrEqual(time.Since(start), 130*time.Millisecond, "a second silence clock is running")
 }
 
 func (s *QwenLiveSocketSuite) TestNewToolsReplaceTheToolsOnASessionUpdate() {

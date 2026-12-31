@@ -790,8 +790,9 @@ func rejected(event serverEvent, raw []byte) error {
 }
 
 // session is the session.update configuration: text and audio out, the voice, the
-// instructions, raw PCM both ways (16 kHz in, 24 kHz out), the tools as frontend functions,
-// and delegation off so the model calls them itself.
+// instructions, the tools as frontend functions, and delegation off so the model calls them
+// itself. It names no audio format: the documented defaults are the raw PCM this package
+// speaks, 16 kHz in and 24 kHz out.
 func (s *STS) session() *sessionConfig {
 	return &sessionConfig{
 		Modalities:   []string{"text", "audio"},
