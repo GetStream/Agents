@@ -1,0 +1,322 @@
+package qwenlive
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/stretchr/testify/suite"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
+)
+
+// QwenLiveSocketSuite exercises the provider against a Live API that is answering, which is
+// where the handshake, the audio encoding and the tool round trips live.
+type QwenLiveSocketSuite struct {
+	suite.Suite
+}
+
+func TestQwenLiveSocketSuite(t *testing.T) {
+	suite.Run(t, new(QwenLiveSocketSuite))
+}
+
+// fakeLive is a Qwen-Audio-Live server that accepts one session: it greets the socket with
+// session.created, keeps the session.update it reads and answers with session.updated, or
+// refuses it with an error frame when told to.
+type fakeLive struct {
+	server  *httptest.Server
+	conns   chan *websocket.Conn
+	updates chan map[string]any
+	auth    chan string
+	path    chan string
+	refuse  string
+	done    chan struct{}
+}
+
+func newFakeLive(refuse string) *fakeLive {
+	fake := &fakeLive{
+		conns:   make(chan *websocket.Conn, 1),
+		updates: make(chan map[string]any, 1),
+		auth:    make(chan string, 1),
+		path:    make(chan string, 1),
+		refuse:  refuse,
+		done:    make(chan struct{}),
+	}
+
+	upgrader := websocket.Upgrader{}
+	fake.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fake.auth <- r.Header.Get("Authorization")
+		fake.path <- r.URL.RequestURI()
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"session.created","event_id":"evt_created","session":{"id":"sess_1","object":"realtime.session","model":"beta"}}`)); err != nil {
+			return
+		}
+		_, raw, err := conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		var update map[string]any
+		if err := json.Unmarshal(raw, &update); err != nil {
+			return
+		}
+		fake.updates <- update
+
+		reply := `{"type":"session.updated","event_id":"evt_updated","session":{"id":"sess_1","model":"beta","voice":"zhixia"}}`
+		if fake.refuse != "" {
+			reply = fake.refuse
+		}
+		if err := conn.WriteMessage(websocket.TextMessage, []byte(reply)); err != nil {
+			return
+		}
+		fake.conns <- conn
+		<-fake.done
+	}))
+	return fake
+}
+
+func (f *fakeLive) endpoint() string {
+	return "ws://" + strings.TrimPrefix(f.server.URL, "http://") + "/api-ws/v1/live"
+}
+
+func (f *fakeLive) close() {
+	close(f.done)
+	f.server.Close()
+}
+
+// connect returns a started provider and the server side of its connection.
+func (s *QwenLiveSocketSuite) connect(fake *fakeLive, settings Options) (*STS, *websocket.Conn) {
+	settings.URL = fake.endpoint()
+	settings.APIKey = "test-key"
+	settings.HandshakeTimeout = 5 * time.Second
+	provider, err := New(settings)
+	s.Require().NoError(err)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	s.T().Cleanup(cancel)
+	s.Require().NoError(provider.Start(ctx))
+	select {
+	case conn := <-fake.conns:
+		return provider, conn
+	case <-time.After(5 * time.Second):
+		s.FailNow("the provider never connected")
+		return nil, nil
+	}
+}
+
+// nextFrame reads the next message the provider sent upstream.
+func (s *QwenLiveSocketSuite) nextFrame(conn *websocket.Conn) map[string]any {
+	s.Require().NoError(conn.SetReadDeadline(time.Now().Add(5 * time.Second)))
+	_, raw, err := conn.ReadMessage()
+	s.Require().NoError(err)
+
+	var frame map[string]any
+	s.Require().NoError(json.Unmarshal(raw, &frame))
+	return frame
+}
+
+// spokenTo is the next frame that is not the silence filling the gap, which may arrive at
+// any point once a typed turn or a prompt has started the clock.
+func (s *QwenLiveSocketSuite) spokenTo(conn *websocket.Conn) map[string]any {
+	for {
+		frame := s.nextFrame(conn)
+		if frame["type"] != eventAudioAppend {
+			return frame
+		}
+	}
+}
+
+func (s *QwenLiveSocketSuite) hangUp(provider *STS, conn *websocket.Conn) {
+	_ = conn.Close()
+	_ = provider.Close()
+}
+
+// awaitEvents waits for the provider to emit an event of the wanted kind and returns it.
+func (s *QwenLiveSocketSuite) awaitEvents(provider *STS, want func(sts.Event) bool) {
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case event, ok := <-provider.Events():
+			if !ok {
+				s.FailNow("events closed before the wanted one arrived")
+				return
+			}
+			if want(event) {
+				return
+			}
+		case <-deadline:
+			s.FailNow("the wanted event never arrived")
+			return
+		}
+	}
+}
+
+func (s *QwenLiveSocketSuite) TestTheHandshakeReadsSessionCreatedThenUpdatesTheSession() {
+	fake := newFakeLive("")
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{
+		Voice:        "yunshu",
+		Instructions: "Be brief.",
+		Tools:        []llm.Tool{{Name: "get_weather", Description: "Weather.", Parameters: map[string]any{"type": "object"}}},
+	})
+	defer s.hangUp(provider, conn)
+
+	s.Equal("Bearer test-key", <-fake.auth)
+	s.Equal("/api-ws/v1/live?model=qwen-audio-4-live", <-fake.path, "the model goes on the query")
+
+	update := <-fake.updates
+	s.Equal("session.update", update["type"])
+	s.NotEmpty(update["event_id"], "session.update requires an event id")
+	session := update["session"].(map[string]any)
+	s.Equal([]any{"text", "audio"}, session["modalities"])
+	s.Equal("yunshu", session["voice"])
+	s.Equal("Be brief.", session["instructions"])
+	s.Equal("pcm", session["input_audio_format"])
+	s.Equal("pcm", session["output_audio_format"])
+	s.Equal(map[string]any{"type": "none"}, session["delegation"], "delegation.type is required on the first update")
+	tools := session["tools"].([]any)
+	s.Require().Len(tools, 1)
+	s.Equal("get_weather", tools[0].(map[string]any)["name"])
+	s.Equal("function", tools[0].(map[string]any)["type"])
+	s.NotContains(session, "model", "session.model is optional for qwen-audio-4-live and defaults to beta")
+}
+
+func (s *QwenLiveSocketSuite) TestASessionUpdateRefusedByTheServerFailsStart() {
+	fake := newFakeLive(`{"type":"error","event_id":"evt_e","error":{"type":"invalid_request_error","code":"invalid_session_configuration","message":"Invalid session configuration","param":"session.voice"}}`)
+	defer fake.close()
+	provider, err := New(Options{URL: fake.endpoint(), APIKey: "test-key", HandshakeTimeout: 5 * time.Second})
+	s.Require().NoError(err)
+	s.ErrorContains(provider.Start(context.Background()), "invalid_session_configuration")
+}
+
+func (s *QwenLiveSocketSuite) TestAudioGoesUpAsItArrivesAt16kHz() {
+	fake := newFakeLive("")
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{})
+	defer s.hangUp(provider, conn)
+
+	pcm := sts.PcmData{Samples: []int16{400, -401}, SampleRate: sts.InputSampleRate, Channels: 1}
+	s.Require().NoError(provider.ProcessAudio(pcm, sts.Participant{ID: "alice"}))
+
+	frame := s.nextFrame(conn)
+	s.Equal("session.input_audio.append", frame["type"])
+	decoded, err := base64.StdEncoding.DecodeString(frame["audio"].(string))
+	s.Require().NoError(err)
+	s.Equal(pcm.Bytes(), decoded)
+}
+
+func (s *QwenLiveSocketSuite) TestATypedTurnAndAPromptAreUserTextOnTheCommentaryChannel() {
+	fake := newFakeLive("")
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{})
+	defer s.hangUp(provider, conn)
+
+	s.Require().NoError(provider.SendText("My order number is A0042.", sts.Participant{ID: "alice"}))
+	typed := s.nextFrame(conn)
+	s.Equal("session.commentary.append", typed["type"])
+	s.Equal("My order number is A0042.", typed["content"])
+	s.NotContains(typed, "delegation_id", "plain user text carries no delegation")
+
+	s.Require().NoError(provider.Prompt("Greet the caller."))
+	prompt := s.spokenTo(conn)
+	s.Equal("session.commentary.append", prompt["type"])
+	s.True(strings.HasPrefix(prompt["content"].(string), "Greet the caller."))
+	s.Contains(prompt["content"], "without waiting for the caller")
+
+	silence := s.nextFrame(conn)
+	s.Equal("session.input_audio.append", silence["type"], "silence carries the session after a prompt")
+	decoded, err := base64.StdEncoding.DecodeString(silence["audio"].(string))
+	s.Require().NoError(err)
+	s.Len(decoded, sts.InputSampleRate/50*2, "20ms of silence at the input rate")
+	for _, sample := range decoded {
+		s.Zero(sample)
+	}
+}
+
+func (s *QwenLiveSocketSuite) TestNewToolsReplaceTheToolsOnASessionUpdate() {
+	fake := newFakeLive("")
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{Instructions: "Be brief.", Voice: "yunshu"})
+	defer s.hangUp(provider, conn)
+
+	s.Require().NoError(provider.SetTools([]llm.Tool{{Name: "get_time"}}))
+	update := s.nextFrame(conn)
+	s.Equal("session.update", update["type"])
+	s.NotEmpty(update["event_id"])
+	session := update["session"].(map[string]any)
+	s.NotContains(session, "instructions", "an update may leave the prompt as it was")
+	s.NotContains(session, "voice")
+	s.Equal(map[string]any{"type": "none"}, session["delegation"])
+	tools := session["tools"].([]any)
+	s.Require().Len(tools, 1)
+	s.Equal("get_time", tools[0].(map[string]any)["name"])
+}
+
+func (s *QwenLiveSocketSuite) TestAToolAnswerGoesBackAsAFunctionCallOutput() {
+	fake := newFakeLive("")
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{})
+	defer s.hangUp(provider, conn)
+
+	s.Require().NoError(provider.Answer("call_1", `{"stock":7}`, nil))
+	result := s.nextFrame(conn)
+	s.Equal("session.item.create", result["type"])
+	item := result["item"].(map[string]any)
+	s.Equal("function_call_output", item["type"])
+	s.Equal("call_1", item["call_id"])
+	s.Equal(`{"stock":7}`, item["output"])
+}
+
+func (s *QwenLiveSocketSuite) TestCloseSendsSessionCloseAndReadsTheFinalUsage() {
+	fake := newFakeLive("")
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{})
+
+	closed := make(chan error, 1)
+	go func() { closed <- provider.Close() }()
+
+	frame := s.nextFrame(conn)
+	s.Equal("session.close", frame["type"])
+	s.NotEmpty(frame["event_id"], "session.close requires an event id")
+	s.Require().NoError(conn.WriteMessage(websocket.TextMessage,
+		[]byte(`{"type":"session.closed","event_id":"evt_c","reason":"close_requested","usage":{"seconds":29.6,"active_seconds":29.6,"paused_seconds":0}}`)))
+
+	select {
+	case err := <-closed:
+		s.Require().NoError(err)
+	case <-time.After(5 * time.Second):
+		s.FailNow("Close kept waiting after session.closed arrived")
+	}
+	_ = conn.Close()
+
+	var disconnected bool
+	for {
+		select {
+		case event, ok := <-provider.Events():
+			if !ok {
+				s.True(disconnected, "session.closed reports the disconnect before the channel closes")
+				return
+			}
+			switch typed := event.(type) {
+			case sts.SessionUsage:
+				s.True(typed.Final)
+				s.Equal(int64(30), typed.Seconds)
+			case sts.Disconnected:
+				s.True(typed.Clean)
+				disconnected = true
+			}
+		case <-time.After(5 * time.Second):
+			s.FailNow("the events channel never closed")
+			return
+		}
+	}
+}
