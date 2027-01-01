@@ -174,27 +174,27 @@ func abs(micros int64) int64 { return max(micros, -micros) }
 // TestTheVendorFileChecks: every entry is accounted for per region, with its BYOK twins.
 func (s *PriceFileSuite) TestTheVendorFileChecks() {
 	var out bytes.Buffer
-	var us, usBYOK, eu, euBYOK int
-	for _, entry := range prices.Vendor().Entries {
-		switch entry.Region {
-		case pricing.RegionEU:
-			eu++
-			if entry.BYOK {
-				euBYOK++
-			}
-		case pricing.RegionUS:
-			us++
-			if entry.BYOK {
-				usBYOK++
-			}
-		}
-	}
-
 	s.Require().NoError(runPricesCheck(nil, &out))
 
-	s.Equal(fmt.Sprintf("vendor.json: %d entries, eu %d (%d byok), us %d (%d byok)\n",
-		len(prices.Vendor().Entries), eu, euBYOK, us, usBYOK),
-		out.String())
+	entries := prices.Vendor().Entries
+	want := []string{fmt.Sprintf("vendor.json: %d entries", len(entries))}
+	for _, region := range []string{pricing.RegionEU, pricing.RegionIN, pricing.RegionUS} {
+		var total, byok int
+		for _, entry := range entries {
+			if entry.Region == region {
+				total++
+				if entry.BYOK {
+					byok++
+				}
+			}
+		}
+		part := fmt.Sprintf("%s %d", region, total)
+		if byok > 0 {
+			part += fmt.Sprintf(" (%d byok)", byok)
+		}
+		want = append(want, part)
+	}
+	s.Equal(strings.Join(want, ", ")+"\n", out.String())
 }
 
 func (s *PriceFileSuite) TestCheckingABadFileNamesTheFileAndTheEntry() {

@@ -202,7 +202,7 @@ func (s *RoutingSuite) TestRouterYamlDeclaresKnownRegions() {
 	regions := map[string]int{}
 	for modality, section := range config {
 		for _, provider := range section.Providers {
-			s.Contains([]string{pricing.RegionUS, pricing.RegionEU}, provider.Region, "%s %s", modality, provider.Name())
+			s.Contains([]string{pricing.RegionUS, pricing.RegionEU, pricing.RegionIN}, provider.Region, "%s %s", modality, provider.Name())
 			s.False(provider.BYOK, "%s %s", modality, provider.Name())
 			regions[provider.Region]++
 		}
