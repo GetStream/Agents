@@ -552,6 +552,16 @@ var unconfiguredModel = fmt.Sprintf("unconfigured-%d", time.Now().UnixNano())
 // microsoft.New says on one with no AZURE_MAI_API_KEY.
 var errUnconfigured = errors.New("unconfigured: api key is required (set UNCONFIGURED_API_KEY)")
 
+// liveTTS is a vendor that only streams, as the built-in config's streaming-only vendor
+// does: it has a factory in the live text-to-speech router and no recorder for recordings.
+type liveTTS struct {
+	recordingTTS
+	model string
+}
+
+func (*liveTTS) Provider() string { return "live" }
+func (v *liveTTS) Model() string  { return v.model }
+
 // recordingTTS keeps what it was asked to say, in a log the suite's voices share.
 type recordingTTS struct {
 	emitter *tts.Emitter
