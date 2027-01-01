@@ -283,24 +283,34 @@ func (r generationResponse) transcription(recording stt.Recording) (stt.Transcri
 	}, nil
 }
 
-// audioDurationMs is what the transcription is billed on, in order of trust: the duration
-// the vendor reports for the audio it processed, then the length of the audio bytes we
-// sent. A response whose metering names no duration and a recording that cannot be
-// measured here (a URL, or a container this package does not read) is a vendor failure, so
-// the router tries another vendor rather than billing zero for work that was done or an
-// invented length for what was sent.
-func (r generationResponse) audioDurationMs(recording stt.Recording) (int64, error) {
+// reportedDurationMs is the length of audio the vendor says it processed, from whichever
+// of the usage or output fields its answer fills, and false when it names none.
+func (r generationResponse) reportedDurationMs() (int64, bool) {
 	switch {
 	case r.Usage.AudioDurationMs != nil:
-		return *r.Usage.AudioDurationMs, nil
+		return *r.Usage.AudioDurationMs, true
 	case r.Usage.AudioSeconds != nil:
-		return int64(math.Round(*r.Usage.AudioSeconds * 1000)), nil
+		return int64(math.Round(*r.Usage.AudioSeconds * 1000)), true
 	case r.Usage.AudioDuration != nil:
-		return int64(math.Round(*r.Usage.AudioDuration * 1000)), nil
+		return int64(math.Round(*r.Usage.AudioDuration * 1000)), true
 	case r.Output.AudioDurationMs != nil:
-		return *r.Output.AudioDurationMs, nil
+		return *r.Output.AudioDurationMs, true
 	case r.Output.AudioDuration != nil:
-		return int64(math.Round(*r.Output.AudioDuration * 1000)), nil
+		return int64(math.Round(*r.Output.AudioDuration * 1000)), true
+	}
+	return 0, false
+}
+
+// audioDurationMs is what the transcription is billed on, in order of trust: the duration
+// the vendor reports for the audio it processed, then the length of the audio bytes we
+// sent. A whole recording goes to the one vendor the recordings router chose for it and is
+// not tried on another vendor afterwards, so a transcription whose duration is neither
+// reported nor measurable here (a URL, or a container this package does not read) is a
+// vendor failure: the job is stored failed as model_failed, rather than completed with a
+// bill of zero for work that was done or an invented length for what was sent.
+func (r generationResponse) audioDurationMs(recording stt.Recording) (int64, error) {
+	if ms, reported := r.reportedDurationMs(); reported {
+		return ms, nil
 	}
 	if len(recording.Audio) > 0 {
 		if ms := audioDurationMs(recording.Audio); ms > 0 {

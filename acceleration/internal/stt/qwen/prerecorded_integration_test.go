@@ -3,6 +3,9 @@
 package qwen
 
 import (
+	"encoding/json"
+	"io"
+	"net/http"
 	"os"
 	"testing"
 
@@ -57,4 +60,29 @@ func (s *PrerecordedIntegrationSuite) TestTranscribesARecordingAccuratelyAndRepo
 
 	s.GreaterOrEqual(testaudio.Accuracy(s.expected, transcription.Text), 0.9)
 	s.Positive(transcription.AudioDurationMs, "billing depends on the reported audio duration")
+}
+
+// TestTheResponseNamesTheAudioDuration reads the answer itself, which the unit tests
+// stubbing the API cannot: only a live call says whether Alibaba reports the duration it
+// processed. A recording sent as a URL is never measured on our side, so its bill depends
+// entirely on one of the response's duration fields being filled.
+func (s *PrerecordedIntegrationSuite) TestTheResponseNamesTheAudioDuration() {
+	transcriber, err := NewPrerecorded(PrerecordedOptions{})
+	s.Require().NoError(err)
+
+	request, err := transcriber.request(s.T().Context(), stt.Recording{Audio: s.audio})
+	s.Require().NoError(err)
+	response, err := transcriber.client.Do(request)
+	s.Require().NoError(err)
+	defer response.Body.Close()
+
+	body, err := io.ReadAll(response.Body)
+	s.Require().NoError(err)
+	s.Require().Equal(http.StatusOK, response.StatusCode, string(body))
+
+	var decoded generationResponse
+	s.Require().NoError(json.Unmarshal(body, &decoded))
+	durationMs, reported := decoded.reportedDurationMs()
+	s.True(reported, "the answer names no audio duration, so a URL recording would fail: %s", body)
+	s.Positive(durationMs)
 }
