@@ -33,7 +33,9 @@ Subscribe(ctx, binding, sub) / Unsubscribe   MCP Events, a draft (events.go)
   draft        experimental-ext-triggers-events at 6682596d, «Webhook-Based Delivery»
   client       binding.HTTP, each response capped at 4 MiB, each request within startupTimeout
   request      JSON-RPC by hand, 2026-07-28 stateless: _meta protocolVersion,
-               MCP-Protocol-Version and Mcp-Method headers (the SDK has no call for it)
+               MCP-Protocol-Version and Mcp-Method headers, and Mcp-Name (the event
+               name, Base64-encoded when not header-safe) on subscribe and unsubscribe
+               (the SDK has no call for it)
   server/discover   capabilities.events absent -> core.ErrNoEvents, nothing subscribed
   events/subscribe  {name, arguments, delivery {mode webhook, url, secret}, cursor null}
                     -> {id, refreshBefore}; the server verifies the callback first

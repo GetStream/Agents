@@ -856,6 +856,56 @@ func (s *FakeProviderSuite) TestMCPEventsVerifiesTheCallbackThenDeliversSignedWi
 	s.NotContains(without["result"].(map[string]any)["capabilities"], "events", "without the personality there are no events")
 }
 
+// An events request without Mcp-Name, or with one that names another event, is refused as
+// HeaderMismatch; a name that is not header-safe is decoded from the Base64 sentinel.
+func (s *FakeProviderSuite) TestAnEventsRequestNeedsMcpNameMatchingTheEvent() {
+	srv := fakeprovider.New(s.T(), fakeprovider.MCPEvents)
+	access := s.connect(srv, nil)["access_token"].(string)
+	secret := fakeprovider.NewWebhookSecret()
+	callback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var envelope map[string]any
+		s.NoError(json.Unmarshal(body, &envelope))
+		_ = json.NewEncoder(w).Encode(map[string]any{"challenge": envelope["challenge"]})
+	}))
+	defer callback.Close()
+	meta := map[string]any{"io.modelcontextprotocol/protocolVersion": "2026-07-28"}
+	post := func(name, header string) (int, map[string]any) {
+		params := map[string]any{"_meta": meta, "name": name, "arguments": map[string]any{},
+			"delivery": map[string]any{"mode": "webhook", "url": callback.URL, "secret": secret}}
+		body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "events/subscribe", "params": params})
+		s.Require().NoError(err)
+		request, err := http.NewRequest(http.MethodPost, srv.URL+fakeprovider.PathMCP, strings.NewReader(string(body)))
+		s.Require().NoError(err)
+		request.Header.Set("Authorization", "Bearer "+access)
+		request.Header.Set("MCP-Protocol-Version", "2026-07-28")
+		request.Header.Set("Mcp-Method", "events/subscribe")
+		if header != "" {
+			request.Header.Set("Mcp-Name", header)
+		}
+		response, err := srv.Client().Do(request)
+		s.Require().NoError(err)
+		defer response.Body.Close()
+		var answer map[string]any
+		s.Require().NoError(json.NewDecoder(response.Body).Decode(&answer))
+		return response.StatusCode, answer
+	}
+
+	status, answer := post("issue.created", "")
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(float64(-32020), answer["error"].(map[string]any)["code"])
+	status, answer = post("issue.created", "issue.updated")
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(float64(-32020), answer["error"].(map[string]any)["code"])
+
+	name := "заказ.создан"
+	status, answer = post(name, "=?base64?"+base64.StdEncoding.EncodeToString([]byte(name))+"?=")
+	s.Equal(http.StatusOK, status)
+	s.NotContains(answer, "error")
+	s.Require().Len(srv.EventSubscriptions(), 1)
+	s.Equal(name, srv.EventSubscriptions()[0].Name)
+}
+
 func (s *FakeProviderSuite) TestTheMCPEndpointServesTheModernAndTheLegacyEra() {
 	srv := fakeprovider.New(s.T())
 	access := s.connect(srv, nil)["access_token"].(string)

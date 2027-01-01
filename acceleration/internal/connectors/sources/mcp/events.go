@@ -3,6 +3,7 @@ package mcp
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -158,6 +159,14 @@ func (c *rpcClient) call(ctx context.Context, method string, params map[string]a
 	request.Header.Set("Accept", "application/json, text/event-stream")
 	request.Header.Set("MCP-Protocol-Version", eventsVersion)
 	request.Header.Set("Mcp-Method", method)
+	// The Events draft's «Streamable HTTP: Routing Headers» requires Mcp-Name on events/subscribe
+	// and events/unsubscribe, set to params.name; a server rejects a request without it, or
+	// with one that differs from params.name, as HeaderMismatch.
+	if method == "events/subscribe" || method == "events/unsubscribe" {
+		if name, ok := params["name"].(string); ok {
+			request.Header.Set("Mcp-Name", mcpName(name))
+		}
+	}
 	response, err := c.http.Do(request)
 	if err != nil {
 		return nil, stack.Wrap(fmt.Errorf("mcp: %s: %s: %w", c.connector, method, err))
@@ -189,6 +198,30 @@ func (c *rpcClient) call(ctx context.Context, method string, params map[string]a
 		return nil, stack.Wrap(fmt.Errorf("mcp: %s: %s: no result", c.connector, method))
 	}
 	return answer.Result, nil
+}
+
+// mcpName is the Mcp-Name header value for an event name: the name itself when it is safe as a
+// plain HTTP header value, else the Base64 sentinel MCP 2026-07-28 «Value Encoding» requires
+// for a value holding anything but visible ASCII, with no leading or trailing white space and
+// not already shaped like the sentinel.
+func mcpName(name string) string {
+	safe := name != ""
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if !(c == '\t' || (c >= 0x20 && c <= 0x7e)) {
+			safe = false
+		}
+		if (i == 0 || i == len(name)-1) && (c == ' ' || c == '\t') {
+			safe = false
+		}
+	}
+	if strings.HasPrefix(name, "=?base64?") && strings.HasSuffix(name, "?=") {
+		safe = false
+	}
+	if safe {
+		return name
+	}
+	return "=?base64?" + base64.StdEncoding.EncodeToString([]byte(name)) + "?="
 }
 
 // lastEventData is the last data line of a server-sent event stream, which is the answer a

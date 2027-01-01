@@ -160,9 +160,10 @@ func (s *Server) mcp(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Streamable HTTP «Server Validation»: MCP-Protocol-Version, Mcp-Method and, for
-		// tools/call, Mcp-Name must be present and match the body.
+		// tools/call and the event methods, Mcp-Name must be present and match the body.
+		nameMethod := request.Method == "tools/call" || request.Method == "events/subscribe" || request.Method == "events/unsubscribe"
 		if r.Header.Get("MCP-Protocol-Version") != version || r.Header.Get("Mcp-Method") != request.Method ||
-			(request.Method == "tools/call" && headerValue(r.Header.Get("Mcp-Name")) != request.Params.Name) {
+			(nameMethod && (r.Header.Get("Mcp-Name") == "" || headerValue(r.Header.Get("Mcp-Name")) != request.Params.Name)) {
 			writeRPCError(w, http.StatusBadRequest, request.ID, codeHeaderMismatch, "header mismatch")
 			return
 		}

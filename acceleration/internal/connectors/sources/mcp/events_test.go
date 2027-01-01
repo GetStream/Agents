@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -109,6 +110,31 @@ func (s *EventsSuite) TestEveryEventsRequestCarriesTheSourcesHeaders() {
 	for _, value := range sent {
 		s.Equal("default,actions", value)
 	}
+}
+
+func (s *EventsSuite) TestEveryEventsRequestNamesTheEventInMcpName() {
+	_, err := s.source.Subscribe(s.ctx, s.binding(), s.subscription())
+	s.Require().NoError(err)
+	s.Require().NoError(s.source.Unsubscribe(s.ctx, s.binding(), s.subscription()))
+
+	sent := s.fake.MCPHeader("Mcp-Name")
+	s.Equal([]string{"", "issue.created", "", "issue.created"}, sent,
+		"server/discover carries no event name; events/subscribe and events/unsubscribe carry the event name")
+}
+
+func (s *EventsSuite) TestAnEventNameThatIsNotHeaderSafeIsSentAsBase64() {
+	name := "заказ.создан"
+	sub := s.subscription()
+	sub.Name = name
+
+	granted, err := s.source.Subscribe(s.ctx, s.binding(), sub)
+
+	s.Require().NoError(err)
+	held := s.fake.EventSubscriptions()
+	s.Require().Len(held, 1)
+	s.Equal(name, held[0].Name)
+	s.Equal(granted.ID, held[0].ID)
+	s.Equal([]string{"", "=?base64?" + base64.StdEncoding.EncodeToString([]byte(name)) + "?="}, s.fake.MCPHeader("Mcp-Name"))
 }
 
 func (s *EventsSuite) TestAServerThatOffersNoEventsIsNotAskedToSubscribe() {
