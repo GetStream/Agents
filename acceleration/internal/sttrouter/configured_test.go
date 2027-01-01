@@ -16,6 +16,7 @@ var configuration = map[string]string{
 	"AZURE_MAI_API_KEY":  "key",
 	"BASETEN_API_KEY":    "key",
 	"CARTESIA_API_KEY":   "key",
+	"DASHSCOPE_API_KEY":  "key",
 	"DEEPGRAM_API_KEY":   "key",
 	"ELEVENLABS_API_KEY": "key",
 	"FISH_API_KEY":       "key",
@@ -74,6 +75,17 @@ func (s *STTRouterSuite) TestAModelWithoutItsKeyIsListedUnavailableAndRefusedNam
 	s.ErrorContains(err, "microsoft: api key is required (set AZURE_MAI_API_KEY)")
 }
 
+func (s *STTRouterSuite) TestALiveRouterListsTheQwenBatchModelUnavailableWithoutItsFactory() {
+	s.configure()
+	available := map[string]bool{}
+	for _, candidate := range s.newRouter().Providers(s.ctx) {
+		available[candidate.Config.Name()] = candidate.Health.Available
+	}
+	s.False(available["qwen/qwen-audio-4-asr"],
+		"the live router has no qwen STT factory, so listing it available would claim it can serve a call")
+	s.True(available["deepgram/flux-general-en"], "a model whose key is set stays available")
+}
+
 func (s *STTRouterSuite) TestABatchModelWithoutItsKeyIsNotReady() {
 	s.configure("DEEPGRAM_API_KEY")
 
@@ -87,6 +99,10 @@ func (s *STTRouterSuite) TestABatchModelWithoutItsKeyIsNotReady() {
 	s.configure("AZURE_MAI_API_KEY")
 	s.ErrorContains(DefaultTranscriberRegistry().Ready("microsoft", "MAI-Transcribe-2.5"),
 		"microsoft: api key is required (set AZURE_MAI_API_KEY)")
+
+	s.configure("DASHSCOPE_API_KEY")
+	s.ErrorContains(DefaultTranscriberRegistry().Ready("qwen", "qwen-audio-4-asr"),
+		"qwen: api key is required (set DASHSCOPE_API_KEY)")
 
 	s.configure("AZURE_MAI_ENDPOINT")
 	s.T().Setenv("AZURE_MAI_SPEECH_ENDPOINT", "")

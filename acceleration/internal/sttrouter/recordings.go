@@ -11,6 +11,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt/deepgram"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt/gemini"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt/microsoft"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stt/qwen"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/vertex"
 )
 
@@ -69,6 +70,15 @@ func DefaultTranscriberRegistry() *Transcribers {
 			Logger: spec.Logger,
 		})
 	})
+
+	registry.Register(qwen.ProviderName, func(spec routing.Spec) (stt.Transcriber, error) {
+		return qwen.NewPrerecorded(qwen.PrerecordedOptions{
+			APIKey:  spec.APIKey,
+			BaseURL: spec.BaseURL,
+			Model:   spec.Model,
+			Logger:  spec.Logger,
+		})
+	}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 
 	return registry
 }
