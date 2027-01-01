@@ -228,6 +228,43 @@ func (s *QwenPrerecordedSuite) TestAnMP3DurationIsMeasuredFromItsFrames() {
 	s.Equal(int64(261), transcription.AudioDurationMs)
 }
 
+func (s *QwenPrerecordedSuite) TestAResponseWithNoDurationForAURLRecordingIsAVendorFailure() {
+	s.setResponse(http.StatusOK, `{
+		"output": {"choices": [{"message": {"role": "assistant", "content": [{"text": "Yes."}]}}]},
+		"usage": {"input_tokens": 20, "output_tokens": 1, "total_tokens": 21}
+	}`)
+
+	provider := s.newPrerecorded(PrerecordedOptions{})
+	_, err := provider.Transcribe(s.T().Context(), stt.Recording{URL: "https://example.com/call.wav"})
+	s.ErrorContains(err, "qwen: transcribe: the response names no audio duration")
+	_, vendor := errors.AsType[*providerfailure.Error](err)
+	s.True(vendor, "the error is %v", err)
+}
+
+func (s *QwenPrerecordedSuite) TestAnInlineContainerThatCannotBeMeasuredIsNotBilledAtAMadeUpLength() {
+	s.setResponse(http.StatusOK, `{
+		"output": {"choices": [{"message": {"role": "assistant", "content": [{"text": "Yes."}]}}]},
+		"usage": {"input_tokens": 20, "output_tokens": 1, "total_tokens": 21}
+	}`)
+	// MPEG frames inside a FLAC header: an ungated MP3 scan finds frames in the audio and
+	// bills a length the caller never sent.
+	flac := append([]byte("fLaC"), mp3Frames(10)...)
+
+	provider := s.newPrerecorded(PrerecordedOptions{})
+	_, err := provider.Transcribe(s.T().Context(), stt.Recording{Audio: flac})
+	s.ErrorContains(err, "qwen: transcribe: the response names no audio duration")
+	_, vendor := errors.AsType[*providerfailure.Error](err)
+	s.True(vendor, "the error is %v", err)
+}
+
+func (s *QwenPrerecordedSuite) TestOnlyWAVAndMP3BytesAreMeasured() {
+	s.Equal(int64(500), audioDurationMs(wav(500)))
+	s.Equal(int64(261), audioDurationMs(mp3Frames(10)))
+	s.Zero(audioDurationMs(append([]byte("fLaC"), mp3Frames(10)...)), "a FLAC's audio is not MP3 frames")
+	s.Zero(audioDurationMs([]byte("OggS")), "an Ogg file has no duration this package reads")
+	s.Zero(audioDurationMs([]byte("garbage")), "unknown bytes are not a WAV")
+}
+
 func (s *QwenPrerecordedSuite) TestAnErrorCodeInA200ResponseIsAVendorFailure() {
 	s.setResponse(http.StatusOK, `{"code":"InvalidParameter","message":"audio is too long","request_id":"r1"}`)
 

@@ -6,13 +6,19 @@ import (
 )
 
 // audioDurationMs measures an inline WAV or MP3 recording, which is the fallback for a
-// response that reports no billed duration. A format it does not understand returns zero,
-// since a wrong duration would bill the caller for something other than what they sent.
+// response that reports no billed duration. Only a container it can measure is read: the
+// MP3 scan looks for frame syncs anywhere in the bytes, so running it over a FLAC, Ogg,
+// WebM or M4A file would find whole frames in its audio and bill a made-up length. A
+// format it does not understand returns zero, since a wrong duration would bill the
+// caller for something other than what they sent.
 func audioDurationMs(audio []byte) int64 {
-	if ms := wavDurationMs(audio); ms > 0 {
-		return ms
+	switch audioMimeTypeForBytes(audio) {
+	case "audio/wav":
+		return wavDurationMs(audio)
+	case "audio/mpeg":
+		return mp3DurationMs(audio)
 	}
-	return mp3DurationMs(audio)
+	return 0
 }
 
 func wavDurationMs(audio []byte) int64 {

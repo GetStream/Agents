@@ -161,7 +161,11 @@ func (p *Prerecorded) Transcribe(ctx context.Context, recording stt.Recording) (
 		return stt.Transcription{}, stack.Wrap(providerfailure.Wrap(fmt.Errorf("qwen: transcribe: %s: %s",
 			decoded.Code, decoded.Message)))
 	}
-	return decoded.transcription(recording), nil
+	transcription, err := decoded.transcription(recording)
+	if err != nil {
+		return stt.Transcription{}, stack.Wrap(err)
+	}
+	return transcription, nil
 }
 
 // generationURLFromEnv is the generation endpoint of the region QWEN_BASE_URL names, or
@@ -260,7 +264,7 @@ type generationResponse struct {
 	RequestID string `json:"request_id"`
 }
 
-func (r generationResponse) transcription(recording stt.Recording) stt.Transcription {
+func (r generationResponse) transcription(recording stt.Recording) (stt.Transcription, error) {
 	var parts []string
 	for _, choice := range r.Output.Choices {
 		for _, content := range choice.Message.Content {
@@ -269,33 +273,42 @@ func (r generationResponse) transcription(recording stt.Recording) stt.Transcrip
 			}
 		}
 	}
+	audioMs, err := r.audioDurationMs(recording)
+	if err != nil {
+		return stt.Transcription{}, err
+	}
 	return stt.Transcription{
 		Text:            strings.Join(parts, " "),
-		AudioDurationMs: r.audioDurationMs(recording),
-	}
+		AudioDurationMs: audioMs,
+	}, nil
 }
 
 // audioDurationMs is what the transcription is billed on, in order of trust: the duration
 // the vendor reports for the audio it processed, then the length of the audio bytes we
-// sent. The last fallback keeps a response whose metering names no duration from billing
-// zero for work that was done.
-func (r generationResponse) audioDurationMs(recording stt.Recording) int64 {
+// sent. A response whose metering names no duration and a recording that cannot be
+// measured here (a URL, or a container this package does not read) is a vendor failure, so
+// the router tries another vendor rather than billing zero for work that was done or an
+// invented length for what was sent.
+func (r generationResponse) audioDurationMs(recording stt.Recording) (int64, error) {
 	switch {
 	case r.Usage.AudioDurationMs != nil:
-		return *r.Usage.AudioDurationMs
+		return *r.Usage.AudioDurationMs, nil
 	case r.Usage.AudioSeconds != nil:
-		return int64(math.Round(*r.Usage.AudioSeconds * 1000))
+		return int64(math.Round(*r.Usage.AudioSeconds * 1000)), nil
 	case r.Usage.AudioDuration != nil:
-		return int64(math.Round(*r.Usage.AudioDuration * 1000))
+		return int64(math.Round(*r.Usage.AudioDuration * 1000)), nil
 	case r.Output.AudioDurationMs != nil:
-		return *r.Output.AudioDurationMs
+		return *r.Output.AudioDurationMs, nil
 	case r.Output.AudioDuration != nil:
-		return int64(math.Round(*r.Output.AudioDuration * 1000))
+		return int64(math.Round(*r.Output.AudioDuration * 1000)), nil
 	}
 	if len(recording.Audio) > 0 {
-		return audioDurationMs(recording.Audio)
+		if ms := audioDurationMs(recording.Audio); ms > 0 {
+			return ms, nil
+		}
 	}
-	return 0
+	return 0, providerfailure.Wrap(fmt.Errorf(
+		"qwen: transcribe: the response names no audio duration and the recording cannot be measured here"))
 }
 
 // audioMimeTypeForBytes sniffs the container header of inline bytes, since a data URI
