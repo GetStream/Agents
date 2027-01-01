@@ -176,6 +176,7 @@ the other commands that read them there.
 | `TELNYX_API_KEY`        | Telnyx credentials                                         |
 | `TELNYX_CONNECTION_ID`  | The Telnyx TeXML application numbers and calls are on. Calls to the webhook from any other application are hung up |
 | `TELNYX_PUBLIC_KEY`     | The public key of Telnyx (base64). The router uses it to check the calls to `/v1/phone/hooks/telnyx` and the account events to `/v1/phone/hooks/telnyx/events`. Without the key, both routes answer 400 `not_configured`. The router then answers no call to a Telnyx number. The router answers each `CallSid` once. It keeps a mark in Redis for 11 minutes. It hangs up a repeat of the call. It answers a repeat only when the first answer did not send, or when Telnyx ended the request first. Without Redis, the router hangs up each call. Telnyx numbers also need a key encryption keyring (`ROUTER_DEV_KEK` locally, `ROUTER_AUTH_KEK_V<n>_WRAPPED` hosted). Without a keyring, you cannot attach a Telnyx number |
+| `DASHSCOPE_API_KEY`     | Alibaba Cloud Model Studio and QwenCloud credentials, used by the Qwen LLM, speech and transcriber providers |
 | `DEEPGRAM_API_KEY`      | Deepgram Flux credentials                                  |
 | `CARTESIA_API_KEY`      | Cartesia credentials, used by Sonic and the Ink 2 transcriber |
 | `CARTESIA_VOICE_ID`     | Optional default voice; a built-in one is used when unset  |

@@ -1428,6 +1428,38 @@ stt:
         trains_on_data: "no"
         retention: none
 
+    # Alibaba's Qwen-Audio-4-ASR, launched 2026-12-31, on Model Studio's synchronous
+    # multimodal-generation endpoint (/api/v1/services/aigc/multimodal-generation/generation
+    # on the QwenCloud host). Batch/recorded path only (realtime: false); the streaming
+    # sibling qwen-audio-4-asr-streaming is not added here. Reads DASHSCOPE_API_KEY, and
+    # QWEN_BASE_URL moves the host to another region's QwenCloud endpoint, as it does for
+    # the Qwen text models above.
+    #
+    # Top of the Artificial Analysis speech-to-text board at AA-WER 1.58% across 82 models,
+    # and 36x real time. Singapore and Frankfurt list it at $0.00003 a second ($0.108 an
+    # audio hour), Beijing at $0.000028 a second (alibabacloud.com/help/en/model-studio/
+    # model-pricing, read 2027-01-01). Alibaba say they never train on Model Studio data and
+    # publish no retention window.
+    #
+    # Only plain transcription is bound: the model page also lists diarization, word
+    # timings, hotwords and language instructions, but this adapter sends just the model and
+    # the audio (a URL or a Base64 data URI) and claims no optional terms until those
+    # request fields are verified.
+    #
+    # The language list is the set the Qwen-Audio 3.1 models above are declared for;
+    # Alibaba's page for this model says multiple languages and Chinese dialects without
+    # listing them.
+    - provider: qwen
+      model: qwen-audio-4-asr
+      description: "Alibaba's Qwen-Audio-4-ASR batch model for recordings: top of the Artificial Analysis speech-to-text board, and not for live calls."
+      benchmark: { word_error_rate: 0.0158 }
+      languages: [de, en, es, fr, id, it, ja, ko, pt, ru, zh]
+      realtime: false
+      tier: high-quality
+      data_policy:
+        trains_on_data: "no"
+        retention: unspecified
+
     # The load benchmark's stand-in, built only where mock_providers is on. Everything
     # about this entry is chosen to keep it out of the way of real traffic: zxx is the ISO
     # code for "no linguistic content", so no shortcut asking for a language reaches it,
@@ -1719,14 +1751,17 @@ stt:
 
     # The recording path. It excludes the live models rather than merely allowing the
     # batch ones, because a whole recording streamed at a socket is the expensive way to
-    # do the thing this alias exists for.
+    # do the thing this alias exists for. Gemini Transcribe 1 is pinned so recordings stay
+    # where they went before the newer batch entries; health orders the rest behind it.
     en-recorded:
       languages: [en]
       require_recorded: true
+      prefer: gemini/gemini-transcribe-1
 
     multilingual-recorded:
       multilingual: true
       require_recorded: true
+      prefer: gemini/gemini-transcribe-1
 
     # No tier requirement: accuracy is worth waiting for, so a slower live model is a
     # candidate here. It is still the live path, though - a recording belongs at

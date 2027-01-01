@@ -133,6 +133,8 @@ var withoutSuite = map[string]string{
 		"asks it what is in one and checks it reports its tokens",
 	"internal/llm/cerebras": "no model of Cerebras's is in the router's config since gemma-4-31b was archived " +
 		"(#1149): there is nothing to run the suite on",
+	"internal/stt/qwen": "it only transcribes recordings in batch and has no streaming provider for the " +
+		"suite to run on; its own prerecorded integration test covers it",
 }
 
 // source is one non-test Go file of the tree, parsed.

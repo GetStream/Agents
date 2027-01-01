@@ -275,6 +275,42 @@ func (s *RecordingsSuite) TestGeminiTranscribe1ServesBatchRecordingsAndNotLiveCa
 	s.ErrorContains(err, "gemini/gemini-transcribe-live-1")
 }
 
+func (s *RecordingsSuite) TestQwenAudio4ASRServesBatchRecordingsAndNotLiveCalls() {
+	transcribers := NewTranscriberRegistry()
+	transcribers.Register("deepgram", func(spec routing.Spec) (stt.Transcriber, error) {
+		return &anyModelTranscriber{provider: "deepgram", model: spec.Model}, nil
+	}, routing.OverrideAPIKey, routing.OverrideBaseURL)
+	transcribers.Register("qwen", func(spec routing.Spec) (stt.Transcriber, error) {
+		return &anyModelTranscriber{provider: "qwen", model: spec.Model}, nil
+	}, routing.OverrideAPIKey, routing.OverrideBaseURL)
+	recordings, err := NewRecordings(Options{Config: s.config, Transcribers: transcribers})
+	s.Require().NoError(err)
+
+	_, served, err := recordings.Transcribe(s.ctx, Recording{
+		CustomerID: "acme",
+		Options:    options.STT{Target: "qwen/qwen-audio-4-asr"},
+	})
+	s.Require().NoError(err)
+	s.Equal("qwen/qwen-audio-4-asr", served.Name())
+
+	_, served, err = recordings.Transcribe(s.ctx, Recording{
+		CustomerID: "acme",
+		Options:    options.STT{Providers: []string{"qwen"}},
+	})
+	s.Require().NoError(err)
+	s.Equal("qwen/qwen-audio-4-asr", served.Name())
+
+	wantWords := true
+	_, _, err = recordings.Transcribe(s.ctx, Recording{
+		CustomerID: "acme",
+		Options:    options.STT{Target: "qwen/qwen-audio-4-asr", Words: &wantWords},
+	})
+	s.ErrorContains(err, `does not accept "words"`, "the package does not send word-timing fields yet")
+
+	err = s.config.Live("qwen/qwen-audio-4-asr")
+	s.ErrorContains(err, "batch model for recordings")
+}
+
 // servedBy transcribes an empty recording with these options and returns the
 // "provider/model" that answered.
 func (s *RecordingsSuite) servedBy(asked options.STT) string {
