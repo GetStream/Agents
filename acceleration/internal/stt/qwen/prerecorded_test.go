@@ -228,21 +228,34 @@ func (s *QwenPrerecordedSuite) TestAnMP3DurationIsMeasuredFromItsFrames() {
 	s.Equal(int64(261), transcription.AudioDurationMs)
 }
 
-func (s *QwenPrerecordedSuite) TestADurationTheResponseReportsIsUsedBeforeMeasuringTheBytes() {
-	cases := map[string]string{
-		"usage.audio_duration":     `{"usage": {"audio_duration": 4.32}}`,
-		"usage.audio_duration_ms":  `{"usage": {"audio_duration_ms": 4320}}`,
-		"usage.audio_seconds":      `{"usage": {"audio_seconds": 4.32}}`,
-		"output.audio_duration":    `{"output": {"audio_duration": 4.32}}`,
-		"output.audio_duration_ms": `{"output": {"audio_duration_ms": 4320}}`,
-	}
-	for name, body := range cases {
-		var decoded generationResponse
-		s.Require().NoError(json.Unmarshal([]byte(body), &decoded), name)
-		ms, err := decoded.audioDurationMs(stt.Recording{Audio: wav(500)})
-		s.Require().NoError(err, name)
-		s.Equal(int64(4320), ms, name)
-	}
+func (s *QwenPrerecordedSuite) TestADurationInUsageIsUsedBeforeMeasuringTheBytes() {
+	s.Equal(int64(4320), s.billedDuration(`{"usage": {"audio_duration": 4.32}}`))
+}
+
+func (s *QwenPrerecordedSuite) TestADurationInUsageMillisecondsIsUsedBeforeMeasuringTheBytes() {
+	s.Equal(int64(4320), s.billedDuration(`{"usage": {"audio_duration_ms": 4320}}`))
+}
+
+func (s *QwenPrerecordedSuite) TestADurationInUsageSecondsIsUsedBeforeMeasuringTheBytes() {
+	s.Equal(int64(4320), s.billedDuration(`{"usage": {"audio_seconds": 4.32}}`))
+}
+
+func (s *QwenPrerecordedSuite) TestADurationInOutputIsUsedBeforeMeasuringTheBytes() {
+	s.Equal(int64(4320), s.billedDuration(`{"output": {"audio_duration": 4.32}}`))
+}
+
+func (s *QwenPrerecordedSuite) TestADurationInOutputMillisecondsIsUsedBeforeMeasuringTheBytes() {
+	s.Equal(int64(4320), s.billedDuration(`{"output": {"audio_duration_ms": 4320}}`))
+}
+
+// billedDuration is what the response bills for a 500 ms inline WAV, so anything other
+// than 500 proves the response's own duration was used.
+func (s *QwenPrerecordedSuite) billedDuration(body string) int64 {
+	var decoded generationResponse
+	s.Require().NoError(json.Unmarshal([]byte(body), &decoded))
+	ms, err := decoded.audioDurationMs(stt.Recording{Audio: wav(500)})
+	s.Require().NoError(err)
+	return ms
 }
 
 func (s *QwenPrerecordedSuite) TestAResponseWithNoDurationForAURLRecordingIsAVendorFailure() {
